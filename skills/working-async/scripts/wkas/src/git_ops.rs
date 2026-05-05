@@ -12,7 +12,9 @@
 //!    `begin-cycle`. They live under `refs/wkas/`, not `refs/heads/`, so
 //!    they never appear in `git log`. `wkas diff` is a `git diff` between
 //!    two such refs.
-//! 3. **Cycle tags** — lightweight tag `cycle/<slug>/<NNN>` (later step).
+//! 3. **Cycle tags** — lightweight tag `cycle/<slug>/<NNN>` at the cycle's
+//!    final commit. Replay-from-git is a load-bearing invariant:
+//!    `git checkout cycle/<slug>/<NNN>` reproduces the cycle exactly.
 //! 4. **Pre-commit hook** — installed by `wkas init` (later step).
 //!
 //! `git2` cannot drive `git worktree add/remove/list` directly (the
@@ -527,4 +529,69 @@ impl SnapshotLoader for GitSnapshotLoader<'_> {
         }
         Ok(map)
     }
+}
+
+// ===========================================================================
+// Step 3: Cycle boundary tagging
+// ===========================================================================
+
+/// Tag-name format: `cycle/<slug>/<NNN>`.
+#[must_use]
+pub fn cycle_tag_name(slug: &str, cycle: u32) -> String {
+    format!("cycle/{slug}/{cycle:03}")
+}
+
+/// Create a lightweight tag `cycle/<slug>/<NNN>` at `commit`.
+///
+/// Lightweight (not annotated) per design: replay-from-git semantics
+/// only need a name → commit pointer, not a tagger signature.
+///
+/// # Errors
+///
+/// - [`GitOpsError::Invalid`] when the tag already exists. Callers that
+///   want overwrite semantics must delete first; idempotent retry is a
+///   protocol violation (a cycle's final commit must be unique).
+/// - [`GitOpsError::Git`] for any libgit2 failure.
+pub fn tag_cycle(repo: &Repository, slug: &str, cycle: u32, commit: Oid) -> GitOpsResult<()> {
+    let name = cycle_tag_name(slug, cycle);
+    // libgit2 returns a "reference already exists" error on duplicate tag
+    // creation. We probe explicitly to surface a typed `Invalid` instead
+    // of opaque libgit2 error text.
+    let ref_path = format!("refs/tags/{name}");
+    if repo.find_reference(&ref_path).is_ok() {
+        return Err(GitOpsError::Invalid(format!(
+            "cycle tag `{name}` already exists; cycles are append-only"
+        )));
+    }
+    let object = repo.find_object(commit, Some(ObjectType::Commit))?;
+    repo.tag_lightweight(&name, &object, false)?;
+    Ok(())
+}
+
+/// Enumerate `(cycle_number, commit_oid)` pairs for `cycle/<slug>/*` tags.
+///
+/// Order is unspecified — callers should sort by cycle number if they
+/// need deterministic output.
+///
+/// # Errors
+///
+/// - [`GitOpsError::Git`] for any libgit2 failure walking the tag namespace.
+pub fn list_cycle_tags(repo: &Repository, slug: &str) -> GitOpsResult<Vec<(u32, Oid)>> {
+    let prefix = format!("cycle/{slug}/");
+    let names = repo.tag_names(Some(&format!("{prefix}*")))?;
+    let mut out: Vec<(u32, Oid)> = Vec::new();
+    for maybe_name in names.iter() {
+        let Some(name) = maybe_name else { continue };
+        let Some(rest) = name.strip_prefix(&prefix) else {
+            continue;
+        };
+        let Ok(n) = rest.parse::<u32>() else { continue };
+        let ref_path = format!("refs/tags/{name}");
+        let r = repo.find_reference(&ref_path)?;
+        // Lightweight tag refs point directly at a commit OID; peel for
+        // safety in case a future change promotes them to annotated.
+        let target = r.peel(ObjectType::Commit)?.id();
+        out.push((n, target));
+    }
+    Ok(out)
 }
