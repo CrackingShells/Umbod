@@ -46,6 +46,7 @@ use git2::Repository;
 use serde::Serialize;
 
 use crate::cli::CycleOutcome;
+use crate::commits::{format_message, CommitType};
 use crate::cycles::{
     cycle_dir_path, compute_cycle_dir_hash, detect_concurrent_pi_edit_with_snapshot,
     latest_cycle, store_cycle_hash, write_cycle_files, FinishCycleArgs as LibFinishCycleArgs,
@@ -541,7 +542,8 @@ fn commit_close_cycle(
     // slice of borrows; the Vec drops at function exit.
     let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();
 
-    let message = format!("chore({slug}): close cycle-{cycle_n:03}", slug = topic.slug);
+    let summary = format!("close cycle-{cycle_n:03}");
+    let message = format_message(CommitType::Chore, &topic.slug, &summary);
     let oid = scoped
         .commit(Some("HEAD"), &sig, &sig, &message, &tree, &parents)
         .context("failed to create close-cycle commit")?;

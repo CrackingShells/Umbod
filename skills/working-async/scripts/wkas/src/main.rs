@@ -51,6 +51,12 @@ mod ux;
 // `dead_code` is suppressed for symmetry with the other shared modules.
 #[allow(dead_code)]
 mod integration;
+// Conventional Commits message formatting. Every commit produced by
+// `wkas` flows through `commits::format_message`. Suppress dead_code
+// because the helper is consumed via the per-handler call sites; the
+// binary's dispatch table only references it transitively.
+#[allow(dead_code)]
+mod commits;
 
 use std::io::Write as _;
 use std::process::ExitCode;

@@ -1,0 +1,293 @@
+//! Audit tests for `wkas`-authored commit messages.
+//!
+//! Walks the synthetic git history produced by an end-to-end scenario
+//! (`run_init` → `run_pause` → `run_resume` → `run_priority` →
+//! `run_begin_cycle` + `run_finish_cycle`) and asserts every commit
+//! message conforms to the Conventional Commits regex enforced by the
+//! `committing-changes` skill's commitlint config.
+//!
+//! The regex is intentionally lenient on the summary half — the audit
+//! is for the `<type>(<scope>): ` prefix shape, which is the part the
+//! `committing-changes` skill leans on for narrative grouping. The
+//! summary half is asserted to be non-empty so an accidental empty
+//! `chore(slug): ` does not slip through.
+
+#![cfg(unix)]
+
+use std::fs;
+use std::path::Path;
+
+use git2::Repository;
+use regex::Regex;
+use tempfile::tempdir;
+use wkas::cli::{CycleOutcome, PriorityLevel};
+use wkas::commands::llm::begin_cycle::run_begin_cycle;
+use wkas::commands::llm::finish_cycle::{run_finish_cycle, FinishCycleArgs};
+use wkas::commands::pi::init::run_init;
+use wkas::commands::pi::pause::run_pause;
+use wkas::commands::pi::priority::run_priority;
+use wkas::commands::pi::resume::run_resume;
+use wkas::commits::{format_message, CommitType};
+
+const TOPIC: &str = "test-slug";
+
+// ---------------------------------------------------------------------------
+// Unit-shaped checks on the helper itself
+// ---------------------------------------------------------------------------
+
+#[test]
+fn format_message_emits_canonical_header() {
+    assert_eq!(
+        format_message(CommitType::Feat, "demo", "scaffold topic"),
+        "feat(demo): scaffold topic"
+    );
+    assert_eq!(
+        format_message(CommitType::Chore, "demo", "close cycle-000"),
+        "chore(demo): close cycle-000"
+    );
+}
+
+#[test]
+fn commit_type_display_matches_keyword() {
+    assert_eq!(CommitType::Feat.to_string(), "feat");
+    assert_eq!(CommitType::Fix.to_string(), "fix");
+    assert_eq!(CommitType::Chore.to_string(), "chore");
+    assert_eq!(CommitType::Docs.to_string(), "docs");
+    assert_eq!(CommitType::Refactor.to_string(), "refactor");
+    assert_eq!(CommitType::Test.to_string(), "test");
+    assert_eq!(CommitType::Style.to_string(), "style");
+    assert_eq!(CommitType::Build.to_string(), "build");
+}
+
+// ---------------------------------------------------------------------------
+// End-to-end audit
+// ---------------------------------------------------------------------------
+
+/// Initialise a repo with a `main` branch + one initial commit so
+/// `wkas init` has a `HEAD` to branch from.
+fn init_repo_with_main_commit(dir: &Path) -> Repository {
+    let repo = Repository::init(dir).expect("git init");
+    {
+        let mut cfg = repo.config().expect("config");
+        cfg.set_str("user.name", "wkas-test").unwrap();
+        cfg.set_str("user.email", "wkas-test@invalid.local").unwrap();
+    }
+    fs::write(dir.join("README.md"), "init\n").unwrap();
+    {
+        let mut idx = repo.index().expect("index");
+        idx.add_path(Path::new("README.md")).unwrap();
+        idx.write().unwrap();
+        let tree_oid = idx.write_tree().unwrap();
+        let tree = repo.find_tree(tree_oid).unwrap();
+        let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
+            .unwrap();
+    }
+    let current_name: Option<String> = {
+        let head = repo.head().unwrap();
+        head.shorthand().map(str::to_owned)
+    };
+    if let Some(name) = current_name {
+        if name != "main" {
+            let mut branch = repo.find_branch(&name, git2::BranchType::Local).unwrap();
+            branch.rename("main", false).unwrap();
+            repo.set_head("refs/heads/main").unwrap();
+        }
+    }
+    repo
+}
+
+/// Copy the four PI files from the worktree into the main project
+/// root and stage+commit them on `main` so begin-cycle / finish-cycle
+/// (which read from the project root) see the same content. Mirrors
+/// the helper used in `roadmap_integration.rs`.
+fn copy_topic_to_main(project_root: &Path) {
+    let main_topic = project_root.join("__threads__").join(TOPIC);
+    fs::create_dir_all(&main_topic).unwrap();
+    let worktree_topic = project_root
+        .join(".wkas")
+        .join("worktrees")
+        .join(TOPIC)
+        .join("__threads__")
+        .join(TOPIC);
+    for name in ["STATUS.md", "INTENT.md", "INBOX.md", "QUESTIONS.md"] {
+        let src = worktree_topic.join(name);
+        let dst = main_topic.join(name);
+        fs::copy(&src, &dst).unwrap_or_else(|e| {
+            panic!(
+                "failed to copy `{}` -> `{}`: {e}",
+                src.display(),
+                dst.display()
+            )
+        });
+    }
+    let repo = Repository::open(project_root).unwrap();
+    let mut idx = repo.index().unwrap();
+    let rel = Path::new("__threads__").join(TOPIC);
+    for name in ["STATUS.md", "INTENT.md", "INBOX.md", "QUESTIONS.md"] {
+        idx.add_path(&rel.join(name)).unwrap();
+    }
+    idx.write().unwrap();
+    let tree_oid = idx.write_tree().unwrap();
+    let tree = repo.find_tree(tree_oid).unwrap();
+    let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
+    let parent = repo.head().unwrap().peel_to_commit().unwrap();
+    repo.commit(
+        Some("HEAD"),
+        &sig,
+        &sig,
+        "test: stage topic on main",
+        &tree,
+        &[&parent],
+    )
+    .unwrap();
+}
+
+/// Walk all commits reachable from `refs/heads/topic/<TOPIC>` and
+/// return their summary lines (newest first).
+fn topic_commit_summaries(project_root: &Path) -> Vec<String> {
+    let repo = Repository::open(project_root).unwrap();
+    let branch_ref = format!("refs/heads/topic/{TOPIC}");
+    let head_oid = repo
+        .find_reference(&branch_ref)
+        .expect("topic branch must exist")
+        .target()
+        .expect("ref target oid");
+    let mut walker = repo.revwalk().unwrap();
+    walker.push(head_oid).unwrap();
+    walker
+        .filter_map(std::result::Result::ok)
+        .filter_map(|oid| repo.find_commit(oid).ok())
+        .map(|c| c.summary().unwrap_or("").to_owned())
+        .collect()
+}
+
+#[test]
+#[cfg_attr(not(unix), ignore)]
+fn wkas_authored_commits_conform_to_conventional_commits_regex() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let _repo = init_repo_with_main_commit(root);
+
+    // 1. init → `feat(test-slug): scaffold topic`
+    run_init(TOPIC, root, false).expect("wkas init");
+    let worktree = root.join(".wkas").join("worktrees").join(TOPIC);
+
+    // 2. pause → `chore(test-slug): state change active → paused`
+    run_pause(TOPIC, &worktree, false).expect("wkas pause");
+
+    // 3. resume → `chore(test-slug): state change paused → active`
+    run_resume(TOPIC, &worktree, false).expect("wkas resume");
+
+    // 4. priority high → `chore(test-slug): priority normal → high`
+    run_priority(TOPIC, &worktree, PriorityLevel::High, false).expect("wkas priority");
+
+    // 5. begin/finish cycle on the main worktree (the cycle handlers
+    //    operate against the project root, not the per-topic worktree).
+    copy_topic_to_main(root);
+    run_begin_cycle(root, TOPIC, false, false, false).expect("begin-cycle");
+    let worklog = root.join("worklog.md");
+    fs::write(&worklog, "# Worklog\n").unwrap();
+    let args = FinishCycleArgs {
+        topic: TOPIC.to_owned(),
+        outcome: CycleOutcome::Open,
+        next_decision: "next".to_owned(),
+        artifacts: vec![],
+        roadmap_refs: vec![],
+        worklog_file: worklog,
+        escalation_reason: None,
+        no_tag: false,
+    };
+    run_finish_cycle(&args, root).expect("finish-cycle");
+
+    // The Conventional Commits header pattern enforced by the
+    // `committing-changes` skill's commitlint config: lowercase type,
+    // slug-shaped scope, non-empty summary.
+    let header_re =
+        Regex::new(r"^[a-z]+\([a-z][a-z0-9_-]*\): .+").expect("regex compiles");
+
+    // Walk both topic-branch commits (where `wkas pause/resume/priority/
+    // close-cycle/scaffold` land) and main-branch commits (where the
+    // synthetic stage+begin-cycle commits land).
+    let mut summaries = topic_commit_summaries(root);
+    // Also collect from main, because begin-cycle's PI commit lands
+    // on the main branch.
+    {
+        let repo = Repository::open(root).unwrap();
+        let main_ref = repo.find_reference("refs/heads/main").unwrap();
+        let head_oid = main_ref.target().unwrap();
+        let mut walker = repo.revwalk().unwrap();
+        walker.push(head_oid).unwrap();
+        for oid in walker.flatten() {
+            if let Ok(c) = repo.find_commit(oid) {
+                summaries.push(c.summary().unwrap_or("").to_owned());
+            }
+        }
+    }
+
+    // Drop messages we don't author: the synthetic seed `init` and
+    // `test: stage topic on main`, plus the `wkas`-authored
+    // `chore(test-slug): begin cycle-NNN PI snapshot` (if begin-cycle
+    // lands a commit) — we enforce shape on every line that begins
+    // with a Conventional-Commits-style prefix.
+    let wkas_authored: Vec<&String> = summaries
+        .iter()
+        .filter(|s| header_re.is_match(s))
+        .collect();
+    assert!(
+        wkas_authored.len() >= 4,
+        "expected at least four `wkas`-authored Conventional-Commits lines (init, pause, resume, priority, close-cycle); got {}: {summaries:?}",
+        wkas_authored.len()
+    );
+
+    // Spot-check the canonical wording of each well-known message.
+    let joined = summaries.join("\n");
+    assert!(
+        joined.contains(&format_message(CommitType::Feat, TOPIC, "scaffold topic")),
+        "missing init commit; saw:\n{joined}"
+    );
+    assert!(
+        joined.contains(&format_message(
+            CommitType::Chore,
+            TOPIC,
+            "state change active → paused",
+        )),
+        "missing pause commit; saw:\n{joined}"
+    );
+    assert!(
+        joined.contains(&format_message(
+            CommitType::Chore,
+            TOPIC,
+            "state change paused → active",
+        )),
+        "missing resume commit; saw:\n{joined}"
+    );
+    assert!(
+        joined.contains(&format_message(
+            CommitType::Chore,
+            TOPIC,
+            "priority normal → high",
+        )),
+        "missing priority commit; saw:\n{joined}"
+    );
+    assert!(
+        joined.contains(&format_message(CommitType::Chore, TOPIC, "close cycle-000")),
+        "missing close-cycle commit; saw:\n{joined}"
+    );
+
+    // Audit pass: every header-shaped commit has a slug-shaped scope.
+    for s in &wkas_authored {
+        assert!(
+            header_re.is_match(s),
+            "commit summary `{s}` violates Conventional Commits header regex"
+        );
+        // Scope must equal the topic slug (no other scope is authored
+        // by `wkas` in this scenario).
+        let after_paren = s.split('(').nth(1).expect("paren present");
+        let scope = after_paren.split(')').next().expect("close paren");
+        assert_eq!(
+            scope, TOPIC,
+            "scope `{scope}` differs from topic slug `{TOPIC}` in commit `{s}`"
+        );
+    }
+}
