@@ -80,12 +80,12 @@ fn dispatch(args: Cli) -> Result<()> {
         Command::Next { explain } => commands::pi::next(explain, json, no_color),
         Command::Validate { fix, confirm } => commands::pi::validate(fix, confirm, json),
         Command::Repair { topic, confirm } => commands::pi::repair(&topic, confirm, json),
-        Command::Log { topic, cycle } => commands::shared::log(&topic, cycle),
+        Command::Log { topic, cycle } => commands::shared::log(&topic, cycle, json),
         Command::SearchReports {
             query,
             topic,
             report_type,
-        } => commands::pi::search_reports(&query, topic.as_deref(), report_type),
+        } => commands::pi::search_reports(&query, topic.as_deref(), report_type, json),
 
         // PI signaling
         Command::Ack { topic } => commands::pi::ack(&topic),

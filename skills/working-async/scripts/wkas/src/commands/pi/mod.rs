@@ -24,6 +24,7 @@ pub mod priority;
 pub mod reopen;
 pub mod repair;
 pub mod resume;
+pub mod search_reports;
 pub mod show;
 mod state_change;
 pub mod status;
@@ -188,16 +189,18 @@ pub fn inbox(_topic: &str, _append: &str, _re_cycle: Option<u32>) -> Result<()> 
     Ok(())
 }
 
-/// `wkas search-reports <query> [--topic X] [--type T]` stub.
+/// `wkas search-reports <query> [--topic X] [--type T]` shim — see
+/// [`search_reports::run_search_reports`].
 ///
 /// # Errors
 ///
-/// At scaffold time this handler is infallible.
+/// Propagates any error from [`search_reports::run_search_reports`].
 pub fn search_reports(
-    _query: &str,
-    _topic: Option<&str>,
-    _report_type: Option<ReportType>,
+    query: &str,
+    topic: Option<&str>,
+    report_type: Option<ReportType>,
+    json: bool,
 ) -> Result<()> {
-    println!("not yet implemented: search-reports");
-    Ok(())
+    let root = cwd_project_root()?;
+    search_reports::run_search_reports(&root, query, topic, report_type, json)
 }
