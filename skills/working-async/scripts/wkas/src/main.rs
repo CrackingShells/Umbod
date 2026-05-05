@@ -78,8 +78,8 @@ fn dispatch(args: Cli) -> Result<()> {
         Command::Show { topic } => commands::pi::show(&topic, json),
         Command::Asks => commands::pi::asks(json, no_color),
         Command::Next { explain } => commands::pi::next(explain, json, no_color),
-        Command::Validate { fix, confirm } => commands::pi::validate(fix, confirm),
-        Command::Repair { topic } => commands::pi::repair(&topic),
+        Command::Validate { fix, confirm } => commands::pi::validate(fix, confirm, json),
+        Command::Repair { topic, confirm } => commands::pi::repair(&topic, confirm, json),
         Command::Log { topic, cycle } => commands::shared::log(&topic, cycle),
         Command::SearchReports {
             query,

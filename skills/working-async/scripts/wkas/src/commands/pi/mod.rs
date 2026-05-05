@@ -22,11 +22,13 @@ pub mod next;
 pub mod pause;
 pub mod priority;
 pub mod reopen;
+pub mod repair;
 pub mod resume;
 pub mod show;
 mod state_change;
 pub mod status;
 mod style;
+pub mod validate;
 
 /// Resolve the project root for a `wkas` subcommand invocation.
 ///
@@ -144,24 +146,26 @@ pub fn next(explain: bool, json: bool, no_color: bool) -> Result<()> {
     next::run_next(&root, explain, json, no_color)
 }
 
-/// `wkas validate [--fix --confirm]` stub.
+/// `wkas validate [--fix --confirm]` shim — see [`validate::run_validate`].
 ///
 /// # Errors
 ///
-/// At scaffold time this handler is infallible.
-pub fn validate(_fix: bool, _confirm: bool) -> Result<()> {
-    println!("not yet implemented: validate");
-    Ok(())
+/// Propagates any error from [`validate::run_validate`]. In no-fix
+/// mode an error indicates that violations remain; the binary's
+/// outer harness translates this into exit code 1.
+pub fn validate(fix: bool, confirm: bool, json: bool) -> Result<()> {
+    let root = cwd_project_root()?;
+    validate::run_validate(&root, fix, confirm, json)
 }
 
-/// `wkas repair <topic>` stub.
+/// `wkas repair <topic> [--confirm]` shim — see [`repair::run_repair`].
 ///
 /// # Errors
 ///
-/// At scaffold time this handler is infallible.
-pub fn repair(_topic: &str) -> Result<()> {
-    println!("not yet implemented: repair");
-    Ok(())
+/// Propagates any error from [`repair::run_repair`].
+pub fn repair(topic: &str, confirm: bool, json: bool) -> Result<()> {
+    let root = cwd_project_root()?;
+    repair::run_repair(&root, topic, confirm, json)
 }
 
 /// `wkas ack <topic>` stub.
