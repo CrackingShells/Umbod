@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 pub mod begin_cycle;
 pub mod diff;
+pub mod finish_cycle;
 pub mod wake;
 
 /// Resolve the project root from the process cwd.
@@ -62,7 +63,8 @@ pub fn begin_cycle(topic: &str, resume: bool, abort_prior: bool, json: bool) -> 
     begin_cycle::run_begin_cycle(&root, topic, resume, abort_prior, json)
 }
 
-/// `wkas finish-cycle <topic> --outcome ... --next-decision ... ...` stub.
+/// `wkas finish-cycle <topic> --outcome ... --next-decision ... ...` shim
+/// — see [`finish_cycle::run_finish_cycle`].
 ///
 /// Argument list mirrors the design plan's `wkas finish-cycle` invocation:
 /// outcome, next-decision pointer, artifacts, roadmap refs, worklog file,
@@ -70,22 +72,32 @@ pub fn begin_cycle(topic: &str, resume: bool, abort_prior: bool, json: bool) -> 
 ///
 /// # Errors
 ///
-/// Currently never errors; returns [`Ok`] after printing the
-/// scaffold-time placeholder message. Real implementation lands in a
-/// later step.
+/// Propagates any error from [`finish_cycle::run_finish_cycle`].
 #[allow(clippy::too_many_arguments)] // CLI surface mirrors design-plan signature 1:1.
 pub fn finish_cycle(
-    _topic: &str,
-    _outcome: CycleOutcome,
-    _next_decision: &str,
-    _artifacts: &[String],
-    _roadmap_refs: &[String],
-    _worklog_file: &Path,
-    _escalation_reason: Option<&str>,
-    _no_tag: bool,
+    topic: &str,
+    outcome: CycleOutcome,
+    next_decision: &str,
+    artifacts: &[String],
+    roadmap_refs: &[String],
+    worklog_file: &Path,
+    escalation_reason: Option<&str>,
+    no_tag: bool,
+    json: bool,
 ) -> Result<()> {
-    println!("not yet implemented: finish-cycle");
-    Ok(())
+    let root = cwd_project_root()?;
+    finish_cycle::run_and_print(
+        &root,
+        topic,
+        outcome,
+        next_decision,
+        artifacts,
+        roadmap_refs,
+        worklog_file,
+        escalation_reason,
+        no_tag,
+        json,
+    )
 }
 
 /// `wkas abort-cycle <topic>` stub.
@@ -95,7 +107,7 @@ pub fn finish_cycle(
 /// Currently never errors; returns [`Ok`] after printing the
 /// scaffold-time placeholder message. Real implementation lands in a
 /// later step.
-pub fn abort_cycle(_topic: &str) -> Result<()> {
+pub fn abort_cycle(_topic: &str, _json: bool) -> Result<()> {
     println!("not yet implemented: abort-cycle");
     Ok(())
 }

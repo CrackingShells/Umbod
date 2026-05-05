@@ -127,8 +127,9 @@ fn dispatch(args: Cli) -> Result<()> {
             &worklog_file,
             escalation_reason.as_deref(),
             no_tag,
+            json,
         ),
-        Command::AbortCycle { topic } => commands::llm::abort_cycle(&topic),
+        Command::AbortCycle { topic } => commands::llm::abort_cycle(&topic, json),
 
         // LLM signaling
         Command::Ask { topic, question } => commands::llm::ask(&topic, &question),
