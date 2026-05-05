@@ -21,6 +21,7 @@ pub mod pause;
 pub mod priority;
 pub mod reopen;
 pub mod resume;
+mod state_change;
 
 /// Resolve the project root for a `wkas` subcommand invocation.
 ///

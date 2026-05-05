@@ -1,18 +1,29 @@
 //! `wkas reopen <topic> --confirm` — flip a closed topic back to `active`.
 //!
-//! Implementation deferred to Step 2 of the cmd-pi-lifecycle leaf.
+//! Wraps the [`crate::state::Trigger::WkasReopen`] FSM edge. The
+//! `--confirm` flag is required at the CLI surface to prevent
+//! accidental reopen — without it, the handler returns an error
+//! pointing the PI at the flag.
 
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 
-/// Run the `wkas reopen <topic>` command.
+use crate::commands::pi::state_change::apply_state_change;
+use crate::state::Trigger;
+
+/// Run the `wkas reopen <topic> --confirm` command inside the topic's
+/// worktree.
 ///
 /// # Errors
 ///
-/// Step-1 placeholder — always returns [`Ok`]. Step 2 wires in the FSM
-/// transition + STATUS write + commit and the `--confirm` gate.
-pub fn run_reopen(_topic: &str, _project_root: &Path, _confirm: bool) -> Result<()> {
-    println!("not yet implemented: reopen");
-    Ok(())
+/// Returns [`anyhow::Error`] when:
+/// - `confirm == false` (`--confirm` is required for reopen);
+/// - the topic is not in state `closed` (FSM rejects the transition);
+/// - STATUS is missing/malformed or any libgit2 / I/O failure.
+pub fn run_reopen(topic: &str, worktree_root: &Path, confirm: bool) -> Result<()> {
+    if !confirm {
+        return Err(anyhow!("wkas reopen requires --confirm"));
+    }
+    apply_state_change(worktree_root, topic, Trigger::WkasReopen).map(|_| ())
 }

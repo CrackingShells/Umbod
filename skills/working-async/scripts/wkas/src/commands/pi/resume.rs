@@ -1,18 +1,26 @@
 //! `wkas resume <topic>` — exit `paused` or `stalled` back to `active`.
 //!
-//! Implementation deferred to Step 2 of the cmd-pi-lifecycle leaf.
+//! Wraps the [`crate::state::Trigger::WkasResume`] FSM edge. Both
+//! `Paused → Active` and `Stalled → Active` are encoded in
+//! [`crate::state::can_transition`] under the same trigger, so this
+//! handler does not need to inspect the source state.
 
 use std::path::Path;
 
 use anyhow::Result;
 
-/// Run the `wkas resume <topic>` command.
+use crate::commands::pi::state_change::apply_state_change;
+use crate::state::Trigger;
+
+/// Run the `wkas resume <topic>` command inside the topic's worktree.
+///
+/// `worktree_root` is the path to the per-topic worktree.
 ///
 /// # Errors
 ///
-/// Step-1 placeholder — always returns [`Ok`]. Step 2 wires in the FSM
-/// transition + STATUS write + commit.
-pub fn run_resume(_topic: &str, _project_root: &Path) -> Result<()> {
-    println!("not yet implemented: resume");
-    Ok(())
+/// Returns [`anyhow::Error`] when STATUS is missing/malformed, the FSM
+/// rejects the transition (e.g. resuming an `active` topic), or any
+/// libgit2 / I/O failure surfaces during STATUS write or commit.
+pub fn run_resume(topic: &str, worktree_root: &Path) -> Result<()> {
+    apply_state_change(worktree_root, topic, Trigger::WkasResume).map(|_| ())
 }

@@ -1,18 +1,34 @@
 //! `wkas close <topic>` — flip any non-closed topic to `closed`.
 //!
-//! Implementation deferred to Step 2 of the cmd-pi-lifecycle leaf.
+//! Wraps the [`crate::state::Trigger::WkasClose`] FSM edge. The legal
+//! source states are `Active`, `NeedsPiReview`, `Blocked`, `Paused`,
+//! and `Stalled`; closing an already-`Closed` topic is rejected by the
+//! FSM.
+//!
+//! ## Confirm-on-recent-activity prompt
+//!
+//! The leaf design suggests "prompt for confirmation if the topic was
+//! active in the last cycle". The CLI surface locked in by the
+//! `cargo_scaffold` leaf does NOT expose a `--confirm` flag on
+//! `wkas close`, and the design also requires `wkas` to be
+//! non-interactive. We therefore *deliberately* do not prompt: this
+//! handler always proceeds. A future leaf may add a `--confirm` flag
+//! and gate the prompt-equivalent on it.
 
 use std::path::Path;
 
 use anyhow::Result;
 
-/// Run the `wkas close <topic>` command.
+use crate::commands::pi::state_change::apply_state_change;
+use crate::state::Trigger;
+
+/// Run the `wkas close <topic>` command inside the topic's worktree.
 ///
 /// # Errors
 ///
-/// Step-1 placeholder — always returns [`Ok`]. Step 2 wires in the FSM
-/// transition + STATUS write + commit.
-pub fn run_close(_topic: &str, _project_root: &Path) -> Result<()> {
-    println!("not yet implemented: close");
-    Ok(())
+/// Returns [`anyhow::Error`] when STATUS is missing/malformed, the FSM
+/// rejects the transition (already `closed`), or any libgit2 / I/O
+/// failure surfaces during STATUS write or commit.
+pub fn run_close(topic: &str, worktree_root: &Path) -> Result<()> {
+    apply_state_change(worktree_root, topic, Trigger::WkasClose).map(|_| ())
 }
