@@ -7,6 +7,11 @@
 mod cli;
 mod commands;
 mod cycles;
+// `git_ops` is exposed via `lib.rs` and consumed by integration tests;
+// the binary's command handlers do not yet call it directly. Suppress
+// dead_code so `--release` stays warning-free until later leaves wire
+// the worktree / snapshot / hook ops into the dispatch table.
+#[allow(dead_code)]
 mod git_ops;
 // Symbols defined in `state` are exposed via `lib.rs` and consumed by
 // integration tests under `tests/`; the binary itself does not yet

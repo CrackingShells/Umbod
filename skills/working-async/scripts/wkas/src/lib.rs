@@ -15,3 +15,6 @@ pub mod topics;
 
 #[path = "questions.rs"]
 pub mod questions;
+
+#[path = "git_ops.rs"]
+pub mod git_ops;
