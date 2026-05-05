@@ -108,7 +108,7 @@ fn dispatch(args: Cli) -> Result<()> {
             topic,
             resume,
             abort_prior,
-        } => commands::llm::begin_cycle(&topic, resume, abort_prior),
+        } => commands::llm::begin_cycle(&topic, resume, abort_prior, json),
         Command::FinishCycle {
             topic,
             outcome,

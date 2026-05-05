@@ -11,6 +11,7 @@ use crate::cli::CycleOutcome;
 use anyhow::{Context as _, Result};
 use std::path::{Path, PathBuf};
 
+pub mod begin_cycle;
 pub mod diff;
 pub mod wake;
 
@@ -50,16 +51,15 @@ pub fn diff(topic: &str, from: Option<u32>, to: Option<u32>, json: bool) -> Resu
     diff::run_diff(&root, topic, from, to, json)
 }
 
-/// `wkas begin-cycle <topic> [--resume] [--abort-prior]` stub.
+/// `wkas begin-cycle <topic> [--resume] [--abort-prior]` shim — see
+/// [`begin_cycle::run_begin_cycle`].
 ///
 /// # Errors
 ///
-/// Currently never errors; returns [`Ok`] after printing the
-/// scaffold-time placeholder message. Real implementation lands in a
-/// later step.
-pub fn begin_cycle(_topic: &str, _resume: bool, _abort_prior: bool) -> Result<()> {
-    println!("not yet implemented: begin-cycle");
-    Ok(())
+/// Propagates any error from [`begin_cycle::run_begin_cycle`].
+pub fn begin_cycle(topic: &str, resume: bool, abort_prior: bool, json: bool) -> Result<()> {
+    let root = cwd_project_root()?;
+    begin_cycle::run_begin_cycle(&root, topic, resume, abort_prior, json)
 }
 
 /// `wkas finish-cycle <topic> --outcome ... --next-decision ... ...` stub.
