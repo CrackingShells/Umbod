@@ -18,3 +18,9 @@ pub mod questions;
 
 #[path = "git_ops.rs"]
 pub mod git_ops;
+
+#[path = "cycles.rs"]
+pub mod cycles;
+
+#[path = "cli.rs"]
+pub mod cli;
