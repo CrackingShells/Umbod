@@ -21,6 +21,7 @@ use anyhow::{anyhow, Context as _, Result};
 use git2::Repository;
 
 use crate::state::{can_transition, parse_status, write_status, TopicState, Trigger};
+use crate::ux::json::{from_to_value, render_summary};
 
 /// Apply `trigger` to the topic at `topic_root`'s STATUS, writing the
 /// new state and committing on the current `HEAD` branch.
@@ -115,4 +116,38 @@ fn commit_state_change(
     repo.commit(Some("HEAD"), &sig, &sig, &message, &tree, &parents)
         .context("failed to create state-change commit")?;
     Ok(())
+}
+
+/// Print the canonical one-line success summary for a state-change
+/// command (`pause`, `resume`, `reopen`, `close`).
+///
+/// `command` is the kebab-case verb (`"pause"` etc.), `slug` is the
+/// topic, and `from` / `to` are the FSM endpoints. Emits either the
+/// human form (`✓ <verb> topic <slug>: <from> → <to>`) or the
+/// [`crate::ux::json::OkEnvelope`] form depending on `json`.
+pub fn print_state_change_summary(
+    command: &str,
+    slug: &str,
+    from: TopicState,
+    to: TopicState,
+    json: bool,
+) {
+    let verb = match command {
+        "pause" => "paused",
+        "resume" => "resumed",
+        "reopen" => "reopened",
+        "close" => "closed",
+        // EXPLICIT: every state-change handler routes through one of
+        // the four verbs above. A new variant would need a new arm.
+        other => other,
+    };
+    let from_s = from.to_string();
+    let to_s = to.to_string();
+    let verb_object = format!("{verb} topic {slug}");
+    let details_human = format!("{from_s} → {to_s}");
+    let details_json = from_to_value(&from_s, &to_s);
+    println!(
+        "{}",
+        render_summary(command, Some(slug), &verb_object, &details_human, details_json, json),
+    );
 }

@@ -9,7 +9,7 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::commands::pi::state_change::apply_state_change;
+use crate::commands::pi::state_change::{apply_state_change, print_state_change_summary};
 use crate::state::Trigger;
 
 /// Run the `wkas pause <topic>` command inside the topic's worktree.
@@ -17,7 +17,8 @@ use crate::state::Trigger;
 /// `worktree_root` is the path to the per-topic worktree
 /// (`<project>/.wkas/worktrees/<topic>/`) — that is where the
 /// `topic/<topic>` branch is checked out and where the state-change
-/// commit lands.
+/// commit lands. On success a one-line summary is printed (human form
+/// or JSON envelope depending on `json`).
 ///
 /// # Errors
 ///
@@ -26,6 +27,8 @@ use crate::state::Trigger;
 /// STATUS write or commit. See
 /// [`crate::commands::pi::state_change::apply_state_change`] for the
 /// full error taxonomy.
-pub fn run_pause(topic: &str, worktree_root: &Path) -> Result<()> {
-    apply_state_change(worktree_root, topic, Trigger::WkasPause).map(|_| ())
+pub fn run_pause(topic: &str, worktree_root: &Path, json: bool) -> Result<()> {
+    let (from, to) = apply_state_change(worktree_root, topic, Trigger::WkasPause)?;
+    print_state_change_summary("pause", topic, from, to, json);
+    Ok(())
 }

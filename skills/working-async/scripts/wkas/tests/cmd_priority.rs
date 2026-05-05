@@ -56,7 +56,7 @@ fn arrange_topic(slug: &str) -> Option<(tempfile::TempDir, PathBuf)> {
     }
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
-    run_init(slug, dir.path()).expect("init");
+    run_init(slug, dir.path(), false).expect("init");
     let wt = worktree_path(dir.path(), slug);
     assert!(wt.is_dir());
     Some((dir, wt))
@@ -85,7 +85,7 @@ fn head_commit_message(worktree: &Path) -> String {
 fn cmd_priority_normal_to_high_writes_status_and_commits() {
     let Some((_dir, wt)) = arrange_topic(TOPIC) else { return };
 
-    run_priority(TOPIC, &wt, PriorityLevel::High).expect("priority high");
+    run_priority(TOPIC, &wt, PriorityLevel::High, false).expect("priority high");
 
     assert_eq!(read_priority(&wt, TOPIC), Priority::High);
     assert_eq!(
@@ -98,7 +98,7 @@ fn cmd_priority_normal_to_high_writes_status_and_commits() {
 fn cmd_priority_normal_to_low() {
     let Some((_dir, wt)) = arrange_topic(TOPIC) else { return };
 
-    run_priority(TOPIC, &wt, PriorityLevel::Low).expect("priority low");
+    run_priority(TOPIC, &wt, PriorityLevel::Low, false).expect("priority low");
 
     assert_eq!(read_priority(&wt, TOPIC), Priority::Low);
     assert_eq!(
@@ -113,7 +113,7 @@ fn cmd_priority_idempotent_when_unchanged() {
     let before_head = head_commit_message(&wt);
 
     // Topic is created with priority: normal — set to normal again.
-    run_priority(TOPIC, &wt, PriorityLevel::Normal).expect("priority no-op");
+    run_priority(TOPIC, &wt, PriorityLevel::Normal, false).expect("priority no-op");
 
     assert_eq!(read_priority(&wt, TOPIC), Priority::Normal);
     // No new commit must have been made.
@@ -125,7 +125,7 @@ fn cmd_priority_refuses_on_closed_topic() {
     let Some((_dir, wt)) = arrange_topic(TOPIC) else { return };
     force_state(&wt, TOPIC, TopicState::Closed);
 
-    let err = run_priority(TOPIC, &wt, PriorityLevel::High).unwrap_err();
+    let err = run_priority(TOPIC, &wt, PriorityLevel::High, false).unwrap_err();
     let s = err.to_string();
     assert!(
         s.contains("closed"),
@@ -140,8 +140,8 @@ fn cmd_priority_refuses_on_closed_topic() {
 fn cmd_priority_high_to_low_two_step() {
     let Some((_dir, wt)) = arrange_topic(TOPIC) else { return };
 
-    run_priority(TOPIC, &wt, PriorityLevel::High).expect("first");
-    run_priority(TOPIC, &wt, PriorityLevel::Low).expect("second");
+    run_priority(TOPIC, &wt, PriorityLevel::High, false).expect("first");
+    run_priority(TOPIC, &wt, PriorityLevel::Low, false).expect("second");
 
     assert_eq!(read_priority(&wt, TOPIC), Priority::Low);
     assert_eq!(
@@ -155,7 +155,7 @@ fn cmd_priority_works_when_paused() {
     let Some((_dir, wt)) = arrange_topic(TOPIC) else { return };
     force_state(&wt, TOPIC, TopicState::Paused);
 
-    run_priority(TOPIC, &wt, PriorityLevel::High).expect("priority on paused");
+    run_priority(TOPIC, &wt, PriorityLevel::High, false).expect("priority on paused");
 
     assert_eq!(read_priority(&wt, TOPIC), Priority::High);
 }

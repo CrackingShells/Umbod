@@ -54,9 +54,9 @@ fn cwd_project_root() -> Result<PathBuf> {
 /// # Errors
 ///
 /// Propagates any error from [`init::run_init`].
-pub fn init(topic_slug: &str) -> Result<()> {
+pub fn init(topic_slug: &str, json: bool) -> Result<()> {
     let root = cwd_project_root()?;
-    init::run_init(topic_slug, &root)
+    init::run_init(topic_slug, &root, json)
 }
 
 /// `wkas pause <topic>` shim — see [`pause::run_pause`].
@@ -64,9 +64,9 @@ pub fn init(topic_slug: &str) -> Result<()> {
 /// # Errors
 ///
 /// Propagates any error from [`pause::run_pause`].
-pub fn pause(topic: &str) -> Result<()> {
+pub fn pause(topic: &str, json: bool) -> Result<()> {
     let root = cwd_project_root()?;
-    pause::run_pause(topic, &root)
+    pause::run_pause(topic, &root, json)
 }
 
 /// `wkas resume <topic>` shim — see [`resume::run_resume`].
@@ -74,9 +74,9 @@ pub fn pause(topic: &str) -> Result<()> {
 /// # Errors
 ///
 /// Propagates any error from [`resume::run_resume`].
-pub fn resume(topic: &str) -> Result<()> {
+pub fn resume(topic: &str, json: bool) -> Result<()> {
     let root = cwd_project_root()?;
-    resume::run_resume(topic, &root)
+    resume::run_resume(topic, &root, json)
 }
 
 /// `wkas reopen <topic> --confirm` shim — see [`reopen::run_reopen`].
@@ -84,9 +84,9 @@ pub fn resume(topic: &str) -> Result<()> {
 /// # Errors
 ///
 /// Propagates any error from [`reopen::run_reopen`].
-pub fn reopen(topic: &str, confirm: bool) -> Result<()> {
+pub fn reopen(topic: &str, confirm: bool, json: bool) -> Result<()> {
     let root = cwd_project_root()?;
-    reopen::run_reopen(topic, &root, confirm)
+    reopen::run_reopen(topic, &root, confirm, json)
 }
 
 /// `wkas close <topic>` shim — see [`close::run_close`].
@@ -94,9 +94,9 @@ pub fn reopen(topic: &str, confirm: bool) -> Result<()> {
 /// # Errors
 ///
 /// Propagates any error from [`close::run_close`].
-pub fn close(topic: &str) -> Result<()> {
+pub fn close(topic: &str, json: bool) -> Result<()> {
     let root = cwd_project_root()?;
-    close::run_close(topic, &root)
+    close::run_close(topic, &root, json)
 }
 
 /// `wkas priority <topic> <level>` shim — see [`priority::run_priority`].
@@ -104,9 +104,9 @@ pub fn close(topic: &str) -> Result<()> {
 /// # Errors
 ///
 /// Propagates any error from [`priority::run_priority`].
-pub fn priority(topic: &str, level: PriorityLevel) -> Result<()> {
+pub fn priority(topic: &str, level: PriorityLevel, json: bool) -> Result<()> {
     let root = cwd_project_root()?;
-    priority::run_priority(topic, &root, level)
+    priority::run_priority(topic, &root, level, json)
 }
 
 /// `wkas status [--detailed]` shim — see [`status::run_status`].
@@ -176,9 +176,9 @@ pub fn repair(topic: &str, confirm: bool, json: bool) -> Result<()> {
 /// # Errors
 ///
 /// Propagates any error from [`ack::run_ack`].
-pub fn ack(topic: &str) -> Result<()> {
+pub fn ack(topic: &str, json: bool) -> Result<()> {
     let root = cwd_project_root()?;
-    ack::run_ack(topic, &root)
+    ack::run_ack(topic, &root, json)
 }
 
 /// `wkas inbox <topic> --append "..." [--re-cycle N]` shim — see
@@ -187,9 +187,9 @@ pub fn ack(topic: &str) -> Result<()> {
 /// # Errors
 ///
 /// Propagates any error from [`inbox::run_inbox_append`].
-pub fn inbox(topic: &str, append: &str, re_cycle: Option<u32>) -> Result<()> {
+pub fn inbox(topic: &str, append: &str, re_cycle: Option<u32>, json: bool) -> Result<()> {
     let root = cwd_project_root()?;
-    inbox::run_inbox_append(topic, append, re_cycle, &root)
+    inbox::run_inbox_append(topic, append, re_cycle, &root, json)
 }
 
 /// `wkas search-reports <query> [--topic X] [--type T]` shim — see

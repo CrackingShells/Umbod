@@ -21,7 +21,9 @@
 //! consumers can `read | parse_json` without buffering.
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
+
+use crate::ux::symbols::OK;
 
 /// Mutating-command success envelope.
 ///
@@ -107,4 +109,46 @@ impl<'a> ErrEnvelope<'a> {
     pub fn to_line(&self) -> String {
         serde_json::to_string(self).unwrap_or_else(|_| "{}".to_owned())
     }
+}
+
+/// Format a mutating-command success summary as a single line.
+///
+/// `json == true` returns the [`OkEnvelope`] form (single-line compact
+/// JSON). `json == false` returns the human form
+/// `"✓ <verb> <object>: <details>"` exactly per the leaf spec.
+///
+/// `details_human` is the human-form details string (whatever the
+/// handler wants to surface after the colon — e.g. `"branch
+/// topic/foo, worktree .wkas/worktrees/foo"`). `details_json` is the
+/// structured payload that goes into [`OkEnvelope::details`]. Keeping
+/// the two formats separate lets the human form stay visually compact
+/// while the JSON form preserves rich structure.
+#[must_use]
+pub fn render_summary(
+    command: &str,
+    topic: Option<&str>,
+    verb_object: &str,
+    details_human: &str,
+    details_json: Value,
+    json: bool,
+) -> String {
+    if json {
+        let env = match topic {
+            Some(t) => OkEnvelope::new(command, t, details_json),
+            None => OkEnvelope::for_global(command, details_json),
+        };
+        env.to_line()
+    } else if details_human.is_empty() {
+        format!("{OK} {verb_object}")
+    } else {
+        format!("{OK} {verb_object}: {details_human}")
+    }
+}
+
+/// Convenience: build a `Value` for the common
+/// `{ "from": "...", "to": "..." }` state-change details payload used
+/// by `pause`, `resume`, `reopen`, `close`, and `priority`.
+#[must_use]
+pub fn from_to_value(from: &str, to: &str) -> Value {
+    json!({ "from": from, "to": to })
 }

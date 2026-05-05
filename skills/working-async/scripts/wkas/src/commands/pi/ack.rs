@@ -25,8 +25,10 @@ use std::path::Path;
 
 use anyhow::{anyhow, Context as _, Result};
 use chrono::Utc;
+use serde_json::json;
 
 use crate::state::{parse_status, TopicState};
+use crate::ux::json::render_summary;
 
 /// Run the `wkas ack <topic>` command against a worktree root.
 ///
@@ -53,7 +55,7 @@ use crate::state::{parse_status, TopicState};
 ///   [`parse_status`]);
 /// - the topic state is `paused` or `closed`;
 /// - any I/O failure during `.wkas/` create or `ack` write.
-pub fn run_ack(topic: &str, worktree_root: &Path) -> Result<()> {
+pub fn run_ack(topic: &str, worktree_root: &Path, json: bool) -> Result<()> {
     let topic_root = worktree_root.join("__threads__").join(topic);
     let status_path = topic_root.join("STATUS.md");
     let (status, _body) = parse_status(&status_path)
@@ -101,7 +103,13 @@ pub fn run_ack(topic: &str, worktree_root: &Path) -> Result<()> {
     write_marker(&marker)
         .with_context(|| format!("failed to write ack marker at `{}`", marker.display()))?;
 
-    println!("✓ ack recorded for {topic}; next wake will resume.");
+    let verb_object = format!("ack topic {topic}");
+    let details_human = "next wake will resume".to_owned();
+    let details_json = json!({ "marker": marker.display().to_string() });
+    println!(
+        "{}",
+        render_summary("ack", Some(topic), &verb_object, &details_human, details_json, json),
+    );
     Ok(())
 }
 

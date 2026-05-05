@@ -43,8 +43,10 @@ use std::path::Path;
 
 use anyhow::{anyhow, Context as _, Result};
 use chrono::Utc;
+use serde_json::json;
 
 use crate::topics::{append_inbox, enumerate_topics, Topic};
+use crate::ux::json::render_summary;
 
 /// Run the `wkas inbox <topic> --append <text> [--re-cycle N]`
 /// command against a worktree root.
@@ -68,6 +70,7 @@ pub fn run_inbox_append(
     text: &str,
     re_cycle: Option<u32>,
     worktree_root: &Path,
+    json: bool,
 ) -> Result<()> {
     let topics = enumerate_topics(worktree_root).with_context(|| {
         format!(
@@ -81,7 +84,19 @@ pub fn run_inbox_append(
     append_inbox(resolved, &entry)
         .with_context(|| format!("failed to append to INBOX for topic `{topic}`"))?;
 
-    println!("✓ INBOX entry appended for {topic}.");
+    let verb_object = format!("inbox topic {topic}");
+    let details_human = match re_cycle {
+        Some(n) => format!("entry appended (re: cycle-{n:03})"),
+        None => "entry appended".to_owned(),
+    };
+    let details_json = json!({
+        "re_cycle": re_cycle,
+        "path": resolved.inbox_path.display().to_string(),
+    });
+    println!(
+        "{}",
+        render_summary("inbox", Some(topic), &verb_object, &details_human, details_json, json),
+    );
     Ok(())
 }
 
