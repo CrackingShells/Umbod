@@ -15,7 +15,10 @@
 //! 3. **Cycle tags** — lightweight tag `cycle/<slug>/<NNN>` at the cycle's
 //!    final commit. Replay-from-git is a load-bearing invariant:
 //!    `git checkout cycle/<slug>/<NNN>` reproduces the cycle exactly.
-//! 4. **Pre-commit hook** — installed by `wkas init` (later step).
+//! 4. **Pre-commit hook** — installed by `wkas init` to run `wkas validate`
+//!    on every commit. Idempotent via a `# wkas-managed` sentinel line so
+//!    re-running `wkas init` on an existing project does not duplicate the
+//!    hook nor stomp a hook the user wrote by hand.
 //!
 //! `git2` cannot drive `git worktree add/remove/list` directly (the
 //! libgit2 C API has no public worktree-add entry point in the version
@@ -23,6 +26,7 @@
 //! [`std::process::Command`]. Branch creation uses `git2` directly.
 
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -594,4 +598,170 @@ pub fn list_cycle_tags(repo: &Repository, slug: &str) -> GitOpsResult<Vec<(u32, 
         out.push((n, target));
     }
     Ok(out)
+}
+
+// ===========================================================================
+// Step 4: Pre-commit hook installer
+// ===========================================================================
+
+/// Sentinel comment line that marks a hook as wkas-managed.
+///
+/// Re-runs of [`install_precommit_hook`] detect this exact line in the
+/// existing hook file and skip rewriting; absence of the line means the
+/// PI authored the hook by hand and we must not stomp it.
+pub const HOOK_SENTINEL: &str = "# wkas-managed";
+
+/// Hook script body installed at `.git/hooks/pre-commit`.
+///
+/// `set -e` so any failure aborts the commit. `exec` replaces the shell
+/// with `wkas validate` so its exit status is the hook's exit status
+/// (no shell wrapping noise in `git commit` output).
+const HOOK_BODY: &str = "#!/usr/bin/env bash
+# wkas-managed
+set -e
+exec wkas validate
+";
+
+/// Outcome of an [`install_precommit_hook`] call.
+///
+/// Distinguishes idempotent re-run (`Already`), conflict with a foreign
+/// hook (`ConflictRequiresForce`), and successful write (`Installed`,
+/// `Overwritten`). The CLI surface maps these to exit codes / messages.
+// EXHAUSTIVE: each variant is a specific user-visible outcome. Adding a
+// new variant means a new hook policy (e.g. "merged with foreign hook")
+// — a protocol-visible change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookInstallResult {
+    /// Hook did not exist; we wrote it fresh.
+    Installed,
+    /// Hook existed with the `# wkas-managed` sentinel; we left it alone.
+    Already,
+    /// Hook existed without the sentinel and `force == false`. Caller
+    /// must back up the hook (or pass `force == true`) before retry.
+    ConflictRequiresForce,
+    /// Hook existed without the sentinel and `force == true`. We
+    /// overwrote it; caller is responsible for warning the PI in
+    /// the surrounding log.
+    Overwritten,
+}
+
+/// Install or refresh `<project_root>/.git/hooks/pre-commit`.
+///
+/// Behaviour matrix:
+///
+/// | Existing hook file | `force` | Outcome |
+/// |---|---|---|
+/// | absent | * | [`HookInstallResult::Installed`] |
+/// | present, contains `# wkas-managed` | * | [`HookInstallResult::Already`] (no write) |
+/// | present, no sentinel | `false` | [`HookInstallResult::ConflictRequiresForce`] (no write) |
+/// | present, no sentinel | `true` | [`HookInstallResult::Overwritten`] |
+///
+/// On Unix the file is written with mode `0o755` so git treats it as
+/// executable. On non-Unix (e.g. Windows) we rely on git's filesystem
+/// detection — the file extension and shebang line still drive the
+/// `git/sh.exe` interpreter path on Git for Windows.
+///
+/// # Errors
+///
+/// - [`GitOpsError::Io`] for any read/create/write failure on the hook
+///   path or its parent directory.
+/// - [`GitOpsError::Invalid`] when `project_root` does not contain a
+///   `.git/` directory or file.
+pub fn install_precommit_hook(
+    project_root: &Path,
+    force: bool,
+) -> GitOpsResult<HookInstallResult> {
+    let hooks_dir = resolve_hooks_dir(project_root)?;
+    fs::create_dir_all(&hooks_dir)?;
+    let hook_path = hooks_dir.join("pre-commit");
+
+    if hook_path.exists() {
+        // BORROW: read the file once for sentinel inspection. Hook scripts
+        // are tiny (<1 KiB typically), so a full read is cheaper than
+        // streaming line-wise.
+        let existing = fs::read_to_string(&hook_path)?;
+        if existing.lines().any(|l| l.trim() == HOOK_SENTINEL) {
+            return Ok(HookInstallResult::Already);
+        }
+        if !force {
+            return Ok(HookInstallResult::ConflictRequiresForce);
+        }
+        write_hook(&hook_path)?;
+        return Ok(HookInstallResult::Overwritten);
+    }
+
+    write_hook(&hook_path)?;
+    Ok(HookInstallResult::Installed)
+}
+
+/// Resolve the hooks directory for `project_root`.
+///
+/// Most repos have `<project_root>/.git/hooks/`. Worktrees and
+/// `gitdir`-redirected repos have a `.git` *file* whose first line is
+/// `gitdir: <path>`; we honour that redirection so installing the hook
+/// in a worktree's `project_root` still lands in the main repo's hooks
+/// directory (where the hook actually fires).
+fn resolve_hooks_dir(project_root: &Path) -> GitOpsResult<PathBuf> {
+    let dot_git = project_root.join(".git");
+    let metadata = fs::metadata(&dot_git).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            GitOpsError::Invalid(format!(
+                "no .git entry at `{}`; not a git repository",
+                project_root.display()
+            ))
+        } else {
+            GitOpsError::Io(e)
+        }
+    })?;
+    if metadata.is_dir() {
+        return Ok(dot_git.join("hooks"));
+    }
+    // .git is a file (worktree or submodule) — resolve `gitdir:` line.
+    let body = fs::read_to_string(&dot_git)?;
+    let gitdir_line = body
+        .lines()
+        .find_map(|l| l.strip_prefix("gitdir:"))
+        .ok_or_else(|| {
+            GitOpsError::Invalid(format!(
+                "`{}` exists but has no gitdir: line",
+                dot_git.display()
+            ))
+        })?;
+    let resolved = PathBuf::from(gitdir_line.trim());
+    let absolute = if resolved.is_absolute() {
+        resolved
+    } else {
+        project_root.join(resolved)
+    };
+    Ok(absolute.join("hooks"))
+}
+
+/// Write the hook body to `path` and chmod 0755 on Unix.
+fn write_hook(path: &Path) -> GitOpsResult<()> {
+    let mut f = fs::File::create(path)?;
+    f.write_all(HOOK_BODY.as_bytes())?;
+    f.sync_all()?;
+    drop(f);
+    set_executable(path)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_executable(path: &Path) -> GitOpsResult<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut perms = fs::metadata(path)?.permissions();
+    // CAST: 0o755 is a fixed POSIX file-mode constant (rwxr-xr-x); not
+    // arithmetic, so no truncation/lossless concerns.
+    perms.set_mode(0o755);
+    fs::set_permissions(path, perms)?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn set_executable(_path: &Path) -> GitOpsResult<()> {
+    // EXPLICIT: deliberate no-op. On non-Unix git relies on the file's
+    // `.sh` shebang and Git for Windows' shim layer; there is no chmod
+    // bit to set. Surfacing this as a NotSupported error would block
+    // Windows users from installing the hook at all.
+    Ok(())
 }
