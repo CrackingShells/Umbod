@@ -36,6 +36,14 @@ mod topics;
 mod questions;
 #[allow(dead_code)]
 mod validate;
+// Cross-cutting UX helpers: colour, JSON envelopes, error taxonomy,
+// glyph constants. Wired into the read commands directly and into the
+// dispatch error formatter at the bottom of `main`. Step 1 lands the
+// colour subsystem; step 2 wires JSON across read commands; step 3
+// wires the error taxonomy through `main`. Suppress dead-code warnings
+// until each step's wiring lands.
+#[allow(dead_code)]
+mod ux;
 
 use anyhow::Result;
 use clap::Parser;
