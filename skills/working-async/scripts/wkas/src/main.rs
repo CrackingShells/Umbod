@@ -1,0 +1,115 @@
+//! `wkas` — working-async CLI entry point.
+//!
+//! Parses argv via [`cli::Cli`] and dispatches to a per-subcommand handler
+//! stub. At scaffold time every handler prints `not yet implemented: <name>`
+//! and returns [`Ok`]; later leaves replace the stubs with real logic.
+
+mod cli;
+mod commands;
+mod cycles;
+mod git_ops;
+// Symbols defined in `state` are exposed via `lib.rs` and consumed by
+// integration tests under `tests/`; the binary itself does not yet
+// reference them (handlers are still scaffold stubs). Suppress dead_code
+// here so `--release` stays warning-free until later leaves wire the
+// FSM into the command handlers.
+#[allow(dead_code)]
+mod state;
+mod topics;
+mod validate;
+
+use anyhow::Result;
+use clap::Parser;
+
+use crate::cli::{Cli, Command};
+
+fn main() -> Result<()> {
+    let args = Cli::parse();
+    dispatch(args)
+}
+
+/// Dispatch a parsed [`Cli`] to its handler stub.
+///
+/// Split out from `main` so tests can call it directly without spawning a
+/// child process.
+///
+/// # Errors
+///
+/// Returns the handler's error verbatim. At scaffold time every handler
+/// returns [`Ok`]; once business logic lands, errors will surface
+/// FSM-violation / IO / validation failures.
+fn dispatch(args: Cli) -> Result<()> {
+    // Global flags are accepted but inert at scaffold time; later leaves
+    // wire them into the output formatter.
+    let _ = (args.no_color, args.json);
+
+    match args.command {
+        // PI lifecycle
+        Command::Init { topic_slug } => commands::pi::init(&topic_slug),
+        Command::Pause { topic } => commands::pi::pause(&topic),
+        Command::Resume { topic } => commands::pi::resume(&topic),
+        Command::Reopen { topic, confirm } => commands::pi::reopen(&topic, confirm),
+        Command::Close { topic } => commands::pi::close(&topic),
+        Command::Priority { topic, level } => commands::pi::priority(&topic, level),
+
+        // PI read
+        Command::Status { detailed } => commands::pi::status(detailed),
+        Command::Show { topic } => commands::pi::show(&topic),
+        Command::Asks => commands::pi::asks(),
+        Command::Next { explain } => commands::pi::next(explain),
+        Command::Validate { fix, confirm } => commands::pi::validate(fix, confirm),
+        Command::Repair { topic } => commands::pi::repair(&topic),
+        Command::Log { topic, cycle } => commands::shared::log(&topic, cycle),
+        Command::SearchReports {
+            query,
+            topic,
+            report_type,
+        } => commands::pi::search_reports(&query, topic.as_deref(), report_type),
+
+        // PI signaling
+        Command::Ack { topic } => commands::pi::ack(&topic),
+        Command::Inbox {
+            topic,
+            append,
+            re_cycle,
+        } => commands::pi::inbox(&topic, &append, re_cycle),
+        Command::Questions {
+            all,
+            open,
+            answered,
+        } => commands::shared::questions(all, open, answered),
+
+        // LLM cycle
+        Command::Wake { dry_run } => commands::llm::wake(dry_run),
+        Command::Diff { topic, from, to } => commands::llm::diff(&topic, from, to),
+        Command::BeginCycle {
+            topic,
+            resume,
+            abort_prior,
+        } => commands::llm::begin_cycle(&topic, resume, abort_prior),
+        Command::FinishCycle {
+            topic,
+            outcome,
+            next_decision,
+            artifacts,
+            roadmap_refs,
+            worklog_file,
+            escalation_reason,
+            no_tag,
+        } => commands::llm::finish_cycle(
+            &topic,
+            outcome,
+            &next_decision,
+            &artifacts,
+            &roadmap_refs,
+            &worklog_file,
+            escalation_reason.as_deref(),
+            no_tag,
+        ),
+        Command::AbortCycle { topic } => commands::llm::abort_cycle(&topic),
+
+        // LLM signaling
+        Command::Ask { topic, question } => commands::llm::ask(&topic, &question),
+        Command::InboxAck { topic, items } => commands::llm::inbox_ack(&topic, &items),
+    }
+}

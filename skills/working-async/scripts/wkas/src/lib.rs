@@ -1,0 +1,11 @@
+//! Library surface for the `wkas` crate.
+//!
+//! Exposes the protocol-pure modules (state machine, content-hash
+//! predicates, frontmatter schema) so integration tests under `tests/` can
+//! exercise them without spawning the binary. The binary itself is built
+//! from `main.rs` and its own private module tree; this `lib.rs` only
+//! re-points to the same source files via `#[path]` so there is exactly
+//! one source of truth per module.
+
+#[path = "state.rs"]
+pub mod state;

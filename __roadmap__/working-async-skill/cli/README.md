@@ -27,7 +27,7 @@ Deliver a buildable Rust workspace under `skills/working-async/scripts/wkas/` ex
 ## Status
 ```mermaid
 graph TD
-    module_state[module_state]:::planned
+    module_state[module_state]:::done
     module_topics[module_topics]:::planned
     module_git_ops[module_git_ops]:::planned
     module_cycles[module_cycles]:::planned
@@ -43,7 +43,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `module_state.md` | 📄 Leaf Task | ⬜ Planned |
+| `module_state.md` | 📄 Leaf Task | ✅ Done |
 | `module_topics.md` | 📄 Leaf Task | ⬜ Planned |
 | `module_git_ops.md` | 📄 Leaf Task | ⬜ Planned |
 | `module_cycles.md` | 📄 Leaf Task | ⬜ Planned |

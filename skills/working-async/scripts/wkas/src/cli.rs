@@ -1,0 +1,307 @@
+//! `wkas` clap CLI surface.
+//!
+//! Defines the top-level [`Cli`] parser plus the [`Command`] enum covering
+//! every subcommand from the design plan (see R01 in the campaign roadmap).
+//! Subcommands are grouped via clap `next_help_heading` into five audience
+//! buckets visible in `wkas --help`:
+//!
+//! - PI lifecycle
+//! - PI read
+//! - PI signaling
+//! - LLM cycle
+//! - LLM signaling
+//!
+//! At scaffold time every variant dispatches to a handler stub that prints
+//! `not yet implemented: <subcommand>` and exits 0. Business logic lands in
+//! later leaf tasks.
+
+use clap::{Parser, Subcommand, ValueEnum};
+use std::path::PathBuf;
+
+/// Top-level `wkas` argument parser.
+///
+/// Carries two global flags shared by every subcommand:
+/// - `--no-color`: disables ANSI colors regardless of terminal capability.
+/// - `--json`: switches mutating-command summaries to machine-readable JSON.
+#[derive(Debug, Parser)]
+#[command(
+    name = "wkas",
+    version,
+    about = "working-async CLI: enforces the topic FSM and folder protocol",
+    long_about = "wkas algorithmically enforces the working-async state machine, \
+                  folder protocol, and cycle invariants so the LLM does not \
+                  have to internalize them. Commands are grouped by audience \
+                  (PI / LLM) in --help.",
+    propagate_version = true
+)]
+pub struct Cli {
+    /// Disable ANSI color output even when the terminal supports it.
+    #[arg(long, global = true)]
+    pub no_color: bool,
+
+    /// Emit machine-readable JSON instead of human-formatted summaries.
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+/// Outcome of an LLM cycle, recorded in the cycle's HANDOFF and surfaced in
+/// `wkas status`.
+///
+/// Mirrors the four legal `--outcome` values from the design plan's
+/// `wkas finish-cycle` invocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+// EXHAUSTIVE: closed set fixed by the design plan's `finish-cycle` contract;
+// adding a new outcome is a deliberate FSM change, not a forward-compat
+// extension point.
+pub enum CycleOutcome {
+    /// Cycle ended cleanly with more work expected on this topic.
+    Open,
+    /// Cycle proposes a resolution; PI must still flip `state: closed`.
+    ProposedResolution,
+    /// Cycle is blocked on open QUESTIONS; LLM exits without further work.
+    BlockedOnQuestions,
+    /// Promote-to-Code or other irreversible-action trigger fired.
+    Escalated,
+}
+
+/// Topic priority bucket settable via `wkas priority`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+// EXHAUSTIVE: priority is a deliberately small fixed enumeration.
+pub enum PriorityLevel {
+    High,
+    Normal,
+    Low,
+}
+
+/// Filter for `wkas search-reports --type`. Stub set; the writing-reports
+/// extension owns the canonical taxonomy and will be wired in a later leaf.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+// EXHAUSTIVE: scaffold-time placeholder; the writing-reports extension
+// defines the authoritative type set in a later leaf.
+pub enum ReportType {
+    Analysis,
+    Issue,
+    Test,
+    Knowledge,
+}
+
+/// Every subcommand surfaced by the `wkas` binary.
+///
+/// Variant names are PascalCase; clap converts them to kebab-case on the
+/// command line (e.g. `BeginCycle` → `begin-cycle`).
+#[derive(Debug, Subcommand)]
+// EXHAUSTIVE: the subcommand set is the public CLI contract; new variants
+// are deliberate UX additions, not forward-compat hooks.
+pub enum Command {
+    // ----- PI lifecycle -----
+    /// Scaffold a new topic directory, branch, and worktree.
+    #[command(next_help_heading = "PI lifecycle", about = "[PI] Scaffold a new topic")]
+    Init {
+        /// Topic slug (kebab-case, used for branch and worktree names).
+        topic_slug: String,
+    },
+
+    /// Pause an active topic so it is skipped on `wake`.
+    #[command(next_help_heading = "PI lifecycle", about = "[PI] Pause a topic")]
+    Pause { topic: String },
+
+    /// Resume a paused or stalled topic.
+    #[command(next_help_heading = "PI lifecycle", about = "[PI] Resume paused/stalled")]
+    Resume { topic: String },
+
+    /// Reopen a closed topic; `--confirm` is required to prevent accidents.
+    #[command(next_help_heading = "PI lifecycle", about = "[PI] Reopen a closed topic")]
+    Reopen {
+        topic: String,
+        /// Required acknowledgement that reopen is intentional.
+        #[arg(long)]
+        confirm: bool,
+    },
+
+    /// Close a topic; prompts if the topic was recently active.
+    #[command(next_help_heading = "PI lifecycle", about = "[PI] Close a topic")]
+    Close { topic: String },
+
+    /// Update a topic's priority (`high` / `normal` / `low`).
+    #[command(next_help_heading = "PI lifecycle", about = "[PI] Set topic priority")]
+    Priority {
+        topic: String,
+        #[arg(value_enum)]
+        level: PriorityLevel,
+    },
+
+    // ----- PI read -----
+    /// Per-topic dashboard ("the morning-coffee command").
+    #[command(next_help_heading = "PI read", about = "[PI] Per-topic dashboard")]
+    Status {
+        /// Include per-topic STATUS frontmatter.
+        #[arg(long)]
+        detailed: bool,
+    },
+
+    /// Show full STATUS, latest cycle outcome, open questions, recent commits.
+    #[command(next_help_heading = "PI read", about = "[PI] Full topic detail")]
+    Show { topic: String },
+
+    /// Cross-topic: open QUESTIONS plus each topic's latest next_decision.
+    #[command(next_help_heading = "PI read", about = "[PI] What does the LLM want?")]
+    Asks,
+
+    /// Predict which topic the LLM will pick on the next `wake`.
+    #[command(next_help_heading = "PI read", about = "[PI] Predict next wake target")]
+    Next {
+        /// Print the ranking inputs and per-candidate selection rationale.
+        #[arg(long)]
+        explain: bool,
+    },
+
+    /// Validate every topic; with `--fix --confirm` repair narrow schema issues.
+    #[command(next_help_heading = "PI read", about = "[PI/Shared] Validate or repair topics")]
+    Validate {
+        /// Apply schema-level repairs (requires `--confirm`).
+        #[arg(long)]
+        fix: bool,
+        /// Acknowledgement gate paired with `--fix`.
+        #[arg(long)]
+        confirm: bool,
+    },
+
+    /// Last-resort STATUS frontmatter rewrite for a single topic.
+    #[command(next_help_heading = "PI read", about = "[PI] Repair corrupt STATUS")]
+    Repair { topic: String },
+
+    /// Render WORKLOG/HANDOFF for a cycle without filesystem navigation.
+    #[command(next_help_heading = "PI read", about = "[Shared] Render cycle WORKLOG/HANDOFF")]
+    Log {
+        topic: String,
+        /// Specific cycle number; default = latest cycle.
+        #[arg(long)]
+        cycle: Option<u32>,
+    },
+
+    /// Search `__reports__/` by free-text query, optionally filtered.
+    #[command(next_help_heading = "PI read", about = "[Shared] Search __reports__/")]
+    SearchReports {
+        query: String,
+        #[arg(long)]
+        topic: Option<String>,
+        #[arg(long, value_enum, name = "type")]
+        report_type: Option<ReportType>,
+    },
+
+    // ----- PI signaling -----
+    /// "I reviewed, looks good, continue" — auto-flips needs-pi-review → active.
+    #[command(next_help_heading = "PI signaling", about = "[PI] Acknowledge a cycle")]
+    Ack { topic: String },
+
+    /// Atomic append to INBOX.md; optional re-cycle pointer for context.
+    #[command(next_help_heading = "PI signaling", about = "[PI] Append to INBOX")]
+    Inbox {
+        topic: String,
+        /// Text to append to INBOX.md.
+        #[arg(long)]
+        append: String,
+        /// Reference an earlier cycle when adding context retroactively.
+        #[arg(long)]
+        re_cycle: Option<u32>,
+    },
+
+    /// Cross-topic question dashboard, shared with the LLM.
+    #[command(next_help_heading = "PI signaling", about = "[Shared] Question dashboard")]
+    Questions {
+        /// Show questions for every topic (default: current/active topics).
+        #[arg(long)]
+        all: bool,
+        /// Restrict to open questions.
+        #[arg(long)]
+        open: bool,
+        /// Restrict to answered questions.
+        #[arg(long)]
+        answered: bool,
+    },
+
+    // ----- LLM cycle -----
+    /// Topic-selection pipeline for the next cycle.
+    #[command(next_help_heading = "LLM cycle", about = "[LLM] Pick next topic + manifest")]
+    Wake {
+        /// Print what would happen without switching branch or recording state.
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// Diff PI edits to INTENT/INBOX/QUESTIONS/STATUS across cycle snapshots.
+    #[command(next_help_heading = "LLM cycle", about = "[LLM] Diff PI edits across cycles")]
+    Diff {
+        topic: String,
+        /// Lower-bound cycle number (inclusive).
+        #[arg(long)]
+        from: Option<u32>,
+        /// Upper-bound cycle number (inclusive).
+        #[arg(long)]
+        to: Option<u32>,
+    },
+
+    /// Open a new cycle (folds hard-block check + cycle-dir creation).
+    #[command(next_help_heading = "LLM cycle", about = "[LLM] Begin a cycle")]
+    BeginCycle {
+        topic: String,
+        /// Resume a partially-written prior cycle instead of starting fresh.
+        #[arg(long)]
+        resume: bool,
+        /// Discard the prior cycle dir before starting (crash recovery).
+        #[arg(long)]
+        abort_prior: bool,
+    },
+
+    /// Atomic end-of-turn artifact write + STATUS update + tag.
+    #[command(next_help_heading = "LLM cycle", about = "[LLM] Finish a cycle atomically")]
+    FinishCycle {
+        topic: String,
+        /// Cycle outcome (drives FSM transition).
+        #[arg(long, value_enum)]
+        outcome: CycleOutcome,
+        /// Concise next-cycle decision pointer for HANDOFF.
+        #[arg(long)]
+        next_decision: String,
+        /// Comma-separated artifact paths (reports, code, etc.).
+        #[arg(long, value_delimiter = ',')]
+        artifacts: Vec<String>,
+        /// Comma-separated `__roadmap__/` references for `dirtree-rdm`.
+        #[arg(long, value_delimiter = ',')]
+        roadmap_refs: Vec<String>,
+        /// Path to a worklog file authored during the cycle.
+        #[arg(long)]
+        worklog_file: PathBuf,
+        /// Required when `--outcome escalated`; free-text rationale.
+        #[arg(long)]
+        escalation_reason: Option<String>,
+        /// Skip the cycle/<topic>/NNN tag (rare; use only for crash recovery).
+        #[arg(long)]
+        no_tag: bool,
+    },
+
+    /// Discard a partially-written cycle directory before tagging.
+    #[command(next_help_heading = "LLM cycle", about = "[LLM] Crash-recovery cycle abort")]
+    AbortCycle { topic: String },
+
+    // ----- LLM signaling -----
+    /// Atomically append a question to QUESTIONS.md with a stable ID.
+    #[command(next_help_heading = "LLM signaling", about = "[LLM] Ask a question")]
+    Ask {
+        topic: String,
+        /// The question text (atomic append; do not hand-edit QUESTIONS.md).
+        question: String,
+    },
+
+    /// Acknowledge consumed INBOX items so the CLI can clear them atomically.
+    #[command(next_help_heading = "LLM signaling", about = "[LLM] Acknowledge INBOX items")]
+    InboxAck {
+        topic: String,
+        /// Comma-separated INBOX item IDs to clear.
+        #[arg(long, value_delimiter = ',')]
+        items: Vec<String>,
+    },
+}

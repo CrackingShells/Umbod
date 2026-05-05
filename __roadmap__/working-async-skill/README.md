@@ -43,7 +43,7 @@ Deliver a fully authored and buildable `working-async` skill: `SKILL.md` with te
 ## Status
 ```mermaid
 graph TD
-    cargo_scaffold[Cargo scaffold and CLI parser stub]:::planned
+    cargo_scaffold[Cargo scaffold and CLI parser stub]:::done
     cli[wkas CLI implementation]:::planned
     skill_content[SKILL.md and reference docs]:::planned
     classDef done       fill:#166534,color:#bbf7d0
@@ -56,7 +56,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `cargo_scaffold.md` | 📄 Leaf Task | ⬜ Planned |
+| `cargo_scaffold.md` | 📄 Leaf Task | ✅ Done |
 | `cli/` | 📁 Directory | ⬜ Planned |
 | `skill_content/` | 📁 Directory | ⬜ Planned |
 

@@ -1,0 +1,273 @@
+//! Integration tests for the topic FSM (`state::can_transition`).
+//!
+//! Mirrors the FSM diagram in R01 §"Minimal FSM for asymmetric LLM↔PI work".
+//! Every legal edge is exercised in `legal_*` tests; a representative sample
+//! of illegal edges is exercised in `illegal_*` tests so a typo in the match
+//! arms breaks at least one test.
+
+use wkas::state::{can_transition, TopicState, TransitionError, Trigger};
+
+// ----- Legal transitions: one test per edge ---------------------------------
+
+#[test]
+fn state_transitions_legal_active_to_needs_pi_review_via_cycle_completed() {
+    assert_eq!(
+        can_transition(TopicState::Active, Trigger::CycleCompleted),
+        Ok(TopicState::NeedsPiReview)
+    );
+}
+
+#[test]
+fn state_transitions_legal_active_to_needs_pi_review_via_escalation() {
+    assert_eq!(
+        can_transition(TopicState::Active, Trigger::EscalationTriggered),
+        Ok(TopicState::NeedsPiReview)
+    );
+}
+
+#[test]
+fn state_transitions_legal_active_to_needs_pi_review_via_proposed_resolution() {
+    assert_eq!(
+        can_transition(TopicState::Active, Trigger::ProposedResolution),
+        Ok(TopicState::NeedsPiReview)
+    );
+}
+
+#[test]
+fn state_transitions_legal_active_to_blocked_via_llm_ask() {
+    assert_eq!(
+        can_transition(TopicState::Active, Trigger::LlmAsk),
+        Ok(TopicState::Blocked)
+    );
+}
+
+#[test]
+fn state_transitions_legal_active_to_paused_via_wkas_pause() {
+    assert_eq!(
+        can_transition(TopicState::Active, Trigger::WkasPause),
+        Ok(TopicState::Paused)
+    );
+}
+
+#[test]
+fn state_transitions_legal_active_to_closed_via_wkas_close() {
+    assert_eq!(
+        can_transition(TopicState::Active, Trigger::WkasClose),
+        Ok(TopicState::Closed)
+    );
+}
+
+#[test]
+fn state_transitions_legal_active_to_stalled_via_threshold() {
+    assert_eq!(
+        can_transition(TopicState::Active, Trigger::StallThresholdReached),
+        Ok(TopicState::Stalled)
+    );
+}
+
+#[test]
+fn state_transitions_legal_needs_pi_review_to_active_via_pi_ack() {
+    assert_eq!(
+        can_transition(TopicState::NeedsPiReview, Trigger::PiAck),
+        Ok(TopicState::Active)
+    );
+}
+
+#[test]
+fn state_transitions_legal_needs_pi_review_to_active_via_question_answered() {
+    assert_eq!(
+        can_transition(TopicState::NeedsPiReview, Trigger::QuestionAnswered),
+        Ok(TopicState::Active)
+    );
+}
+
+#[test]
+fn state_transitions_legal_needs_pi_review_to_active_via_intent_revised() {
+    assert_eq!(
+        can_transition(TopicState::NeedsPiReview, Trigger::IntentRevised),
+        Ok(TopicState::Active)
+    );
+}
+
+#[test]
+fn state_transitions_legal_needs_pi_review_to_active_via_inbox_re_cycle() {
+    assert_eq!(
+        can_transition(TopicState::NeedsPiReview, Trigger::InboxReCycle),
+        Ok(TopicState::Active)
+    );
+}
+
+#[test]
+fn state_transitions_legal_needs_pi_review_to_paused() {
+    assert_eq!(
+        can_transition(TopicState::NeedsPiReview, Trigger::WkasPause),
+        Ok(TopicState::Paused)
+    );
+}
+
+#[test]
+fn state_transitions_legal_needs_pi_review_to_closed() {
+    assert_eq!(
+        can_transition(TopicState::NeedsPiReview, Trigger::WkasClose),
+        Ok(TopicState::Closed)
+    );
+}
+
+#[test]
+fn state_transitions_legal_needs_pi_review_to_stalled() {
+    assert_eq!(
+        can_transition(TopicState::NeedsPiReview, Trigger::StallThresholdReached),
+        Ok(TopicState::Stalled)
+    );
+}
+
+#[test]
+fn state_transitions_legal_blocked_to_active_via_question_answered() {
+    assert_eq!(
+        can_transition(TopicState::Blocked, Trigger::QuestionAnswered),
+        Ok(TopicState::Active)
+    );
+}
+
+#[test]
+fn state_transitions_legal_blocked_to_paused() {
+    assert_eq!(
+        can_transition(TopicState::Blocked, Trigger::WkasPause),
+        Ok(TopicState::Paused)
+    );
+}
+
+#[test]
+fn state_transitions_legal_blocked_to_closed() {
+    assert_eq!(
+        can_transition(TopicState::Blocked, Trigger::WkasClose),
+        Ok(TopicState::Closed)
+    );
+}
+
+#[test]
+fn state_transitions_legal_paused_to_active_via_resume() {
+    assert_eq!(
+        can_transition(TopicState::Paused, Trigger::WkasResume),
+        Ok(TopicState::Active)
+    );
+}
+
+#[test]
+fn state_transitions_legal_paused_to_closed() {
+    assert_eq!(
+        can_transition(TopicState::Paused, Trigger::WkasClose),
+        Ok(TopicState::Closed)
+    );
+}
+
+#[test]
+fn state_transitions_legal_stalled_to_active_via_resume() {
+    assert_eq!(
+        can_transition(TopicState::Stalled, Trigger::WkasResume),
+        Ok(TopicState::Active)
+    );
+}
+
+#[test]
+fn state_transitions_legal_stalled_to_closed() {
+    assert_eq!(
+        can_transition(TopicState::Stalled, Trigger::WkasClose),
+        Ok(TopicState::Closed)
+    );
+}
+
+#[test]
+fn state_transitions_legal_closed_to_active_via_reopen() {
+    assert_eq!(
+        can_transition(TopicState::Closed, Trigger::WkasReopen),
+        Ok(TopicState::Active)
+    );
+}
+
+// ----- Illegal transitions: representative sample ---------------------------
+
+#[test]
+fn state_transitions_illegal_active_to_active_via_pi_ack() {
+    // PiAck only matters in NeedsPiReview; firing it on Active is a
+    // caller bug (auto-flip should not synthesize the trigger).
+    let err = can_transition(TopicState::Active, Trigger::PiAck).unwrap_err();
+    assert_eq!(
+        err,
+        TransitionError::Illegal {
+            from: TopicState::Active,
+            trigger: Trigger::PiAck,
+        }
+    );
+}
+
+#[test]
+fn state_transitions_illegal_stalled_does_not_auto_flip_on_signal() {
+    // Per design plan: stalled does NOT auto-flip on resolution-shaped
+    // signal — only `wkas resume` exits.
+    for trigger in [
+        Trigger::PiAck,
+        Trigger::QuestionAnswered,
+        Trigger::IntentRevised,
+        Trigger::InboxReCycle,
+    ] {
+        assert!(
+            can_transition(TopicState::Stalled, trigger).is_err(),
+            "Stalled must not auto-flip on {trigger:?}"
+        );
+    }
+}
+
+#[test]
+fn state_transitions_illegal_closed_terminal_for_most_triggers() {
+    // From Closed only WkasReopen is legal.
+    for trigger in [
+        Trigger::CycleCompleted,
+        Trigger::PiAck,
+        Trigger::WkasPause,
+        Trigger::WkasResume,
+        Trigger::WkasClose,
+        Trigger::LlmAsk,
+        Trigger::StallThresholdReached,
+    ] {
+        assert!(
+            can_transition(TopicState::Closed, trigger).is_err(),
+            "Closed must reject {trigger:?}"
+        );
+    }
+}
+
+#[test]
+fn state_transitions_illegal_paused_ignores_resolution_signals() {
+    // Paused is PI intent — it cannot be lifted by content signals,
+    // only by `wkas resume` or `wkas close`.
+    for trigger in [
+        Trigger::PiAck,
+        Trigger::QuestionAnswered,
+        Trigger::IntentRevised,
+        Trigger::InboxReCycle,
+        Trigger::CycleCompleted,
+    ] {
+        assert!(
+            can_transition(TopicState::Paused, trigger).is_err(),
+            "Paused must reject {trigger:?}"
+        );
+    }
+}
+
+#[test]
+fn state_transitions_illegal_blocked_to_active_via_pi_ack() {
+    // Blocked only exits via QuestionAnswered (after all questions filled),
+    // not via the generic `wkas ack` signal.
+    assert!(can_transition(TopicState::Blocked, Trigger::PiAck).is_err());
+}
+
+#[test]
+fn state_transitions_display_renders_kebab_case() {
+    assert_eq!(TopicState::Active.to_string(), "active");
+    assert_eq!(TopicState::NeedsPiReview.to_string(), "needs-pi-review");
+    assert_eq!(TopicState::Blocked.to_string(), "blocked");
+    assert_eq!(TopicState::Paused.to_string(), "paused");
+    assert_eq!(TopicState::Stalled.to_string(), "stalled");
+    assert_eq!(TopicState::Closed.to_string(), "closed");
+}
