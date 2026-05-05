@@ -24,6 +24,7 @@ use chrono::Utc;
 use git2::Repository;
 use serde_json::json;
 
+use crate::commits::{format_message, CommitType};
 use crate::git_ops::{
     create_topic_branch, create_worktree, ensure_gitignore_entry, install_precommit_hook,
 };
@@ -252,7 +253,7 @@ fn commit_initial_state(_main_root: &Path, worktree: &Path, slug: &str) -> Resul
         .and_then(|h| h.peel_to_commit().ok());
     let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();
 
-    let message = format!("feat({slug}): scaffold topic");
+    let message = format_message(CommitType::Feat, slug, "scaffold topic");
     repo.commit(
         Some("HEAD"),
         &sig,

@@ -21,6 +21,7 @@ use anyhow::{anyhow, Context as _, Result};
 use git2::Repository;
 
 use crate::cli::PriorityLevel;
+use crate::commits::{format_message, CommitType};
 use crate::state::{parse_status, write_status, Priority, TopicState};
 use crate::ux::json::{from_to_value, render_summary};
 
@@ -141,11 +142,12 @@ fn commit_priority_change(
         .and_then(|h| h.peel_to_commit().ok());
     let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();
 
-    let message = format!(
-        "chore({slug}): priority {} → {}",
+    let summary = format!(
+        "priority {} → {}",
         priority_kebab(old),
         priority_kebab(new)
     );
+    let message = format_message(CommitType::Chore, slug, &summary);
     repo.commit(Some("HEAD"), &sig, &sig, &message, &tree, &parents)
         .context("failed to create priority-change commit")?;
     Ok(())

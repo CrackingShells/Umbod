@@ -40,18 +40,19 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{anyhow, Context as _, Result};
 use git2::Repository;
 use serde::Serialize;
 
 use crate::cli::CycleOutcome;
+use crate::commits::{format_message, CommitType};
 use crate::cycles::{
     cycle_dir_path, compute_cycle_dir_hash, detect_concurrent_pi_edit_with_snapshot,
     latest_cycle, store_cycle_hash, write_cycle_files, FinishCycleArgs as LibFinishCycleArgs,
 };
 use crate::git_ops::{tag_cycle, GitSnapshotLoader};
+use crate::integration::roadmap::{topic_has_roadmap, update_roadmap_node, RoadmapError};
 use crate::state::{
     classify_signal, increment_stall_counter, parse_status, reset_stall_counter, write_status,
     ReviewCadence, SignalClass, TopicState,
@@ -242,7 +243,7 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
     })?;
 
     // -- 6. Roadmap update (best-effort) ------------------------------------
-    update_roadmap_best_effort(project_root, &args.topic, &args.roadmap_refs);
+    update_roadmap_best_effort(project_root, &args.topic, &args.roadmap_refs, args.outcome);
 
     // -- 7. Cycle immutability hash -----------------------------------------
     let cycle_dir = cycle_dir_path(topic, cycle_n);
@@ -409,49 +410,66 @@ fn update_stall_counter(
     }
 }
 
-/// Best-effort dirtree-rdm.sh roadmap update.
+/// Best-effort `dirtree-rdm.sh` roadmap update.
 ///
-/// Walks each `roadmap_ref`; if `<project_root>/__roadmap__/<topic>/`
-/// exists, shells out to the script with `update <ref> done`. Failures
-/// are logged via `eprintln!` and otherwise ignored — finish-cycle is
-/// not aborted by roadmap update failures.
-fn update_roadmap_best_effort(project_root: &Path, topic: &str, roadmap_refs: &[String]) {
-    let topic_roadmap = project_root.join("__roadmap__").join(topic);
-    if !topic_roadmap.is_dir() {
+/// Routes through [`crate::integration::roadmap::update_roadmap_node`]
+/// for each `roadmap_ref` when `<project_root>/__roadmap__/<topic>/
+/// README.md` exists (the [`topic_has_roadmap`] gate). Status mapping
+/// per the leaf spec (R01 §"Promote to roadmap"):
+///
+/// | outcome | derived status |
+/// |---|---|
+/// | [`CycleOutcome::Open`] | (no update — roadmap stays as-is) |
+/// | [`CycleOutcome::ProposedResolution`] | `done` |
+/// | [`CycleOutcome::BlockedOnQuestions`] | `blocked` |
+/// | [`CycleOutcome::Escalated`] | (no update — PI decides) |
+///
+/// Failures are logged via `eprintln!` and otherwise ignored —
+/// finish-cycle is not aborted by roadmap update failures, matching the
+/// design plan's "advisory cross-skill side-effect" contract.
+fn update_roadmap_best_effort(
+    project_root: &Path,
+    topic: &str,
+    roadmap_refs: &[String],
+    outcome: CycleOutcome,
+) {
+    if roadmap_refs.is_empty() || !topic_has_roadmap(topic, project_root) {
         return;
     }
-    let Ok(home) = std::env::var("HOME") else {
-        return;
+    let derived_status = match outcome {
+        CycleOutcome::ProposedResolution => "done",
+        CycleOutcome::BlockedOnQuestions => "blocked",
+        // EXPLICIT: Open and Escalated outcomes leave the roadmap node
+        // alone. Open is "still in progress"; Escalated hands the
+        // question back to the PI, who chooses the new status manually.
+        CycleOutcome::Open | CycleOutcome::Escalated => return,
     };
-    let script = PathBuf::from(home)
-        .join(".claude")
-        .join("skills")
-        .join("managing-roadmaps")
-        .join("scripts")
-        .join("dirtree-rdm.sh");
-    if !script.is_file() {
-        // EXPLICIT: silently skip — the script may not be installed in
-        // this environment (e.g. CI). Roadmap updates are advisory.
-        return;
-    }
     for r in roadmap_refs {
-        let status = Command::new("bash")
-            .arg(&script)
-            .arg("update")
-            .arg(r)
-            .arg("done")
-            .current_dir(project_root)
-            .status();
-        match status {
-            Ok(s) if s.success() => {}
-            Ok(s) => {
-                eprintln!(
-                    "warning: dirtree-rdm.sh update {r} done exited {s}"
-                );
-            }
-            Err(e) => {
-                eprintln!("warning: failed to invoke dirtree-rdm.sh: {e}");
-            }
+        if let Err(e) = update_roadmap_node(topic, r, derived_status, project_root) {
+            log_roadmap_warning(&e, r, derived_status);
+        }
+    }
+}
+
+/// Print a one-line `warning:` to stderr for a [`RoadmapError`].
+///
+/// Centralised so all four error variants render with the same prefix,
+/// and so [`RoadmapError::ScriptMissing`] (the common "skill not
+/// installed" case in CI) reads as informational rather than alarming.
+fn log_roadmap_warning(err: &RoadmapError, node: &str, status: &str) {
+    match err {
+        RoadmapError::ScriptMissing { .. } | RoadmapError::HomeUnset => {
+            // Soft-fail: managing-roadmaps not present on this host.
+            // The dev-host install path is documented in the leaf spec;
+            // CI fixtures do not need it.
+            eprintln!(
+                "note: skipping roadmap update for `{node}` (`{status}`): {err}"
+            );
+        }
+        RoadmapError::Spawn { .. } | RoadmapError::NonZeroExit { .. } => {
+            eprintln!(
+                "warning: roadmap update for `{node}` (`{status}`) failed: {err}"
+            );
         }
     }
 }
@@ -524,7 +542,8 @@ fn commit_close_cycle(
     // slice of borrows; the Vec drops at function exit.
     let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();
 
-    let message = format!("chore({slug}): close cycle-{cycle_n:03}", slug = topic.slug);
+    let summary = format!("close cycle-{cycle_n:03}");
+    let message = format_message(CommitType::Chore, &topic.slug, &summary);
     let oid = scoped
         .commit(Some("HEAD"), &sig, &sig, &message, &tree, &parents)
         .context("failed to create close-cycle commit")?;

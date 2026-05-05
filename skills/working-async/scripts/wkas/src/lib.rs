@@ -39,3 +39,14 @@ pub mod commands;
 /// tests in `tests/ux_*.rs` can call the public surface directly.
 #[path = "ux/mod.rs"]
 pub mod ux;
+
+/// Cross-skill integration glue (subprocess adapters for sibling
+/// skills like `managing-roadmaps`). See `src/integration/mod.rs`.
+#[path = "integration/mod.rs"]
+pub mod integration;
+
+/// Centralised Conventional Commits message formatting for
+/// `wkas`-authored commits. Every commit produced by `wkas` flows
+/// through [`commits::format_message`].
+#[path = "commits.rs"]
+pub mod commits;
