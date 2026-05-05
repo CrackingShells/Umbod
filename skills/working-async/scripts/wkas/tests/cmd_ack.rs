@@ -65,7 +65,7 @@ fn cmd_ack_writes_marker_file_under_topic_dot_wkas_dir() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::NeedsPiReview));
 
-    run_ack(TOPIC, dir.path()).expect("ack must succeed from needs-pi-review");
+    run_ack(TOPIC, dir.path(), false).expect("ack must succeed from needs-pi-review");
 
     let marker = dir
         .path()
@@ -86,7 +86,7 @@ fn cmd_ack_marker_classifies_as_wkas_ack_signal() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::NeedsPiReview));
 
-    run_ack(TOPIC, dir.path()).expect("ack must succeed");
+    run_ack(TOPIC, dir.path(), false).expect("ack must succeed");
 
     let topic_root = dir.path().join("__threads__").join(TOPIC);
     let snaps = EmptySnapshots;
@@ -99,7 +99,7 @@ fn cmd_ack_drives_auto_flip_needs_pi_review_to_active() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::NeedsPiReview));
 
-    run_ack(TOPIC, dir.path()).expect("ack must succeed");
+    run_ack(TOPIC, dir.path(), false).expect("ack must succeed");
 
     let topic_root = dir.path().join("__threads__").join(TOPIC);
     let snaps = EmptySnapshots;
@@ -119,7 +119,7 @@ fn cmd_ack_refuses_when_paused() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Paused));
 
-    let err = run_ack(TOPIC, dir.path()).expect_err("ack must refuse paused");
+    let err = run_ack(TOPIC, dir.path(), false).expect_err("ack must refuse paused");
     let msg = err.to_string();
     assert!(msg.contains("paused"), "expected paused-refusal, got: {msg}");
     assert!(
@@ -142,7 +142,7 @@ fn cmd_ack_refuses_when_closed() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Closed));
 
-    let err = run_ack(TOPIC, dir.path()).expect_err("ack must refuse closed");
+    let err = run_ack(TOPIC, dir.path(), false).expect_err("ack must refuse closed");
     let msg = err.to_string();
     assert!(msg.contains("closed"), "expected closed-refusal, got: {msg}");
     assert!(
@@ -156,7 +156,7 @@ fn cmd_ack_is_idempotent_overwrites_existing_marker() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::NeedsPiReview));
 
-    run_ack(TOPIC, dir.path()).expect("first ack");
+    run_ack(TOPIC, dir.path(), false).expect("first ack");
     let marker = dir
         .path()
         .join("__threads__")
@@ -166,7 +166,7 @@ fn cmd_ack_is_idempotent_overwrites_existing_marker() {
     let first = fs::read_to_string(&marker).unwrap();
 
     // A second ack should overwrite (truncate) without erroring.
-    run_ack(TOPIC, dir.path()).expect("second ack");
+    run_ack(TOPIC, dir.path(), false).expect("second ack");
     let second = fs::read_to_string(&marker).unwrap();
     // Both bodies are timestamps; either is acceptable so long as the
     // file is well-formed and non-empty.
@@ -181,7 +181,7 @@ fn cmd_ack_errors_when_status_missing() {
     fs::create_dir_all(&topic_dir).unwrap();
     // STATUS.md intentionally absent.
 
-    let err = run_ack(TOPIC, dir.path()).expect_err("must surface missing STATUS");
+    let err = run_ack(TOPIC, dir.path(), false).expect_err("must surface missing STATUS");
     let msg = err.to_string();
     assert!(msg.contains("STATUS"), "expected STATUS in error, got: {msg}");
 }

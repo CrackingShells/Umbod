@@ -58,7 +58,7 @@ fn cmd_init_happy_path_writes_templates_and_commits() {
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
 
-    run_init("my-topic", dir.path()).expect("init must succeed");
+    run_init("my-topic", dir.path(), false).expect("init must succeed");
 
     // Worktree was created.
     let wt = worktree_path(dir.path(), "my-topic");
@@ -106,7 +106,7 @@ fn cmd_init_happy_path_writes_templates_and_commits() {
 fn cmd_init_rejects_invalid_slug_uppercase() {
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
-    let err = run_init("BadSlug", dir.path()).unwrap_err();
+    let err = run_init("BadSlug", dir.path(), false).unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("invalid topic slug"), "unexpected msg: {msg}");
 }
@@ -115,7 +115,7 @@ fn cmd_init_rejects_invalid_slug_uppercase() {
 fn cmd_init_rejects_invalid_slug_leading_digit() {
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
-    let err = run_init("9topic", dir.path()).unwrap_err();
+    let err = run_init("9topic", dir.path(), false).unwrap_err();
     assert!(err.to_string().contains("invalid topic slug"));
 }
 
@@ -123,7 +123,7 @@ fn cmd_init_rejects_invalid_slug_leading_digit() {
 fn cmd_init_rejects_invalid_slug_empty() {
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
-    let err = run_init("", dir.path()).unwrap_err();
+    let err = run_init("", dir.path(), false).unwrap_err();
     assert!(err.to_string().contains("invalid topic slug"));
 }
 
@@ -131,7 +131,7 @@ fn cmd_init_rejects_invalid_slug_empty() {
 fn cmd_init_rejects_invalid_slug_with_spaces() {
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
-    let err = run_init("bad slug", dir.path()).unwrap_err();
+    let err = run_init("bad slug", dir.path(), false).unwrap_err();
     assert!(err.to_string().contains("invalid topic slug"));
 }
 
@@ -148,7 +148,7 @@ fn cmd_init_rejects_collision_with_existing_topic() {
     let main_topic_dir = dir.path().join("__threads__").join("dup");
     fs::create_dir_all(&main_topic_dir).unwrap();
 
-    let err = run_init("dup", dir.path()).unwrap_err();
+    let err = run_init("dup", dir.path(), false).unwrap_err();
     assert!(
         err.to_string().contains("already exists"),
         "unexpected msg: {err}"
@@ -163,7 +163,7 @@ fn cmd_init_rejects_dirty_main_working_tree() {
     // Dirty the tracked README in the main working tree.
     fs::write(dir.path().join("README.md"), "modified\n").unwrap();
 
-    let err = run_init("topic-x", dir.path()).unwrap_err();
+    let err = run_init("topic-x", dir.path(), false).unwrap_err();
     let s = err.to_string();
     assert!(
         s.contains("uncommitted") || s.contains("dirty") || s.contains("commit or stash"),
@@ -180,7 +180,7 @@ fn cmd_init_rejects_existing_topic_branch() {
     let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
     repo.branch("topic/existing", &head_commit, false).unwrap();
 
-    let err = run_init("existing", dir.path()).unwrap_err();
+    let err = run_init("existing", dir.path(), false).unwrap_err();
     assert!(
         err.to_string().contains("already exists"),
         "unexpected msg: {err}"
@@ -196,14 +196,14 @@ fn cmd_init_is_idempotent_for_hook_across_topics() {
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
 
-    run_init("topic-a", dir.path()).expect("first init");
+    run_init("topic-a", dir.path(), false).expect("first init");
 
     // Hook installed once.
     let hook = dir.path().join(".git").join("hooks").join("pre-commit");
     let body_a = fs::read_to_string(&hook).unwrap();
     assert!(body_a.contains(HOOK_SENTINEL));
 
-    run_init("topic-b", dir.path()).expect("second init");
+    run_init("topic-b", dir.path(), false).expect("second init");
 
     let body_b = fs::read_to_string(&hook).unwrap();
     assert_eq!(body_a, body_b, "hook must not be rewritten on second init");

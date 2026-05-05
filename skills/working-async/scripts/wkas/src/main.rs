@@ -1,8 +1,10 @@
 //! `wkas` — working-async CLI entry point.
 //!
-//! Parses argv via [`cli::Cli`] and dispatches to a per-subcommand handler
-//! stub. At scaffold time every handler prints `not yet implemented: <name>`
-//! and returns [`Ok`]; later leaves replace the stubs with real logic.
+//! Parses argv via [`cli::Cli`] and dispatches to a per-subcommand
+//! handler. The dispatcher itself is split out from `main` so tests can
+//! call it without spawning a child process; `main` adds the top-level
+//! error formatting (`wkas: error[<code>]: <message>`) and exit-code
+//! mapping defined by the [`ux::error::WkasError`] taxonomy.
 
 mod cli;
 mod commands;
@@ -36,42 +38,96 @@ mod topics;
 mod questions;
 #[allow(dead_code)]
 mod validate;
+// Cross-cutting UX helpers: colour, JSON envelopes, error taxonomy,
+// glyph constants. The colour subsystem is wired into the read
+// commands directly; the error taxonomy is consumed by the top-level
+// formatter below. Suppress dead-code so the JSON envelope helpers stay
+// available to handlers without warning when a particular code path
+// has not yet adopted them.
+#[allow(dead_code)]
+mod ux;
+
+use std::io::Write as _;
+use std::process::ExitCode;
 
 use anyhow::Result;
 use clap::Parser;
 
 use crate::cli::{Cli, Command};
+use crate::ux::error::WkasError;
+use crate::ux::json::ErrEnvelope;
 
-fn main() -> Result<()> {
+fn main() -> ExitCode {
     let args = Cli::parse();
-    dispatch(args)
+    let json = args.json;
+    match dispatch(args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => format_error(&err, json),
+    }
 }
 
-/// Dispatch a parsed [`Cli`] to its handler stub.
+/// Format `err` to stderr per the leaf spec and return the
+/// corresponding [`ExitCode`].
 ///
-/// Split out from `main` so tests can call it directly without spawning a
-/// child process.
+/// Resolution order:
+/// 1. If the error chain contains a [`WkasError`], use its `code()` and
+///    `exit_code()`.
+/// 2. Otherwise fall back to `E_INTERNAL` (exit code 15).
+///
+/// Human format: `wkas: error[<code>]: <message>`. JSON format:
+/// `{"ok":false,"code":"<code>","error":"<message>"}` on a single line.
+///
+/// Always succeeds — even if stderr is closed the [`ExitCode`] still
+/// propagates the failure.
+fn format_error(err: &anyhow::Error, json: bool) -> ExitCode {
+    let (code, exit_code) = err
+        .chain()
+        .find_map(|e| e.downcast_ref::<WkasError>())
+        .map_or(("E_INTERNAL", 15_i32), |w| (w.code(), w.exit_code()));
+
+    let message = format!("{err:#}");
+    let stderr = std::io::stderr();
+    let mut handle = stderr.lock();
+    if json {
+        let env = ErrEnvelope::new(code, message);
+        let _ = writeln!(handle, "{}", env.to_line());
+    } else {
+        let _ = writeln!(handle, "wkas: error[{code}]: {message}");
+    }
+    let _ = handle.flush();
+
+    // CAST: `exit_code` is i32 (a sentinel taxonomy < 16); ExitCode
+    // takes u8. Both representations are well within u8 range; the
+    // wrapping behaviour does not affect the values we ever emit.
+    ExitCode::from(exit_code as u8)
+}
+
+/// Dispatch a parsed [`Cli`] to its handler.
+///
+/// Split out from [`main`] so tests can call it directly without
+/// spawning a child process.
 ///
 /// # Errors
 ///
-/// Returns the handler's error verbatim. At scaffold time every handler
-/// returns [`Ok`]; once business logic lands, errors will surface
-/// FSM-violation / IO / validation failures.
+/// Returns the handler's error verbatim. The top-level [`main`]
+/// formats it via [`format_error`] before exiting; tests can inspect
+/// the error chain directly.
 fn dispatch(args: Cli) -> Result<()> {
-    // Global flags are surfaced to the read-side handlers that need
-    // them; mutating commands ignore both flags by design (they print
-    // a single canonical "ok" line that needs no styling).
+    // Global flags surfaced to every handler that needs them. Mutating
+    // commands now also honour `--json` (the cmd_ux_polish leaf
+    // promoted their success summary to a JSON envelope under
+    // `--json`); `--no-color` is read-side only.
     let json = args.json;
     let no_color = args.no_color;
 
     match args.command {
         // PI lifecycle
-        Command::Init { topic_slug } => commands::pi::init(&topic_slug),
-        Command::Pause { topic } => commands::pi::pause(&topic),
-        Command::Resume { topic } => commands::pi::resume(&topic),
-        Command::Reopen { topic, confirm } => commands::pi::reopen(&topic, confirm),
-        Command::Close { topic } => commands::pi::close(&topic),
-        Command::Priority { topic, level } => commands::pi::priority(&topic, level),
+        Command::Init { topic_slug } => commands::pi::init(&topic_slug, json),
+        Command::Pause { topic } => commands::pi::pause(&topic, json),
+        Command::Resume { topic } => commands::pi::resume(&topic, json),
+        Command::Reopen { topic, confirm } => commands::pi::reopen(&topic, confirm, json),
+        Command::Close { topic } => commands::pi::close(&topic, json),
+        Command::Priority { topic, level } => commands::pi::priority(&topic, level, json),
 
         // PI read
         Command::Status { detailed } => commands::pi::status(detailed, json, no_color),
@@ -88,12 +144,12 @@ fn dispatch(args: Cli) -> Result<()> {
         } => commands::pi::search_reports(&query, topic.as_deref(), report_type, json),
 
         // PI signaling
-        Command::Ack { topic } => commands::pi::ack(&topic),
+        Command::Ack { topic } => commands::pi::ack(&topic, json),
         Command::Inbox {
             topic,
             append,
             re_cycle,
-        } => commands::pi::inbox(&topic, &append, re_cycle),
+        } => commands::pi::inbox(&topic, &append, re_cycle, json),
         Command::Questions {
             all,
             topic,

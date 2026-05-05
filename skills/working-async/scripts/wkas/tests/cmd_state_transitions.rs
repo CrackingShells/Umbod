@@ -68,7 +68,7 @@ fn arrange_topic(slug: &str) -> Option<(tempfile::TempDir, PathBuf)> {
     }
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
-    run_init(slug, dir.path()).expect("init");
+    run_init(slug, dir.path(), false).expect("init");
     let wt = worktree_path(dir.path(), slug);
     assert!(wt.is_dir(), "worktree should exist");
     Some((dir, wt))
@@ -106,7 +106,7 @@ fn head_commit_message(worktree: &Path) -> String {
 fn cmd_state_transitions_pause_active_to_paused() {
     let Some((_dir, wt)) = arrange_topic(TOPIC) else { return };
 
-    run_pause(TOPIC, &wt).expect("pause must succeed from active");
+    run_pause(TOPIC, &wt, false).expect("pause must succeed from active");
 
     assert_eq!(read_state(&wt, TOPIC), TopicState::Paused);
     assert_eq!(
@@ -120,7 +120,7 @@ fn cmd_state_transitions_pause_refuses_when_closed() {
     let Some((_dir, wt)) = arrange_topic(TOPIC) else { return };
     force_state(&wt, TOPIC, TopicState::Closed);
 
-    let err = run_pause(TOPIC, &wt).unwrap_err();
+    let err = run_pause(TOPIC, &wt, false).unwrap_err();
     let s = err.to_string();
     assert!(
         s.contains("WkasPause") && s.contains("closed"),
@@ -137,7 +137,7 @@ fn cmd_state_transitions_resume_paused_to_active() {
     let Some((_dir, wt)) = arrange_topic(TOPIC) else { return };
     force_state(&wt, TOPIC, TopicState::Paused);
 
-    run_resume(TOPIC, &wt).expect("resume from paused");
+    run_resume(TOPIC, &wt, false).expect("resume from paused");
 
     assert_eq!(read_state(&wt, TOPIC), TopicState::Active);
     assert_eq!(
@@ -151,7 +151,7 @@ fn cmd_state_transitions_resume_stalled_to_active() {
     let Some((_dir, wt)) = arrange_topic(TOPIC) else { return };
     force_state(&wt, TOPIC, TopicState::Stalled);
 
-    run_resume(TOPIC, &wt).expect("resume from stalled");
+    run_resume(TOPIC, &wt, false).expect("resume from stalled");
 
     assert_eq!(read_state(&wt, TOPIC), TopicState::Active);
     assert_eq!(
@@ -165,7 +165,7 @@ fn cmd_state_transitions_resume_refuses_active() {
     let Some((_dir, wt)) = arrange_topic(TOPIC) else { return };
     // Still in Active — resume has no edge from Active.
 
-    let err = run_resume(TOPIC, &wt).unwrap_err();
+    let err = run_resume(TOPIC, &wt, false).unwrap_err();
     assert!(
         err.to_string().contains("WkasResume"),
         "got: {err}"
@@ -180,7 +180,7 @@ fn cmd_state_transitions_resume_refuses_active() {
 fn cmd_state_transitions_close_active_to_closed() {
     let Some((_dir, wt)) = arrange_topic(TOPIC) else { return };
 
-    run_close(TOPIC, &wt).expect("close from active");
+    run_close(TOPIC, &wt, false).expect("close from active");
 
     assert_eq!(read_state(&wt, TOPIC), TopicState::Closed);
     assert_eq!(
@@ -194,7 +194,7 @@ fn cmd_state_transitions_close_paused_to_closed() {
     let Some((_dir, wt)) = arrange_topic(TOPIC) else { return };
     force_state(&wt, TOPIC, TopicState::Paused);
 
-    run_close(TOPIC, &wt).expect("close from paused");
+    run_close(TOPIC, &wt, false).expect("close from paused");
 
     assert_eq!(read_state(&wt, TOPIC), TopicState::Closed);
 }
@@ -204,7 +204,7 @@ fn cmd_state_transitions_close_refuses_already_closed() {
     let Some((_dir, wt)) = arrange_topic(TOPIC) else { return };
     force_state(&wt, TOPIC, TopicState::Closed);
 
-    let err = run_close(TOPIC, &wt).unwrap_err();
+    let err = run_close(TOPIC, &wt, false).unwrap_err();
     assert!(
         err.to_string().contains("WkasClose"),
         "got: {err}"
@@ -220,7 +220,7 @@ fn cmd_state_transitions_reopen_closed_to_active_with_confirm() {
     let Some((_dir, wt)) = arrange_topic(TOPIC) else { return };
     force_state(&wt, TOPIC, TopicState::Closed);
 
-    run_reopen(TOPIC, &wt, true).expect("reopen with --confirm");
+    run_reopen(TOPIC, &wt, true, false).expect("reopen with --confirm");
 
     assert_eq!(read_state(&wt, TOPIC), TopicState::Active);
     assert_eq!(
@@ -234,7 +234,7 @@ fn cmd_state_transitions_reopen_without_confirm_refuses() {
     let Some((_dir, wt)) = arrange_topic(TOPIC) else { return };
     force_state(&wt, TOPIC, TopicState::Closed);
 
-    let err = run_reopen(TOPIC, &wt, false).unwrap_err();
+    let err = run_reopen(TOPIC, &wt, false, false).unwrap_err();
     assert!(
         err.to_string().contains("--confirm"),
         "expected --confirm hint, got: {err}"
@@ -249,7 +249,7 @@ fn cmd_state_transitions_reopen_refuses_when_active() {
     let Some((_dir, wt)) = arrange_topic(TOPIC) else { return };
     // Still active — reopen has no edge from Active even with --confirm.
 
-    let err = run_reopen(TOPIC, &wt, true).unwrap_err();
+    let err = run_reopen(TOPIC, &wt, true, false).unwrap_err();
     assert!(
         err.to_string().contains("WkasReopen"),
         "got: {err}"
@@ -264,7 +264,7 @@ fn cmd_state_transitions_reopen_refuses_when_active() {
 fn cmd_state_transitions_commit_lands_on_topic_branch() {
     let Some((_dir, wt)) = arrange_topic(TOPIC) else { return };
 
-    run_pause(TOPIC, &wt).expect("pause");
+    run_pause(TOPIC, &wt, false).expect("pause");
 
     let repo = Repository::open(&wt).unwrap();
     let head = repo.head().unwrap();

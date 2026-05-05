@@ -22,10 +22,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, Context as _, Result};
 use chrono::Utc;
 use git2::Repository;
+use serde_json::json;
 
 use crate::git_ops::{
     create_topic_branch, create_worktree, ensure_gitignore_entry, install_precommit_hook,
 };
+use crate::ux::json::render_summary;
 
 /// Topic-slug regex applied by [`run_init`].
 ///
@@ -51,6 +53,9 @@ const SLUG_PATTERN: &str = r"^[a-z][a-z0-9_-]*$";
 /// 7. Write the four template files into the worktree's `__threads__/<slug>/`.
 /// 8. Commit those files on `topic/<slug>` via libgit2 with message
 ///    `feat(<slug>): scaffold topic`.
+/// 9. Print a one-line success summary (human form `✓ initialized
+///    topic <slug>: branch <branch>, worktree <path>` or the
+///    [`crate::ux::json::OkEnvelope`] form when `json` is `true`).
 ///
 /// # Errors
 ///
@@ -61,7 +66,7 @@ const SLUG_PATTERN: &str = r"^[a-z][a-z0-9_-]*$";
 /// - existing `topic/<slug>` branch (same);
 /// - any libgit2 / I/O failure during branch / worktree / hook / file
 ///   creation or the initial commit.
-pub fn run_init(slug: &str, project_root: &Path) -> Result<()> {
+pub fn run_init(slug: &str, project_root: &Path, json: bool) -> Result<()> {
     validate_slug(slug)?;
 
     let topic_dir = project_root.join("__threads__").join(slug);
@@ -95,6 +100,21 @@ pub fn run_init(slug: &str, project_root: &Path) -> Result<()> {
 
     commit_initial_state(project_root, &worktree, slug)?;
 
+    let branch = format!("topic/{slug}");
+    let worktree_display = worktree.display().to_string();
+    // BORROW: build short string slices for the human form once;
+    // `render_summary` takes &str so the format! results live exactly
+    // long enough.
+    let verb_object = format!("initialized topic {slug}");
+    let details_human = format!("branch {branch}, worktree {worktree_display}");
+    let details_json = json!({
+        "branch": branch,
+        "worktree": worktree_display,
+    });
+    println!(
+        "{}",
+        render_summary("init", Some(slug), &verb_object, &details_human, details_json, json),
+    );
     Ok(())
 }
 

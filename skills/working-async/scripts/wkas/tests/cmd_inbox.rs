@@ -75,7 +75,7 @@ fn cmd_inbox_append_writes_text_to_inbox() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
 
-    run_inbox_append(TOPIC, "remember to verify the dtype budget", None, dir.path())
+    run_inbox_append(TOPIC, "remember to verify the dtype budget", None, dir.path(), false)
         .expect("inbox --append must succeed");
 
     let body = read_inbox(dir.path(), TOPIC);
@@ -90,7 +90,7 @@ fn cmd_inbox_append_with_re_cycle_emits_line_anchored_marker() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
 
-    run_inbox_append(TOPIC, "looks good", Some(1), dir.path())
+    run_inbox_append(TOPIC, "looks good", Some(1), dir.path(), false)
         .expect("inbox --append --re-cycle must succeed");
 
     let body = read_inbox(dir.path(), TOPIC);
@@ -107,7 +107,7 @@ fn cmd_inbox_append_re_cycle_detected_as_inbox_re_cycle_signal() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::NeedsPiReview));
 
-    run_inbox_append(TOPIC, "PI feedback on cycle 1", Some(1), dir.path())
+    run_inbox_append(TOPIC, "PI feedback on cycle 1", Some(1), dir.path(), false)
         .expect("inbox --append --re-cycle must succeed");
 
     let topic_root = dir.path().join("__threads__").join(TOPIC);
@@ -121,7 +121,7 @@ fn cmd_inbox_append_unknown_topic_errors() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
 
-    let err = run_inbox_append("ghost", "won't land", None, dir.path())
+    let err = run_inbox_append("ghost", "won't land", None, dir.path(), false)
         .expect_err("unknown topic must error");
     let msg = err.to_string();
     assert!(msg.contains("ghost"), "expected slug in error, got: {msg}");
@@ -194,9 +194,9 @@ fn cmd_inbox_append_multiple_entries_preserve_order_within_thread() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
 
-    run_inbox_append(TOPIC, "first note", None, dir.path()).unwrap();
-    run_inbox_append(TOPIC, "second note", None, dir.path()).unwrap();
-    run_inbox_append(TOPIC, "third note", Some(2), dir.path()).unwrap();
+    run_inbox_append(TOPIC, "first note", None, dir.path(), false).unwrap();
+    run_inbox_append(TOPIC, "second note", None, dir.path(), false).unwrap();
+    run_inbox_append(TOPIC, "third note", Some(2), dir.path(), false).unwrap();
 
     let body = read_inbox(dir.path(), TOPIC);
     let pos_first = body.find("first note").expect("first present");

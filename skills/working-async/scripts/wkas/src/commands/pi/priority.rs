@@ -22,6 +22,7 @@ use git2::Repository;
 
 use crate::cli::PriorityLevel;
 use crate::state::{parse_status, write_status, Priority, TopicState};
+use crate::ux::json::{from_to_value, render_summary};
 
 /// Run the `wkas priority <topic> <level>` command inside the topic's
 /// worktree.
@@ -39,6 +40,7 @@ pub fn run_priority(
     topic: &str,
     worktree_root: &Path,
     level: PriorityLevel,
+    json: bool,
 ) -> Result<()> {
     let topic_root = worktree_root.join("__threads__").join(topic);
     let status_path = topic_root.join("STATUS.md");
@@ -57,7 +59,8 @@ pub fn run_priority(
         // EXPLICIT: no-op when the level is unchanged. Writing STATUS
         // and committing anyway would create a noise commit; refusing
         // would surprise scripts that re-set priority idempotently.
-        // Returning Ok with no commit is the least-surprising compromise.
+        // Print a no-op summary so callers see the unchanged state.
+        print_priority_summary(topic, old, new, json);
         return Ok(());
     }
     status.priority = new;
@@ -66,7 +69,21 @@ pub fn run_priority(
         .with_context(|| format!("failed to write STATUS for topic `{topic}`"))?;
 
     commit_priority_change(worktree_root, topic, &status_path, old, new)?;
+    print_priority_summary(topic, old, new, json);
     Ok(())
+}
+
+/// Print the canonical priority-change success summary.
+fn print_priority_summary(slug: &str, old: Priority, new: Priority, json: bool) {
+    let from = priority_kebab(old);
+    let to = priority_kebab(new);
+    let verb_object = format!("priority topic {slug}");
+    let details_human = format!("{from} → {to}");
+    let details_json = from_to_value(from, to);
+    println!(
+        "{}",
+        render_summary("priority", Some(slug), &verb_object, &details_human, details_json, json),
+    );
 }
 
 /// Translate the CLI's [`PriorityLevel`] into the library's [`Priority`].

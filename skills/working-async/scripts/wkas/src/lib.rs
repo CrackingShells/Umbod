@@ -33,3 +33,9 @@ pub mod validate;
 /// binary. See `src/commands/mod.rs` for the audience-grouped layout.
 #[path = "commands/mod.rs"]
 pub mod commands;
+
+/// Cross-cutting UX helpers (colour, JSON envelopes, error taxonomy,
+/// glyph constants). Re-exposed at the library level so integration
+/// tests in `tests/ux_*.rs` can call the public surface directly.
+#[path = "ux/mod.rs"]
+pub mod ux;

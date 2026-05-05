@@ -163,7 +163,7 @@ fn cmd_validate_fix_confirm_recreates_missing_pi_files() {
 }
 
 #[test]
-fn cmd_validate_json_mode_emits_array() {
+fn cmd_validate_json_mode_emits_aggregate_envelope() {
     if !git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
@@ -174,9 +174,16 @@ fn cmd_validate_json_mode_emits_array() {
 
     let (_code, raw) = run_validate_str(dir.path(), false, false, true);
     let parsed: Value = serde_json::from_str(&raw).expect("validate --json must parse");
-    let arr = parsed.as_array().expect("array");
-    assert_eq!(arr.len(), 1);
-    assert_eq!(arr[0]["topic"], "ok");
+    // The cmd_ux_polish leaf reshaped the no-fix `--json` output into
+    // an aggregate envelope with `reports` (per-topic) plus a flat
+    // `violations` and total `checks_run`. The legacy per-topic array
+    // is still surfaced under `reports`.
+    assert!(parsed.is_object(), "validate --json must be an object: {parsed}");
+    let reports = parsed["reports"].as_array().expect("reports array");
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0]["topic"], "ok");
+    assert!(parsed["violations"].is_array());
+    assert!(parsed["checks_run"].is_number());
 }
 
 #[test]

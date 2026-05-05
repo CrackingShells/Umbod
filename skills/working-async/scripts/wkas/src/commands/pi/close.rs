@@ -19,16 +19,20 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::commands::pi::state_change::apply_state_change;
+use crate::commands::pi::state_change::{apply_state_change, print_state_change_summary};
 use crate::state::Trigger;
 
 /// Run the `wkas close <topic>` command inside the topic's worktree.
+///
+/// On success a one-line summary is printed (human or JSON form).
 ///
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] when STATUS is missing/malformed, the FSM
 /// rejects the transition (already `closed`), or any libgit2 / I/O
 /// failure surfaces during STATUS write or commit.
-pub fn run_close(topic: &str, worktree_root: &Path) -> Result<()> {
-    apply_state_change(worktree_root, topic, Trigger::WkasClose).map(|_| ())
+pub fn run_close(topic: &str, worktree_root: &Path, json: bool) -> Result<()> {
+    let (from, to) = apply_state_change(worktree_root, topic, Trigger::WkasClose)?;
+    print_state_change_summary("close", topic, from, to, json);
+    Ok(())
 }

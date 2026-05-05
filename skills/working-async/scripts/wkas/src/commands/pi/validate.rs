@@ -17,7 +17,7 @@ use anyhow::{anyhow, Context as _, Result};
 use serde_json::json;
 
 use crate::validate::{
-    fix_violations, report_human, report_json, validate_project, FixSummary, ValidationReport,
+    fix_violations, report_human, validate_project, FixSummary, ValidationReport,
 };
 
 /// Run `wkas validate`, writing to stdout.
@@ -73,7 +73,7 @@ pub fn run_validate_to<W: std::io::Write>(
     if !fix {
         // Pure report; no fix path.
         if json_mode {
-            writeln!(out, "{}", report_json(&reports))?;
+            writeln!(out, "{}", render_no_fix_json(&reports))?;
         } else {
             write!(out, "{}", report_human(&reports))?;
         }
@@ -96,6 +96,64 @@ pub fn run_validate_to<W: std::io::Write>(
         write!(out, "{}", summary.render())?;
     }
     Ok(0)
+}
+
+/// Render the no-fix `wkas validate --json` envelope per the
+/// `cmd_ux_polish` leaf spec.
+///
+/// The envelope keeps the per-topic reports under a `reports` field
+/// (back-compatible with existing consumers) while surfacing a flat
+/// `violations` aggregate and a `checks_run` total at the top level —
+/// the schema the leaf's UX requirements call out explicitly.
+fn render_no_fix_json(reports: &[ValidationReport]) -> String {
+    let report_payload: Vec<serde_json::Value> = reports
+        .iter()
+        .map(|r| {
+            let viols: Vec<serde_json::Value> = r
+                .violations
+                .iter()
+                .map(|v| {
+                    json!({
+                        "topic": r.topic,
+                        "code": v.code.as_str(),
+                        "file": v.file.display().to_string(),
+                        "line": v.line,
+                        "message": v.message,
+                    })
+                })
+                .collect();
+            json!({
+                "topic": r.topic,
+                "checks_run": r.checks_run,
+                "violations": viols,
+            })
+        })
+        .collect();
+
+    // CAST: `checks_run` is `usize`; we promote to `u64` for JSON to
+    // dodge the "not all archs are 64-bit" trap. No truncation since
+    // `usize::MAX <= u64::MAX` on every supported target.
+    let checks_run: u64 = reports.iter().map(|r| r.checks_run as u64).sum();
+    let violations_flat: Vec<serde_json::Value> = reports
+        .iter()
+        .flat_map(|r| {
+            r.violations.iter().map(move |v| {
+                json!({
+                    "topic": r.topic,
+                    "code": v.code.as_str(),
+                    "file": v.file.display().to_string(),
+                    "line": v.line,
+                    "message": v.message,
+                })
+            })
+        })
+        .collect();
+    let payload = json!({
+        "reports": report_payload,
+        "violations": violations_flat,
+        "checks_run": checks_run,
+    });
+    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_owned())
 }
 
 /// Render the fix summary as JSON, including the underlying validation
