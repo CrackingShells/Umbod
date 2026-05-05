@@ -46,6 +46,11 @@ mod validate;
 // has not yet adopted them.
 #[allow(dead_code)]
 mod ux;
+// Cross-skill integration adapters (e.g. `dirtree-rdm.sh` shell-out for
+// roadmap node updates). The binary uses these via the command handlers;
+// `dead_code` is suppressed for symmetry with the other shared modules.
+#[allow(dead_code)]
+mod integration;
 
 use std::io::Write as _;
 use std::process::ExitCode;

@@ -39,3 +39,8 @@ pub mod commands;
 /// tests in `tests/ux_*.rs` can call the public surface directly.
 #[path = "ux/mod.rs"]
 pub mod ux;
+
+/// Cross-skill integration glue (subprocess adapters for sibling
+/// skills like `managing-roadmaps`). See `src/integration/mod.rs`.
+#[path = "integration/mod.rs"]
+pub mod integration;
