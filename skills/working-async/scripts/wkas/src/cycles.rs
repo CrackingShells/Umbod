@@ -27,8 +27,17 @@
 //!   followed by a best-effort read-only chmod for immutability.
 //! - [`validate_handoff`] — re-parse + schema-check.
 //!
-//! Later steps in this module add the immutability hash check (Step 3)
-//! and concurrent-edit drift detection (Step 4).
+//! Step 3 — Cycle directory immutability hash:
+//! - [`compute_cycle_dir_hash`] — SHA-256 over the three per-cycle files
+//!   in fixed read order.
+//! - [`store_cycle_hash`] / [`load_cycle_hash`] — persist via
+//!   `refs/wkas/cycle-hashes/<slug>/<NNN>` (a tree-only commit whose
+//!   message contains the hex digest). Mirrors the snapshot-ref idiom
+//!   in [`crate::git_ops::write_pi_snapshot`].
+//! - [`check_cycle_immutability`] — recompute and compare; surface
+//!   [`CyclesError::ImmutabilityDrift`] on mismatch.
+//!
+//! Later steps add concurrent-edit drift detection (Step 4).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -650,4 +659,230 @@ fn find_closing_fence(s: &str) -> Option<usize> {
         return Some(offset);
     }
     None
+}
+
+// ---------------------------------------------------------------------------
+// Step 3: Cycle directory immutability hash
+// ---------------------------------------------------------------------------
+
+/// Fixed read order for [`compute_cycle_dir_hash`]. Reordering this list
+/// changes every existing cycle-dir hash and is therefore a
+/// protocol-visible change — keep this constant in sync with R01
+/// §"Cycle dir immutability".
+pub const CYCLE_FILES: [&str; 3] = ["HANDOFF.md", "ARTIFACTS.md", "WORKLOG.md"];
+
+/// Compute the SHA-256 hash of the three per-cycle files in `cycle_dir`.
+///
+/// Reads `HANDOFF.md`, `ARTIFACTS.md`, `WORKLOG.md` from `cycle_dir` in
+/// the fixed order given by [`CYCLE_FILES`], frames each as
+/// `<filename>:<bytes>\0` (mirrors [`crate::state::pi_files_hash`]),
+/// and returns the SHA-256 digest of the concatenation. The framing
+/// guards against boundary-injection rewrites: appending one file's
+/// contents to another and renaming cannot produce a colliding hash.
+///
+/// Missing files are treated as empty (consistent with `pi_files_hash`),
+/// but in practice all three files are present after a successful
+/// `finish-cycle` — a missing file already signals drift and the hash
+/// will still mismatch the stored value.
+///
+/// # Errors
+///
+/// Returns [`CyclesError::Io`] for any non-`NotFound` read failure.
+///
+/// # Memory
+///
+/// Reads each file fully into memory before hashing. The three cycle
+/// files are bounded by editor-friendly sizes (HANDOFF + ARTIFACTS
+/// rarely > 10 KiB; WORKLOG is the dominant term and rarely > 100 KiB).
+pub fn compute_cycle_dir_hash(cycle_dir: &Path) -> CyclesResult<[u8; 32]> {
+    use sha2::{Digest as _, Sha256};
+    let mut hasher = Sha256::new();
+    for name in CYCLE_FILES {
+        let path = cycle_dir.join(name);
+        let bytes = match fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(io_err(&path, e)),
+        };
+        hasher.update(name.as_bytes());
+        hasher.update(b":");
+        hasher.update(&bytes);
+        hasher.update(b"\0");
+    }
+    let out = hasher.finalize();
+    let mut hash = [0u8; 32];
+    // INDEX: copy the 32-byte SHA-256 digest into a fixed-size array. The
+    // `Sha256` output is statically `GenericArray<u8, U32>`, so the slice
+    // copy is bounds-safe by construction.
+    hash.copy_from_slice(&out);
+    Ok(hash)
+}
+
+/// Format a 32-byte digest as a 64-char lowercase hex string.
+fn hex_lower(bytes: &[u8; 32]) -> String {
+    let mut s = String::with_capacity(64);
+    for b in bytes {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+/// Parse a 64-char lowercase-hex string into a 32-byte digest.
+fn hex_to_digest(s: &str) -> Option<[u8; 32]> {
+    if s.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, chunk) in s.as_bytes().chunks(2).enumerate() {
+        // BORROW: `chunk` is a 2-byte slice of `s`'s bytes; we only read
+        // it for the parse and never retain the borrow.
+        let hi = hex_nibble(chunk[0])?;
+        let lo = hex_nibble(chunk[1])?;
+        // INDEX: `i` ranges from 0..32 because `chunks(2)` over a 64-byte
+        // string yields exactly 32 chunks; bounds-safe by construction.
+        out[i] = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
+const fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Reference name for the immutability hash of `(slug, cycle)`.
+///
+/// Format: `refs/wkas/cycle-hashes/<slug>/<NNN>` with three-digit
+/// zero-pad. Lives under `refs/wkas/` so it is invisible to `git
+/// log` / `git branch` / `git tag`, like the snapshot refs.
+#[must_use]
+pub fn cycle_hash_ref_name(slug: &str, cycle: u32) -> String {
+    format!("refs/wkas/cycle-hashes/{slug}/{cycle:03}")
+}
+
+/// Persist the cycle's immutability hash by force-updating
+/// `refs/wkas/cycle-hashes/<slug>/<NNN>` to a tree-only commit whose
+/// message body is the lowercase-hex digest.
+///
+/// The commit has no parent and an empty tree — its sole purpose is to
+/// anchor the digest under a ref. This mirrors
+/// [`crate::git_ops::write_pi_snapshot`]'s tree-only-commit idiom so the
+/// two ref namespaces share storage shape.
+///
+/// # Errors
+///
+/// - [`CyclesError::GitOps`] for any libgit2 failure (commit creation,
+///   ref update, signature lookup).
+pub fn store_cycle_hash(
+    repo: &Repository,
+    slug: &str,
+    cycle: u32,
+    hash: &[u8; 32],
+) -> CyclesResult<()> {
+    let treebuilder = repo
+        .treebuilder(None)
+        .map_err(|e| CyclesError::GitOps(e.into()))?;
+    let tree_oid = treebuilder.write().map_err(|e| CyclesError::GitOps(e.into()))?;
+    let tree = repo.find_tree(tree_oid).map_err(|e| CyclesError::GitOps(e.into()))?;
+
+    let sig = git2::Signature::now("wkas", "wkas@invalid.local")
+        .map_err(|e| CyclesError::GitOps(e.into()))?;
+    let hex = hex_lower(hash);
+    let message = format!("wkas cycle-hash: topic={slug} cycle={cycle:03}\n\n{hex}\n");
+    let commit_oid = repo
+        .commit(None, &sig, &sig, &message, &tree, &[])
+        .map_err(|e| CyclesError::GitOps(e.into()))?;
+
+    let ref_name = cycle_hash_ref_name(slug, cycle);
+    repo.reference(&ref_name, commit_oid, true, "wkas: store_cycle_hash")
+        .map_err(|e| CyclesError::GitOps(e.into()))?;
+    Ok(())
+}
+
+/// Load the previously-stored hash for `(slug, cycle)`.
+///
+/// Returns `None` if the ref does not exist (no prior `store_cycle_hash`
+/// call for this cycle).
+///
+/// # Errors
+///
+/// - [`CyclesError::GitOps`] for any libgit2 failure peeling the ref to
+///   a commit.
+/// - [`CyclesError::ImmutabilityDrift`] when the commit message exists
+///   but does not contain a 64-char lowercase-hex digest line — this
+///   signals foreign-tool tampering with the ref namespace.
+pub fn load_cycle_hash(
+    repo: &Repository,
+    slug: &str,
+    cycle: u32,
+) -> CyclesResult<Option<[u8; 32]>> {
+    let ref_name = cycle_hash_ref_name(slug, cycle);
+    let r = match repo.find_reference(&ref_name) {
+        Ok(r) => r,
+        Err(e) if e.code() == git2::ErrorCode::NotFound => return Ok(None),
+        Err(e) => return Err(CyclesError::GitOps(e.into())),
+    };
+    let commit = r.peel_to_commit().map_err(|e| CyclesError::GitOps(e.into()))?;
+    let msg = commit.message().unwrap_or("");
+    // Find the first line that is exactly 64 lowercase-hex characters.
+    let digest = msg.lines().find_map(|l| hex_to_digest(l.trim()));
+    match digest {
+        Some(d) => Ok(Some(d)),
+        None => Err(CyclesError::ImmutabilityDrift {
+            path: ref_name.clone(),
+            message: format!(
+                "cycle-hash ref `{ref_name}` does not contain a 64-char hex digest"
+            ),
+        }),
+    }
+}
+
+/// Recompute the cycle-dir hash and compare it to the stored value.
+///
+/// Returns `Ok(())` only when the ref exists and the stored digest
+/// matches the freshly-computed one byte-for-byte. A missing ref is
+/// surfaced as [`CyclesError::ImmutabilityDrift`] (an unfinalized cycle
+/// has no immutability claim to violate, but callers should never
+/// invoke `check_cycle_immutability` on one); a digest mismatch is the
+/// drift case proper.
+///
+/// # Errors
+///
+/// - [`CyclesError::ImmutabilityDrift`] when either the ref is missing
+///   or the recomputed hash differs from the stored hash. The error
+///   message includes both digests so the PI can grep an audit log.
+/// - [`CyclesError::Io`] / [`CyclesError::GitOps`] propagated from
+///   [`compute_cycle_dir_hash`] / [`load_cycle_hash`].
+pub fn check_cycle_immutability(
+    topic: &Topic,
+    repo: &Repository,
+    n: u32,
+) -> CyclesResult<()> {
+    let cycle_dir = cycle_dir_path(topic, n);
+    let computed = compute_cycle_dir_hash(&cycle_dir)?;
+    let stored = load_cycle_hash(repo, &topic.slug, n)?.ok_or_else(|| {
+        CyclesError::ImmutabilityDrift {
+            path: cycle_dir.display().to_string(),
+            message: format!(
+                "no stored hash for `{slug}/{n:03}`; cycle was never finalized",
+                slug = topic.slug,
+            ),
+        }
+    })?;
+    if computed == stored {
+        Ok(())
+    } else {
+        Err(CyclesError::ImmutabilityDrift {
+            path: cycle_dir.display().to_string(),
+            message: format!(
+                "cycle-dir hash drifted: stored={stored_hex}, computed={computed_hex}",
+                stored_hex = hex_lower(&stored),
+                computed_hex = hex_lower(&computed),
+            ),
+        })
+    }
 }
