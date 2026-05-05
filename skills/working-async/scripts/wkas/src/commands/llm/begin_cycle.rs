@@ -1,0 +1,304 @@
+//! `wkas begin-cycle <topic> [--resume] [--abort-prior]` — open a new cycle.
+//!
+//! Step 2 of the cmd-llm-cycle leaf. Atomically:
+//!
+//! 1. Detects orphan prior cycles via [`detect_orphan_cycle`]. Without
+//!    `--resume` or `--abort-prior` this refuses with a structured
+//!    diagnostic naming the orphan path; the LLM must pick one of the
+//!    two recovery flags.
+//! 2. With `--abort-prior`: shells out to a private abort helper that
+//!    deletes the orphan dir before continuing.
+//! 3. With `--resume`: takes ownership of the orphan dir; no fresh dir
+//!    is created. The orphan keeps its original cycle number.
+//! 4. Otherwise: allocates `next_cycle_number(topic)` and creates the
+//!    `cycles/cycle-NNN/` directory.
+//! 5. Snapshots the four PI files into
+//!    `refs/wkas/snapshots/<slug>/<NNN>` via [`write_pi_snapshot`].
+//! 6. Prints the cycle number, branch, and manifest paths the LLM will
+//!    consume during the cycle (mirrors `wake`'s manifest contract).
+//!
+//! Refusing on orphan keeps the cycle FSM monotone: every numbered
+//! cycle on disk corresponds to either a finalized tag or an explicit
+//! recovery path. The LLM does not silently overwrite a partial cycle.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{anyhow, Context as _, Result};
+use git2::Repository;
+use serde::Serialize;
+
+use crate::cycles::{
+    create_cycle_dir, cycle_dir_path, detect_orphan_cycle, latest_cycle, next_cycle_number,
+};
+use crate::git_ops::write_pi_snapshot;
+use crate::state::PI_FILES;
+use crate::topics::{enumerate_topics, Topic};
+
+/// JSON output schema for `begin-cycle`.
+///
+/// Carries the cycle number assigned, the topic branch, and the
+/// per-cycle manifest paths the LLM is expected to read during the
+/// cycle. `resumed` distinguishes "started fresh" (`false`) from
+/// "took ownership of an orphan" (`true`).
+#[derive(Debug, Clone, Serialize)]
+pub struct BeginCycleOutput {
+    /// Topic slug.
+    pub topic: String,
+    /// Cycle number that was opened.
+    pub cycle: u32,
+    /// `topic/<slug>` branch name (informational; the worktree is
+    /// already on this branch when the LLM reaches `begin-cycle`).
+    pub branch: String,
+    /// Absolute path to `cycles/cycle-NNN/` for the LLM to write into.
+    pub cycle_dir: PathBuf,
+    /// Manifest paths for the cycle (at minimum the four PI files;
+    /// matches `wake`'s contract for cycle continuity).
+    pub manifest_paths: Vec<PathBuf>,
+    /// `true` when the cycle is a `--resume` of an orphan; `false` for
+    /// a freshly allocated cycle number.
+    pub resumed: bool,
+}
+
+/// Run the `wkas begin-cycle` command end-to-end.
+///
+/// `project_root` is the project's git root; `topic` is the slug. The
+/// handler enumerates topics, picks the matching one, runs the orphan
+/// check, and dispatches to the resume / fresh path. The PI snapshot
+/// ref is written before the function returns so a finish-cycle drift
+/// check has something to compare against.
+///
+/// # Errors
+///
+/// Returns [`anyhow::Error`] when:
+/// - `topic` is not present under `__threads__/`;
+/// - opening the git repository fails;
+/// - orphan detection fails (I/O reading the cycles dir);
+/// - an orphan exists and neither `--resume` nor `--abort-prior` was
+///   passed (the structured-refusal path);
+/// - directory creation, file enumeration, or snapshot ref write fails.
+pub fn run_begin_cycle(
+    project_root: &Path,
+    topic: &str,
+    resume: bool,
+    abort_prior: bool,
+    json: bool,
+) -> Result<()> {
+    if resume && abort_prior {
+        return Err(anyhow!(
+            "--resume and --abort-prior are mutually exclusive; pick one"
+        ));
+    }
+
+    let topics = enumerate_topics(project_root)
+        .with_context(|| format!("failed to enumerate topics under `{}`", project_root.display()))?;
+    let resolved = find_topic(&topics, topic)?;
+
+    let repo = Repository::open(project_root).with_context(|| {
+        format!(
+            "failed to open git repository at `{}`",
+            project_root.display()
+        )
+    })?;
+
+    // ---- Orphan handling --------------------------------------------------
+    let orphan = detect_orphan_cycle(resolved, &repo)
+        .with_context(|| format!("orphan-cycle probe failed for topic `{topic}`"))?;
+    let (cycle_n, resumed) = match (orphan, resume, abort_prior) {
+        (Some(n), false, false) => {
+            // EXPLICIT: refuse with the orphan's path so the LLM sees
+            // exactly which directory needs reconciliation. The string
+            // mentions both flags so the recovery options are visible
+            // at the error site without re-reading docs.
+            let path = cycle_dir_path(resolved, n);
+            return Err(anyhow!(
+                "topic `{topic}` has an orphan cycle at `{path}` (cycle-{n:03}); \
+                 pass --resume to take ownership of it, or --abort-prior to discard it",
+                path = path.display(),
+            ));
+        }
+        (Some(n), true, false) => (n, true),
+        (Some(n), false, true) => {
+            abort_orphan_dir(resolved, n)?;
+            (next_cycle_number(resolved)?, false)
+        }
+        (None, true, false) => {
+            // EXPLICIT: --resume with no orphan is a no-op; treat it as
+            // a fresh begin so the LLM does not have to re-issue the
+            // command.
+            (next_cycle_number(resolved)?, false)
+        }
+        (None, false, true) => {
+            // EXPLICIT: --abort-prior with no orphan is a no-op too;
+            // mirrors the --resume case.
+            (next_cycle_number(resolved)?, false)
+        }
+        (None, false, false) => (next_cycle_number(resolved)?, false),
+        (_, true, true) => unreachable!("guarded above"),
+    };
+
+    // ---- Cycle directory --------------------------------------------------
+    let cycle_dir = if resumed {
+        cycle_dir_path(resolved, cycle_n)
+    } else {
+        create_cycle_dir(resolved, cycle_n)
+            .with_context(|| format!("failed to create cycle dir for topic `{topic}`"))?
+    };
+
+    // ---- PI snapshot ref --------------------------------------------------
+    write_topic_pi_snapshot(&repo, resolved, cycle_n)
+        .with_context(|| format!("failed to write PI snapshot for topic `{topic}` cycle-{cycle_n:03}"))?;
+
+    // ---- Output -----------------------------------------------------------
+    let manifest_paths = build_manifest_paths(resolved, cycle_n);
+    let output = BeginCycleOutput {
+        topic: resolved.slug.clone(),
+        cycle: cycle_n,
+        branch: format!("topic/{slug}", slug = resolved.slug),
+        cycle_dir,
+        manifest_paths,
+        resumed,
+    };
+
+    if json {
+        let s = serde_json::to_string_pretty(&output)
+            .context("failed to serialize begin-cycle output as JSON")?;
+        println!("{s}");
+    } else {
+        let resumed_label = if output.resumed { " (resumed orphan)" } else { "" };
+        println!(
+            "→ begin-cycle: topic=`{}` cycle-{cycle:03}{resumed_label}",
+            output.topic,
+            cycle = output.cycle,
+        );
+        println!("  branch: {}", output.branch);
+        println!("  cycle dir: {}", output.cycle_dir.display());
+        println!("  manifest:");
+        for p in &output.manifest_paths {
+            println!("    - {}", p.display());
+        }
+    }
+    Ok(())
+}
+
+/// Discard an orphan cycle directory in-place.
+///
+/// Used by [`run_begin_cycle`] when the caller passed `--abort-prior`.
+/// Step 4 of the leaf will export a public `run_abort_cycle` that
+/// mirrors the same delete logic plus refuses on tagged cycles; this
+/// helper is intentionally narrower (it is called only from the
+/// orphan-recovery path, and orphan cycles are by definition untagged).
+///
+/// # Errors
+///
+/// Returns [`anyhow::Error`] when the cycle directory cannot be
+/// removed.
+fn abort_orphan_dir(topic: &Topic, cycle: u32) -> Result<()> {
+    let dir = cycle_dir_path(topic, cycle);
+    if !dir.exists() {
+        return Ok(());
+    }
+    // Best-effort flip back to writable so `remove_dir_all` can unlink
+    // the read-only cycle artifacts left by a partial finish-cycle.
+    relax_readonly(&dir);
+    fs::remove_dir_all(&dir).with_context(|| {
+        format!(
+            "failed to discard orphan cycle dir `{}`",
+            dir.display()
+        )
+    })?;
+    Ok(())
+}
+
+/// Walk `dir` and clear the read-only bit on every regular file so a
+/// subsequent `remove_dir_all` can unlink them.
+///
+/// Errors are silently ignored — this is a best-effort hint to the
+/// platform; if it fails the subsequent `remove_dir_all` will surface
+/// a typed error to the caller.
+fn relax_readonly(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if let Ok(meta) = fs::metadata(&path) {
+            if meta.is_dir() {
+                relax_readonly(&path);
+            } else if let Ok(perms) = fs::metadata(&path).map(|m| m.permissions()) {
+                let mut perms = perms;
+                #[allow(clippy::permissions_set_readonly_false)]
+                perms.set_readonly(false);
+                let _ = fs::set_permissions(&path, perms);
+            }
+        }
+    }
+}
+
+/// Find the [`Topic`] matching `slug`.
+fn find_topic<'a>(topics: &'a [Topic], slug: &str) -> Result<&'a Topic> {
+    // BORROW: returns a shared reference into the caller's Vec; no
+    // ownership transfer.
+    topics
+        .iter()
+        .find(|t| t.slug == slug)
+        .ok_or_else(|| anyhow!("topic `{slug}` not found under __threads__/"))
+}
+
+/// Read the four PI files from `topic.root` and write them to the
+/// snapshot ref `refs/wkas/snapshots/<slug>/<NNN>`.
+fn write_topic_pi_snapshot(repo: &Repository, topic: &Topic, cycle: u32) -> Result<()> {
+    let mut entries: Vec<(PathBuf, Vec<u8>)> = Vec::with_capacity(PI_FILES.len());
+    for name in PI_FILES {
+        let p = topic.root.join(name);
+        let bytes = match fs::read(&p) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => {
+                return Err(anyhow!(
+                    "failed to read PI file `{}`: {e}",
+                    p.display()
+                ))
+            }
+        };
+        entries.push((PathBuf::from(name), bytes));
+    }
+    let refs: Vec<(&Path, Vec<u8>)> = entries
+        .iter()
+        .map(|(p, b)| (p.as_path(), b.clone()))
+        .collect();
+    write_pi_snapshot(repo, &topic.slug, cycle, &refs)
+        .map_err(|e| anyhow!("snapshot ref write failed: {e}"))?;
+    Ok(())
+}
+
+/// Build the per-cycle manifest path list — the four PI files plus the
+/// previous cycle's HANDOFF / WORKLOG when present.
+fn build_manifest_paths(topic: &Topic, current_cycle: u32) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::with_capacity(8);
+    out.push(topic.status_path.clone());
+    out.push(topic.intent_path.clone());
+    out.push(topic.questions_path.clone());
+    out.push(topic.inbox_path.clone());
+    if current_cycle > 0 {
+        // EXPLICIT: only point at a prior cycle when one exists; cycle 0
+        // has no predecessor on disk.
+        if let Ok(Some(latest_n)) = latest_cycle(topic) {
+            // For a fresh begin (current_cycle == latest_n + 1) we want
+            // latest_n; for a resumed begin (current_cycle == latest_n)
+            // we want latest_n - 1 (the cycle before the orphan we are
+            // resuming).
+            let prior = if current_cycle == latest_n {
+                latest_n.saturating_sub(1)
+            } else {
+                latest_n
+            };
+            let prior_dir = cycle_dir_path(topic, prior);
+            if prior_dir.is_dir() {
+                out.push(prior_dir.join("HANDOFF.md"));
+                out.push(prior_dir.join("WORKLOG.md"));
+            }
+        }
+    }
+    out
+}

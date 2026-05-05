@@ -1,0 +1,339 @@
+//! `wkas wake [--dry-run]` — topic-selection pipeline for the next cycle.
+//!
+//! The handler:
+//!
+//! 1. Enumerates every topic under `<project_root>/__threads__/`.
+//! 2. For each topic, applies the auto-flip rules from
+//!    [`crate::state::auto_flip`] and persists any state mutation to
+//!    STATUS.md atomically (skipped under `--dry-run`).
+//! 3. Filters to `state == Active`, ranks via [`crate::topics::select_next_topic`],
+//!    and returns the chosen topic plus the wake-up manifest paths.
+//! 4. Prints the result as either a human-formatted summary (default) or
+//!    a JSON object with `chosen`, `worktree`, `branch`, `manifest_paths`,
+//!    and `auto_flips`.
+//!
+//! The `--dry-run` flag inhibits *all* mutations: STATUS rewrites, stall
+//! counter probes, and worktree implications are surfaced but not
+//! executed. Tests rely on this for state-pure assertions.
+//!
+//! ## "Switching to the topic's worktree"
+//!
+//! `wake` cannot `chdir` the parent shell from a child process. The
+//! handler therefore *prints* the worktree path; the LLM is responsible
+//! for `cd`-ing into it. This matches R01's "the LLM consumes structured
+//! output" rule and keeps `wkas` shell-agnostic.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{anyhow, Context as _, Result};
+use git2::Repository;
+use serde::Serialize;
+
+use crate::cycles::{cycle_dir_path, latest_cycle};
+use crate::git_ops::{worktree_path, GitSnapshotLoader};
+use crate::state::{auto_flip, write_status, AutoFlipEvent};
+use crate::topics::{enumerate_topics, select_next_topic, CycleClock, Topic};
+
+/// Concrete [`CycleClock`] backed by [`crate::cycles::last_cycle_mtime`].
+///
+/// Mirrors the rationale on [`CycleClock`]: `wake` needs the production
+/// cycle-mtime probe, while tests pass deterministic stubs. The only
+/// state is a unit struct so the type is `Copy` and trivially safe to
+/// pass as `&dyn CycleClock`.
+struct FsCycleClock;
+
+impl CycleClock for FsCycleClock {
+    fn last_cycle_mtime(&self, topic: &Topic) -> Option<std::time::SystemTime> {
+        // Best-effort: any I/O failure becomes `None` (treated as
+        // "ancient" by the ranking pipeline). The ranking key folds
+        // `None` into `UNIX_EPOCH`, so a transient FS hiccup biases the
+        // topic younger but never panics or aborts wake.
+        crate::cycles::last_cycle_mtime(topic).ok().flatten()
+    }
+}
+
+/// JSON-serialisable view of one auto-flip event.
+///
+/// Mirrors [`AutoFlipEvent`] field-for-field but with kebab-case
+/// variant tags so the JSON output matches the design plan's schema
+/// vocabulary verbatim.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+// EXHAUSTIVE: parallel to [`AutoFlipEvent`]; new variants there require
+// a matching variant here. Keeping the two enums in lock-step is a
+// deliberate maintenance signal, not a forward-compat hook.
+pub enum AutoFlipJson {
+    /// `needs-pi-review → active` triggered by a resolution-shaped signal.
+    NeedsPiReviewToActive {
+        /// Topic slug whose state flipped.
+        topic: String,
+        /// Lowercase debug label of the signal class (`wkas-ack`,
+        /// `intent-revised`, …) for human readability.
+        signal: String,
+    },
+    /// `blocked → active` triggered by zero open questions.
+    BlockedToActive {
+        /// Topic slug whose state flipped.
+        topic: String,
+    },
+    /// Stall counter reached the threshold; topic flipped to `stalled`.
+    FlippedToStalled {
+        /// Topic slug whose state flipped.
+        topic: String,
+        /// Counter value at the moment of the flip.
+        counter: u32,
+    },
+}
+
+impl AutoFlipJson {
+    fn from_event(slug: &str, ev: &AutoFlipEvent) -> Self {
+        match ev {
+            AutoFlipEvent::NeedsPiReviewToActive { signal } => Self::NeedsPiReviewToActive {
+                topic: slug.to_owned(),
+                // BORROW: `format!` produces an owned String; the
+                // borrow of `signal` is short-lived for one Debug call.
+                signal: format!("{signal:?}"),
+            },
+            AutoFlipEvent::BlockedToActive => Self::BlockedToActive {
+                topic: slug.to_owned(),
+            },
+            AutoFlipEvent::FlippedToStalled { counter } => Self::FlippedToStalled {
+                topic: slug.to_owned(),
+                counter: *counter,
+            },
+        }
+    }
+}
+
+/// JSON output schema for `wkas wake`.
+///
+/// Carries the chosen topic's slug, branch name, worktree path, the
+/// ordered manifest paths the LLM must read, and the auto-flip events
+/// applied this wake. `chosen` is `None` when no topic was eligible.
+#[derive(Debug, Clone, Serialize)]
+pub struct WakeOutput {
+    /// Slug of the selected topic, or `None` when no topic was eligible.
+    pub chosen: Option<String>,
+    /// `topic/<slug>` branch name. `None` when `chosen` is `None`.
+    pub branch: Option<String>,
+    /// Absolute path to the topic's worktree under
+    /// `<project_root>/.wkas/worktrees/<slug>/`. `None` when no topic
+    /// was eligible.
+    pub worktree: Option<PathBuf>,
+    /// Ordered list of manifest paths the LLM must read on wake-up. See
+    /// [`build_manifest_paths`] for the exact order.
+    pub manifest_paths: Vec<PathBuf>,
+    /// Auto-flip events recorded across all topics this wake (not just
+    /// the chosen topic). The PI sees every state mutation surfaced.
+    pub auto_flips: Vec<AutoFlipJson>,
+    /// Diagnostic for the empty-result case. Set to
+    /// `"no_eligible_topic"` when `chosen` is `None`; empty otherwise.
+    pub result: String,
+}
+
+/// Run the `wkas wake` command end-to-end against `project_root`.
+///
+/// Steps (matching the leaf spec):
+///
+/// 1. Enumerate topics under `<project_root>/__threads__/`.
+/// 2. For each topic, run [`auto_flip`] with a [`GitSnapshotLoader`].
+///    Persist STATUS.md if `dry_run == false` and any rule fired.
+/// 3. Re-enumerate (cheap; reads four small files per topic) so the
+///    ranking sees the post-flip state, then call [`select_next_topic`].
+/// 4. Build the wake-up manifest path list against the chosen topic.
+/// 5. Print the result.
+///
+/// Exits with `Ok(())` and prints the structured `no_eligible_topic`
+/// result when no topic survives ranking — the binary harness maps
+/// that to a non-zero exit code via the `result` field.
+///
+/// # Errors
+///
+/// Returns [`anyhow::Error`] when:
+/// - `project_root` lacks `__threads__/` (propagated from
+///   [`enumerate_topics`]);
+/// - any topic's STATUS.md fails to parse;
+/// - `auto_flip` fails (snapshot load, I/O reading PI files);
+/// - STATUS write-back fails;
+/// - opening the git repository at `project_root` fails (auto-flip
+///   requires the snapshot loader, which needs the repo).
+pub fn run_wake(project_root: &Path, dry_run: bool, json: bool) -> Result<()> {
+    let repo = Repository::open(project_root).with_context(|| {
+        format!(
+            "failed to open git repository at `{}`",
+            project_root.display()
+        )
+    })?;
+
+    // Step 1: enumerate.
+    let topics = enumerate_topics(project_root)
+        .with_context(|| format!("failed to enumerate topics under `{}`", project_root.display()))?;
+
+    // Step 2: apply auto-flips. We collect events per-topic and persist
+    // STATUS only when (a) `--dry-run` was not set and (b) at least one
+    // rule fired. The snapshot loader reads from `repo`; topics with no
+    // prior cycle short-circuit inside `classify_signal` to
+    // `SignalClass::None`.
+    let loader = GitSnapshotLoader::new(&repo);
+    let mut all_events: Vec<AutoFlipJson> = Vec::new();
+    for topic in &topics {
+        let mut status = topic.status.clone();
+        let events = auto_flip(&topic.root, &mut status, &loader)
+            .with_context(|| format!("auto-flip failed for topic `{}`", topic.slug))?;
+        if !events.is_empty() && !dry_run {
+            // BORROW: `body` is read each pass via `parse_status` because
+            // the in-memory `Topic` only carries the parsed frontmatter.
+            // Re-reading is cheap (one ~KiB file per topic) and keeps the
+            // body byte-for-byte stable through write-back.
+            let (_existing_fm, body) = crate::state::parse_status(&topic.status_path)
+                .with_context(|| {
+                    format!(
+                        "failed to re-read STATUS for topic `{}` before write-back",
+                        topic.slug
+                    )
+                })?;
+            write_status(&topic.status_path, &status, &body).with_context(|| {
+                format!(
+                    "failed to write back STATUS for topic `{}`",
+                    topic.slug
+                )
+            })?;
+        }
+        for ev in &events {
+            all_events.push(AutoFlipJson::from_event(&topic.slug, ev));
+        }
+    }
+
+    // Step 3: re-enumerate so ranking sees the post-flip state. This
+    // re-reads STATUS.md from disk; under `--dry-run` we just re-use
+    // the original topics list (the auto-flip mutations were not
+    // persisted, so the on-disk view is unchanged).
+    let post_flip = if dry_run {
+        topics
+    } else {
+        enumerate_topics(project_root).with_context(|| {
+            format!(
+                "failed to re-enumerate topics after auto-flip under `{}`",
+                project_root.display()
+            )
+        })?
+    };
+
+    let chosen = select_next_topic(post_flip, &FsCycleClock);
+
+    // Step 4: build manifest paths against the chosen topic.
+    let output = match chosen {
+        Some(t) => {
+            let manifest_paths = build_manifest_paths(&t)?;
+            WakeOutput {
+                chosen: Some(t.slug.clone()),
+                branch: Some(format!("topic/{slug}", slug = t.slug)),
+                worktree: Some(worktree_path(project_root, &t.slug)),
+                manifest_paths,
+                auto_flips: all_events,
+                result: String::new(),
+            }
+        }
+        None => WakeOutput {
+            chosen: None,
+            branch: None,
+            worktree: None,
+            manifest_paths: Vec::new(),
+            auto_flips: all_events,
+            result: "no_eligible_topic".to_owned(),
+        },
+    };
+
+    // Step 5: print.
+    if json {
+        let s = serde_json::to_string_pretty(&output)
+            .context("failed to serialize wake output as JSON")?;
+        println!("{s}");
+    } else {
+        print_human(&output);
+    }
+    Ok(())
+}
+
+/// Wake-up manifest read order (R01 §"Wake-up").
+///
+/// Returned in the exact order the LLM must read. Paths that are not
+/// load-bearing for first-cycle topics (HANDOFF / WORKLOG of the
+/// previous cycle) are simply omitted when no prior cycle exists; the
+/// LLM treats absence as "fresh topic" rather than as an error.
+///
+/// Latest report under `__reports__/<topic>/` and `wkas-diff` output
+/// are not paths — they are computed artifacts surfaced by the LLM
+/// after reading the manifest. We document them in the human output
+/// instead of polluting the path list with synthetic entries.
+///
+/// # Errors
+///
+/// Returns [`anyhow::Error`] when [`latest_cycle`] fails (I/O reading
+/// the topic's `cycles/` directory). A *missing* `cycles/` directory
+/// is not an error — it means "first-cycle topic" and the previous
+/// cycle's HANDOFF / WORKLOG entries are simply absent from the list.
+fn build_manifest_paths(topic: &Topic) -> Result<Vec<PathBuf>> {
+    let mut out: Vec<PathBuf> = Vec::with_capacity(8);
+    out.push(topic.status_path.clone());
+    out.push(topic.intent_path.clone());
+    out.push(topic.questions_path.clone());
+    out.push(topic.inbox_path.clone());
+    if let Some(latest) = latest_cycle(topic)
+        .with_context(|| format!("failed to probe cycles dir for topic `{}`", topic.slug))?
+    {
+        let prior = cycle_dir_path(topic, latest);
+        out.push(prior.join("HANDOFF.md"));
+        out.push(prior.join("WORKLOG.md"));
+    }
+    Ok(out)
+}
+
+/// Print the wake result in human-readable form.
+fn print_human(out: &WakeOutput) {
+    if let Some(slug) = out.chosen.as_ref() {
+        println!("→ wake selected topic: {slug}");
+        if let Some(branch) = out.branch.as_ref() {
+            println!("  branch: {branch}");
+        }
+        if let Some(wt) = out.worktree.as_ref() {
+            println!("  worktree: {} (cd here)", wt.display());
+        }
+        if !out.manifest_paths.is_empty() {
+            println!("  manifest (read in order):");
+            for p in &out.manifest_paths {
+                println!("    - {}", p.display());
+            }
+        }
+    } else {
+        println!("× no eligible topic for wake (result={})", out.result);
+    }
+    if !out.auto_flips.is_empty() {
+        println!("  auto-flips applied:");
+        for ev in &out.auto_flips {
+            // BORROW: serde_json::to_string borrows ev for one call;
+            // failures here are surfaced as a fallback Debug print so
+            // the human path never errors out on display alone.
+            match serde_json::to_string(ev) {
+                Ok(s) => println!("    - {s}"),
+                Err(_) => println!("    - {ev:?}"),
+            }
+        }
+    }
+}
+
+/// Report a wake failure as a structured `Err` rather than the success
+/// `result: "no_eligible_topic"` form. Reserved for protocol-violation
+/// scenarios that callers must surface as exit-code-1.
+///
+/// Currently unused by [`run_wake`] but kept here so future leaf
+/// extensions (e.g. forced-failure flags) can attach to this entry
+/// point without re-deriving the message format.
+///
+/// # Errors
+///
+/// Always returns [`anyhow::Error`].
+#[allow(dead_code)]
+pub fn fail_wake(reason: &str) -> Result<()> {
+    Err(anyhow!("wkas wake failed: {reason}"))
+}

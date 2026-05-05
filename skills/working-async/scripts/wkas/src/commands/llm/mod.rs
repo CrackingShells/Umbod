@@ -1,63 +1,133 @@
-//! LLM-facing handler stubs.
+//! LLM-facing handler entry points.
 //!
-//! Each function prints `not yet implemented: <subcommand>` and returns
-//! [`Ok`] with exit code 0. Business logic lands in later leaf tasks.
+//! Each public function here is what `src/main.rs::dispatch` calls for
+//! one LLM-facing subcommand. The thin shims resolve the project root
+//! from the current working directory (R01 §"Folder protocol" locks
+//! `wkas` to a cwd-rooted CLI) and delegate to a per-subcommand module
+//! that holds the real logic. Tests bypass this resolver and call each
+//! command's `run_*` entry point with an explicit `project_root`.
 
 use crate::cli::CycleOutcome;
-use anyhow::Result;
-use std::path::Path;
+use anyhow::{Context as _, Result};
+use std::path::{Path, PathBuf};
 
-/// `wkas wake [--dry-run]` stub.
-pub fn wake(_dry_run: bool) -> Result<()> {
-    println!("not yet implemented: wake");
-    Ok(())
+pub mod abort_cycle;
+pub mod begin_cycle;
+pub mod diff;
+pub mod finish_cycle;
+pub mod wake;
+
+/// Resolve the project root from the process cwd.
+///
+/// At the CLI layer this is simply the process's current working
+/// directory — `wkas` is a cwd-rooted tool by design (R01 §"Folder
+/// protocol"). Tests bypass this resolver and call each command's
+/// `run_*` entry point with an explicit `project_root` so they can
+/// operate inside a `tempfile::tempdir()`.
+///
+/// # Errors
+///
+/// Returns [`anyhow::Error`] if [`std::env::current_dir`] fails (e.g.
+/// the cwd was deleted out from under the process).
+fn cwd_project_root() -> Result<PathBuf> {
+    std::env::current_dir().context("failed to read current working directory")
 }
 
-/// `wkas diff <topic> [--from N] [--to N]` stub.
-pub fn diff(_topic: &str, _from: Option<u32>, _to: Option<u32>) -> Result<()> {
-    println!("not yet implemented: diff");
-    Ok(())
+/// `wkas wake [--dry-run]` shim — see [`wake::run_wake`].
+///
+/// # Errors
+///
+/// Propagates any error from [`wake::run_wake`].
+pub fn wake(dry_run: bool, json: bool) -> Result<()> {
+    let root = cwd_project_root()?;
+    wake::run_wake(&root, dry_run, json)
 }
 
-/// `wkas begin-cycle <topic> [--resume] [--abort-prior]` stub.
-pub fn begin_cycle(_topic: &str, _resume: bool, _abort_prior: bool) -> Result<()> {
-    println!("not yet implemented: begin-cycle");
-    Ok(())
+/// `wkas diff <topic> [--from N] [--to N]` shim — see [`diff::run_diff`].
+///
+/// # Errors
+///
+/// Propagates any error from [`diff::run_diff`].
+pub fn diff(topic: &str, from: Option<u32>, to: Option<u32>, json: bool) -> Result<()> {
+    let root = cwd_project_root()?;
+    diff::run_diff(&root, topic, from, to, json)
 }
 
-/// `wkas finish-cycle <topic> --outcome ... --next-decision ... ...` stub.
+/// `wkas begin-cycle <topic> [--resume] [--abort-prior]` shim — see
+/// [`begin_cycle::run_begin_cycle`].
+///
+/// # Errors
+///
+/// Propagates any error from [`begin_cycle::run_begin_cycle`].
+pub fn begin_cycle(topic: &str, resume: bool, abort_prior: bool, json: bool) -> Result<()> {
+    let root = cwd_project_root()?;
+    begin_cycle::run_begin_cycle(&root, topic, resume, abort_prior, json)
+}
+
+/// `wkas finish-cycle <topic> --outcome ... --next-decision ... ...` shim
+/// — see [`finish_cycle::run_finish_cycle`].
 ///
 /// Argument list mirrors the design plan's `wkas finish-cycle` invocation:
 /// outcome, next-decision pointer, artifacts, roadmap refs, worklog file,
 /// optional escalation reason, and the `--no-tag` crash-recovery escape.
+///
+/// # Errors
+///
+/// Propagates any error from [`finish_cycle::run_finish_cycle`].
 #[allow(clippy::too_many_arguments)] // CLI surface mirrors design-plan signature 1:1.
 pub fn finish_cycle(
-    _topic: &str,
-    _outcome: CycleOutcome,
-    _next_decision: &str,
-    _artifacts: &[String],
-    _roadmap_refs: &[String],
-    _worklog_file: &Path,
-    _escalation_reason: Option<&str>,
-    _no_tag: bool,
+    topic: &str,
+    outcome: CycleOutcome,
+    next_decision: &str,
+    artifacts: &[String],
+    roadmap_refs: &[String],
+    worklog_file: &Path,
+    escalation_reason: Option<&str>,
+    no_tag: bool,
+    json: bool,
 ) -> Result<()> {
-    println!("not yet implemented: finish-cycle");
-    Ok(())
+    let root = cwd_project_root()?;
+    finish_cycle::run_and_print(
+        &root,
+        topic,
+        outcome,
+        next_decision,
+        artifacts,
+        roadmap_refs,
+        worklog_file,
+        escalation_reason,
+        no_tag,
+        json,
+    )
 }
 
-/// `wkas abort-cycle <topic>` stub.
-pub fn abort_cycle(_topic: &str) -> Result<()> {
-    println!("not yet implemented: abort-cycle");
-    Ok(())
+/// `wkas abort-cycle <topic>` shim — see [`abort_cycle::run_abort_cycle`].
+///
+/// # Errors
+///
+/// Propagates any error from [`abort_cycle::run_abort_cycle`].
+pub fn abort_cycle(topic: &str, json: bool) -> Result<()> {
+    let root = cwd_project_root()?;
+    abort_cycle::run_and_print(&root, topic, json)
 }
 
 /// `wkas ask <topic> "<question>"` stub.
+///
+/// # Errors
+///
+/// Currently never errors; returns [`Ok`] after printing the
+/// scaffold-time placeholder message.
 pub fn ask(_topic: &str, _question: &str) -> Result<()> {
     println!("not yet implemented: ask");
     Ok(())
 }
 
 /// `wkas inbox-ack <topic> --items i1,i2,...` stub.
+///
+/// # Errors
+///
+/// Currently never errors; returns [`Ok`] after printing the
+/// scaffold-time placeholder message.
 pub fn inbox_ack(_topic: &str, _items: &[String]) -> Result<()> {
     println!("not yet implemented: inbox-ack");
     Ok(())

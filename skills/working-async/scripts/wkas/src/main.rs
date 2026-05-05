@@ -102,13 +102,13 @@ fn dispatch(args: Cli) -> Result<()> {
         } => commands::shared::questions(all, topic.as_deref(), open, answered, json, no_color),
 
         // LLM cycle
-        Command::Wake { dry_run } => commands::llm::wake(dry_run),
-        Command::Diff { topic, from, to } => commands::llm::diff(&topic, from, to),
+        Command::Wake { dry_run } => commands::llm::wake(dry_run, json),
+        Command::Diff { topic, from, to } => commands::llm::diff(&topic, from, to, json),
         Command::BeginCycle {
             topic,
             resume,
             abort_prior,
-        } => commands::llm::begin_cycle(&topic, resume, abort_prior),
+        } => commands::llm::begin_cycle(&topic, resume, abort_prior, json),
         Command::FinishCycle {
             topic,
             outcome,
@@ -127,8 +127,9 @@ fn dispatch(args: Cli) -> Result<()> {
             &worklog_file,
             escalation_reason.as_deref(),
             no_tag,
+            json,
         ),
-        Command::AbortCycle { topic } => commands::llm::abort_cycle(&topic),
+        Command::AbortCycle { topic } => commands::llm::abort_cycle(&topic, json),
 
         // LLM signaling
         Command::Ask { topic, question } => commands::llm::ask(&topic, &question),

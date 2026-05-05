@@ -1,0 +1,183 @@
+//! Integration tests for `wkas abort-cycle` (Step 4 of cmd-llm-cycle).
+//!
+//! Each test plants a synthetic project under `tempdir()`, scaffolds a
+//! topic, and exercises the abort handler directly. Tests verify the
+//! happy path (post-begin-cycle abort), the refusal-on-tagged-cycle
+//! path, and that a fresh begin-cycle works after an abort.
+
+use std::fs;
+use std::path::Path;
+
+use git2::Repository;
+use tempfile::tempdir;
+use wkas::cli::CycleOutcome;
+use wkas::commands::llm::abort_cycle::run_abort_cycle;
+use wkas::commands::llm::begin_cycle::run_begin_cycle;
+use wkas::commands::llm::finish_cycle::{run_finish_cycle, FinishCycleArgs};
+use wkas::cycles::{cycle_dir_path, latest_cycle, next_cycle_number};
+use wkas::topics::enumerate_topics;
+
+// --- fixtures (mirror cmd_begin_cycle.rs) -----------------------------------
+
+fn init_repo_with_main_commit(dir: &Path) -> Repository {
+    let repo = Repository::init(dir).expect("init");
+    {
+        let mut cfg = repo.config().expect("config");
+        cfg.set_str("user.name", "wkas-test").unwrap();
+        cfg.set_str("user.email", "wkas-test@invalid.local").unwrap();
+    }
+    fs::write(dir.join("README.md"), "init\n").unwrap();
+    {
+        let mut idx = repo.index().expect("index");
+        idx.add_path(Path::new("README.md")).unwrap();
+        idx.write().unwrap();
+        let tree_oid = idx.write_tree().unwrap();
+        let tree = repo.find_tree(tree_oid).unwrap();
+        let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[]).unwrap();
+    }
+    let current_name: Option<String> = {
+        let head = repo.head().unwrap();
+        head.shorthand().map(str::to_owned)
+    };
+    if let Some(name) = current_name {
+        if name != "main" {
+            let mut branch = repo.find_branch(&name, git2::BranchType::Local).unwrap();
+            branch.rename("main", false).unwrap();
+            repo.set_head("refs/heads/main").unwrap();
+        }
+    }
+    repo
+}
+
+fn scaffold_topic_in_main(main_root: &Path, slug: &str) {
+    let topic_dir = main_root.join("__threads__").join(slug);
+    fs::create_dir_all(&topic_dir).unwrap();
+    let status = format!(
+        "---\n\
+         topic: {slug}\n\
+         state: active\n\
+         priority: normal\n\
+         review_cadence: per-cycle\n\
+         stall_threshold: 3\n\
+         escalation_reason: null\n\
+         proposed_resolution: false\n\
+         ---\n\
+         body\n",
+    );
+    fs::write(topic_dir.join("STATUS.md"), status).unwrap();
+    fs::write(topic_dir.join("INTENT.md"), "intent\n").unwrap();
+    fs::write(topic_dir.join("INBOX.md"), "").unwrap();
+    fs::write(topic_dir.join("QUESTIONS.md"), "# Questions\n").unwrap();
+}
+
+// --- happy path: abort after begin-cycle ------------------------------------
+
+#[test]
+fn cmd_abort_cycle_removes_cycle_dir_after_begin_cycle() {
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+
+    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+
+    let topic = enumerate_topics(dir.path())
+        .unwrap()
+        .into_iter()
+        .find(|t| t.slug == "alpha")
+        .unwrap();
+    let cycle_dir = cycle_dir_path(&topic, 0);
+    assert!(cycle_dir.is_dir(), "begin-cycle must have created the dir");
+
+    let out = run_abort_cycle(dir.path(), "alpha").expect("abort-cycle must succeed");
+    assert_eq!(out.cycle, Some(0));
+    assert!(!cycle_dir.exists(), "cycle dir must have been removed");
+}
+
+// --- refusal: tagged cycle is finalized -------------------------------------
+
+#[test]
+fn cmd_abort_cycle_refuses_on_tagged_cycle() {
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+
+    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+
+    // Run finish-cycle (with tag) to finalize cycle-000.
+    let worklog = dir.path().join("worklog.md");
+    fs::write(&worklog, "# log\n").unwrap();
+    let args = FinishCycleArgs {
+        topic: "alpha".to_owned(),
+        outcome: CycleOutcome::Open,
+        next_decision: "next".to_owned(),
+        artifacts: vec![],
+        roadmap_refs: vec![],
+        worklog_file: worklog,
+        escalation_reason: None,
+        no_tag: false,
+    };
+    run_finish_cycle(&args, dir.path()).expect("finish-cycle");
+
+    // abort-cycle must refuse.
+    let err = run_abort_cycle(dir.path(), "alpha").unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("finalized") || msg.contains("tag"),
+        "expected refusal diagnostic, got: {msg}"
+    );
+}
+
+// --- subsequent begin-cycle works after abort -------------------------------
+
+#[test]
+fn cmd_abort_cycle_then_begin_cycle_succeeds() {
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+
+    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle 0");
+    run_abort_cycle(dir.path(), "alpha").expect("abort-cycle");
+
+    // After abort, the topic has no on-disk cycle.
+    let topic = enumerate_topics(dir.path())
+        .unwrap()
+        .into_iter()
+        .find(|t| t.slug == "alpha")
+        .unwrap();
+    assert_eq!(latest_cycle(&topic).unwrap(), None);
+    assert_eq!(next_cycle_number(&topic).unwrap(), 0);
+
+    // A fresh begin-cycle re-allocates cycle-000.
+    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle 1");
+    let topic2 = enumerate_topics(dir.path())
+        .unwrap()
+        .into_iter()
+        .find(|t| t.slug == "alpha")
+        .unwrap();
+    assert_eq!(latest_cycle(&topic2).unwrap(), Some(0));
+    assert!(cycle_dir_path(&topic2, 0).is_dir());
+}
+
+// --- no-op: abort with nothing to abort -------------------------------------
+
+#[test]
+fn cmd_abort_cycle_returns_none_when_no_cycle_present() {
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+    let out = run_abort_cycle(dir.path(), "alpha").expect("abort-cycle no-op");
+    assert!(out.cycle.is_none());
+    assert!(out.removed_path.is_none());
+}
+
+// --- topic missing ----------------------------------------------------------
+
+#[test]
+fn cmd_abort_cycle_topic_not_found_errors() {
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    fs::create_dir_all(dir.path().join("__threads__")).unwrap();
+    let err = run_abort_cycle(dir.path(), "ghost").unwrap_err();
+    assert!(err.to_string().contains("ghost"));
+}
