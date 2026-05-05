@@ -133,6 +133,6 @@ fn dispatch(args: Cli) -> Result<()> {
 
         // LLM signaling
         Command::Ask { topic, question } => commands::llm::ask(&topic, &question, json),
-        Command::InboxAck { topic, items } => commands::llm::inbox_ack(&topic, &items),
+        Command::InboxAck { topic, items } => commands::llm::inbox_ack(&topic, &items, json),
     }
 }
