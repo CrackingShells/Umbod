@@ -15,8 +15,10 @@ use crate::cli::{PriorityLevel, ReportType};
 use anyhow::{Context as _, Result};
 use std::path::PathBuf;
 
+pub mod ack;
 pub mod asks;
 pub mod close;
+pub mod inbox;
 pub mod init;
 pub mod next;
 pub mod pause;
@@ -169,24 +171,25 @@ pub fn repair(topic: &str, confirm: bool, json: bool) -> Result<()> {
     repair::run_repair(&root, topic, confirm, json)
 }
 
-/// `wkas ack <topic>` stub.
+/// `wkas ack <topic>` shim — see [`ack::run_ack`].
 ///
 /// # Errors
 ///
-/// At scaffold time this handler is infallible.
-pub fn ack(_topic: &str) -> Result<()> {
-    println!("not yet implemented: ack");
-    Ok(())
+/// Propagates any error from [`ack::run_ack`].
+pub fn ack(topic: &str) -> Result<()> {
+    let root = cwd_project_root()?;
+    ack::run_ack(topic, &root)
 }
 
-/// `wkas inbox <topic> --append "..." [--re-cycle N]` stub.
+/// `wkas inbox <topic> --append "..." [--re-cycle N]` shim — see
+/// [`inbox::run_inbox_append`].
 ///
 /// # Errors
 ///
-/// At scaffold time this handler is infallible.
-pub fn inbox(_topic: &str, _append: &str, _re_cycle: Option<u32>) -> Result<()> {
-    println!("not yet implemented: inbox");
-    Ok(())
+/// Propagates any error from [`inbox::run_inbox_append`].
+pub fn inbox(topic: &str, append: &str, re_cycle: Option<u32>) -> Result<()> {
+    let root = cwd_project_root()?;
+    inbox::run_inbox_append(topic, append, re_cycle, &root)
 }
 
 /// `wkas search-reports <query> [--topic X] [--type T]` shim — see
