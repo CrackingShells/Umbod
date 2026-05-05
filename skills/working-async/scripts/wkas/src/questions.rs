@@ -1,0 +1,473 @@
+//! Standardized `QUESTIONS.md` parser, classifier, and writer.
+//!
+//! Format (R01 §"Standardized format for QUESTIONS.md"):
+//!
+//! ```text
+//! # Questions
+//!
+//! ## Q-001 Does the disulfide bond pattern match the canonical knot?
+//! *asked: cycle-002*
+//! *answer:*
+//!
+//! ## Q-002 Concentration range for the binding assay?
+//! *asked: cycle-003*
+//! *answer:* 1 nM to 10 µM, log-spaced. — PI, 2026-05-04
+//! ```
+//!
+//! Rules:
+//! - Each question is an `## Q-NNN <prompt>` H2 with a non-empty prompt.
+//! - The `*asked: cycle-N*` line is optional; absent → `asked_cycle: None`.
+//! - The `*answer:*` line is required. Anything between `*answer:*` and the
+//!   next `## ` (or EOF) — including content on the same line as
+//!   `*answer:*` itself — is the answer body.
+//! - A question is **open** iff its answer body is empty/whitespace.
+//! - Q-IDs are zero-padded to at least 3 digits: `Q-001`, …, `Q-100`,
+//!   `Q-1000`. Ranks 1–999 always print three digits; ≥ 1000 prints
+//!   the natural width.
+//!
+//! Strictness: the [`parse_questions`] parser is strict. Malformed sections
+//! (missing `*answer:*` line, duplicate Q-ID, missing prompt, malformed
+//! Q-ID) produce [`QuestionsError`]. The `validate` module surfaces these
+//! as user-facing warnings.
+
+use std::fs;
+use std::io::Write as _;
+use std::path::Path;
+
+use regex::Regex;
+
+use crate::topics::Topic;
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+/// Parsed view of a single H2 section in a `QUESTIONS.md` file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    /// Canonical zero-padded ID (e.g. `Q-001`).
+    pub id: String,
+    /// Cycle number captured from `*asked: cycle-N*` if present.
+    pub asked_cycle: Option<u32>,
+    /// Prompt text following the Q-ID on the H2 line. Trimmed.
+    pub prompt: String,
+    /// Answer body. `None` iff the answer block is empty/whitespace,
+    /// indicating an *open* question. The discriminant is set so a
+    /// caller can match `q.answer.is_none()` directly without re-running
+    /// the trim test.
+    pub answer: Option<String>,
+}
+
+impl Question {
+    /// `true` iff the answer block is empty or whitespace-only.
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        self.answer.is_none()
+    }
+}
+
+/// Failure modes for question parsing and writing.
+// EXHAUSTIVE: these are every external failure path in the parser; new
+// kinds of malformation must extend this enum (and `validate` surfaces
+// them in PI-readable form).
+#[derive(Debug, thiserror::Error)]
+pub enum QuestionsError {
+    /// I/O failure reading or writing `QUESTIONS.md`.
+    #[error("I/O error on {path}: {source}")]
+    Io {
+        /// Path that was being read or written.
+        path: String,
+        /// Underlying I/O error.
+        #[source]
+        source: std::io::Error,
+    },
+    /// `## Q-NNN` header had no prompt text after the Q-ID.
+    #[error("malformed question {id} in {path}: missing prompt after Q-ID")]
+    MissingPrompt {
+        /// Path to the `QUESTIONS.md` file.
+        path: String,
+        /// The Q-ID whose prompt was missing.
+        id: String,
+    },
+    /// Section was opened with `## Q-NNN …` but no `*answer:*` line was
+    /// found before the next `## ` or EOF.
+    #[error("malformed question {id} in {path}: missing `*answer:*` line")]
+    MissingAnswer {
+        /// Path to the `QUESTIONS.md` file.
+        path: String,
+        /// The Q-ID whose answer block was absent.
+        id: String,
+    },
+    /// Two `## Q-NNN` sections shared the same canonical ID.
+    #[error("duplicate question id {id} in {path}")]
+    DuplicateId {
+        /// Path to the `QUESTIONS.md` file.
+        path: String,
+        /// The Q-ID that appeared more than once.
+        id: String,
+    },
+    /// `## Q-NNN` was not a base-10 number ≥ 1.
+    #[error("malformed Q-ID {raw} in {path}: must match Q-\\d+")]
+    MalformedId {
+        /// Path to the `QUESTIONS.md` file.
+        path: String,
+        /// The raw H2 fragment that failed validation.
+        raw: String,
+    },
+}
+
+/// Result alias for fallible parsing/writing.
+pub type QuestionsResult<T> = std::result::Result<T, QuestionsError>;
+
+fn io_err(path: &Path, source: std::io::Error) -> QuestionsError {
+    QuestionsError::Io {
+        path: path.display().to_string(),
+        source,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ID formatting
+// ---------------------------------------------------------------------------
+
+/// Format a numeric rank as a canonical Q-ID string (`Q-001`, …, `Q-1000`).
+///
+/// Pads with leading zeros to width 3; numbers ≥ 1000 print at their
+/// natural width.
+#[must_use]
+pub fn format_q_id(rank: u32) -> String {
+    format!("Q-{rank:03}")
+}
+
+// ---------------------------------------------------------------------------
+// Parser
+// ---------------------------------------------------------------------------
+
+/// Match `## Q-NNN <prompt>` (the prompt may be empty, which we surface
+/// as a strict error). Captures `(rank_str, prompt)`.
+fn header_re() -> Regex {
+    // The H2 token requires `Q-` then ≥ 1 digit. Strict-mode validation
+    // (ensuring the rank is non-zero, padded enough) lives at the
+    // call-site.
+    Regex::new(r"^##\s+Q-(\d+)\s*(.*)$").expect("question header regex compiles")
+}
+
+fn asked_re() -> Regex {
+    // `*asked: cycle-N*` — italic markers required; `N` is base-10.
+    Regex::new(r"^\*asked:\s*cycle-(\d+)\*\s*$").expect("asked-cycle regex compiles")
+}
+
+/// Parse a `QUESTIONS.md`-shaped file at `path` into ordered questions.
+///
+/// # Errors
+///
+/// - [`QuestionsError::Io`] — read failure (other than `NotFound`,
+///   which yields an empty list).
+/// - [`QuestionsError::MalformedId`] — a section header could not be
+///   matched as `Q-\d+`.
+/// - [`QuestionsError::MissingPrompt`] — Q-ID present but the rest of
+///   the H2 line is empty/whitespace.
+/// - [`QuestionsError::MissingAnswer`] — section did not contain an
+///   `*answer:*` line before the next section or EOF.
+/// - [`QuestionsError::DuplicateId`] — same canonical Q-ID appeared
+///   twice.
+pub fn parse_questions(path: &Path) -> QuestionsResult<Vec<Question>> {
+    let raw = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io_err(path, e)),
+    };
+    parse_questions_str(path, &raw)
+}
+
+/// Parse a `QUESTIONS.md`-shaped string in memory.
+///
+/// `path_label` is only used to build error diagnostics; it is not
+/// touched on disk. Callers with a real path on hand should prefer
+/// [`parse_questions`]; this entry point is for snapshot bytes loaded
+/// from git or other in-memory sources.
+///
+/// # Errors
+///
+/// Same as [`parse_questions`] minus [`QuestionsError::Io`] (the
+/// in-memory parser performs no I/O).
+pub fn parse_questions_from_str(
+    path_label: &Path,
+    raw: &str,
+) -> QuestionsResult<Vec<Question>> {
+    parse_questions_str(path_label, raw)
+}
+
+fn parse_questions_str(path: &Path, raw: &str) -> QuestionsResult<Vec<Question>> {
+    let header = header_re();
+    let asked = asked_re();
+
+    #[derive(Default)]
+    struct Pending {
+        id: Option<String>,
+        rank: u32,
+        prompt: String,
+        asked_cycle: Option<u32>,
+        answer_seen: bool,
+        answer_buf: String,
+    }
+
+    let mut out: Vec<Question> = Vec::new();
+    let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut pending = Pending::default();
+    let mut in_section = false;
+
+    let flush =
+        |pending: &mut Pending,
+         out: &mut Vec<Question>,
+         seen: &mut std::collections::HashSet<String>|
+         -> QuestionsResult<()> {
+            // INDEX: caller guarantees `pending.id` is `Some` whenever
+            // `in_section` is true. We unwrap via take so the buffer is
+            // always reset, even on the error path.
+            let Some(id) = pending.id.take() else {
+                return Ok(());
+            };
+            let prompt = std::mem::take(&mut pending.prompt);
+            let asked_cycle = pending.asked_cycle.take();
+            let answer_raw = std::mem::take(&mut pending.answer_buf);
+            let answer_seen = pending.answer_seen;
+            pending.answer_seen = false;
+            pending.rank = 0;
+
+            if prompt.trim().is_empty() {
+                return Err(QuestionsError::MissingPrompt {
+                    path: path.display().to_string(),
+                    id,
+                });
+            }
+            if !answer_seen {
+                return Err(QuestionsError::MissingAnswer {
+                    path: path.display().to_string(),
+                    id,
+                });
+            }
+            if !seen.insert(id.clone()) {
+                return Err(QuestionsError::DuplicateId {
+                    path: path.display().to_string(),
+                    id,
+                });
+            }
+            let answer = if answer_raw.trim().is_empty() {
+                None
+            } else {
+                // BORROW: trim_end on a String slice — keep leading
+                // whitespace intact so multi-line answers preserve
+                // intentional indentation.
+                Some(answer_raw.trim_end().to_owned())
+            };
+            out.push(Question {
+                id,
+                asked_cycle,
+                prompt: prompt.trim().to_owned(),
+                answer,
+            });
+            Ok(())
+        };
+
+    for line in raw.lines() {
+        if let Some(caps) = header.captures(line) {
+            // Close out the prior section before starting a new one.
+            if in_section {
+                flush(&mut pending, &mut out, &mut seen_ids)?;
+            }
+            in_section = true;
+            // CAST: u32::from_str on ≤ 10 digits cannot exceed u32::MAX
+            // unless the input has > 10 digits; treat the parse failure
+            // as MalformedId.
+            let rank_raw = caps.get(1).expect("rank capture").as_str();
+            let prompt_raw = caps.get(2).expect("prompt capture").as_str();
+            let Ok(rank) = rank_raw.parse::<u32>() else {
+                return Err(QuestionsError::MalformedId {
+                    path: path.display().to_string(),
+                    raw: format!("Q-{rank_raw}"),
+                });
+            };
+            pending.id = Some(format_q_id(rank));
+            pending.rank = rank;
+            pending.prompt = prompt_raw.to_owned();
+            pending.asked_cycle = None;
+            pending.answer_seen = false;
+            pending.answer_buf.clear();
+        } else if in_section {
+            if let Some(caps) = asked.captures(line) {
+                if let Some(n) = caps.get(1).and_then(|m| m.as_str().parse::<u32>().ok()) {
+                    pending.asked_cycle = Some(n);
+                }
+            } else if let Some(tail) = line.strip_prefix("*answer:*") {
+                pending.answer_seen = true;
+                pending.answer_buf.clear();
+                let trimmed = tail.trim_start();
+                if !trimmed.is_empty() {
+                    pending.answer_buf.push_str(trimmed);
+                }
+            } else if pending.answer_seen {
+                if !pending.answer_buf.is_empty() {
+                    pending.answer_buf.push('\n');
+                }
+                pending.answer_buf.push_str(line);
+            }
+            // EXPLICIT: lines before `*answer:*` and after the optional
+            // `*asked:*` line are intentionally discarded — the format
+            // does not assign them a slot. `validate` warns on them via
+            // a separate lint.
+        }
+    }
+
+    if in_section {
+        flush(&mut pending, &mut out, &mut seen_ids)?;
+    }
+
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Counting / next-ID
+// ---------------------------------------------------------------------------
+
+/// Count open questions for `topic` (i.e. `q.answer.is_none()`).
+///
+/// Returns `0` if `QUESTIONS.md` is absent.
+///
+/// # Errors
+///
+/// Any [`QuestionsError`] from the strict parser. Missing file is
+/// silently treated as zero.
+pub fn count_open(topic: &Topic) -> QuestionsResult<usize> {
+    count_open_at(&topic.questions_path)
+}
+
+/// Path-targeted counterpart of [`count_open`] for callers that don't
+/// have a [`Topic`] (e.g. the in-place `state::count_open_questions`
+/// shim).
+///
+/// # Errors
+///
+/// See [`count_open`].
+pub fn count_open_at(path: &Path) -> QuestionsResult<usize> {
+    let qs = parse_questions(path)?;
+    Ok(qs.iter().filter(|q| q.is_open()).count())
+}
+
+/// Determine the next Q-ID to mint at `path`.
+///
+/// Selects `max(rank) + 1` across the parsed questions, padded via
+/// [`format_q_id`]. Returns `Q-001` when the file is absent or empty.
+///
+/// # Errors
+///
+/// Any [`QuestionsError`] from the strict parser.
+pub fn next_q_id(path: &Path) -> QuestionsResult<String> {
+    let qs = parse_questions(path)?;
+    let max_rank = qs
+        .iter()
+        .filter_map(|q| {
+            // Strip `Q-` and parse. Ranks are by construction valid
+            // because `parse_questions` produced them via `format_q_id`.
+            q.id.strip_prefix("Q-").and_then(|s| s.parse::<u32>().ok())
+        })
+        .max()
+        .unwrap_or(0);
+    Ok(format_q_id(max_rank + 1))
+}
+
+// ---------------------------------------------------------------------------
+// Writer
+// ---------------------------------------------------------------------------
+
+/// Atomically append a new question section to `QUESTIONS.md` at `path`.
+///
+/// Writes:
+///
+/// ```text
+/// ## <new-id> <prompt>
+/// *asked: cycle-<N>*    (only when `asked_cycle.is_some()`)
+/// *answer:*
+///
+/// ```
+///
+/// Behaviour:
+/// 1. Creates `path` (with a leading `# Questions\n\n` heading) if absent.
+/// 2. Determines the new ID via [`next_q_id`].
+/// 3. Ensures the file ends with a blank line before appending so the
+///    new H2 begins on its own paragraph.
+/// 4. Returns the newly minted Q-ID.
+///
+/// # Errors
+///
+/// - [`QuestionsError::Io`] for any I/O failure.
+/// - Any [`QuestionsError`] from the strict parser when computing
+///   `next_q_id` (i.e. caller cannot append to a malformed file
+///   without first repairing it).
+pub fn append_question(
+    path: &Path,
+    prompt: &str,
+    asked_cycle: Option<u32>,
+) -> QuestionsResult<String> {
+    let new_id = next_q_id(path)?;
+
+    // Read existing content (or seed with the canonical heading if
+    // absent) so we can normalize the trailing-blank-line invariant
+    // before appending.
+    let prior = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(io_err(path, e)),
+    };
+
+    let mut buf = if prior.is_empty() {
+        String::from("# Questions\n\n")
+    } else {
+        prior
+    };
+    // Ensure separation: end with `\n\n` so the new H2 is its own block.
+    while !buf.ends_with("\n\n") {
+        buf.push('\n');
+    }
+    buf.push_str("## ");
+    buf.push_str(&new_id);
+    buf.push(' ');
+    buf.push_str(prompt.trim_end());
+    buf.push('\n');
+    if let Some(cycle) = asked_cycle {
+        buf.push_str(&format!("*asked: cycle-{cycle}*\n"));
+    }
+    buf.push_str("*answer:*\n\n");
+
+    // Atomic write: temp + rename.
+    let parent = path
+        .parent()
+        .ok_or_else(|| QuestionsError::Io {
+            path: path.display().to_string(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "QUESTIONS.md path has no parent directory",
+            ),
+        })?;
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| QuestionsError::Io {
+            path: path.display().to_string(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "QUESTIONS.md path has no file name",
+            ),
+        })?;
+    let mut tmp_name = std::ffi::OsString::from(".");
+    tmp_name.push(file_name);
+    tmp_name.push(".tmp");
+    let tmp_path = parent.join(tmp_name);
+    {
+        let mut f = fs::File::create(&tmp_path).map_err(|source| io_err(&tmp_path, source))?;
+        f.write_all(buf.as_bytes())
+            .map_err(|source| io_err(&tmp_path, source))?;
+        f.sync_all().map_err(|source| io_err(&tmp_path, source))?;
+    }
+    fs::rename(&tmp_path, path).map_err(|source| io_err(path, source))?;
+    Ok(new_id)
+}

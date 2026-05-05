@@ -885,103 +885,64 @@ fn detect_inbox_re_cycle(snapshot: Option<&Vec<u8>>, live: Option<&Vec<u8>>) -> 
 /// non-empty `*answer:*` block in the live file but did not in the
 /// snapshot, return the question's ID.
 ///
-/// Question format (per design):
-/// ```text
-/// ## Q-001
-/// *question:* what should we do?
-/// *answer:*
-/// ```
-/// (empty `*answer:*` block = open; non-empty = answered.)
+/// Defers to [`crate::questions::parse_questions_from_str`] for the
+/// canonical parse. Malformed inputs are treated as "no signal" — the
+/// `validate` module surfaces malformation as a separate user-facing
+/// warning, so silently best-effort'ing the auto-flip path keeps the
+/// FSM monotone.
 fn detect_question_answered(
     snapshot: Option<&Vec<u8>>,
     live: Option<&Vec<u8>>,
 ) -> Option<String> {
+    use crate::questions::parse_questions_from_str;
     let live_str = std::str::from_utf8(live?.as_slice()).ok()?;
     let snap_str = snapshot
         .and_then(|b| std::str::from_utf8(b.as_slice()).ok())
         .unwrap_or("");
-    let live_answers = parse_answer_blocks(live_str);
-    let snap_answers = parse_answer_blocks(snap_str);
-    for (id, live_body) in live_answers {
-        if live_body.trim().is_empty() {
+    let live_qs = parse_questions_from_str(Path::new("<live>"), live_str).ok()?;
+    let snap_qs = parse_questions_from_str(Path::new("<snapshot>"), snap_str).unwrap_or_default();
+    let snap_open: HashMap<&str, bool> = snap_qs
+        .iter()
+        .map(|q| (q.id.as_str(), q.is_open()))
+        .collect();
+    for q in live_qs {
+        if q.is_open() {
             continue;
         }
-        let snap_body = snap_answers.get(&id).map(String::as_str).unwrap_or("");
-        if snap_body.trim().is_empty() {
-            return Some(id);
+        // Live answer is non-empty. Open in snapshot (or absent) → fresh
+        // answer → resolution-shaped signal.
+        if snap_open.get(q.id.as_str()).copied().unwrap_or(true) {
+            return Some(q.id);
         }
     }
     None
 }
 
-/// Parse a QUESTIONS.md-shaped string into `{question_id: answer_body}`.
-fn parse_answer_blocks(text: &str) -> HashMap<String, String> {
-    let mut out: HashMap<String, String> = HashMap::new();
-    let mut current_id: Option<String> = None;
-    let mut in_answer = false;
-    let mut answer_buf = String::new();
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("## ") {
-            // Flush previous block before starting a new one.
-            if let Some(id) = current_id.take() {
-                if in_answer {
-                    out.insert(id, std::mem::take(&mut answer_buf));
-                }
-            }
-            current_id = Some(rest.trim().to_owned());
-            in_answer = false;
-            answer_buf.clear();
-        } else if line.trim_start().starts_with("*answer:*") {
-            in_answer = true;
-            answer_buf.clear();
-            // Capture any inline content after `*answer:*` on the same line.
-            if let Some((_, tail)) = line.split_once("*answer:*") {
-                answer_buf.push_str(tail.trim());
-            }
-        } else if in_answer {
-            // `*question:*` on a subsequent line ends the answer block.
-            if line.trim_start().starts_with("*question:*") {
-                in_answer = false;
-            } else {
-                if !answer_buf.is_empty() {
-                    answer_buf.push('\n');
-                }
-                answer_buf.push_str(line);
-            }
-        }
-    }
-    if let Some(id) = current_id {
-        if in_answer {
-            out.insert(id, answer_buf);
-        }
-    }
-    out
-}
-
-/// Count open questions in a `QUESTIONS.md`-shaped file. A question is
-/// open iff its `*answer:*` block is empty (whitespace-only).
+/// Count open questions in a `QUESTIONS.md`-shaped file under `topic_root`.
+///
+/// A question is open iff its `*answer:*` block is empty (whitespace-only)
+/// per [`crate::questions::Question::is_open`]. Missing file → zero.
+///
+/// This function is a thin shim that delegates to
+/// [`crate::questions::count_open_at`]; the strict parser lives in the
+/// `questions` module per the module split done in the leaf task. Kept
+/// here only to preserve the existing `state::count_open_questions`
+/// public API consumed by the auto-flip integration tests.
 ///
 /// # Errors
 ///
-/// Returns [`std::io::Error`] for any non-`NotFound` read failure.
-/// Missing file is treated as zero open questions.
+/// Returns [`std::io::Error`] for any non-`NotFound` read failure or
+/// any strict-parse failure (mapped to `InvalidData`).
 pub fn count_open_questions(topic_root: &Path) -> std::io::Result<usize> {
     let path = topic_root.join("QUESTIONS.md");
-    let raw = match fs::read_to_string(&path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(e) => return Err(e),
-    };
-    let mut total: usize = 0;
-    let mut open: usize = 0;
-    for (_id, body) in parse_answer_blocks(&raw) {
-        total += 1;
-        if body.trim().is_empty() {
-            open += 1;
-        }
+    match crate::questions::count_open_at(&path) {
+        Ok(n) => Ok(n),
+        Err(crate::questions::QuestionsError::Io { source, .. }) => Err(source),
+        Err(other) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("invalid QUESTIONS.md at {}: {other}", path.display()),
+        )),
     }
-    let _ = total;
-    Ok(open)
 }
 
 /// Apply the three auto-flip rules from R01 §"Auto-flip rules" plus

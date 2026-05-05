@@ -138,11 +138,11 @@ fn auto_flip_classify_inbox_re_cycle() {
 fn auto_flip_classify_question_answered() {
     let dir = tempdir().unwrap();
     make_topic(dir.path());
-    let questions_v2 = "## Q-001\n*question:* what dtype?\n*answer:* float32 fits the budget.\n";
+    let questions_v2 = "## Q-001 what dtype?\n*asked: cycle-001*\n*answer:* float32 fits the budget.\n";
     write_pi(dir.path(), "intent", "i", questions_v2, "s");
 
     let mut snaps = MemSnapshots::default();
-    let questions_v1 = "## Q-001\n*question:* what dtype?\n*answer:*\n";
+    let questions_v1 = "## Q-001 what dtype?\n*asked: cycle-001*\n*answer:*\n";
     snaps.insert("test-topic", 1, snapshot("intent", "i", questions_v1, "s"));
 
     let signal = classify_signal(dir.path(), "test-topic", &snaps).unwrap();
@@ -186,11 +186,11 @@ fn auto_flip_classify_no_signal_when_pi_files_match_snapshot() {
 fn auto_flip_rule1_needs_pi_review_to_active_on_resolution_signal() {
     let dir = tempdir().unwrap();
     make_topic(dir.path());
-    let q_v2 = "## Q-001\n*question:* dtype?\n*answer:* f32.\n";
+    let q_v2 = "## Q-001 dtype?\n*asked: cycle-001*\n*answer:* f32.\n";
     write_pi(dir.path(), "intent", "i", q_v2, "s");
 
     let mut snaps = MemSnapshots::default();
-    let q_v1 = "## Q-001\n*question:* dtype?\n*answer:*\n";
+    let q_v1 = "## Q-001 dtype?\n*asked: cycle-001*\n*answer:*\n";
     snaps.insert("test-topic", 1, snapshot("intent", "i", q_v1, "s"));
 
     let mut status = fm(TopicState::NeedsPiReview, 3);
@@ -224,7 +224,7 @@ fn auto_flip_rule1_no_flip_on_ambient_signal() {
 fn auto_flip_rule2_blocked_to_active_when_all_questions_answered() {
     let dir = tempdir().unwrap();
     make_topic(dir.path());
-    let q = "## Q-001\n*question:* a?\n*answer:* yes.\n## Q-002\n*question:* b?\n*answer:* also yes.\n";
+    let q = "## Q-001 a?\n*answer:* yes.\n\n## Q-002 b?\n*answer:* also yes.\n";
     write_pi(dir.path(), "intent", "i", q, "s");
 
     let snaps = MemSnapshots::default();
@@ -238,7 +238,7 @@ fn auto_flip_rule2_blocked_to_active_when_all_questions_answered() {
 fn auto_flip_rule2_no_flip_when_open_question_remains() {
     let dir = tempdir().unwrap();
     make_topic(dir.path());
-    let q = "## Q-001\n*question:* a?\n*answer:* yes.\n## Q-002\n*question:* b?\n*answer:*\n";
+    let q = "## Q-001 a?\n*answer:* yes.\n\n## Q-002 b?\n*answer:*\n";
     write_pi(dir.path(), "intent", "i", q, "s");
 
     let snaps = MemSnapshots::default();
@@ -342,7 +342,7 @@ fn auto_flip_count_open_zero_when_questions_file_absent() {
 #[test]
 fn auto_flip_count_open_mixed_questions() {
     let dir = tempdir().unwrap();
-    let q = "## Q-001\n*question:* a?\n*answer:*\n## Q-002\n*question:* b?\n*answer:* yes.\n## Q-003\n*question:* c?\n*answer:*   \n";
+    let q = "## Q-001 a?\n*answer:*\n\n## Q-002 b?\n*answer:* yes.\n\n## Q-003 c?\n*answer:*   \n";
     fs::write(dir.path().join("QUESTIONS.md"), q).unwrap();
     assert_eq!(count_open_questions(dir.path()).unwrap(), 2);
 }

@@ -15,7 +15,13 @@ mod git_ops;
 // FSM into the command handlers.
 #[allow(dead_code)]
 mod state;
+// `topics` and `questions` are exercised via `lib.rs` and integration
+// tests; the binary's command handlers do not yet call them. Suppress
+// dead_code until the wake / ask / status handlers wire them in.
+#[allow(dead_code)]
 mod topics;
+#[allow(dead_code)]
+mod questions;
 mod validate;
 
 use anyhow::Result;
