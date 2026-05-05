@@ -26,9 +26,11 @@
 //! content (a corrupt `state` enum value, an ambiguous question) is
 //! reported, never guessed.
 //!
-//! Step 1 lives below. Steps 2 and 3 (aggregator / `--fix`) extend
-//! this file in subsequent commits.
+//! Step 1 lives below. Step 2 adds the [`validate_topic`] /
+//! [`validate_project`] aggregator and the [`report_human`] /
+//! [`report_json`] renderers; Step 3 adds the constrained `--fix`.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use git2::Repository;
@@ -37,7 +39,7 @@ use crate::cycles::{self, CyclesError};
 use crate::git_ops::worktree_path;
 use crate::questions;
 use crate::state;
-use crate::topics::Topic;
+use crate::topics::{enumerate_topics, Topic, TopicsError};
 
 // ===========================================================================
 // Step 1: types and per-invariant primitives
@@ -408,4 +410,348 @@ pub fn check_pi_files_present(topic: &Topic) -> Result<(), Vec<Violation>> {
     } else {
         Err(out)
     }
+}
+
+// ===========================================================================
+// Step 2: aggregator + reports
+// ===========================================================================
+
+/// Aggregated check result for a single topic.
+///
+/// `checks_run` counts how many primitive checks executed for this
+/// topic — useful for the human-readable summary line ("3 of 7 checks
+/// flagged a violation"). The count is incremented for every primitive
+/// the aggregator dispatches, regardless of whether it returned `Ok`
+/// or `Err`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidationReport {
+    /// Topic slug under `__threads__/`. For the synthetic
+    /// "topic-missing-status" report (STATUS.md unparseable), this is
+    /// the directory name observed during enumeration.
+    pub topic: String,
+    /// Every violation the per-check primitives surfaced for this
+    /// topic, in the order the checks ran.
+    pub violations: Vec<Violation>,
+    /// Number of primitive checks executed (always 7 in the current
+    /// taxonomy: status, questions, orphan, branch, cycle-immutability,
+    /// intent, pi-files).
+    pub checks_run: u32,
+}
+
+impl ValidationReport {
+    /// `true` iff zero violations were recorded.
+    #[must_use]
+    pub fn is_clean(&self) -> bool {
+        self.violations.is_empty()
+    }
+}
+
+/// Errors raised by [`validate_project`] when the topic enumeration
+/// itself fails (e.g. `__threads__/` is missing).
+// EXHAUSTIVE: enumeration failure is the only project-level error.
+// Per-topic failures are recorded inside [`ValidationReport`] rather
+// than bubbled out, so the aggregator never needs to short-circuit on
+// a single broken topic.
+#[derive(Debug, thiserror::Error)]
+pub enum ValidateError {
+    /// `__threads__/` is absent or unreadable.
+    #[error("topic enumeration failed: {0}")]
+    Enumerate(#[from] TopicsError),
+    /// I/O failure walking `__threads__/` for the lenient enumerator.
+    #[error("I/O error on {path}: {source}")]
+    Io {
+        /// Path that was being read.
+        path: String,
+        /// Underlying I/O error.
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// Result alias for [`validate_project`].
+pub type ValidateResult<T> = std::result::Result<T, ValidateError>;
+
+/// Run every primitive check on `topic` and collect violations.
+///
+/// Order of checks (also the order entries appear in the returned
+/// report's `violations` vec when more than one fails):
+/// 1. [`check_status_schema`]
+/// 2. [`check_questions_format`]
+/// 3. [`check_intent_present`]
+/// 4. [`check_pi_files_present`]
+/// 5. [`check_branch_alignment`]
+/// 6. [`check_orphan_cycles`]
+/// 7. [`check_cycle_immutability`]
+///
+/// `project_root` is the path that contains `__threads__/` and (in
+/// production) `.wkas/worktrees/<slug>/`; checks 5–7 use it.
+#[must_use]
+pub fn validate_topic(
+    topic: &Topic,
+    repo: &Repository,
+    project_root: &Path,
+) -> ValidationReport {
+    let mut violations: Vec<Violation> = Vec::new();
+    let mut checks_run: u32 = 0;
+
+    let mut run = |result: Result<(), Vec<Violation>>, count: &mut u32| {
+        *count = count.saturating_add(1);
+        if let Err(mut v) = result {
+            violations.append(&mut v);
+        }
+    };
+
+    run(check_status_schema(topic), &mut checks_run);
+    run(check_questions_format(topic), &mut checks_run);
+    run(check_intent_present(topic), &mut checks_run);
+    run(check_pi_files_present(topic), &mut checks_run);
+    run(
+        check_branch_alignment(topic, project_root),
+        &mut checks_run,
+    );
+    run(check_orphan_cycles(topic, repo), &mut checks_run);
+    run(check_cycle_immutability(topic, repo), &mut checks_run);
+
+    ValidationReport {
+        topic: topic.slug.clone(),
+        violations,
+        checks_run,
+    }
+}
+
+/// Walk `<project_root>/__threads__/*/` and return one
+/// [`ValidationReport`] per topic.
+///
+/// Uses the strict [`enumerate_topics`] when STATUS.md parses cleanly
+/// for every topic. When it does not, the function falls back to a
+/// lenient depth-1 walk that emits a [`ViolationCode::StatusFrontmatterSchema`]
+/// report for the broken topic and continues — `validate` must not
+/// short-circuit on the first malformed STATUS, otherwise a corrupt
+/// topic could mask drift in unrelated topics.
+///
+/// The repository is opened from `project_root` via [`Repository::discover`]
+/// so the call works whether `project_root` is the repo root or a
+/// subdirectory of it.
+///
+/// # Errors
+///
+/// - [`ValidateError::Enumerate`] when `__threads__/` is missing or
+///   unreadable in a way the lenient walker cannot recover from.
+/// - [`ValidateError::Io`] for raw I/O failures during the lenient
+///   walk fallback.
+pub fn validate_project(project_root: &Path) -> ValidateResult<Vec<ValidationReport>> {
+    let repo = Repository::discover(project_root).map_err(|err| ValidateError::Io {
+        path: project_root.display().to_string(),
+        source: std::io::Error::new(std::io::ErrorKind::NotFound, err.to_string()),
+    })?;
+
+    match enumerate_topics(project_root) {
+        Ok(topics) => Ok(topics
+            .iter()
+            .map(|t| validate_topic(t, &repo, project_root))
+            .collect()),
+        Err(TopicsError::ThreadsRootMissing { project_root: p }) => {
+            Err(ValidateError::Enumerate(TopicsError::ThreadsRootMissing {
+                project_root: p,
+            }))
+        }
+        // STATUS parse failed for at least one topic → fall back to
+        // lenient walk and record per-topic violations.
+        Err(TopicsError::StatusParse(_) | TopicsError::Io { .. }) => {
+            lenient_validate(&repo, project_root)
+        }
+    }
+}
+
+/// Lenient project walker for the case where strict
+/// [`enumerate_topics`] failed.
+///
+/// Per topic directory:
+/// 1. Try [`state::parse_status`]; on failure emit a single
+///    `StatusFrontmatterSchema` report and skip downstream checks
+///    (they would all spuriously fail on a half-built `Topic`).
+/// 2. On success, build a [`Topic`] manually (mirroring
+///    [`enumerate_topics`]'s field assignment) and run the full
+///    [`validate_topic`].
+fn lenient_validate(
+    repo: &Repository,
+    project_root: &Path,
+) -> ValidateResult<Vec<ValidationReport>> {
+    let threads_root = project_root.join("__threads__");
+    let entries = fs::read_dir(&threads_root).map_err(|source| ValidateError::Io {
+        path: threads_root.display().to_string(),
+        source,
+    })?;
+    let mut slugs: Vec<(String, PathBuf)> = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| ValidateError::Io {
+            path: threads_root.display().to_string(),
+            source,
+        })?;
+        let file_type = entry.file_type().map_err(|source| ValidateError::Io {
+            path: entry.path().display().to_string(),
+            source,
+        })?;
+        if !file_type.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        // BORROW: `name` is owned by the iterator; we copy it into a
+        // String once here.
+        let Some(s) = name.to_str() else { continue };
+        if s.starts_with('.') {
+            continue;
+        }
+        slugs.push((s.to_owned(), entry.path()));
+    }
+    slugs.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut out: Vec<ValidationReport> = Vec::with_capacity(slugs.len());
+    for (slug, root) in slugs {
+        let status_path = root.join("STATUS.md");
+        match state::parse_status(&status_path) {
+            Ok((status, _body)) => {
+                let topic = Topic {
+                    slug: slug.clone(),
+                    intent_path: root.join("INTENT.md"),
+                    inbox_path: root.join("INBOX.md"),
+                    questions_path: root.join("QUESTIONS.md"),
+                    status_path,
+                    cycles_dir: root.join("cycles"),
+                    root,
+                    status,
+                };
+                out.push(validate_topic(&topic, repo, project_root));
+            }
+            Err(err) => {
+                // STATUS unparseable: emit one synthetic report. We use
+                // 1 for `checks_run` because exactly one primitive
+                // (status_schema) effectively ran and failed.
+                let violation = Violation::whole_file(
+                    status_path,
+                    ViolationCode::StatusFrontmatterSchema,
+                    err.to_string(),
+                );
+                out.push(ValidationReport {
+                    topic: slug,
+                    violations: vec![violation],
+                    checks_run: 1,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Renderers
+// ---------------------------------------------------------------------------
+
+/// Render `reports` as a plain ASCII summary.
+///
+/// One section per topic. Clean topics render as a single-line `OK`
+/// entry; topics with violations expand each entry as
+/// `  <code>: <file>: <message>` (indented for grep-friendly scan).
+/// The trailing line is a project-level totals summary.
+///
+/// **No color, no Unicode symbols.** A later `cmd_ux_polish` leaf adds
+/// styling on top of the returned string; this module produces the
+/// stable plain text the styler decorates so downstream tooling (CI,
+/// pipelines) can rely on the textual shape.
+#[must_use]
+pub fn report_human(reports: &[ValidationReport]) -> String {
+    let mut out = String::new();
+    let mut total_violations: usize = 0;
+    for report in reports {
+        if report.is_clean() {
+            out.push_str(&format!(
+                "OK    {topic} ({checks} checks)\n",
+                topic = report.topic,
+                checks = report.checks_run,
+            ));
+        } else {
+            total_violations = total_violations.saturating_add(report.violations.len());
+            out.push_str(&format!(
+                "FAIL  {topic} ({n} violation(s) across {checks} checks)\n",
+                topic = report.topic,
+                n = report.violations.len(),
+                checks = report.checks_run,
+            ));
+            for v in &report.violations {
+                let line_part = match v.line {
+                    Some(l) => format!(":{l}"),
+                    None => String::new(),
+                };
+                out.push_str(&format!(
+                    "  {code}: {file}{line}: {msg}\n",
+                    code = v.code.as_str(),
+                    file = v.file.display(),
+                    line = line_part,
+                    msg = v.message,
+                ));
+            }
+        }
+    }
+    out.push_str(&format!(
+        "summary: {topics} topic(s), {viols} violation(s)\n",
+        topics = reports.len(),
+        viols = total_violations,
+    ));
+    out
+}
+
+/// Render `reports` as a JSON document.
+///
+/// Schema (one object per report, top-level array):
+///
+/// ```json
+/// [
+///   {
+///     "topic": "alpha",
+///     "checks_run": 7,
+///     "violations": [
+///       {
+///         "code": "missing-pi-file",
+///         "file": "/path/to/INBOX.md",
+///         "line": null,
+///         "message": "INBOX.md is missing; will be recreated by `wkas validate --fix`"
+///       }
+///     ]
+///   }
+/// ]
+/// ```
+///
+/// Field order is fixed by the `serde_json::json!` macro at the call
+/// site. `line` serialises as `null` when absent.
+///
+/// # Errors
+///
+/// Emits a fall-back string `[]` if `serde_json` ever fails to
+/// serialize (impossible for the closed schema below; the conditional
+/// is defensive). Production callers can [`unwrap`] the success path.
+#[must_use]
+pub fn report_json(reports: &[ValidationReport]) -> String {
+    let payload: Vec<serde_json::Value> = reports
+        .iter()
+        .map(|r| {
+            let viols: Vec<serde_json::Value> = r
+                .violations
+                .iter()
+                .map(|v| {
+                    serde_json::json!({
+                        "code": v.code.as_str(),
+                        "file": v.file.display().to_string(),
+                        "line": v.line,
+                        "message": v.message,
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "topic": r.topic,
+                "checks_run": r.checks_run,
+                "violations": viols,
+            })
+        })
+        .collect();
+    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "[]".to_owned())
 }
