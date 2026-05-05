@@ -15,8 +15,10 @@ use crate::cli::{PriorityLevel, ReportType};
 use anyhow::{Context as _, Result};
 use std::path::PathBuf;
 
+pub mod asks;
 pub mod close;
 pub mod init;
+pub mod next;
 pub mod pause;
 pub mod priority;
 pub mod reopen;
@@ -122,24 +124,24 @@ pub fn show(topic: &str, json: bool) -> Result<()> {
     show::run_show(&root, topic, json)
 }
 
-/// `wkas asks` stub.
+/// `wkas asks` shim — see [`asks::run_asks`].
 ///
 /// # Errors
 ///
-/// At scaffold time this handler is infallible.
-pub fn asks() -> Result<()> {
-    println!("not yet implemented: asks");
-    Ok(())
+/// Propagates any error from [`asks::run_asks`].
+pub fn asks(json: bool, no_color: bool) -> Result<()> {
+    let root = cwd_project_root()?;
+    asks::run_asks(&root, json, no_color)
 }
 
-/// `wkas next [--explain]` stub.
+/// `wkas next [--explain]` shim — see [`next::run_next`].
 ///
 /// # Errors
 ///
-/// At scaffold time this handler is infallible.
-pub fn next(_explain: bool) -> Result<()> {
-    println!("not yet implemented: next");
-    Ok(())
+/// Propagates any error from [`next::run_next`].
+pub fn next(explain: bool, json: bool, no_color: bool) -> Result<()> {
+    let root = cwd_project_root()?;
+    next::run_next(&root, explain, json, no_color)
 }
 
 /// `wkas validate [--fix --confirm]` stub.

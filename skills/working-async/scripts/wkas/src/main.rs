@@ -76,8 +76,8 @@ fn dispatch(args: Cli) -> Result<()> {
         // PI read
         Command::Status { detailed } => commands::pi::status(detailed, json, no_color),
         Command::Show { topic } => commands::pi::show(&topic, json),
-        Command::Asks => commands::pi::asks(),
-        Command::Next { explain } => commands::pi::next(explain),
+        Command::Asks => commands::pi::asks(json, no_color),
+        Command::Next { explain } => commands::pi::next(explain, json, no_color),
         Command::Validate { fix, confirm } => commands::pi::validate(fix, confirm),
         Command::Repair { topic } => commands::pi::repair(&topic),
         Command::Log { topic, cycle } => commands::shared::log(&topic, cycle),
