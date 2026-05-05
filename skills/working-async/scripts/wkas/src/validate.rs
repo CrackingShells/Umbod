@@ -755,3 +755,468 @@ pub fn report_json(reports: &[ValidationReport]) -> String {
         .collect();
     serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "[]".to_owned())
 }
+
+// ===========================================================================
+// Step 3: constrained `--fix`
+// ===========================================================================
+
+/// One auto-fix the [`fix_violations`] dry-run plan or live-write
+/// pass produced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixApplied {
+    /// File the fix wrote (or, in dry-run, would write).
+    pub file: PathBuf,
+    /// Violation code that triggered the fix.
+    pub code: ViolationCode,
+    /// Short description of the change ("inserted missing
+    /// `stall_threshold: 3`", "recreated empty INBOX.md", …).
+    pub change: String,
+}
+
+/// One violation the fixer chose not to repair, with rationale.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixSkipped {
+    /// File the violation applied to.
+    pub file: PathBuf,
+    /// Violation code that the fixer declined.
+    pub code: ViolationCode,
+    /// Why the fix was skipped — typically "code is never auto-fixed
+    /// per protocol" or "schema-level repair would require guessing
+    /// semantic content".
+    pub reason: String,
+}
+
+/// Diff plan / live-fix summary returned by [`fix_violations`].
+///
+/// In dry-run mode (`confirm == false`), `fixes_applied` describes the
+/// changes the live mode would make and `dry_run` is `true`. In live
+/// mode, `fixes_applied` describes the changes that were written and
+/// `dry_run` is `false`. `fixes_skipped` is identical in both modes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixSummary {
+    /// Fixes that landed (or in dry-run, would land).
+    pub fixes_applied: Vec<FixApplied>,
+    /// Violations the fixer left untouched, with rationale.
+    pub fixes_skipped: Vec<FixSkipped>,
+    /// `true` iff `confirm == false` was passed.
+    pub dry_run: bool,
+}
+
+impl FixSummary {
+    /// Concise human-readable rendering for the CLI handler to print.
+    #[must_use]
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        if self.dry_run {
+            out.push_str("dry-run (no writes): pass --confirm to apply\n");
+        }
+        for f in &self.fixes_applied {
+            let verb = if self.dry_run { "would fix" } else { "fixed" };
+            out.push_str(&format!(
+                "{verb}  {code}  {file}  {change}\n",
+                code = f.code.as_str(),
+                file = f.file.display(),
+                change = f.change,
+            ));
+        }
+        for s in &self.fixes_skipped {
+            out.push_str(&format!(
+                "skip   {code}  {file}  {reason}\n",
+                code = s.code.as_str(),
+                file = s.file.display(),
+                reason = s.reason,
+            ));
+        }
+        out
+    }
+}
+
+/// Apply the narrow subset of schema-level repairs.
+///
+/// Auto-fixable codes (per R01 §"--fix is intentionally narrow"):
+/// - [`ViolationCode::StatusFrontmatterSchema`] when the cause is a
+///   missing optional field (`priority`, `review_cadence`,
+///   `stall_threshold`). Repair: re-emit the YAML with the safe
+///   default for the missing field. **Never** repaired: missing
+///   `topic`/`state`, invalid `state` enum value (would require
+///   guessing).
+/// - [`ViolationCode::MissingPiFile`] for INBOX.md / QUESTIONS.md.
+///   Repair: create the file with the canonical header
+///   (`# Inbox\n` / `# Questions\n`).
+///
+/// Never auto-fixed (always recorded in `fixes_skipped`):
+/// - [`ViolationCode::QuestionsMalformed`] — semantic content.
+/// - [`ViolationCode::IntentMissing`] — PI authors the brief.
+/// - [`ViolationCode::BranchMisaligned`] — git operation, not a file edit.
+/// - [`ViolationCode::OrphanCycleDir`] — `wkas abort-cycle` recovery path.
+/// - [`ViolationCode::CycleDirHashDrift`] — drift demands PI audit.
+///
+/// Behaviour:
+/// 1. Iterate every violation across every report.
+/// 2. For auto-fixable codes, compute the would-be repair (`FixApplied`
+///    entry).
+/// 3. If `confirm == false`, return without writing. The summary is
+///    the dry-run plan the CLI prints to stderr before requesting
+///    `--confirm`.
+/// 4. If `confirm == true`, apply each fix (write the file).
+///
+/// # Errors
+///
+/// Returns [`std::io::Error`] for any I/O failure during the live
+/// write pass. Dry-run mode never raises an `Err` — it touches no
+/// filesystem.
+pub fn fix_violations(
+    reports: &[ValidationReport],
+    confirm: bool,
+) -> std::io::Result<FixSummary> {
+    let mut applied: Vec<FixApplied> = Vec::new();
+    let mut skipped: Vec<FixSkipped> = Vec::new();
+
+    for report in reports {
+        for v in &report.violations {
+            match v.code {
+                ViolationCode::StatusFrontmatterSchema => {
+                    match plan_status_fix(&v.file) {
+                        Ok(Some(plan)) => applied.push(plan),
+                        Ok(None) => skipped.push(FixSkipped {
+                            file: v.file.clone(),
+                            code: v.code,
+                            reason:
+                                "STATUS schema breakage requires PI input (missing topic/state \
+                                 or invalid state enum value); never auto-fixed"
+                                    .to_owned(),
+                        }),
+                        Err(e) => skipped.push(FixSkipped {
+                            file: v.file.clone(),
+                            code: v.code,
+                            reason: format!("could not plan STATUS repair: {e}"),
+                        }),
+                    }
+                }
+                ViolationCode::MissingPiFile => {
+                    let label = v
+                        .file
+                        .file_name()
+                        // BORROW: file_name returns Option<&OsStr>; we
+                        // only need a UTF-8 view to choose the header.
+                        .and_then(|os| os.to_str())
+                        .unwrap_or("");
+                    if let Some(header) = canonical_header_for(label) {
+                        applied.push(FixApplied {
+                            file: v.file.clone(),
+                            code: v.code,
+                            change: format!(
+                                "create {label} with canonical header `{header_label}`",
+                                header_label = header.trim_end(),
+                            ),
+                        });
+                    } else {
+                        skipped.push(FixSkipped {
+                            file: v.file.clone(),
+                            code: v.code,
+                            reason: format!(
+                                "missing PI file `{label}` is not auto-creatable \
+                                 (only INBOX.md and QUESTIONS.md are)"
+                            ),
+                        });
+                    }
+                }
+                // Codes the protocol declares non-auto-fixable.
+                ViolationCode::QuestionsMalformed => skipped.push(FixSkipped {
+                    file: v.file.clone(),
+                    code: v.code,
+                    reason: "QUESTIONS semantic content is never auto-rewritten".to_owned(),
+                }),
+                ViolationCode::IntentMissing => skipped.push(FixSkipped {
+                    file: v.file.clone(),
+                    code: v.code,
+                    reason: "INTENT.md is PI-authored; the LLM never invents a brief".to_owned(),
+                }),
+                ViolationCode::BranchMisaligned => skipped.push(FixSkipped {
+                    file: v.file.clone(),
+                    code: v.code,
+                    reason:
+                        "branch misalignment is a git checkout operation, not a file edit"
+                            .to_owned(),
+                }),
+                ViolationCode::OrphanCycleDir => skipped.push(FixSkipped {
+                    file: v.file.clone(),
+                    code: v.code,
+                    reason:
+                        "orphan cycle dir requires `wkas abort-cycle` recovery; never \
+                         auto-fixed"
+                            .to_owned(),
+                }),
+                ViolationCode::CycleDirHashDrift => skipped.push(FixSkipped {
+                    file: v.file.clone(),
+                    code: v.code,
+                    reason:
+                        "cycle-dir drift demands PI audit; auto-rewriting would mask \
+                         tampering"
+                            .to_owned(),
+                }),
+            }
+        }
+    }
+
+    let dry_run = !confirm;
+    if confirm {
+        for fix in &applied {
+            apply_fix(fix)?;
+        }
+    }
+    Ok(FixSummary {
+        fixes_applied: applied,
+        fixes_skipped: skipped,
+        dry_run,
+    })
+}
+
+/// Canonical header for an auto-recreatable PI file.
+///
+/// Returns `None` for filenames that are not in the auto-fix
+/// allow-list (INBOX.md, QUESTIONS.md).
+fn canonical_header_for(file_name: &str) -> Option<&'static str> {
+    match file_name {
+        "INBOX.md" => Some("# Inbox\n"),
+        "QUESTIONS.md" => Some("# Questions\n"),
+        _ => None,
+    }
+}
+
+/// Plan a STATUS.md repair, returning the would-be [`FixApplied`] when
+/// the breakage is auto-fixable, or `None` when it requires PI input.
+///
+/// Auto-fixable shape: file exists, has a YAML frontmatter, parses as
+/// a `serde_yaml::Mapping`, has a non-empty `topic` and a `state`
+/// value that round-trips through [`state::StatusFrontmatter`] once
+/// the optional fields have been defaulted.
+///
+/// Non-auto-fixable shapes (return `None`):
+/// - file missing or has no `---` fence;
+/// - YAML cannot be parsed even as a `Mapping`;
+/// - `topic` field absent or empty;
+/// - `state` field absent or contains an invalid enum value.
+fn plan_status_fix(path: &Path) -> std::io::Result<Option<FixApplied>> {
+    let raw = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+
+    // Frame: `---\n<yaml>\n---\n<body>`. Identical framing rules as
+    // `state::parse_status_str`; we cannot reuse that parser because
+    // it raises typed errors before we get the `Mapping` view.
+    let after_open = match raw
+        .strip_prefix("---\n")
+        .or_else(|| raw.strip_prefix("---\r\n"))
+    {
+        Some(s) => s,
+        None => return Ok(None),
+    };
+    let close_idx = match find_closing_fence(after_open) {
+        Some(i) => i,
+        None => return Ok(None),
+    };
+    // INDEX: `close_idx` is produced by `find_closing_fence` which
+    // walks `after_open` line-by-line; it is a valid UTF-8 boundary
+    // inside the same string slice.
+    let yaml_src = &after_open[..close_idx];
+
+    let value: serde_yaml::Value = match serde_yaml::from_str(yaml_src) {
+        Ok(v) => v,
+        Err(_) => return Ok(None),
+    };
+    let serde_yaml::Value::Mapping(map) = value else {
+        return Ok(None);
+    };
+
+    // Required fields the fixer will not synthesise.
+    let topic_ok = map
+        .get(serde_yaml::Value::String("topic".to_owned()))
+        .and_then(serde_yaml::Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let state_value =
+        match map.get(serde_yaml::Value::String("state".to_owned())) {
+            Some(serde_yaml::Value::String(s)) => s.clone(),
+            _ => return Ok(None),
+        };
+    if !topic_ok {
+        return Ok(None);
+    }
+
+    // Whether the `state` string round-trips through TopicState. If it
+    // doesn't, refuse to fix — guessing the intended state is exactly
+    // the protocol-forbidden case.
+    let state_str = state_value.as_str();
+    let state_ok = matches!(
+        state_str,
+        "active"
+            | "needs-pi-review"
+            | "blocked"
+            | "paused"
+            | "stalled"
+            | "closed"
+    );
+    if !state_ok {
+        return Ok(None);
+    }
+
+    // Identify which optional fields are missing — those drive the
+    // describe-the-change line.
+    let mut missing: Vec<&str> = Vec::new();
+    for k in ["priority", "review_cadence", "stall_threshold"] {
+        if !map.contains_key(serde_yaml::Value::String(k.to_owned())) {
+            missing.push(k);
+        }
+    }
+
+    // If nothing is missing, the failure was a quoting/indentation
+    // issue (or some other non-schema-level YAML breakage). Re-emit
+    // unconditionally — that *is* the auto-fix for those cases.
+    let change = if missing.is_empty() {
+        "re-emit YAML frontmatter with serde_yaml canonical formatting".to_owned()
+    } else {
+        format!(
+            "insert default(s) for: {}",
+            missing.join(", "),
+        )
+    };
+    Ok(Some(FixApplied {
+        file: path.to_path_buf(),
+        code: ViolationCode::StatusFrontmatterSchema,
+        change,
+    }))
+}
+
+/// Apply one [`FixApplied`] to disk.
+///
+/// Dispatches by code: STATUS frontmatter → re-emit via
+/// [`state::write_status`] with defaults filled in; missing PI file →
+/// create with canonical header.
+fn apply_fix(fix: &FixApplied) -> std::io::Result<()> {
+    match fix.code {
+        ViolationCode::StatusFrontmatterSchema => apply_status_fix(&fix.file),
+        ViolationCode::MissingPiFile => {
+            let label = fix
+                .file
+                .file_name()
+                .and_then(|os| os.to_str())
+                .unwrap_or("");
+            let Some(header) = canonical_header_for(label) else {
+                // Should not happen — `plan_status_fix`'s sibling for
+                // this branch already excluded non-allow-listed files
+                // — but handle defensively.
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("not auto-creatable: {label}"),
+                ));
+            };
+            if let Some(parent) = fix.file.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&fix.file, header)?;
+            Ok(())
+        }
+        // Any other code reaching here is a logic bug in
+        // `fix_violations`'s allow-list.
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "code `{}` is not auto-fixable; should have been routed to skipped",
+                fix.code.as_str(),
+            ),
+        )),
+    }
+}
+
+/// Re-read STATUS.md as a `Mapping`, fill in missing optional fields
+/// with safe defaults, deserialise as [`state::StatusFrontmatter`],
+/// and re-write atomically via [`state::write_status`].
+fn apply_status_fix(path: &Path) -> std::io::Result<()> {
+    let raw = fs::read_to_string(path)?;
+    let after_open = raw
+        .strip_prefix("---\n")
+        .or_else(|| raw.strip_prefix("---\r\n"))
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "STATUS.md missing leading `---` fence",
+            )
+        })?;
+    let close_idx = find_closing_fence(after_open).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "STATUS.md unterminated frontmatter",
+        )
+    })?;
+    // INDEX: `close_idx` produced by `find_closing_fence`; valid UTF-8
+    // boundary in the same string slice (see `plan_status_fix`).
+    let yaml_src = &after_open[..close_idx];
+    let after_close = &after_open[close_idx..];
+    let body = after_close
+        .strip_prefix("---\n")
+        .or_else(|| after_close.strip_prefix("---\r\n"))
+        .or_else(|| after_close.strip_prefix("---"))
+        .unwrap_or(after_close);
+
+    let mut value: serde_yaml::Value = serde_yaml::from_str(yaml_src)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+    let serde_yaml::Value::Mapping(ref mut map) = value else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "STATUS.md frontmatter is not a YAML mapping",
+        ));
+    };
+
+    // Insert safe defaults for the optional fields if absent. Spelling
+    // matches `state::StatusFrontmatter` field names verbatim.
+    let defaults: [(&str, serde_yaml::Value); 3] = [
+        (
+            "priority",
+            serde_yaml::Value::String("normal".to_owned()),
+        ),
+        (
+            "review_cadence",
+            serde_yaml::Value::String("per-cycle".to_owned()),
+        ),
+        (
+            "stall_threshold",
+            serde_yaml::Value::Number(serde_yaml::Number::from(3u32)),
+        ),
+    ];
+    for (k, default) in defaults {
+        let key = serde_yaml::Value::String(k.to_owned());
+        if !map.contains_key(&key) {
+            map.insert(key, default);
+        }
+    }
+
+    // Now deserialise as the typed schema; if this fails, the
+    // breakage was beyond schema-level repair — surface as IO error.
+    let fm: state::StatusFrontmatter = serde_yaml::from_value(value)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+
+    state::write_status(path, &fm, body)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
+}
+
+/// Locate the next line consisting solely of `---` (LF or CRLF).
+/// Mirrors the helper in `state.rs`/`cycles.rs` so this module does
+/// not need to expose the parser internals.
+fn find_closing_fence(s: &str) -> Option<usize> {
+    let mut offset = 0usize;
+    for line in s.split_inclusive('\n') {
+        let trimmed = line.strip_suffix('\n').unwrap_or(line);
+        let trimmed = trimmed.strip_suffix('\r').unwrap_or(trimmed);
+        if trimmed == "---" {
+            return Some(offset);
+        }
+        offset += line.len();
+    }
+    let tail = &s[offset..];
+    if tail == "---" {
+        return Some(offset);
+    }
+    None
+}
