@@ -15,6 +15,10 @@ mod git_ops;
 // FSM into the command handlers.
 #[allow(dead_code)]
 mod state;
+// `topics` is exercised via `lib.rs` and integration tests; the binary's
+// command handlers do not yet call it. Suppress dead_code until the wake
+// / status handlers wire it in.
+#[allow(dead_code)]
 mod topics;
 mod validate;
 
