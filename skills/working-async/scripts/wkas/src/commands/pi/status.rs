@@ -412,8 +412,13 @@ fn render_status_json(rows: &[StatusRow], detailed: bool, topics: &[Topic]) -> S
         .iter()
         .enumerate()
         .map(|(idx, row)| {
+            // The `slug` alias mirrors the cmd_ux_polish leaf spec
+            // ("each has `slug`, `state`, `priority`"); the original
+            // `topic` field stays populated so earlier dashboard tests
+            // keep passing.
             let mut obj = json!({
                 "topic": row.slug,
+                "slug": row.slug,
                 "state": format!("{}", row.state),
                 "priority": priority_str(row.priority),
                 "last_outcome": row.last_outcome,

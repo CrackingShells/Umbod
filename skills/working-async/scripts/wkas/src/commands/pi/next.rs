@@ -265,14 +265,20 @@ fn render_next_json(traces: &[CandidateTrace], winner: Option<&str>, explain: bo
             })
         })
         .collect();
+    // Aliases `chosen` and `ranking` mirror the cmd_ux_polish leaf
+    // spec; the original `winner` / `trace` fields stay populated so
+    // earlier integration tests keep passing.
     let payload = if explain {
         json!({
             "winner": winner,
+            "chosen": winner,
             "trace": trace_payload,
+            "ranking": trace_payload,
         })
     } else {
         json!({
             "winner": winner,
+            "chosen": winner,
         })
     };
     serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_owned())
