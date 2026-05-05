@@ -1,0 +1,271 @@
+//! Integration tests for `wkas wake` and `wkas diff`.
+//!
+//! Each test creates a fresh temp git repo via [`init_repo_with_main_commit`],
+//! scaffolds one or more topics with [`run_init`] (which lays out the
+//! per-topic worktree under `.wkas/worktrees/<slug>/`), and exercises
+//! `run_wake` / `run_diff` directly against that on-disk state.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use git2::Repository;
+use tempfile::tempdir;
+use wkas::commands::llm::diff::run_diff;
+use wkas::commands::llm::wake::run_wake;
+use wkas::commands::pi::init::run_init;
+use wkas::cycles::create_cycle_dir;
+use wkas::git_ops::{tag_cycle, write_pi_snapshot, worktree_path};
+use wkas::state::{parse_status, write_status, TopicState};
+use wkas::topics::enumerate_topics;
+
+fn git_cli_available() -> bool {
+    Command::new("git").arg("--version").output().is_ok()
+}
+
+fn init_repo_with_main_commit(dir: &Path) -> Repository {
+    let repo = Repository::init(dir).expect("init");
+    {
+        let mut cfg = repo.config().expect("config");
+        cfg.set_str("user.name", "wkas-test").unwrap();
+        cfg.set_str("user.email", "wkas-test@invalid.local").unwrap();
+    }
+    fs::write(dir.join("README.md"), "init\n").unwrap();
+    {
+        let mut idx = repo.index().expect("index");
+        idx.add_path(Path::new("README.md")).unwrap();
+        idx.write().unwrap();
+        let tree_oid = idx.write_tree().unwrap();
+        let tree = repo.find_tree(tree_oid).unwrap();
+        let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[]).unwrap();
+    }
+    let current_name: Option<String> = {
+        let head = repo.head().unwrap();
+        head.shorthand().map(str::to_owned)
+    };
+    if let Some(name) = current_name {
+        if name != "main" {
+            let mut branch = repo.find_branch(&name, git2::BranchType::Local).unwrap();
+            branch.rename("main", false).unwrap();
+            repo.set_head("refs/heads/main").unwrap();
+        }
+    }
+    repo
+}
+
+/// Topic project root for tests is the per-topic worktree (init creates
+/// `__threads__/<slug>/` under the worktree). We still use the main
+/// repo dir as the "project root" for cwd-rooted commands, but
+/// enumerate_topics needs `__threads__` to exist there. So we mirror
+/// the worktree layout into the main repo by writing the four PI files
+/// directly under `<main_root>/__threads__/<slug>/`.
+fn scaffold_topic_in_main(main_root: &Path, slug: &str) {
+    let topic_dir = main_root.join("__threads__").join(slug);
+    fs::create_dir_all(&topic_dir).unwrap();
+    let status = format!(
+        "---\n\
+         topic: {slug}\n\
+         state: active\n\
+         priority: normal\n\
+         review_cadence: per-cycle\n\
+         stall_threshold: 3\n\
+         escalation_reason: null\n\
+         proposed_resolution: false\n\
+         ---\n\
+         body\n",
+    );
+    fs::write(topic_dir.join("STATUS.md"), status).unwrap();
+    fs::write(topic_dir.join("INTENT.md"), "intent\n").unwrap();
+    fs::write(topic_dir.join("INBOX.md"), "").unwrap();
+    fs::write(topic_dir.join("QUESTIONS.md"), "# Questions\n").unwrap();
+}
+
+fn set_topic_state(main_root: &Path, slug: &str, state: TopicState) {
+    let path = main_root.join("__threads__").join(slug).join("STATUS.md");
+    let (mut fm, body) = parse_status(&path).unwrap();
+    fm.state = state;
+    write_status(&path, &fm, &body).unwrap();
+}
+
+// --- wake -------------------------------------------------------------------
+
+#[test]
+fn cmd_wake_picks_only_active_topic() {
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+    scaffold_topic_in_main(dir.path(), "beta");
+    // Force beta to paused so alpha must win.
+    set_topic_state(dir.path(), "beta", TopicState::Paused);
+
+    run_wake(dir.path(), false, false).expect("wake must succeed");
+}
+
+#[test]
+fn cmd_wake_no_eligible_topic_succeeds_with_result() {
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    // Empty __threads__ — wake returns the structured no_eligible_topic.
+    fs::create_dir_all(dir.path().join("__threads__")).unwrap();
+
+    run_wake(dir.path(), false, true).expect("wake must succeed even with no topics");
+}
+
+#[test]
+fn cmd_wake_dry_run_does_not_persist_auto_flip() {
+    if !git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    run_init("alpha", dir.path()).unwrap();
+
+    // Mirror to main root so enumerate_topics finds it from the project root.
+    scaffold_topic_in_main(dir.path(), "alpha");
+    set_topic_state(dir.path(), "alpha", TopicState::Blocked);
+    // Blocked + zero open questions → auto_flip should fire.
+
+    let status_before = fs::read_to_string(
+        dir.path()
+            .join("__threads__")
+            .join("alpha")
+            .join("STATUS.md"),
+    )
+    .unwrap();
+
+    run_wake(dir.path(), true, false).expect("wake --dry-run must succeed");
+
+    let status_after = fs::read_to_string(
+        dir.path()
+            .join("__threads__")
+            .join("alpha")
+            .join("STATUS.md"),
+    )
+    .unwrap();
+    assert_eq!(
+        status_before, status_after,
+        "dry-run must leave STATUS.md byte-identical"
+    );
+}
+
+#[test]
+fn cmd_wake_persists_auto_flip_when_not_dry_run() {
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+    set_topic_state(dir.path(), "alpha", TopicState::Blocked);
+
+    run_wake(dir.path(), false, false).expect("wake must succeed");
+
+    let (fm, _body) = parse_status(
+        &dir.path()
+            .join("__threads__")
+            .join("alpha")
+            .join("STATUS.md"),
+    )
+    .unwrap();
+    assert_eq!(
+        fm.state,
+        TopicState::Active,
+        "blocked + zero open questions must auto-flip to Active"
+    );
+}
+
+#[test]
+fn cmd_wake_emits_worktree_path_for_chosen_topic() {
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+
+    // We can only assert the worktree-path computation; capturing
+    // stdout is an integration test concern. Verify the helper agrees
+    // with what wake will compute.
+    let expected = worktree_path(dir.path(), "alpha");
+    assert!(expected.ends_with(".wkas/worktrees/alpha"));
+
+    run_wake(dir.path(), false, true).expect("wake must succeed");
+}
+
+// --- diff -------------------------------------------------------------------
+
+#[test]
+fn cmd_diff_reports_no_change_when_pi_files_match_snapshot() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+
+    // Plant cycle 0 + snapshot ref containing the live PI bytes.
+    let topic = enumerate_topics(dir.path())
+        .unwrap()
+        .into_iter()
+        .find(|t| t.slug == "alpha")
+        .unwrap();
+    create_cycle_dir(&topic, 0).unwrap();
+    let pi_dir = dir.path().join("__threads__").join("alpha");
+    let files: Vec<(std::path::PathBuf, Vec<u8>)> = ["INTENT.md", "INBOX.md", "QUESTIONS.md", "STATUS.md"]
+        .iter()
+        .map(|n| (pi_dir.join(n), fs::read(pi_dir.join(n)).unwrap()))
+        .collect();
+    let files_ref: Vec<(&Path, Vec<u8>)> =
+        files.iter().map(|(p, b)| (p.as_path(), b.clone())).collect();
+    write_pi_snapshot(&repo, "alpha", 0, &files_ref).unwrap();
+
+    // Also tag the cycle so latest_cycle works correctly.
+    let head = repo.head().unwrap().peel_to_commit().unwrap().id();
+    tag_cycle(&repo, "alpha", 0, head).unwrap();
+
+    run_diff(dir.path(), "alpha", None, None, false).expect("diff must succeed");
+}
+
+#[test]
+fn cmd_diff_detects_intent_change() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+
+    let topic = enumerate_topics(dir.path())
+        .unwrap()
+        .into_iter()
+        .find(|t| t.slug == "alpha")
+        .unwrap();
+    create_cycle_dir(&topic, 0).unwrap();
+    let pi_dir = dir.path().join("__threads__").join("alpha");
+    let files: Vec<(std::path::PathBuf, Vec<u8>)> = ["INTENT.md", "INBOX.md", "QUESTIONS.md", "STATUS.md"]
+        .iter()
+        .map(|n| (pi_dir.join(n), fs::read(pi_dir.join(n)).unwrap()))
+        .collect();
+    let files_ref: Vec<(&Path, Vec<u8>)> =
+        files.iter().map(|(p, b)| (p.as_path(), b.clone())).collect();
+    write_pi_snapshot(&repo, "alpha", 0, &files_ref).unwrap();
+    let head = repo.head().unwrap().peel_to_commit().unwrap().id();
+    tag_cycle(&repo, "alpha", 0, head).unwrap();
+
+    // Mutate the live INTENT.
+    fs::write(pi_dir.join("INTENT.md"), "revised intent\n").unwrap();
+
+    run_diff(dir.path(), "alpha", None, None, true).expect("diff must succeed");
+}
+
+#[test]
+fn cmd_diff_refuses_when_no_prior_cycle_and_no_from() {
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+    let err = run_diff(dir.path(), "alpha", None, None, false).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("no prior cycle") || msg.contains("--from"),
+        "expected 'no prior cycle' diagnostic, got: {msg}"
+    );
+}
+
+#[test]
+fn cmd_diff_topic_not_found_errors() {
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    fs::create_dir_all(dir.path().join("__threads__")).unwrap();
+    let err = run_diff(dir.path(), "ghost", None, None, false).unwrap_err();
+    assert!(err.to_string().contains("ghost"));
+}

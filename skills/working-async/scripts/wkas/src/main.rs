@@ -102,8 +102,8 @@ fn dispatch(args: Cli) -> Result<()> {
         } => commands::shared::questions(all, topic.as_deref(), open, answered, json, no_color),
 
         // LLM cycle
-        Command::Wake { dry_run } => commands::llm::wake(dry_run),
-        Command::Diff { topic, from, to } => commands::llm::diff(&topic, from, to),
+        Command::Wake { dry_run } => commands::llm::wake(dry_run, json),
+        Command::Diff { topic, from, to } => commands::llm::diff(&topic, from, to, json),
         Command::BeginCycle {
             topic,
             resume,
