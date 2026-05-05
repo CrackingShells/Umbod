@@ -12,9 +12,11 @@ use anyhow::{Context as _, Result};
 use std::path::{Path, PathBuf};
 
 pub mod abort_cycle;
+pub mod ask;
 pub mod begin_cycle;
 pub mod diff;
 pub mod finish_cycle;
+pub mod inbox_ack;
 pub mod wake;
 
 /// Resolve the project root from the process cwd.
@@ -111,24 +113,23 @@ pub fn abort_cycle(topic: &str, json: bool) -> Result<()> {
     abort_cycle::run_and_print(&root, topic, json)
 }
 
-/// `wkas ask <topic> "<question>"` stub.
+/// `wkas ask <topic> "<question>"` shim — see [`ask::run_ask`].
 ///
 /// # Errors
 ///
-/// Currently never errors; returns [`Ok`] after printing the
-/// scaffold-time placeholder message.
-pub fn ask(_topic: &str, _question: &str) -> Result<()> {
-    println!("not yet implemented: ask");
-    Ok(())
+/// Propagates any error from [`ask::run_ask`].
+pub fn ask(topic: &str, question: &str, json: bool) -> Result<()> {
+    let root = cwd_project_root()?;
+    ask::run_ask(topic, question, &root, json)
 }
 
-/// `wkas inbox-ack <topic> --items i1,i2,...` stub.
+/// `wkas inbox-ack <topic> --items i1,i2,...` shim — see
+/// [`inbox_ack::run_inbox_ack`].
 ///
 /// # Errors
 ///
-/// Currently never errors; returns [`Ok`] after printing the
-/// scaffold-time placeholder message.
-pub fn inbox_ack(_topic: &str, _items: &[String]) -> Result<()> {
-    println!("not yet implemented: inbox-ack");
-    Ok(())
+/// Propagates any error from [`inbox_ack::run_inbox_ack`].
+pub fn inbox_ack(topic: &str, items: &[String], json: bool) -> Result<()> {
+    let root = cwd_project_root()?;
+    inbox_ack::run_inbox_ack(topic, items, &root, json)
 }
