@@ -27,3 +27,9 @@ pub mod cli;
 
 #[path = "validate.rs"]
 pub mod validate;
+
+/// Subcommand handlers, re-exposed at the library level so integration
+/// tests under `tests/` can invoke them directly without spawning the
+/// binary. See `src/commands/mod.rs` for the audience-grouped layout.
+#[path = "commands/mod.rs"]
+pub mod commands;
