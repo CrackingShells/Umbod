@@ -24,3 +24,6 @@ pub mod cycles;
 
 #[path = "cli.rs"]
 pub mod cli;
+
+#[path = "validate.rs"]
+pub mod validate;
