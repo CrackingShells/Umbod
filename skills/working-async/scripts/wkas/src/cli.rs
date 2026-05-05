@@ -16,6 +16,7 @@
 //! later leaf tasks.
 
 use clap::{Parser, Subcommand, ValueEnum};
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 /// Top-level `wkas` argument parser.
@@ -51,8 +52,11 @@ pub struct Cli {
 /// `wkas status`.
 ///
 /// Mirrors the four legal `--outcome` values from the design plan's
-/// `wkas finish-cycle` invocation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+/// `wkas finish-cycle` invocation. Doubles as the YAML enum serialised
+/// into `HANDOFF.md` frontmatter — `serde(rename_all = "kebab-case")`
+/// guarantees `proposed-resolution` / `blocked-on-questions` on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 // EXHAUSTIVE: closed set fixed by the design plan's `finish-cycle` contract;
 // adding a new outcome is a deliberate FSM change, not a forward-compat
 // extension point.
