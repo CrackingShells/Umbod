@@ -6,6 +6,13 @@
 
 mod cli;
 mod commands;
+// Symbols defined in `cycles` are exposed via `lib.rs` and consumed by
+// integration tests under `tests/`; the binary's command handlers do
+// not yet wire them in (LLM cycle handlers are still scaffold stubs).
+// Suppress dead_code here so `--release` stays warning-free until later
+// leaves dispatch begin-cycle / finish-cycle / abort-cycle through this
+// module.
+#[allow(dead_code)]
 mod cycles;
 // `git_ops` is exposed via `lib.rs` and consumed by integration tests;
 // the binary's command handlers do not yet call it directly. Suppress
