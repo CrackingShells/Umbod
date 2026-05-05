@@ -8,7 +8,10 @@
 //!    out into `<project_root>/.wkas/worktrees/<slug>/` so the PI's main
 //!    working tree is never thrashed by `git checkout` between topics.
 //! 2. **Hidden snapshot refs** — `refs/wkas/snapshots/<slug>/<NNN>` capture
-//!    the four PI files at every `begin-cycle` (added in a later step).
+//!    the four PI files (INTENT/INBOX/QUESTIONS/STATUS) at every
+//!    `begin-cycle`. They live under `refs/wkas/`, not `refs/heads/`, so
+//!    they never appear in `git log`. `wkas diff` is a `git diff` between
+//!    two such refs.
 //! 3. **Cycle tags** — lightweight tag `cycle/<slug>/<NNN>` (later step).
 //! 4. **Pre-commit hook** — installed by `wkas init` (later step).
 //!
@@ -21,7 +24,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use git2::Repository;
+use git2::{ObjectType, Oid, Repository};
+
+use crate::state::{SnapshotLoader, PI_FILES};
 
 // ===========================================================================
 // Step 1: Worktree create/remove + branch ops
@@ -246,4 +251,280 @@ fn run_git(cwd: &Path, args: &[&str]) -> GitOpsResult<std::process::Output> {
         });
     }
     Ok(output)
+}
+
+// ===========================================================================
+// Step 2: Snapshot refs for `wkas diff`
+// ===========================================================================
+
+/// Reference name for the snapshot of `slug`'s PI files at cycle `cycle`.
+///
+/// Format: `refs/wkas/snapshots/<slug>/<NNN>` with three-digit zero-pad.
+/// Lives under `refs/wkas/` (not `refs/heads/`) so `git log`, `git
+/// branch`, and `git tag` ignore it — the snapshot history is invisible
+/// to the PI's normal git workflow.
+#[must_use]
+pub fn snapshot_ref_name(slug: &str, cycle: u32) -> String {
+    format!("refs/wkas/snapshots/{slug}/{cycle:03}")
+}
+
+/// Output of [`diff_pi_snapshot`] — one entry per PI file that differs.
+///
+/// Entries with `from_bytes == to_bytes` are filtered out by the
+/// implementation; an empty `entries` vector means "no differences".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffOutput {
+    /// One entry per PI file that changed (or was added/removed) between
+    /// the two compared snapshots.
+    pub entries: Vec<DiffEntry>,
+}
+
+/// One file's diff within a [`DiffOutput`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffEntry {
+    /// Basename of the PI file (`INTENT.md`, `INBOX.md`, etc.).
+    pub path: PathBuf,
+    /// Bytes in the `from` snapshot (empty `Vec` if absent).
+    pub from_bytes: Vec<u8>,
+    /// Bytes in the `to` side (empty `Vec` if absent).
+    pub to_bytes: Vec<u8>,
+}
+
+/// Write a snapshot of the four PI files for `(slug, cycle)` and update
+/// the hidden ref to point at it.
+///
+/// Builds a tree containing each `(path, bytes)` pair as a blob, creates
+/// a tree-only commit (no parent — the commit's only purpose is to anchor
+/// the tree under a ref), and force-updates `refs/wkas/snapshots/<slug>/<NNN>`
+/// to that commit.
+///
+/// Uses parent-less commits rather than raw tree refs because git tooling
+/// (notably `git diff <ref> <ref>`) operates on commit-ish refs more
+/// reliably; the cost is one extra small commit object per snapshot.
+///
+/// # Errors
+///
+/// - [`GitOpsError::Git`] for any libgit2 failure (blob/tree/commit
+///   creation, ref update, signature lookup).
+/// - [`GitOpsError::Invalid`] when a path argument is not a UTF-8 basename.
+pub fn write_pi_snapshot(
+    repo: &Repository,
+    slug: &str,
+    cycle: u32,
+    files: &[(&Path, Vec<u8>)],
+) -> GitOpsResult<Oid> {
+    let mut treebuilder = repo.treebuilder(None)?;
+    for (path, bytes) in files {
+        let blob = repo.blob(bytes)?;
+        // BORROW: file_name returns Option<&OsStr> — we restrict snapshots
+        // to single-component basenames so the snapshot tree mirrors the
+        // PI-file slot vocabulary directly.
+        let name = path
+            .file_name()
+            .and_then(|os| os.to_str())
+            .ok_or_else(|| {
+                GitOpsError::Invalid(format!(
+                    "snapshot path `{}` must be a UTF-8 basename",
+                    path.display()
+                ))
+            })?;
+        // 0o100644 is git's regular-file mode constant.
+        // CAST: 0o100_644 as i32 is git's `FileMode::Blob`. Fixed protocol
+        // constant (well within i32 range), not arithmetic — no truncation.
+        treebuilder.insert(name, blob, 0o100_644)?;
+    }
+    let tree_oid = treebuilder.write()?;
+    let tree = repo.find_tree(tree_oid)?;
+
+    // Synthesize a fixed signature so snapshot commits do not depend on
+    // user.name/user.email config (tests run in temp repos where those
+    // may be unset).
+    let sig = git2::Signature::now("wkas", "wkas@invalid.local")?;
+    let message = format!("wkas snapshot: topic={slug} cycle={cycle:03}");
+    let commit_oid = repo.commit(None, &sig, &sig, &message, &tree, &[])?;
+
+    let ref_name = snapshot_ref_name(slug, cycle);
+    repo.reference(&ref_name, commit_oid, true, "wkas: write_pi_snapshot")?;
+    Ok(commit_oid)
+}
+
+/// Read the snapshot for `(slug, cycle)` and return the file contents.
+///
+/// Each returned tuple is `(basename_pathbuf, bytes)`. Files appear in
+/// the iteration order libgit2's tree returns them, which is sorted by
+/// name — but callers should not rely on this and should match by
+/// basename if order matters.
+///
+/// # Errors
+///
+/// - [`GitOpsError::Git`] when the ref does not exist or any tree/blob
+///   read fails.
+/// - [`GitOpsError::Invalid`] when the snapshot tree contains a non-UTF-8
+///   entry name (the writer never produces these; surfaces foreign-tool
+///   tampering).
+///
+/// # Memory
+///
+/// Reads each blob fully into memory. The four PI files are bounded by
+/// editor-friendly sizes (rarely > 100 KiB combined); streaming would
+/// add complexity for no benefit at this scale.
+pub fn read_pi_snapshot(
+    repo: &Repository,
+    slug: &str,
+    cycle: u32,
+) -> GitOpsResult<Vec<(PathBuf, Vec<u8>)>> {
+    let ref_name = snapshot_ref_name(slug, cycle);
+    let r = repo.find_reference(&ref_name)?;
+    let commit = r.peel_to_commit()?;
+    let tree = commit.tree()?;
+    let mut out = Vec::with_capacity(PI_FILES.len());
+    // Walk tree entries in their stored order. Tree entries are file-only
+    // (we never insert subtrees), so we expect blob OIDs throughout.
+    for entry in tree.iter() {
+        let name = entry.name().ok_or_else(|| {
+            GitOpsError::Invalid(format!(
+                "snapshot ref `{ref_name}` contains a non-UTF-8 entry name"
+            ))
+        })?;
+        if entry.kind() != Some(ObjectType::Blob) {
+            // EXPLICIT: skip non-blob entries. The writer only inserts
+            // blobs, so reaching this branch indicates a foreign tool
+            // tampered with the ref; we surface that as "no data" rather
+            // than panicking, and the validate path will flag the drift.
+            continue;
+        }
+        let object = entry.to_object(repo)?;
+        let blob = object.as_blob().ok_or_else(|| {
+            GitOpsError::Invalid(format!(
+                "snapshot tree entry `{name}` failed to peel to a blob"
+            ))
+        })?;
+        out.push((PathBuf::from(name), blob.content().to_vec()));
+    }
+    Ok(out)
+}
+
+/// Compute a textual diff between two snapshots (or current vs snapshot).
+///
+/// `to_cycle == None` means "compare `from_cycle` snapshot against the
+/// current contents of the PI files in the repo's working directory".
+/// This is the default `wkas diff` mode (no `--to`).
+///
+/// # Errors
+///
+/// - [`GitOpsError::Git`] for any libgit2 failure resolving the snapshot
+///   refs.
+/// - [`GitOpsError::Io`] when reading current PI files (only in
+///   `to_cycle == None` mode).
+/// - [`GitOpsError::Invalid`] when the repo is bare (no working
+///   directory to diff against in current-vs-snapshot mode).
+pub fn diff_pi_snapshot(
+    repo: &Repository,
+    slug: &str,
+    from_cycle: u32,
+    to_cycle: Option<u32>,
+) -> GitOpsResult<DiffOutput> {
+    let from_files = read_pi_snapshot(repo, slug, from_cycle)?;
+    let to_files = match to_cycle {
+        Some(c) => read_pi_snapshot(repo, slug, c)?,
+        None => read_current_pi_files(repo, slug)?,
+    };
+
+    let mut entries: Vec<DiffEntry> = Vec::new();
+    for name in PI_FILES {
+        let from_bytes = lookup_bytes(&from_files, name);
+        let to_bytes = lookup_bytes(&to_files, name);
+        if from_bytes != to_bytes {
+            entries.push(DiffEntry {
+                path: PathBuf::from(name),
+                from_bytes,
+                to_bytes,
+            });
+        }
+    }
+    Ok(DiffOutput { entries })
+}
+
+/// Read the four PI files from the topic-root in the repo's working
+/// directory: `<workdir>/__threads__/<slug>/<NAME>`.
+///
+/// Missing files are returned as empty `Vec<u8>` so the diff layer can
+/// distinguish them from genuinely-empty files only via prior knowledge
+/// (mirrors `state::pi_files_hash`'s contract).
+fn read_current_pi_files(repo: &Repository, slug: &str) -> GitOpsResult<Vec<(PathBuf, Vec<u8>)>> {
+    let workdir = repo
+        .workdir()
+        .ok_or_else(|| GitOpsError::Invalid("repository is bare".to_owned()))?;
+    let topic_root = workdir.join("__threads__").join(slug);
+    let mut out = Vec::with_capacity(PI_FILES.len());
+    for name in PI_FILES {
+        let p = topic_root.join(name);
+        let bytes = match fs::read(&p) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e.into()),
+        };
+        out.push((PathBuf::from(name), bytes));
+    }
+    Ok(out)
+}
+
+/// Look up `name` in `files` (basename match); return its bytes or an
+/// empty `Vec` if absent.
+fn lookup_bytes(files: &[(PathBuf, Vec<u8>)], name: &str) -> Vec<u8> {
+    files
+        .iter()
+        .find(|(p, _)| p.file_name().and_then(|os| os.to_str()) == Some(name))
+        .map(|(_, b)| b.clone())
+        .unwrap_or_default()
+}
+
+/// Concrete [`SnapshotLoader`] backed by the snapshot ref store.
+///
+/// Wraps a `&Repository` so callers can construct it cheaply per
+/// `wkas wake` and feed it to `state::auto_flip` / `state::classify_signal`.
+// TRAIT_OBJECT: consumers pass this as `&dyn SnapshotLoader` — see the
+// trait declaration in `state.rs` for rationale.
+pub struct GitSnapshotLoader<'a> {
+    /// Borrowed repository handle. Lifetime tied to the caller's repo.
+    repo: &'a Repository,
+}
+
+impl<'a> GitSnapshotLoader<'a> {
+    /// Wrap a borrowed repository.
+    #[must_use]
+    pub const fn new(repo: &'a Repository) -> Self {
+        Self { repo }
+    }
+}
+
+impl SnapshotLoader for GitSnapshotLoader<'_> {
+    /// Load the `(topic, cycle)` snapshot from `refs/wkas/snapshots/<topic>/<NNN>`.
+    ///
+    /// Missing refs are surfaced as [`anyhow::Error`] (the trait signature)
+    /// rather than empty maps — the auto-flip caller probes for a prior
+    /// cycle before reaching here, so a missing ref at this point is a
+    /// genuine error.
+    ///
+    /// # Errors
+    ///
+    /// Returns `anyhow::Error` wrapping any [`GitOpsError`] from
+    /// [`read_pi_snapshot`].
+    fn load_snapshot(
+        &self,
+        topic: &str,
+        cycle: u32,
+    ) -> anyhow::Result<std::collections::HashMap<String, Vec<u8>>> {
+        let entries = read_pi_snapshot(self.repo, topic, cycle)
+            .map_err(|e| anyhow::anyhow!("snapshot load failed for {topic}/{cycle:03}: {e}"))?;
+        let mut map = std::collections::HashMap::with_capacity(entries.len());
+        for (path, bytes) in entries {
+            // BORROW: file_name returns Option<&OsStr>; we drop entries
+            // whose names aren't UTF-8 (the writer guarantees they are).
+            if let Some(name) = path.file_name().and_then(|os| os.to_str()) {
+                map.insert(name.to_owned(), bytes);
+            }
+        }
+        Ok(map)
+    }
 }
