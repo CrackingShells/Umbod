@@ -173,9 +173,14 @@ pub enum Command {
         confirm: bool,
     },
 
-    /// Last-resort STATUS frontmatter rewrite for a single topic.
-    #[command(next_help_heading = "PI read", about = "[PI] Repair corrupt STATUS")]
-    Repair { topic: String },
+    /// Last-resort schema repair for a single topic. Dry-run unless `--confirm`.
+    #[command(next_help_heading = "PI read", about = "[PI] Repair a single topic")]
+    Repair {
+        topic: String,
+        /// Acknowledgement gate; without it `repair` only prints the plan.
+        #[arg(long)]
+        confirm: bool,
+    },
 
     /// Render WORKLOG/HANDOFF for a cycle without filesystem navigation.
     #[command(next_help_heading = "PI read", about = "[Shared] Render cycle WORKLOG/HANDOFF")]

@@ -58,9 +58,11 @@ fn main() -> Result<()> {
 /// returns [`Ok`]; once business logic lands, errors will surface
 /// FSM-violation / IO / validation failures.
 fn dispatch(args: Cli) -> Result<()> {
-    // Global flags are accepted but inert at scaffold time; later leaves
-    // wire them into the output formatter.
-    let _ = (args.no_color, args.json);
+    // Global flags are surfaced to the read-side handlers that need
+    // them; mutating commands ignore both flags by design (they print
+    // a single canonical "ok" line that needs no styling).
+    let json = args.json;
+    let no_color = args.no_color;
 
     match args.command {
         // PI lifecycle
@@ -72,18 +74,18 @@ fn dispatch(args: Cli) -> Result<()> {
         Command::Priority { topic, level } => commands::pi::priority(&topic, level),
 
         // PI read
-        Command::Status { detailed } => commands::pi::status(detailed),
-        Command::Show { topic } => commands::pi::show(&topic),
-        Command::Asks => commands::pi::asks(),
-        Command::Next { explain } => commands::pi::next(explain),
-        Command::Validate { fix, confirm } => commands::pi::validate(fix, confirm),
-        Command::Repair { topic } => commands::pi::repair(&topic),
-        Command::Log { topic, cycle } => commands::shared::log(&topic, cycle),
+        Command::Status { detailed } => commands::pi::status(detailed, json, no_color),
+        Command::Show { topic } => commands::pi::show(&topic, json),
+        Command::Asks => commands::pi::asks(json, no_color),
+        Command::Next { explain } => commands::pi::next(explain, json, no_color),
+        Command::Validate { fix, confirm } => commands::pi::validate(fix, confirm, json),
+        Command::Repair { topic, confirm } => commands::pi::repair(&topic, confirm, json),
+        Command::Log { topic, cycle } => commands::shared::log(&topic, cycle, json),
         Command::SearchReports {
             query,
             topic,
             report_type,
-        } => commands::pi::search_reports(&query, topic.as_deref(), report_type),
+        } => commands::pi::search_reports(&query, topic.as_deref(), report_type, json),
 
         // PI signaling
         Command::Ack { topic } => commands::pi::ack(&topic),

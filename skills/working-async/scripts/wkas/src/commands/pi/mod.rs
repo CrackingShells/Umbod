@@ -15,13 +15,21 @@ use crate::cli::{PriorityLevel, ReportType};
 use anyhow::{Context as _, Result};
 use std::path::PathBuf;
 
+pub mod asks;
 pub mod close;
 pub mod init;
+pub mod next;
 pub mod pause;
 pub mod priority;
 pub mod reopen;
+pub mod repair;
 pub mod resume;
+pub mod search_reports;
+pub mod show;
 mod state_change;
+pub mod status;
+mod style;
+pub mod validate;
 
 /// Resolve the project root for a `wkas` subcommand invocation.
 ///
@@ -99,65 +107,66 @@ pub fn priority(topic: &str, level: PriorityLevel) -> Result<()> {
     priority::run_priority(topic, &root, level)
 }
 
-/// `wkas status [--detailed]` stub.
+/// `wkas status [--detailed]` shim — see [`status::run_status`].
 ///
 /// # Errors
 ///
-/// At scaffold time this handler is infallible; a later leaf wires the
-/// real implementation in.
-pub fn status(_detailed: bool) -> Result<()> {
-    println!("not yet implemented: status");
-    Ok(())
+/// Propagates any error from [`status::run_status`].
+pub fn status(detailed: bool, json: bool, no_color: bool) -> Result<()> {
+    let root = cwd_project_root()?;
+    status::run_status(&root, detailed, json, no_color)
 }
 
-/// `wkas show <topic>` stub.
+/// `wkas show <topic>` shim — see [`show::run_show`].
 ///
 /// # Errors
 ///
-/// At scaffold time this handler is infallible.
-pub fn show(_topic: &str) -> Result<()> {
-    println!("not yet implemented: show");
-    Ok(())
+/// Propagates any error from [`show::run_show`].
+pub fn show(topic: &str, json: bool) -> Result<()> {
+    let root = cwd_project_root()?;
+    show::run_show(&root, topic, json)
 }
 
-/// `wkas asks` stub.
+/// `wkas asks` shim — see [`asks::run_asks`].
 ///
 /// # Errors
 ///
-/// At scaffold time this handler is infallible.
-pub fn asks() -> Result<()> {
-    println!("not yet implemented: asks");
-    Ok(())
+/// Propagates any error from [`asks::run_asks`].
+pub fn asks(json: bool, no_color: bool) -> Result<()> {
+    let root = cwd_project_root()?;
+    asks::run_asks(&root, json, no_color)
 }
 
-/// `wkas next [--explain]` stub.
+/// `wkas next [--explain]` shim — see [`next::run_next`].
 ///
 /// # Errors
 ///
-/// At scaffold time this handler is infallible.
-pub fn next(_explain: bool) -> Result<()> {
-    println!("not yet implemented: next");
-    Ok(())
+/// Propagates any error from [`next::run_next`].
+pub fn next(explain: bool, json: bool, no_color: bool) -> Result<()> {
+    let root = cwd_project_root()?;
+    next::run_next(&root, explain, json, no_color)
 }
 
-/// `wkas validate [--fix --confirm]` stub.
+/// `wkas validate [--fix --confirm]` shim — see [`validate::run_validate`].
 ///
 /// # Errors
 ///
-/// At scaffold time this handler is infallible.
-pub fn validate(_fix: bool, _confirm: bool) -> Result<()> {
-    println!("not yet implemented: validate");
-    Ok(())
+/// Propagates any error from [`validate::run_validate`]. In no-fix
+/// mode an error indicates that violations remain; the binary's
+/// outer harness translates this into exit code 1.
+pub fn validate(fix: bool, confirm: bool, json: bool) -> Result<()> {
+    let root = cwd_project_root()?;
+    validate::run_validate(&root, fix, confirm, json)
 }
 
-/// `wkas repair <topic>` stub.
+/// `wkas repair <topic> [--confirm]` shim — see [`repair::run_repair`].
 ///
 /// # Errors
 ///
-/// At scaffold time this handler is infallible.
-pub fn repair(_topic: &str) -> Result<()> {
-    println!("not yet implemented: repair");
-    Ok(())
+/// Propagates any error from [`repair::run_repair`].
+pub fn repair(topic: &str, confirm: bool, json: bool) -> Result<()> {
+    let root = cwd_project_root()?;
+    repair::run_repair(&root, topic, confirm, json)
 }
 
 /// `wkas ack <topic>` stub.
@@ -180,16 +189,18 @@ pub fn inbox(_topic: &str, _append: &str, _re_cycle: Option<u32>) -> Result<()> 
     Ok(())
 }
 
-/// `wkas search-reports <query> [--topic X] [--type T]` stub.
+/// `wkas search-reports <query> [--topic X] [--type T]` shim — see
+/// [`search_reports::run_search_reports`].
 ///
 /// # Errors
 ///
-/// At scaffold time this handler is infallible.
+/// Propagates any error from [`search_reports::run_search_reports`].
 pub fn search_reports(
-    _query: &str,
-    _topic: Option<&str>,
-    _report_type: Option<ReportType>,
+    query: &str,
+    topic: Option<&str>,
+    report_type: Option<ReportType>,
+    json: bool,
 ) -> Result<()> {
-    println!("not yet implemented: search-reports");
-    Ok(())
+    let root = cwd_project_root()?;
+    search_reports::run_search_reports(&root, query, topic, report_type, json)
 }
