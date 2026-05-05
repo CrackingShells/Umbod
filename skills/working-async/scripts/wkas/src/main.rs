@@ -34,6 +34,7 @@ mod state;
 mod topics;
 #[allow(dead_code)]
 mod questions;
+#[allow(dead_code)]
 mod validate;
 
 use anyhow::Result;

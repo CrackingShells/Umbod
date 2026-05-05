@@ -1,3 +1,1222 @@
 //! Schema-level validation and narrow `--fix` repair surface.
 //!
-//! Populated in a later leaf task. Empty stub at scaffold time.
+//! Powers `wkas validate` and the pre-commit hook installed by `wkas
+//! init`. This module is the convergence point for every per-topic
+//! invariant the design plan (R01) requires:
+//!
+//! - STATUS.md frontmatter schema correctness — delegated to
+//!   [`crate::state::parse_status`].
+//! - QUESTIONS.md format parseability — delegated to
+//!   [`crate::questions::parse_questions`].
+//! - No orphan cycle directory (a `cycle-NNN/` on disk whose
+//!   `cycle/<slug>/<NNN>` lightweight tag is missing) — delegated to
+//!   [`crate::cycles::detect_orphan_cycle`].
+//! - Worktree branch alignment — best-effort check that the current
+//!   branch in the topic's per-topic worktree is `topic/<slug>`.
+//! - Cycle-dir immutability — delegated to
+//!   [`crate::cycles::check_cycle_immutability`] for every finalized
+//!   cycle.
+//! - Required PI files present (INTENT.md, INBOX.md, QUESTIONS.md). The
+//!   loud one is INTENT.md — the protocol forbids auto-creating a brief
+//!   on the PI's behalf.
+//!
+//! The `--fix` design contract is **intentionally narrow** (R01 §"--fix
+//! is intentionally narrow"): only schema-level repairs that re-emit
+//! safe defaults or recreate empty files are auto-applied. Semantic
+//! content (a corrupt `state` enum value, an ambiguous question) is
+//! reported, never guessed.
+//!
+//! Step 1 lives below. Step 2 adds the [`validate_topic`] /
+//! [`validate_project`] aggregator and the [`report_human`] /
+//! [`report_json`] renderers; Step 3 adds the constrained `--fix`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use git2::Repository;
+
+use crate::cycles::{self, CyclesError};
+use crate::git_ops::worktree_path;
+use crate::questions;
+use crate::state;
+use crate::topics::{enumerate_topics, Topic, TopicsError};
+
+// ===========================================================================
+// Step 1: types and per-invariant primitives
+// ===========================================================================
+
+/// Closed taxonomy of validation failures the `wkas validate` surface
+/// can emit.
+///
+/// Each variant maps one-to-one to an invariant in R01 §"Validation".
+/// Adding a variant is a protocol-visible change because the pre-commit
+/// hook treats every code as a hard fail until it is explicitly
+/// classified as auto-fixable in [`fix_violations`] (Step 3).
+// EXHAUSTIVE: the validation taxonomy is closed by design. Any new
+// invariant requires a new code, a new check function, and a decision
+// in `fix_violations` about whether the code is auto-repairable —
+// callers must therefore match exhaustively.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ViolationCode {
+    /// STATUS.md frontmatter failed schema validation (missing field,
+    /// unparseable YAML, invalid `state` enum value, …).
+    StatusFrontmatterSchema,
+    /// QUESTIONS.md violates the standardized format (missing
+    /// `*answer:*` block, duplicate Q-ID, malformed Q-NNN header, …).
+    QuestionsMalformed,
+    /// `cycles/cycle-NNN/` exists on disk but the matching
+    /// `cycle/<slug>/<NNN>` tag is missing — `finish-cycle` was
+    /// interrupted between writing artifacts and stamping the tag.
+    OrphanCycleDir,
+    /// Current branch in the topic's worktree is not `topic/<slug>`.
+    BranchMisaligned,
+    /// A finalized cycle directory's contents drifted from the digest
+    /// stored at `refs/wkas/cycle-hashes/<slug>/<NNN>`.
+    CycleDirHashDrift,
+    /// A required PI-owned file (INBOX.md or QUESTIONS.md) is missing.
+    /// INTENT.md is intentionally split out as [`Self::IntentMissing`]
+    /// so the auto-fixer can recreate the safe-to-recreate files
+    /// without ever ghost-writing a missing brief.
+    MissingPiFile,
+    /// INTENT.md is absent or empty. Never auto-fixed: the PI authors
+    /// the brief, the LLM never invents one.
+    IntentMissing,
+}
+
+impl ViolationCode {
+    /// Stable lowercase-kebab string label, suitable for JSON output.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::StatusFrontmatterSchema => "status-frontmatter-schema",
+            Self::QuestionsMalformed => "questions-malformed",
+            Self::OrphanCycleDir => "orphan-cycle-dir",
+            Self::BranchMisaligned => "branch-misaligned",
+            Self::CycleDirHashDrift => "cycle-dir-hash-drift",
+            Self::MissingPiFile => "missing-pi-file",
+            Self::IntentMissing => "intent-missing",
+        }
+    }
+}
+
+/// One validation failure: a (file, optional line, classified code,
+/// human-readable message) tuple.
+///
+/// `line` is `None` when the failure is whole-file (e.g. missing file)
+/// or when the underlying parser does not surface a line — most checks
+/// in this module fall into the latter bucket because the existing
+/// parsers (state, questions) report errors with file-level granularity
+/// only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Violation {
+    /// File the violation applies to. Absolute path when the check
+    /// runs through a [`Topic`] (paths are precomputed there); the
+    /// topic root itself is used for whole-topic failures (orphan
+    /// cycle, branch misalignment).
+    pub file: PathBuf,
+    /// 1-based line number when the parser surfaces one, else `None`.
+    pub line: Option<u32>,
+    /// Classified failure code.
+    pub code: ViolationCode,
+    /// Human-readable diagnostic. Prefixed implicitly by the code in
+    /// the human-readable report; callers can render the raw message
+    /// as-is.
+    pub message: String,
+}
+
+impl Violation {
+    /// Convenience constructor for whole-file violations.
+    #[must_use]
+    fn whole_file(file: PathBuf, code: ViolationCode, message: String) -> Self {
+        Self {
+            file,
+            line: None,
+            code,
+            message,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Per-invariant checks
+// ---------------------------------------------------------------------------
+
+/// Validate STATUS.md frontmatter for `topic`.
+///
+/// Re-runs [`state::parse_status`] on `topic.status_path` and converts
+/// any [`state::StatusError`] into a [`ViolationCode::StatusFrontmatterSchema`]
+/// violation. The check is strict: missing file, malformed YAML, and
+/// schema invariants (empty topic, `stall_threshold == 0`, …) all
+/// surface here.
+///
+/// On success returns `Ok(())` with no allocation.
+///
+/// # Errors
+///
+/// Returns `Err(Vec<Violation>)` containing exactly one entry when
+/// STATUS.md fails to parse or validate. The `Vec` shape is preserved
+/// for symmetry with the multi-violation checks ([`check_questions_format`])
+/// so the aggregator (Step 2) can extend without a per-call branch.
+pub fn check_status_schema(topic: &Topic) -> Result<(), Vec<Violation>> {
+    match state::parse_status(&topic.status_path) {
+        Ok(_) => Ok(()),
+        Err(err) => Err(vec![Violation::whole_file(
+            topic.status_path.clone(),
+            ViolationCode::StatusFrontmatterSchema,
+            err.to_string(),
+        )]),
+    }
+}
+
+/// Validate QUESTIONS.md format for `topic`.
+///
+/// Delegates to [`questions::parse_questions`] and translates any
+/// [`questions::QuestionsError`] into a single
+/// [`ViolationCode::QuestionsMalformed`] violation. A missing
+/// QUESTIONS.md is **not** a failure here — the parser silently treats
+/// `NotFound` as an empty list, matching the file-level check in
+/// [`check_pi_files_present`].
+///
+/// # Errors
+///
+/// Returns `Err(Vec<Violation>)` with one entry when the parser
+/// rejects the file (malformed Q-ID, missing prompt, missing
+/// `*answer:*`, duplicate ID, or non-`NotFound` I/O failure).
+pub fn check_questions_format(topic: &Topic) -> Result<(), Vec<Violation>> {
+    match questions::parse_questions(&topic.questions_path) {
+        Ok(_) => Ok(()),
+        Err(err) => Err(vec![Violation::whole_file(
+            topic.questions_path.clone(),
+            ViolationCode::QuestionsMalformed,
+            err.to_string(),
+        )]),
+    }
+}
+
+/// Detect an orphan cycle directory for `topic` against `repo`.
+///
+/// Wraps [`cycles::detect_orphan_cycle`] and surfaces the orphan as a
+/// [`ViolationCode::OrphanCycleDir`] violation pointing at
+/// `cycles/cycle-NNN/`.
+///
+/// # Errors
+///
+/// Returns a single [`Violation`] vec when the latest on-disk cycle
+/// lacks its `cycle/<slug>/<N>` tag, **or** when the underlying
+/// detector raises a [`cycles::CyclesError`] (which itself indicates
+/// the integrity check could not run — surfaced as the same violation
+/// so the report stays actionable).
+pub fn check_orphan_cycles(topic: &Topic, repo: &Repository) -> Result<(), Vec<Violation>> {
+    match cycles::detect_orphan_cycle(topic, repo) {
+        Ok(None) => Ok(()),
+        Ok(Some(n)) => {
+            let cycle_dir = cycles::cycle_dir_path(topic, n);
+            Err(vec![Violation::whole_file(
+                cycle_dir,
+                ViolationCode::OrphanCycleDir,
+                format!(
+                    "cycle-{n:03} on disk has no `cycle/{slug}/{n:03}` tag — \
+                     `wkas finish-cycle` was interrupted; run `wkas abort-cycle` to recover",
+                    slug = topic.slug,
+                ),
+            )])
+        }
+        Err(err) => Err(vec![Violation::whole_file(
+            topic.cycles_dir.clone(),
+            ViolationCode::OrphanCycleDir,
+            format!("orphan-cycle detector failed: {err}"),
+        )]),
+    }
+}
+
+/// Best-effort branch alignment check.
+///
+/// In production each active topic gets a per-topic worktree at
+/// `<project_root>/.wkas/worktrees/<slug>/` (R01 §"Worktree-per-active
+/// -topic"). This check opens that worktree as a `Repository`, reads
+/// its `HEAD`, and verifies the symbolic ref equals
+/// `refs/heads/topic/<slug>`. Any mismatch yields a
+/// [`ViolationCode::BranchMisaligned`] violation.
+///
+/// **Best effort.** When the worktree directory does not yet exist
+/// (`wkas init` in progress, fresh clone) or the worktree's `HEAD`
+/// cannot be peeled, the check returns `Ok(())`. Reporting a missing
+/// worktree as a violation here would generate noise on every fresh
+/// project; the check is only load-bearing once the topic is in active
+/// use.
+///
+/// # Errors
+///
+/// Returns a single-element `Vec<Violation>` when the worktree exists
+/// and its `HEAD` resolves to a branch other than `topic/<slug>`.
+pub fn check_branch_alignment(
+    topic: &Topic,
+    project_root: &Path,
+) -> Result<(), Vec<Violation>> {
+    let wt_path = worktree_path(project_root, &topic.slug);
+    if !wt_path.is_dir() {
+        // Init in progress or topic has no worktree yet: skip.
+        // EXPLICIT: deliberate no-op — the design states best-effort.
+        return Ok(());
+    }
+    let wt_repo = match Repository::open(&wt_path) {
+        Ok(r) => r,
+        // EXPLICIT: opening the worktree may fail because git2 cannot
+        // discern a freshly-created directory; treat as "skip" rather
+        // than violation, matching the `is_dir` guard above.
+        Err(_) => return Ok(()),
+    };
+    let head = match wt_repo.head() {
+        Ok(h) => h,
+        Err(_) => return Ok(()),
+    };
+    // BORROW: `shorthand` returns a borrowed view of the ref name; we
+    // only compare it to the expected string and never retain the
+    // borrow.
+    let actual = head.shorthand().unwrap_or("<detached>").to_owned();
+    let expected = format!("topic/{}", topic.slug);
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(vec![Violation::whole_file(
+            wt_path,
+            ViolationCode::BranchMisaligned,
+            format!(
+                "worktree HEAD is `{actual}` but expected `{expected}`; \
+                 run `git -C <worktree> checkout {expected}` to realign"
+            ),
+        )])
+    }
+}
+
+/// Verify cycle-dir immutability for every finalized cycle of `topic`.
+///
+/// Iterates `cycle/<slug>/*` tags via [`crate::git_ops::list_cycle_tags`]
+/// and calls [`cycles::check_cycle_immutability`] for each tagged
+/// cycle. A finalized cycle whose stored hash is missing or whose
+/// recomputed digest differs surfaces as
+/// [`ViolationCode::CycleDirHashDrift`].
+///
+/// On-disk cycles that are *not* tagged (orphans) are intentionally
+/// skipped here — that case is covered by [`check_orphan_cycles`].
+///
+/// # Errors
+///
+/// Aggregates one violation per drifted cycle. A failure to list cycle
+/// tags itself surfaces as a single violation pointing at
+/// `topic.cycles_dir` so the report stays actionable.
+pub fn check_cycle_immutability(
+    topic: &Topic,
+    repo: &Repository,
+) -> Result<(), Vec<Violation>> {
+    let tags = match crate::git_ops::list_cycle_tags(repo, &topic.slug) {
+        Ok(t) => t,
+        Err(err) => {
+            return Err(vec![Violation::whole_file(
+                topic.cycles_dir.clone(),
+                ViolationCode::CycleDirHashDrift,
+                format!("could not enumerate cycle tags: {err}"),
+            )]);
+        }
+    };
+    let mut out: Vec<Violation> = Vec::new();
+    for (n, _oid) in tags {
+        match cycles::check_cycle_immutability(topic, repo, n) {
+            Ok(()) => {}
+            Err(CyclesError::ImmutabilityDrift { path, message }) => {
+                out.push(Violation::whole_file(
+                    PathBuf::from(path),
+                    ViolationCode::CycleDirHashDrift,
+                    message,
+                ));
+            }
+            Err(err) => {
+                out.push(Violation::whole_file(
+                    cycles::cycle_dir_path(topic, n),
+                    ViolationCode::CycleDirHashDrift,
+                    format!("immutability check failed: {err}"),
+                ));
+            }
+        }
+    }
+    if out.is_empty() {
+        Ok(())
+    } else {
+        Err(out)
+    }
+}
+
+/// Verify INTENT.md is present and non-empty.
+///
+/// INTENT.md is the PI-authored brief. The protocol explicitly forbids
+/// the auto-fixer from inventing one — a missing INTENT signals the
+/// project was not initialised properly and the PI must intervene.
+///
+/// # Errors
+///
+/// Returns a single [`ViolationCode::IntentMissing`] violation when
+/// INTENT.md is absent or its trimmed content is empty.
+pub fn check_intent_present(topic: &Topic) -> Result<(), Vec<Violation>> {
+    match std::fs::read_to_string(&topic.intent_path) {
+        Ok(content) if content.trim().is_empty() => Err(vec![Violation::whole_file(
+            topic.intent_path.clone(),
+            ViolationCode::IntentMissing,
+            "INTENT.md exists but is empty; the PI must author the brief".to_owned(),
+        )]),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            Err(vec![Violation::whole_file(
+                topic.intent_path.clone(),
+                ViolationCode::IntentMissing,
+                "INTENT.md is missing; the PI must author the brief".to_owned(),
+            )])
+        }
+        Err(err) => Err(vec![Violation::whole_file(
+            topic.intent_path.clone(),
+            ViolationCode::IntentMissing,
+            format!("INTENT.md unreadable: {err}"),
+        )]),
+    }
+}
+
+/// Verify INBOX.md and QUESTIONS.md exist (empty is fine).
+///
+/// These files are auto-fixable: a missing INBOX.md or QUESTIONS.md
+/// surfaces as [`ViolationCode::MissingPiFile`] which the Step 3
+/// fixer recreates with the canonical header. INTENT.md is excluded
+/// here (see [`check_intent_present`]).
+///
+/// # Errors
+///
+/// Returns a violation per missing file. STATUS.md is *not* checked
+/// here — its absence falls under [`check_status_schema`] (which
+/// surfaces an `Io` error from the parser).
+pub fn check_pi_files_present(topic: &Topic) -> Result<(), Vec<Violation>> {
+    let mut out: Vec<Violation> = Vec::new();
+    for (path, label) in [
+        (&topic.inbox_path, "INBOX.md"),
+        (&topic.questions_path, "QUESTIONS.md"),
+    ] {
+        if !path.exists() {
+            out.push(Violation::whole_file(
+                path.clone(),
+                ViolationCode::MissingPiFile,
+                format!("{label} is missing; will be recreated by `wkas validate --fix`"),
+            ));
+        }
+    }
+    if out.is_empty() {
+        Ok(())
+    } else {
+        Err(out)
+    }
+}
+
+// ===========================================================================
+// Step 2: aggregator + reports
+// ===========================================================================
+
+/// Aggregated check result for a single topic.
+///
+/// `checks_run` counts how many primitive checks executed for this
+/// topic — useful for the human-readable summary line ("3 of 7 checks
+/// flagged a violation"). The count is incremented for every primitive
+/// the aggregator dispatches, regardless of whether it returned `Ok`
+/// or `Err`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidationReport {
+    /// Topic slug under `__threads__/`. For the synthetic
+    /// "topic-missing-status" report (STATUS.md unparseable), this is
+    /// the directory name observed during enumeration.
+    pub topic: String,
+    /// Every violation the per-check primitives surfaced for this
+    /// topic, in the order the checks ran.
+    pub violations: Vec<Violation>,
+    /// Number of primitive checks executed (always 7 in the current
+    /// taxonomy: status, questions, orphan, branch, cycle-immutability,
+    /// intent, pi-files).
+    pub checks_run: u32,
+}
+
+impl ValidationReport {
+    /// `true` iff zero violations were recorded.
+    #[must_use]
+    pub fn is_clean(&self) -> bool {
+        self.violations.is_empty()
+    }
+}
+
+/// Errors raised by [`validate_project`] when the topic enumeration
+/// itself fails (e.g. `__threads__/` is missing).
+// EXHAUSTIVE: enumeration failure is the only project-level error.
+// Per-topic failures are recorded inside [`ValidationReport`] rather
+// than bubbled out, so the aggregator never needs to short-circuit on
+// a single broken topic.
+#[derive(Debug, thiserror::Error)]
+pub enum ValidateError {
+    /// `__threads__/` is absent or unreadable.
+    #[error("topic enumeration failed: {0}")]
+    Enumerate(#[from] TopicsError),
+    /// I/O failure walking `__threads__/` for the lenient enumerator.
+    #[error("I/O error on {path}: {source}")]
+    Io {
+        /// Path that was being read.
+        path: String,
+        /// Underlying I/O error.
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// Result alias for [`validate_project`].
+pub type ValidateResult<T> = std::result::Result<T, ValidateError>;
+
+/// Run every primitive check on `topic` and collect violations.
+///
+/// Order of checks (also the order entries appear in the returned
+/// report's `violations` vec when more than one fails):
+/// 1. [`check_status_schema`]
+/// 2. [`check_questions_format`]
+/// 3. [`check_intent_present`]
+/// 4. [`check_pi_files_present`]
+/// 5. [`check_branch_alignment`]
+/// 6. [`check_orphan_cycles`]
+/// 7. [`check_cycle_immutability`]
+///
+/// `project_root` is the path that contains `__threads__/` and (in
+/// production) `.wkas/worktrees/<slug>/`; checks 5–7 use it.
+#[must_use]
+pub fn validate_topic(
+    topic: &Topic,
+    repo: &Repository,
+    project_root: &Path,
+) -> ValidationReport {
+    let mut violations: Vec<Violation> = Vec::new();
+    let mut checks_run: u32 = 0;
+
+    let mut run = |result: Result<(), Vec<Violation>>, count: &mut u32| {
+        *count = count.saturating_add(1);
+        if let Err(mut v) = result {
+            violations.append(&mut v);
+        }
+    };
+
+    run(check_status_schema(topic), &mut checks_run);
+    run(check_questions_format(topic), &mut checks_run);
+    run(check_intent_present(topic), &mut checks_run);
+    run(check_pi_files_present(topic), &mut checks_run);
+    run(
+        check_branch_alignment(topic, project_root),
+        &mut checks_run,
+    );
+    run(check_orphan_cycles(topic, repo), &mut checks_run);
+    run(check_cycle_immutability(topic, repo), &mut checks_run);
+
+    ValidationReport {
+        topic: topic.slug.clone(),
+        violations,
+        checks_run,
+    }
+}
+
+/// Walk `<project_root>/__threads__/*/` and return one
+/// [`ValidationReport`] per topic.
+///
+/// Uses the strict [`enumerate_topics`] when STATUS.md parses cleanly
+/// for every topic. When it does not, the function falls back to a
+/// lenient depth-1 walk that emits a [`ViolationCode::StatusFrontmatterSchema`]
+/// report for the broken topic and continues — `validate` must not
+/// short-circuit on the first malformed STATUS, otherwise a corrupt
+/// topic could mask drift in unrelated topics.
+///
+/// The repository is opened from `project_root` via [`Repository::discover`]
+/// so the call works whether `project_root` is the repo root or a
+/// subdirectory of it.
+///
+/// # Errors
+///
+/// - [`ValidateError::Enumerate`] when `__threads__/` is missing or
+///   unreadable in a way the lenient walker cannot recover from.
+/// - [`ValidateError::Io`] for raw I/O failures during the lenient
+///   walk fallback.
+pub fn validate_project(project_root: &Path) -> ValidateResult<Vec<ValidationReport>> {
+    let repo = Repository::discover(project_root).map_err(|err| ValidateError::Io {
+        path: project_root.display().to_string(),
+        source: std::io::Error::new(std::io::ErrorKind::NotFound, err.to_string()),
+    })?;
+
+    match enumerate_topics(project_root) {
+        Ok(topics) => Ok(topics
+            .iter()
+            .map(|t| validate_topic(t, &repo, project_root))
+            .collect()),
+        Err(TopicsError::ThreadsRootMissing { project_root: p }) => {
+            Err(ValidateError::Enumerate(TopicsError::ThreadsRootMissing {
+                project_root: p,
+            }))
+        }
+        // STATUS parse failed for at least one topic → fall back to
+        // lenient walk and record per-topic violations.
+        Err(TopicsError::StatusParse(_) | TopicsError::Io { .. }) => {
+            lenient_validate(&repo, project_root)
+        }
+    }
+}
+
+/// Lenient project walker for the case where strict
+/// [`enumerate_topics`] failed.
+///
+/// Per topic directory:
+/// 1. Try [`state::parse_status`]; on failure emit a single
+///    `StatusFrontmatterSchema` report and skip downstream checks
+///    (they would all spuriously fail on a half-built `Topic`).
+/// 2. On success, build a [`Topic`] manually (mirroring
+///    [`enumerate_topics`]'s field assignment) and run the full
+///    [`validate_topic`].
+fn lenient_validate(
+    repo: &Repository,
+    project_root: &Path,
+) -> ValidateResult<Vec<ValidationReport>> {
+    let threads_root = project_root.join("__threads__");
+    let entries = fs::read_dir(&threads_root).map_err(|source| ValidateError::Io {
+        path: threads_root.display().to_string(),
+        source,
+    })?;
+    let mut slugs: Vec<(String, PathBuf)> = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| ValidateError::Io {
+            path: threads_root.display().to_string(),
+            source,
+        })?;
+        let file_type = entry.file_type().map_err(|source| ValidateError::Io {
+            path: entry.path().display().to_string(),
+            source,
+        })?;
+        if !file_type.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        // BORROW: `name` is owned by the iterator; we copy it into a
+        // String once here.
+        let Some(s) = name.to_str() else { continue };
+        if s.starts_with('.') {
+            continue;
+        }
+        slugs.push((s.to_owned(), entry.path()));
+    }
+    slugs.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut out: Vec<ValidationReport> = Vec::with_capacity(slugs.len());
+    for (slug, root) in slugs {
+        let status_path = root.join("STATUS.md");
+        match state::parse_status(&status_path) {
+            Ok((status, _body)) => {
+                let topic = Topic {
+                    slug: slug.clone(),
+                    intent_path: root.join("INTENT.md"),
+                    inbox_path: root.join("INBOX.md"),
+                    questions_path: root.join("QUESTIONS.md"),
+                    status_path,
+                    cycles_dir: root.join("cycles"),
+                    root,
+                    status,
+                };
+                out.push(validate_topic(&topic, repo, project_root));
+            }
+            Err(err) => {
+                // STATUS unparseable: emit one synthetic report. We use
+                // 1 for `checks_run` because exactly one primitive
+                // (status_schema) effectively ran and failed.
+                let violation = Violation::whole_file(
+                    status_path,
+                    ViolationCode::StatusFrontmatterSchema,
+                    err.to_string(),
+                );
+                out.push(ValidationReport {
+                    topic: slug,
+                    violations: vec![violation],
+                    checks_run: 1,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Renderers
+// ---------------------------------------------------------------------------
+
+/// Render `reports` as a plain ASCII summary.
+///
+/// One section per topic. Clean topics render as a single-line `OK`
+/// entry; topics with violations expand each entry as
+/// `  <code>: <file>: <message>` (indented for grep-friendly scan).
+/// The trailing line is a project-level totals summary.
+///
+/// **No color, no Unicode symbols.** A later `cmd_ux_polish` leaf adds
+/// styling on top of the returned string; this module produces the
+/// stable plain text the styler decorates so downstream tooling (CI,
+/// pipelines) can rely on the textual shape.
+#[must_use]
+pub fn report_human(reports: &[ValidationReport]) -> String {
+    let mut out = String::new();
+    let mut total_violations: usize = 0;
+    for report in reports {
+        if report.is_clean() {
+            out.push_str(&format!(
+                "OK    {topic} ({checks} checks)\n",
+                topic = report.topic,
+                checks = report.checks_run,
+            ));
+        } else {
+            total_violations = total_violations.saturating_add(report.violations.len());
+            out.push_str(&format!(
+                "FAIL  {topic} ({n} violation(s) across {checks} checks)\n",
+                topic = report.topic,
+                n = report.violations.len(),
+                checks = report.checks_run,
+            ));
+            for v in &report.violations {
+                let line_part = match v.line {
+                    Some(l) => format!(":{l}"),
+                    None => String::new(),
+                };
+                out.push_str(&format!(
+                    "  {code}: {file}{line}: {msg}\n",
+                    code = v.code.as_str(),
+                    file = v.file.display(),
+                    line = line_part,
+                    msg = v.message,
+                ));
+            }
+        }
+    }
+    out.push_str(&format!(
+        "summary: {topics} topic(s), {viols} violation(s)\n",
+        topics = reports.len(),
+        viols = total_violations,
+    ));
+    out
+}
+
+/// Render `reports` as a JSON document.
+///
+/// Schema (one object per report, top-level array):
+///
+/// ```json
+/// [
+///   {
+///     "topic": "alpha",
+///     "checks_run": 7,
+///     "violations": [
+///       {
+///         "code": "missing-pi-file",
+///         "file": "/path/to/INBOX.md",
+///         "line": null,
+///         "message": "INBOX.md is missing; will be recreated by `wkas validate --fix`"
+///       }
+///     ]
+///   }
+/// ]
+/// ```
+///
+/// Field order is fixed by the `serde_json::json!` macro at the call
+/// site. `line` serialises as `null` when absent.
+///
+/// # Errors
+///
+/// Emits a fall-back string `[]` if `serde_json` ever fails to
+/// serialize (impossible for the closed schema below; the conditional
+/// is defensive). Production callers can [`unwrap`] the success path.
+#[must_use]
+pub fn report_json(reports: &[ValidationReport]) -> String {
+    let payload: Vec<serde_json::Value> = reports
+        .iter()
+        .map(|r| {
+            let viols: Vec<serde_json::Value> = r
+                .violations
+                .iter()
+                .map(|v| {
+                    serde_json::json!({
+                        "code": v.code.as_str(),
+                        "file": v.file.display().to_string(),
+                        "line": v.line,
+                        "message": v.message,
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "topic": r.topic,
+                "checks_run": r.checks_run,
+                "violations": viols,
+            })
+        })
+        .collect();
+    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "[]".to_owned())
+}
+
+// ===========================================================================
+// Step 3: constrained `--fix`
+// ===========================================================================
+
+/// One auto-fix the [`fix_violations`] dry-run plan or live-write
+/// pass produced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixApplied {
+    /// File the fix wrote (or, in dry-run, would write).
+    pub file: PathBuf,
+    /// Violation code that triggered the fix.
+    pub code: ViolationCode,
+    /// Short description of the change ("inserted missing
+    /// `stall_threshold: 3`", "recreated empty INBOX.md", …).
+    pub change: String,
+}
+
+/// One violation the fixer chose not to repair, with rationale.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixSkipped {
+    /// File the violation applied to.
+    pub file: PathBuf,
+    /// Violation code that the fixer declined.
+    pub code: ViolationCode,
+    /// Why the fix was skipped — typically "code is never auto-fixed
+    /// per protocol" or "schema-level repair would require guessing
+    /// semantic content".
+    pub reason: String,
+}
+
+/// Diff plan / live-fix summary returned by [`fix_violations`].
+///
+/// In dry-run mode (`confirm == false`), `fixes_applied` describes the
+/// changes the live mode would make and `dry_run` is `true`. In live
+/// mode, `fixes_applied` describes the changes that were written and
+/// `dry_run` is `false`. `fixes_skipped` is identical in both modes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixSummary {
+    /// Fixes that landed (or in dry-run, would land).
+    pub fixes_applied: Vec<FixApplied>,
+    /// Violations the fixer left untouched, with rationale.
+    pub fixes_skipped: Vec<FixSkipped>,
+    /// `true` iff `confirm == false` was passed.
+    pub dry_run: bool,
+}
+
+impl FixSummary {
+    /// Concise human-readable rendering for the CLI handler to print.
+    #[must_use]
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        if self.dry_run {
+            out.push_str("dry-run (no writes): pass --confirm to apply\n");
+        }
+        for f in &self.fixes_applied {
+            let verb = if self.dry_run { "would fix" } else { "fixed" };
+            out.push_str(&format!(
+                "{verb}  {code}  {file}  {change}\n",
+                code = f.code.as_str(),
+                file = f.file.display(),
+                change = f.change,
+            ));
+        }
+        for s in &self.fixes_skipped {
+            out.push_str(&format!(
+                "skip   {code}  {file}  {reason}\n",
+                code = s.code.as_str(),
+                file = s.file.display(),
+                reason = s.reason,
+            ));
+        }
+        out
+    }
+}
+
+/// Apply the narrow subset of schema-level repairs.
+///
+/// Auto-fixable codes (per R01 §"--fix is intentionally narrow"):
+/// - [`ViolationCode::StatusFrontmatterSchema`] when the cause is a
+///   missing optional field (`priority`, `review_cadence`,
+///   `stall_threshold`). Repair: re-emit the YAML with the safe
+///   default for the missing field. **Never** repaired: missing
+///   `topic`/`state`, invalid `state` enum value (would require
+///   guessing).
+/// - [`ViolationCode::MissingPiFile`] for INBOX.md / QUESTIONS.md.
+///   Repair: create the file with the canonical header
+///   (`# Inbox\n` / `# Questions\n`).
+///
+/// Never auto-fixed (always recorded in `fixes_skipped`):
+/// - [`ViolationCode::QuestionsMalformed`] — semantic content.
+/// - [`ViolationCode::IntentMissing`] — PI authors the brief.
+/// - [`ViolationCode::BranchMisaligned`] — git operation, not a file edit.
+/// - [`ViolationCode::OrphanCycleDir`] — `wkas abort-cycle` recovery path.
+/// - [`ViolationCode::CycleDirHashDrift`] — drift demands PI audit.
+///
+/// Behaviour:
+/// 1. Iterate every violation across every report.
+/// 2. For auto-fixable codes, compute the would-be repair (`FixApplied`
+///    entry).
+/// 3. If `confirm == false`, return without writing. The summary is
+///    the dry-run plan the CLI prints to stderr before requesting
+///    `--confirm`.
+/// 4. If `confirm == true`, apply each fix (write the file).
+///
+/// # Errors
+///
+/// Returns [`std::io::Error`] for any I/O failure during the live
+/// write pass. Dry-run mode never raises an `Err` — it touches no
+/// filesystem.
+pub fn fix_violations(
+    reports: &[ValidationReport],
+    confirm: bool,
+) -> std::io::Result<FixSummary> {
+    let mut applied: Vec<FixApplied> = Vec::new();
+    let mut skipped: Vec<FixSkipped> = Vec::new();
+
+    for report in reports {
+        for v in &report.violations {
+            match v.code {
+                ViolationCode::StatusFrontmatterSchema => {
+                    match plan_status_fix(&v.file) {
+                        Ok(Some(plan)) => applied.push(plan),
+                        Ok(None) => skipped.push(FixSkipped {
+                            file: v.file.clone(),
+                            code: v.code,
+                            reason:
+                                "STATUS schema breakage requires PI input (missing topic/state \
+                                 or invalid state enum value); never auto-fixed"
+                                    .to_owned(),
+                        }),
+                        Err(e) => skipped.push(FixSkipped {
+                            file: v.file.clone(),
+                            code: v.code,
+                            reason: format!("could not plan STATUS repair: {e}"),
+                        }),
+                    }
+                }
+                ViolationCode::MissingPiFile => {
+                    let label = v
+                        .file
+                        .file_name()
+                        // BORROW: file_name returns Option<&OsStr>; we
+                        // only need a UTF-8 view to choose the header.
+                        .and_then(|os| os.to_str())
+                        .unwrap_or("");
+                    if let Some(header) = canonical_header_for(label) {
+                        applied.push(FixApplied {
+                            file: v.file.clone(),
+                            code: v.code,
+                            change: format!(
+                                "create {label} with canonical header `{header_label}`",
+                                header_label = header.trim_end(),
+                            ),
+                        });
+                    } else {
+                        skipped.push(FixSkipped {
+                            file: v.file.clone(),
+                            code: v.code,
+                            reason: format!(
+                                "missing PI file `{label}` is not auto-creatable \
+                                 (only INBOX.md and QUESTIONS.md are)"
+                            ),
+                        });
+                    }
+                }
+                // Codes the protocol declares non-auto-fixable.
+                ViolationCode::QuestionsMalformed => skipped.push(FixSkipped {
+                    file: v.file.clone(),
+                    code: v.code,
+                    reason: "QUESTIONS semantic content is never auto-rewritten".to_owned(),
+                }),
+                ViolationCode::IntentMissing => skipped.push(FixSkipped {
+                    file: v.file.clone(),
+                    code: v.code,
+                    reason: "INTENT.md is PI-authored; the LLM never invents a brief".to_owned(),
+                }),
+                ViolationCode::BranchMisaligned => skipped.push(FixSkipped {
+                    file: v.file.clone(),
+                    code: v.code,
+                    reason:
+                        "branch misalignment is a git checkout operation, not a file edit"
+                            .to_owned(),
+                }),
+                ViolationCode::OrphanCycleDir => skipped.push(FixSkipped {
+                    file: v.file.clone(),
+                    code: v.code,
+                    reason:
+                        "orphan cycle dir requires `wkas abort-cycle` recovery; never \
+                         auto-fixed"
+                            .to_owned(),
+                }),
+                ViolationCode::CycleDirHashDrift => skipped.push(FixSkipped {
+                    file: v.file.clone(),
+                    code: v.code,
+                    reason:
+                        "cycle-dir drift demands PI audit; auto-rewriting would mask \
+                         tampering"
+                            .to_owned(),
+                }),
+            }
+        }
+    }
+
+    let dry_run = !confirm;
+    if confirm {
+        for fix in &applied {
+            apply_fix(fix)?;
+        }
+    }
+    Ok(FixSummary {
+        fixes_applied: applied,
+        fixes_skipped: skipped,
+        dry_run,
+    })
+}
+
+/// Canonical header for an auto-recreatable PI file.
+///
+/// Returns `None` for filenames that are not in the auto-fix
+/// allow-list (INBOX.md, QUESTIONS.md).
+fn canonical_header_for(file_name: &str) -> Option<&'static str> {
+    match file_name {
+        "INBOX.md" => Some("# Inbox\n"),
+        "QUESTIONS.md" => Some("# Questions\n"),
+        _ => None,
+    }
+}
+
+/// Plan a STATUS.md repair, returning the would-be [`FixApplied`] when
+/// the breakage is auto-fixable, or `None` when it requires PI input.
+///
+/// Auto-fixable shape: file exists, has a YAML frontmatter, parses as
+/// a `serde_yaml::Mapping`, has a non-empty `topic` and a `state`
+/// value that round-trips through [`state::StatusFrontmatter`] once
+/// the optional fields have been defaulted.
+///
+/// Non-auto-fixable shapes (return `None`):
+/// - file missing or has no `---` fence;
+/// - YAML cannot be parsed even as a `Mapping`;
+/// - `topic` field absent or empty;
+/// - `state` field absent or contains an invalid enum value.
+fn plan_status_fix(path: &Path) -> std::io::Result<Option<FixApplied>> {
+    let raw = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+
+    // Frame: `---\n<yaml>\n---\n<body>`. Identical framing rules as
+    // `state::parse_status_str`; we cannot reuse that parser because
+    // it raises typed errors before we get the `Mapping` view.
+    let after_open = match raw
+        .strip_prefix("---\n")
+        .or_else(|| raw.strip_prefix("---\r\n"))
+    {
+        Some(s) => s,
+        None => return Ok(None),
+    };
+    let close_idx = match find_closing_fence(after_open) {
+        Some(i) => i,
+        None => return Ok(None),
+    };
+    // INDEX: `close_idx` is produced by `find_closing_fence` which
+    // walks `after_open` line-by-line; it is a valid UTF-8 boundary
+    // inside the same string slice.
+    let yaml_src = &after_open[..close_idx];
+
+    let value: serde_yaml::Value = match serde_yaml::from_str(yaml_src) {
+        Ok(v) => v,
+        Err(_) => return Ok(None),
+    };
+    let serde_yaml::Value::Mapping(map) = value else {
+        return Ok(None);
+    };
+
+    // Required fields the fixer will not synthesise.
+    let topic_ok = map
+        .get(serde_yaml::Value::String("topic".to_owned()))
+        .and_then(serde_yaml::Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let state_value =
+        match map.get(serde_yaml::Value::String("state".to_owned())) {
+            Some(serde_yaml::Value::String(s)) => s.clone(),
+            _ => return Ok(None),
+        };
+    if !topic_ok {
+        return Ok(None);
+    }
+
+    // Whether the `state` string round-trips through TopicState. If it
+    // doesn't, refuse to fix — guessing the intended state is exactly
+    // the protocol-forbidden case.
+    let state_str = state_value.as_str();
+    let state_ok = matches!(
+        state_str,
+        "active"
+            | "needs-pi-review"
+            | "blocked"
+            | "paused"
+            | "stalled"
+            | "closed"
+    );
+    if !state_ok {
+        return Ok(None);
+    }
+
+    // Identify which optional fields are missing — those drive the
+    // describe-the-change line.
+    let mut missing: Vec<&str> = Vec::new();
+    for k in ["priority", "review_cadence", "stall_threshold"] {
+        if !map.contains_key(serde_yaml::Value::String(k.to_owned())) {
+            missing.push(k);
+        }
+    }
+
+    // If nothing is missing, the failure was a quoting/indentation
+    // issue (or some other non-schema-level YAML breakage). Re-emit
+    // unconditionally — that *is* the auto-fix for those cases.
+    let change = if missing.is_empty() {
+        "re-emit YAML frontmatter with serde_yaml canonical formatting".to_owned()
+    } else {
+        format!(
+            "insert default(s) for: {}",
+            missing.join(", "),
+        )
+    };
+    Ok(Some(FixApplied {
+        file: path.to_path_buf(),
+        code: ViolationCode::StatusFrontmatterSchema,
+        change,
+    }))
+}
+
+/// Apply one [`FixApplied`] to disk.
+///
+/// Dispatches by code: STATUS frontmatter → re-emit via
+/// [`state::write_status`] with defaults filled in; missing PI file →
+/// create with canonical header.
+fn apply_fix(fix: &FixApplied) -> std::io::Result<()> {
+    match fix.code {
+        ViolationCode::StatusFrontmatterSchema => apply_status_fix(&fix.file),
+        ViolationCode::MissingPiFile => {
+            let label = fix
+                .file
+                .file_name()
+                .and_then(|os| os.to_str())
+                .unwrap_or("");
+            let Some(header) = canonical_header_for(label) else {
+                // Should not happen — `plan_status_fix`'s sibling for
+                // this branch already excluded non-allow-listed files
+                // — but handle defensively.
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("not auto-creatable: {label}"),
+                ));
+            };
+            if let Some(parent) = fix.file.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&fix.file, header)?;
+            Ok(())
+        }
+        // Any other code reaching here is a logic bug in
+        // `fix_violations`'s allow-list.
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "code `{}` is not auto-fixable; should have been routed to skipped",
+                fix.code.as_str(),
+            ),
+        )),
+    }
+}
+
+/// Re-read STATUS.md as a `Mapping`, fill in missing optional fields
+/// with safe defaults, deserialise as [`state::StatusFrontmatter`],
+/// and re-write atomically via [`state::write_status`].
+fn apply_status_fix(path: &Path) -> std::io::Result<()> {
+    let raw = fs::read_to_string(path)?;
+    let after_open = raw
+        .strip_prefix("---\n")
+        .or_else(|| raw.strip_prefix("---\r\n"))
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "STATUS.md missing leading `---` fence",
+            )
+        })?;
+    let close_idx = find_closing_fence(after_open).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "STATUS.md unterminated frontmatter",
+        )
+    })?;
+    // INDEX: `close_idx` produced by `find_closing_fence`; valid UTF-8
+    // boundary in the same string slice (see `plan_status_fix`).
+    let yaml_src = &after_open[..close_idx];
+    let after_close = &after_open[close_idx..];
+    let body = after_close
+        .strip_prefix("---\n")
+        .or_else(|| after_close.strip_prefix("---\r\n"))
+        .or_else(|| after_close.strip_prefix("---"))
+        .unwrap_or(after_close);
+
+    let mut value: serde_yaml::Value = serde_yaml::from_str(yaml_src)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+    let serde_yaml::Value::Mapping(ref mut map) = value else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "STATUS.md frontmatter is not a YAML mapping",
+        ));
+    };
+
+    // Insert safe defaults for the optional fields if absent. Spelling
+    // matches `state::StatusFrontmatter` field names verbatim.
+    let defaults: [(&str, serde_yaml::Value); 3] = [
+        (
+            "priority",
+            serde_yaml::Value::String("normal".to_owned()),
+        ),
+        (
+            "review_cadence",
+            serde_yaml::Value::String("per-cycle".to_owned()),
+        ),
+        (
+            "stall_threshold",
+            serde_yaml::Value::Number(serde_yaml::Number::from(3u32)),
+        ),
+    ];
+    for (k, default) in defaults {
+        let key = serde_yaml::Value::String(k.to_owned());
+        if !map.contains_key(&key) {
+            map.insert(key, default);
+        }
+    }
+
+    // Now deserialise as the typed schema; if this fails, the
+    // breakage was beyond schema-level repair — surface as IO error.
+    let fm: state::StatusFrontmatter = serde_yaml::from_value(value)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+
+    state::write_status(path, &fm, body)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
+}
+
+/// Locate the next line consisting solely of `---` (LF or CRLF).
+/// Mirrors the helper in `state.rs`/`cycles.rs` so this module does
+/// not need to expose the parser internals.
+fn find_closing_fence(s: &str) -> Option<usize> {
+    let mut offset = 0usize;
+    for line in s.split_inclusive('\n') {
+        let trimmed = line.strip_suffix('\n').unwrap_or(line);
+        let trimmed = trimmed.strip_suffix('\r').unwrap_or(trimmed);
+        if trimmed == "---" {
+            return Some(offset);
+        }
+        offset += line.len();
+    }
+    let tail = &s[offset..];
+    if tail == "---" {
+        return Some(offset);
+    }
+    None
+}
