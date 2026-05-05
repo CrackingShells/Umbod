@@ -11,6 +11,7 @@ use crate::cli::CycleOutcome;
 use anyhow::{Context as _, Result};
 use std::path::{Path, PathBuf};
 
+pub mod abort_cycle;
 pub mod begin_cycle;
 pub mod diff;
 pub mod finish_cycle;
@@ -100,16 +101,14 @@ pub fn finish_cycle(
     )
 }
 
-/// `wkas abort-cycle <topic>` stub.
+/// `wkas abort-cycle <topic>` shim — see [`abort_cycle::run_abort_cycle`].
 ///
 /// # Errors
 ///
-/// Currently never errors; returns [`Ok`] after printing the
-/// scaffold-time placeholder message. Real implementation lands in a
-/// later step.
-pub fn abort_cycle(_topic: &str, _json: bool) -> Result<()> {
-    println!("not yet implemented: abort-cycle");
-    Ok(())
+/// Propagates any error from [`abort_cycle::run_abort_cycle`].
+pub fn abort_cycle(topic: &str, json: bool) -> Result<()> {
+    let root = cwd_project_root()?;
+    abort_cycle::run_and_print(&root, topic, json)
 }
 
 /// `wkas ask <topic> "<question>"` stub.
