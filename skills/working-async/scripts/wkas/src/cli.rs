@@ -222,10 +222,13 @@ pub enum Command {
     #[command(next_help_heading = "PI signaling", about = "[Shared] Question dashboard")]
     Questions {
         /// Show questions for every topic (default: current/active topics).
-        #[arg(long)]
+        #[arg(long, conflicts_with = "topic")]
         all: bool,
-        /// Restrict to open questions.
+        /// Restrict the listing to a single topic by slug.
         #[arg(long)]
+        topic: Option<String>,
+        /// Restrict to open questions (default when neither flag is set).
+        #[arg(long, conflicts_with = "answered")]
         open: bool,
         /// Restrict to answered questions.
         #[arg(long)]

@@ -96,9 +96,10 @@ fn dispatch(args: Cli) -> Result<()> {
         } => commands::pi::inbox(&topic, &append, re_cycle),
         Command::Questions {
             all,
+            topic,
             open,
             answered,
-        } => commands::shared::questions(all, open, answered),
+        } => commands::shared::questions(all, topic.as_deref(), open, answered, json, no_color),
 
         // LLM cycle
         Command::Wake { dry_run } => commands::llm::wake(dry_run),

@@ -7,6 +7,7 @@
 use anyhow::{Context as _, Result};
 
 pub mod log;
+pub mod questions;
 
 /// Resolve project root for shared subcommand dispatch — mirrors
 /// `commands::pi::cwd_project_root`.
@@ -28,12 +29,20 @@ pub fn log(topic: &str, cycle: Option<u32>, json: bool) -> Result<()> {
     log::run_log(&root, topic, cycle, json)
 }
 
-/// `wkas questions [--all] [--open] [--answered]` stub.
+/// `wkas questions [--all | --topic X] [--open | --answered]` shim —
+/// see [`questions::run_questions`].
 ///
 /// # Errors
 ///
-/// Currently infallible (stub); real wiring lands in a later leaf.
-pub fn questions(_all: bool, _open: bool, _answered: bool) -> Result<()> {
-    println!("not yet implemented: questions");
-    Ok(())
+/// Propagates any error from [`questions::run_questions`].
+pub fn questions(
+    all: bool,
+    topic: Option<&str>,
+    open: bool,
+    answered: bool,
+    json: bool,
+    no_color: bool,
+) -> Result<()> {
+    let root = cwd_project_root()?;
+    questions::run_questions(&root, all, topic, open, answered, json, no_color)
 }
