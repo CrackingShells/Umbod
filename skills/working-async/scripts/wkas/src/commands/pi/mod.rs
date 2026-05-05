@@ -21,7 +21,10 @@ pub mod pause;
 pub mod priority;
 pub mod reopen;
 pub mod resume;
+pub mod show;
 mod state_change;
+pub mod status;
+mod style;
 
 /// Resolve the project root for a `wkas` subcommand invocation.
 ///
@@ -99,25 +102,24 @@ pub fn priority(topic: &str, level: PriorityLevel) -> Result<()> {
     priority::run_priority(topic, &root, level)
 }
 
-/// `wkas status [--detailed]` stub.
+/// `wkas status [--detailed]` shim — see [`status::run_status`].
 ///
 /// # Errors
 ///
-/// At scaffold time this handler is infallible; a later leaf wires the
-/// real implementation in.
-pub fn status(_detailed: bool) -> Result<()> {
-    println!("not yet implemented: status");
-    Ok(())
+/// Propagates any error from [`status::run_status`].
+pub fn status(detailed: bool, json: bool, no_color: bool) -> Result<()> {
+    let root = cwd_project_root()?;
+    status::run_status(&root, detailed, json, no_color)
 }
 
-/// `wkas show <topic>` stub.
+/// `wkas show <topic>` shim — see [`show::run_show`].
 ///
 /// # Errors
 ///
-/// At scaffold time this handler is infallible.
-pub fn show(_topic: &str) -> Result<()> {
-    println!("not yet implemented: show");
-    Ok(())
+/// Propagates any error from [`show::run_show`].
+pub fn show(topic: &str, json: bool) -> Result<()> {
+    let root = cwd_project_root()?;
+    show::run_show(&root, topic, json)
 }
 
 /// `wkas asks` stub.

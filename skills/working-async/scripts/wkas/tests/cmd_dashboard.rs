@@ -1,0 +1,269 @@
+//! Integration tests for `wkas status` and `wkas show` (Step 1 of
+//! cmd-pi-read).
+//!
+//! Each test arranges a temp project with one or more synthetic topics
+//! laid out under `__threads__/` (no real git repo necessary: the
+//! handlers degrade gracefully when no repo is discoverable for the
+//! auto-flip preview / recent-commits column). Tests assert on the
+//! textual / JSON shape of the rendered output via the writer-aware
+//! `_to` entry points.
+
+use std::fs;
+use std::path::Path;
+
+use serde_json::Value;
+use tempfile::tempdir;
+use wkas::commands::pi::show::run_show_to;
+use wkas::commands::pi::status::run_status_to;
+use wkas::state::{write_stall_counter, Priority, ReviewCadence, StatusFrontmatter, TopicState};
+
+/// Lay out a synthetic topic at `<root>/__threads__/<slug>/` with the
+/// four PI files and the supplied frontmatter.
+fn make_topic(root: &Path, slug: &str, fm: &StatusFrontmatter) {
+    let topic_dir = root.join("__threads__").join(slug);
+    fs::create_dir_all(&topic_dir).unwrap();
+    let yaml = serde_yaml::to_string(fm).unwrap();
+    let body = format!("{slug}: synthetic test topic.\n");
+    fs::write(
+        topic_dir.join("STATUS.md"),
+        format!("---\n{yaml}---\n{body}"),
+    )
+    .unwrap();
+    fs::write(
+        topic_dir.join("INTENT.md"),
+        format!("# Brief for {slug}\n\nTest brief body.\n"),
+    )
+    .unwrap();
+    fs::write(topic_dir.join("INBOX.md"), "# Inbox\n").unwrap();
+    fs::write(topic_dir.join("QUESTIONS.md"), "# Questions\n").unwrap();
+}
+
+/// Stamp a HANDOFF.md into a synthetic cycle directory so `wkas status`
+/// can surface the last-cycle outcome column.
+fn make_cycle_handoff(root: &Path, slug: &str, cycle: u32, outcome: &str, next_decision: &str) {
+    let dir = root
+        .join("__threads__")
+        .join(slug)
+        .join("cycles")
+        .join(format!("cycle-{cycle:03}"));
+    fs::create_dir_all(&dir).unwrap();
+    let handoff = format!(
+        "---\n\
+         cycle: {cycle}\n\
+         topic: {slug}\n\
+         artifacts: []\n\
+         roadmap_refs: []\n\
+         next_decision: {next_decision:?}\n\
+         outcome: {outcome}\n\
+         ---\n\
+         # Cycle {cycle:03} HANDOFF\n\n\
+         Outcome: **{outcome}**\n\n\
+         Next decision: {next_decision}\n",
+    );
+    fs::write(dir.join("HANDOFF.md"), handoff).unwrap();
+    fs::write(
+        dir.join("WORKLOG.md"),
+        format!("Worklog body for cycle {cycle:03}.\n"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("ARTIFACTS.md"),
+        format!("# Cycle {cycle:03} ARTIFACTS\n\n## Artifacts\n\n(none)\n"),
+    )
+    .unwrap();
+}
+
+/// Default frontmatter that satisfies the schema for a fresh topic.
+fn default_status(slug: &str, state: TopicState) -> StatusFrontmatter {
+    StatusFrontmatter {
+        topic: slug.to_owned(),
+        state,
+        priority: Priority::Normal,
+        review_cadence: ReviewCadence::PerCycle,
+        stall_threshold: 3,
+        escalation_reason: None,
+        proposed_resolution: false,
+    }
+}
+
+fn run_status_to_string(
+    root: &Path,
+    detailed: bool,
+    json: bool,
+    no_color: bool,
+) -> String {
+    let mut buf: Vec<u8> = Vec::new();
+    run_status_to(root, detailed, json, no_color, &mut buf).expect("status must succeed");
+    String::from_utf8(buf).expect("status output must be utf-8")
+}
+
+fn run_show_to_string(root: &Path, slug: &str, json: bool) -> String {
+    let mut buf: Vec<u8> = Vec::new();
+    run_show_to(root, slug, json, &mut buf).expect("show must succeed");
+    String::from_utf8(buf).expect("show output must be utf-8")
+}
+
+#[test]
+fn cmd_status_human_lists_each_topic_with_state_column() {
+    let dir = tempdir().unwrap();
+    make_topic(dir.path(), "alpha", &default_status("alpha", TopicState::Active));
+    make_topic(dir.path(), "beta", &{
+        let mut fm = default_status("beta", TopicState::Paused);
+        fm.priority = Priority::High;
+        fm
+    });
+
+    let buf = run_status_to_string(dir.path(), false, false, true);
+    // Header is printed.
+    assert!(buf.contains("topic"));
+    assert!(buf.contains("state"));
+    assert!(buf.contains("priority"));
+    assert!(buf.contains("open-Qs"));
+    assert!(buf.contains("stall"));
+    // Both slugs appear.
+    assert!(buf.contains("alpha"), "alpha row missing: {buf}");
+    assert!(buf.contains("beta"), "beta row missing: {buf}");
+    // States surface.
+    assert!(buf.contains("active"));
+    assert!(buf.contains("paused"));
+    // Priority column reflects the override.
+    assert!(buf.contains("high"));
+}
+
+#[test]
+fn cmd_status_json_emits_array_of_objects() {
+    let dir = tempdir().unwrap();
+    make_topic(dir.path(), "gamma", &default_status("gamma", TopicState::Active));
+
+    let raw = run_status_to_string(dir.path(), false, true, true);
+    let parsed: Value = serde_json::from_str(&raw).expect("status --json must be valid JSON");
+    let arr = parsed.as_array().expect("top-level array");
+    assert_eq!(arr.len(), 1);
+    let row = &arr[0];
+    assert_eq!(row["topic"], "gamma");
+    assert_eq!(row["state"], "active");
+    assert_eq!(row["priority"], "normal");
+    assert_eq!(row["open_questions"], 0);
+    assert_eq!(row["escalated"], false);
+}
+
+#[test]
+fn cmd_status_json_includes_last_cycle_outcome_when_handoff_present() {
+    let dir = tempdir().unwrap();
+    make_topic(dir.path(), "delta", &default_status("delta", TopicState::NeedsPiReview));
+    make_cycle_handoff(dir.path(), "delta", 1, "open", "explore the disulfide pattern");
+
+    let raw = run_status_to_string(dir.path(), false, true, true);
+    let parsed: Value = serde_json::from_str(&raw).unwrap();
+    let arr = parsed.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["last_outcome"], "open");
+}
+
+#[test]
+fn cmd_status_marks_stall_warn_at_threshold_minus_one() {
+    let dir = tempdir().unwrap();
+    make_topic(
+        dir.path(),
+        "stalling",
+        &default_status("stalling", TopicState::Active),
+    );
+    let topic_root = dir.path().join("__threads__").join("stalling");
+    write_stall_counter(&topic_root, 2).unwrap();
+
+    let buf = run_status_to_string(dir.path(), false, false, true);
+    assert!(buf.contains("2/3"));
+    assert!(
+        buf.contains("warn"),
+        "expected stall warn marker (counter at threshold-1): {buf}",
+    );
+}
+
+#[test]
+fn cmd_status_marks_stalled_red_at_threshold() {
+    let dir = tempdir().unwrap();
+    make_topic(
+        dir.path(),
+        "really-stuck",
+        &default_status("really-stuck", TopicState::Stalled),
+    );
+    let topic_root = dir.path().join("__threads__").join("really-stuck");
+    write_stall_counter(&topic_root, 3).unwrap();
+
+    let raw = run_status_to_string(dir.path(), false, true, true);
+    let parsed: Value = serde_json::from_str(&raw).unwrap();
+    let row = &parsed.as_array().unwrap()[0];
+    assert_eq!(row["state"], "stalled");
+    assert_eq!(row["stall_counter"], 3);
+    assert_eq!(row["stall_threshold"], 3);
+}
+
+#[test]
+fn cmd_status_detailed_dumps_frontmatter() {
+    let dir = tempdir().unwrap();
+    make_topic(dir.path(), "epsilon", &default_status("epsilon", TopicState::Active));
+    let buf = run_status_to_string(dir.path(), true, false, true);
+    assert!(
+        buf.contains("review_cadence"),
+        "detailed mode must include frontmatter dump: {buf}"
+    );
+}
+
+#[test]
+fn cmd_show_human_renders_all_sections() {
+    let dir = tempdir().unwrap();
+    make_topic(
+        dir.path(),
+        "story",
+        &default_status("story", TopicState::Active),
+    );
+    make_cycle_handoff(
+        dir.path(),
+        "story",
+        1,
+        "blocked-on-questions",
+        "answer Q-001 about loading order",
+    );
+    // Add an open question.
+    fs::write(
+        dir.path().join("__threads__").join("story").join("QUESTIONS.md"),
+        "# Questions\n\n## Q-001 What is the expected loading order?\n*answer:*\n\n",
+    )
+    .unwrap();
+
+    let buf = run_show_to_string(dir.path(), "story", false);
+    assert!(buf.contains("# topic: story"));
+    assert!(buf.contains("STATUS frontmatter"));
+    assert!(buf.contains("## INTENT"));
+    assert!(buf.contains("## Latest cycle"));
+    assert!(buf.contains("HANDOFF.md"));
+    assert!(buf.contains("WORKLOG.md"));
+    assert!(buf.contains("Open questions: 1"));
+    assert!(buf.contains("Q-001"));
+}
+
+#[test]
+fn cmd_show_json_shape_is_stable() {
+    let dir = tempdir().unwrap();
+    make_topic(
+        dir.path(),
+        "json-topic",
+        &default_status("json-topic", TopicState::Active),
+    );
+    let raw = run_show_to_string(dir.path(), "json-topic", true);
+    let parsed: Value = serde_json::from_str(&raw).expect("show --json must be valid JSON");
+    assert_eq!(parsed["topic"], "json-topic");
+    assert!(parsed["frontmatter"].is_object());
+    assert!(parsed["intent"].is_string());
+    assert!(parsed["questions"].is_array());
+    assert!(parsed["recent_commits"].is_array());
+}
+
+#[test]
+fn cmd_show_errors_on_unknown_topic() {
+    let dir = tempdir().unwrap();
+    make_topic(dir.path(), "exists", &default_status("exists", TopicState::Active));
+    let mut buf: Vec<u8> = Vec::new();
+    let err = run_show_to(dir.path(), "nope", false, &mut buf).unwrap_err();
+    assert!(err.to_string().contains("not found"));
+}
