@@ -111,11 +111,12 @@ Bounded cycle. Two non-negotiable rules:
    type from the cycle outcome.
 
 **Verifier dispatch.** Before calling `finish-cycle`, dispatch the
-verifier sub-agent per `verifier-mandate.md`. Its verdict (`pass` /
-`fail` / `partial` plus rationale) goes into `HANDOFF.md` verbatim. A
-failing verdict does not block `finish-cycle` — it is signal for the PI,
-not a gate — but it should change the outcome (typically `open` plus a
-remediation note rather than `proposed-resolution`).
+verifier sub-agent per `verifier-mandate.md`. Its verdict (`aligned` /
+`minor-concern` / `drift-detected` plus rationale) goes into `HANDOFF.md`
+verbatim. A non-aligned verdict does not block `finish-cycle` — it is
+signal for the PI, not a gate — but it should change the outcome
+(typically `open` plus a remediation note rather than
+`proposed-resolution`, or `escalated` on `drift-detected`).
 
 ```mermaid
 flowchart LR
