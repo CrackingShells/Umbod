@@ -44,7 +44,7 @@ use git2::Repository;
 use serde_json::json;
 
 use crate::commits::{format_message, CommitType};
-use crate::git_ops::{create_topic_branch, install_precommit_hook, HookInstallResult};
+use crate::git_ops::{install_precommit_hook, HookInstallResult};
 use crate::ux::json::render_summary;
 
 /// Topic-slug regex applied by [`run_init`].
@@ -80,11 +80,13 @@ const PI_FILE_NAMES: [&str; 4] = ["STATUS.md", "INTENT.md", "INBOX.md", "QUESTIO
 ///   [`HookInstallResult::ConflictRequiresForce`] as an error so the
 ///   PI is not silently left without a hook;
 /// - any I/O failure while writing the four template files;
+/// - existing `topic/<slug>` branch (refused before any filesystem
+///   side effect so a re-run on a half-failed init does not silently
+///   stomp prior work);
 /// - any libgit2 failure during selective staging or the scaffold
 ///   commit (blob, index, signature, tree, commit);
-/// - the post-commit `topic/<slug>` branch creation
-///   (propagated from [`create_topic_branch`] — branch already exists
-///   is the most common cause).
+/// - the post-commit `topic/<slug>` branch creation (libgit2 ref
+///   write).
 pub fn run_init(slug: &str, project_root: &Path, json: bool) -> Result<()> {
     validate_slug(slug)?;
 
@@ -105,6 +107,21 @@ pub fn run_init(slug: &str, project_root: &Path, json: bool) -> Result<()> {
 
     refuse_on_dirty_main(&repo)?;
 
+    // Refuse on existing `topic/<slug>` BEFORE any filesystem write
+    // so a re-run on a half-failed init never silently stomps prior
+    // work. The actual `repo.branch(...)` call lower down would also
+    // refuse, but doing the probe here keeps the failure mode
+    // pre-side-effect.
+    let branch_name = format!("topic/{slug}");
+    if repo
+        .find_branch(&branch_name, git2::BranchType::Local)
+        .is_ok()
+    {
+        return Err(anyhow!(
+            "branch `{branch_name}` already exists; refusing to overwrite"
+        ));
+    }
+
     // Install the hook BEFORE the scaffold commit so re-runs of init
     // (after a failure mid-way) do not leave a project with files but
     // no hook. Hook install is idempotent via the `# wkas-managed`
@@ -124,14 +141,25 @@ pub fn run_init(slug: &str, project_root: &Path, json: bool) -> Result<()> {
 
     let commit_oid = commit_scaffold_on_main(&repo, slug)?;
 
-    create_topic_branch(&repo, slug)
-        .with_context(|| format!("failed to create branch `topic/{slug}`"))?;
+    // Create the branch directly from the scaffold commit OID. We
+    // bypass `git_ops::create_topic_branch` here because that helper
+    // re-runs a dirty-tree check via `repo.statuses`, which would
+    // surface the four just-committed files as "tracked changes" — the
+    // on-disk index has not been refreshed against the new HEAD tree
+    // (we deliberately committed via a scratch index to preserve the
+    // user's on-disk index intact). The branch-existence guard already
+    // ran above, so the only remaining failure mode is a libgit2 write
+    // error on the ref itself.
+    let scaffold_commit = repo
+        .find_commit(commit_oid)
+        .context("failed to look up scaffold commit by oid")?;
+    repo.branch(&branch_name, &scaffold_commit, false)
+        .with_context(|| format!("failed to create branch `{branch_name}`"))?;
 
     let intent_rel = format!("__threads__/{slug}/INTENT.md");
-    let branch = format!("topic/{slug}");
-    let details_human = format!("branch {branch}, INTENT.md at {intent_rel}");
+    let details_human = format!("branch {branch_name}, INTENT.md at {intent_rel}");
     let details_json = json!({
-        "branch": branch,
+        "branch": branch_name,
         "main_commit": commit_oid.to_string(),
         "intent_path": intent_rel,
         "hook_status": hook_label,
@@ -356,5 +384,27 @@ fn commit_scaffold_on_main(repo: &Repository, slug: &str) -> Result<git2::Oid> {
     let oid = repo
         .commit(Some("HEAD"), &sig, &sig, &message, &tree, &parents)
         .context("failed to create scaffold commit on main")?;
+
+    // Refresh the on-disk index so it tracks the four PI files we just
+    // committed. Without this, `git status` (and any subsequent
+    // `repo.statuses` call inside this process — e.g. a re-run of
+    // `wkas init` for a sibling topic) would report the four paths as
+    // INDEX_DELETED relative to the new HEAD tree, mis-flagging the
+    // tree as "dirty". We only `add_path` the four scaffolded files,
+    // not `add_all`, so any unrelated content already in the user's
+    // on-disk index from prior staging is preserved.
+    let mut on_disk_index = repo
+        .index()
+        .context("failed to load on-disk index for refresh")?;
+    for name in PI_FILE_NAMES {
+        let rel = topic_rel.join(name);
+        on_disk_index
+            .add_path(&rel)
+            .with_context(|| format!("failed to refresh on-disk index for `{}`", rel.display()))?;
+    }
+    on_disk_index
+        .write()
+        .context("failed to write refreshed on-disk index")?;
+
     Ok(oid)
 }
