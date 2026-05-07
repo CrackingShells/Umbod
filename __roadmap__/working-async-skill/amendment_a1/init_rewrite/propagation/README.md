@@ -26,7 +26,7 @@ Reference docs and test suite reflect post-A1 reality (`__threads__/<slug>/` on 
 ## Status
 ```mermaid
 graph TD
-    revise_references[Revise reference docs for runtime-managed worktrees]:::amendment
+    revise_references[Revise reference docs for runtime-managed worktrees]:::done
     update_tests[Update tests to assert PI files on main]:::amendment
     verification[Phase 4: walkthrough verification]:::amendment
     classDef done       fill:#166534,color:#bbf7d0
@@ -39,7 +39,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `revise_references.md` | 📄 Leaf Task | 🔵 Amendment |
+| `revise_references.md` | 📄 Leaf Task | ✅ Done |
 | `update_tests.md` | 📄 Leaf Task | 🔵 Amendment |
 | `verification/` | 📁 Directory | 🔵 Amendment |
 
