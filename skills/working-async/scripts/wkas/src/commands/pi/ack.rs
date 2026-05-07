@@ -236,17 +236,75 @@ fn commit_pending_pi_edits(repo: &Repository, topic: &str) -> Result<CommitOutco
         return Ok(CommitOutcome::NoChanges);
     }
 
-    // Stage exactly the files that differ — no `add_all`, so any
-    // unrelated staged or unstaged changes elsewhere in the worktree
-    // are untouched.
-    let mut index = repo.index().context("failed to load index")?;
-    for (_stem, rel) in &pending {
-        index
-            .add_path(rel.as_path())
-            .with_context(|| format!("failed to stage `{}`", rel.display()))?;
+    // Build the commit tree by starting from HEAD's tree and
+    // overlaying ONLY the four PI files' working-tree contents. Using
+    // a scratch in-memory `git2::Index` (rather than mutating the
+    // repo's on-disk index) is what gives the ack-commit its "scope
+    // discipline": any other staged changes in the user's index —
+    // e.g. an unrelated `draft.md` already `git add`-ed — are simply
+    // not seeded into our scratch index, so they cannot leak into
+    // the commit's tree. The user's on-disk index file is left
+    // completely untouched; a subsequent manual `git commit` will
+    // still see those staged changes ready to go.
+    //
+    // libgit2's `Index::add_path` resolves the input path against
+    // the index's workdir, which a fresh `Index::new()` does not
+    // have. To stage by content without that ambiguity we go via
+    // `repo.blob(...)` (writes a blob into the repo's odb) and then
+    // construct an `IndexEntry` manually. The repo's `blob` API
+    // takes the bytes directly, so we do not depend on the index
+    // knowing where the workdir lives.
+    let head_tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+    let mut scratch = git2::Index::new().context("failed to create scratch index")?;
+    if let Some(tree) = &head_tree {
+        scratch
+            .read_tree(tree)
+            .context("failed to seed scratch index from HEAD tree")?;
     }
-    index.write().context("failed to write index")?;
-    let tree_oid = index.write_tree().context("failed to write tree")?;
+    let workdir = repo
+        .workdir()
+        .ok_or_else(|| anyhow!("repository has no workdir; cannot read PI files"))?;
+    for (_stem, rel) in &pending {
+        let abs = workdir.join(rel);
+        let bytes = fs::read(&abs)
+            .with_context(|| format!("failed to read `{}`", abs.display()))?;
+        let blob_oid = repo
+            .blob(&bytes)
+            .with_context(|| format!("failed to write blob for `{}`", rel.display()))?;
+        // BORROW: `rel.to_string_lossy()` allocates only when the
+        // path contains non-UTF-8 bytes (never the case under
+        // `__threads__/<slug>/<NAME>.md`); the resulting `Cow` is
+        // consumed immediately into the entry's owned byte vec.
+        let path_str = rel.to_string_lossy();
+        // CAST: blob length on a sane filesystem fits in `u32`
+        // (PI files are short markdown). A >4 GiB INTENT.md would
+        // imply a bug elsewhere; truncation here would silently
+        // mismatch the index entry's `file_size` against the blob.
+        #[allow(clippy::cast_possible_truncation)]
+        let file_size = bytes.len() as u32;
+        let entry = git2::IndexEntry {
+            ctime: git2::IndexTime::new(0, 0),
+            mtime: git2::IndexTime::new(0, 0),
+            dev: 0,
+            ino: 0,
+            // EXPLICIT: `0o100_644` is the canonical git mode for a
+            // regular non-executable file blob.
+            mode: 0o100_644,
+            uid: 0,
+            gid: 0,
+            file_size,
+            id: blob_oid,
+            flags: 0,
+            flags_extended: 0,
+            path: path_str.as_bytes().to_vec(),
+        };
+        scratch
+            .add(&entry)
+            .with_context(|| format!("failed to stage `{}` in scratch index", rel.display()))?;
+    }
+    let tree_oid = scratch
+        .write_tree_to(repo)
+        .context("failed to write tree from scratch index")?;
     let tree = repo.find_tree(tree_oid).context("failed to look up tree")?;
 
     // Synthesize a stable signature so ack does not depend on
