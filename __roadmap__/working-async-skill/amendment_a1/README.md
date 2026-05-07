@@ -30,7 +30,7 @@ Land the four-leaf P1 layer (drop worktree API + wake manifest-only + ack PI com
 graph TD
     git_ops_drop_worktree_api[Drop worktree management API from git_ops]:::done
     wake_returns_manifest_only[Wake returns manifest only, no working-tree switch]:::done
-    ack_commits_pi_edits[Wkas ack commits pending PI file edits]:::amendment
+    ack_commits_pi_edits[Wkas ack commits pending PI file edits]:::done
     plan_reconciliation[Reconcile plan file with corrected interpretation]:::amendment
     init_rewrite[Phase 2: rewrite wkas init]:::amendment
     classDef done       fill:#166534,color:#bbf7d0
@@ -45,7 +45,7 @@ graph TD
 |:-----|:-----|:-------|
 | `git_ops_drop_worktree_api.md` | 📄 Leaf Task | ✅ Done |
 | `wake_returns_manifest_only.md` | 📄 Leaf Task | ✅ Done |
-| `ack_commits_pi_edits.md` | 📄 Leaf Task | 🔵 Amendment |
+| `ack_commits_pi_edits.md` | 📄 Leaf Task | ✅ Done |
 | `plan_reconciliation.md` | 📄 Leaf Task | 🔵 Amendment |
 | `init_rewrite/` | 📁 Directory | 🔵 Amendment |
 
