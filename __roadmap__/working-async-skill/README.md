@@ -46,6 +46,7 @@ graph TD
     cargo_scaffold[Cargo scaffold and CLI parser stub]:::done
     cli[wkas CLI implementation]:::planned
     skill_content[SKILL.md and reference docs]:::planned
+    amendment_a1[Amendment A1: PI workflow drift remediation]:::amendment
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -59,10 +60,12 @@ graph TD
 | `cargo_scaffold.md` | 📄 Leaf Task | ✅ Done |
 | `cli/` | 📁 Directory | ⬜ Planned |
 | `skill_content/` | 📁 Directory | ⬜ Planned |
+| `amendment_a1/` | 📁 Directory | 🔵 Amendment |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
 |:---|:-----|:-------|:------------|:----------|
+| A1 | 2026-05-07 | __reports__/A1/working_async_pi_workflow_drift/00-gap_analysis_v0.md | [ "amendment_a1/git_ops_drop_worktree_api.md", "amendment_a1/wake_returns_manifest_only.md", "amendment_a1/ack_commits_pi_edits.md", "amendment_a1/plan_reconciliation.md", "amendment_a1/init_rewrite/init_commits_on_main.md", "amendment_a1/init_rewrite/propagation/revise_references.md", "amendment_a1/init_rewrite/propagation/update_tests.md" ] | PI UX drift: wkas init committed PI files only on topic/<slug> in a wkas-owned worktree; PI cannot edit INTENT.md at the conventional project-root path. Amendment moves PI files to main, drops worktree-mgmt API (runtime owns worktrees), enhances wkas ack with a pi-ack commit type, and reschedules the walkthrough verification leaf to run after the corrective work. |
 
 ## Progress
 | Node | Branch | Commits | Notes |
