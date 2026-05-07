@@ -178,10 +178,11 @@ fn validate_checks_orphan_cycles_flags_finalized_dir_without_tag() {
 // --- check_branch_alignment -------------------------------------------------
 
 #[test]
-fn validate_checks_branch_alignment_skips_when_no_worktree() {
+fn validate_checks_branch_alignment_skips_when_no_repo() {
     let dir = tempdir().unwrap();
     let topic = scaffold_topic(dir.path(), "alpha");
-    // No `.wkas/worktrees/alpha/` exists — best-effort skip.
+    // No git repo at `dir.path()` — `check_branch_alignment` must
+    // treat that as best-effort skip and return Ok.
     assert!(check_branch_alignment(&topic, dir.path()).is_ok());
 }
 
@@ -189,27 +190,25 @@ fn validate_checks_branch_alignment_skips_when_no_worktree() {
 fn validate_checks_branch_alignment_flags_wrong_branch() {
     let dir = tempdir().unwrap();
     let topic = scaffold_topic(dir.path(), "alpha");
-    // Plant a worktree-shaped repo at .wkas/worktrees/alpha/ on a
-    // branch that is NOT `topic/alpha`. We initialise a fresh repo
-    // inside that path with the default branch (`master` or `main`)
-    // and let the worktree path detection pick it up.
-    let wt_dir = dir
-        .path()
-        .join(".wkas")
-        .join("worktrees")
-        .join(&topic.slug);
-    fs::create_dir_all(&wt_dir).unwrap();
-    let wt_repo = init_repo(&wt_dir);
-    // Need a commit so HEAD has a target.
-    let sig = wt_repo.signature().unwrap();
-    let tree_oid = wt_repo.treebuilder(None).unwrap().write().unwrap();
-    let tree = wt_repo.find_tree(tree_oid).unwrap();
-    wt_repo
-        .commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
+    // Post-amendment-A1 `check_branch_alignment` opens `project_root`
+    // directly and asserts HEAD is on `refs/heads/topic/<slug>`. To
+    // exercise the misalignment branch, init a real repo at the
+    // project root, make one commit so HEAD resolves to a branch, and
+    // leave that branch named anything other than `topic/alpha`. The
+    // pre-A1 fixture (which planted a fake worktree at
+    // `.wkas/worktrees/alpha/`) no longer matches the production
+    // surface — runtime worktrees are out of `wkas`'s scope.
+    let repo = init_repo(dir.path());
+    let sig = repo.signature().unwrap();
+    let tree_oid = repo.treebuilder(None).unwrap().write().unwrap();
+    let tree = repo.find_tree(tree_oid).unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
         .unwrap();
+    // Default branch is `main` or `master`; in either case it is NOT
+    // `topic/alpha`, so the alignment check must fail.
 
     let v = check_branch_alignment(&topic, dir.path())
-        .expect_err("wrong branch must fail");
+        .expect_err("HEAD on wrong branch must surface BranchMisaligned");
     assert_eq!(v.len(), 1);
     assert_eq!(v[0].code, ViolationCode::BranchMisaligned);
 }

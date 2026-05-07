@@ -114,50 +114,30 @@ fn init_repo_with_main_commit(dir: &Path) -> Repository {
     repo
 }
 
-/// Copy the four PI files from the worktree into the main project
-/// root and stage+commit them on `main` so begin-cycle / finish-cycle
-/// (which read from the project root) see the same content. Mirrors
-/// the helper used in `roadmap_integration.rs`.
-fn copy_topic_to_main(project_root: &Path) {
-    let main_topic = project_root.join("__threads__").join(TOPIC);
-    fs::create_dir_all(&main_topic).unwrap();
-    let worktree_topic = project_root
-        .join(".wkas")
-        .join("worktrees")
-        .join(TOPIC)
-        .join("__threads__")
-        .join(TOPIC);
-    for name in ["STATUS.md", "INTENT.md", "INBOX.md", "QUESTIONS.md"] {
-        let src = worktree_topic.join(name);
-        let dst = main_topic.join(name);
-        fs::copy(&src, &dst).unwrap_or_else(|e| {
-            panic!(
-                "failed to copy `{}` -> `{}`: {e}",
-                src.display(),
-                dst.display()
-            )
-        });
-    }
-    let repo = Repository::open(project_root).unwrap();
-    let mut idx = repo.index().unwrap();
-    let rel = Path::new("__threads__").join(TOPIC);
-    for name in ["STATUS.md", "INTENT.md", "INBOX.md", "QUESTIONS.md"] {
-        idx.add_path(&rel.join(name)).unwrap();
-    }
-    idx.write().unwrap();
-    let tree_oid = idx.write_tree().unwrap();
-    let tree = repo.find_tree(tree_oid).unwrap();
-    let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
-    let parent = repo.head().unwrap().peel_to_commit().unwrap();
-    repo.commit(
-        Some("HEAD"),
-        &sig,
-        &sig,
-        "test: stage topic on main",
-        &tree,
-        &[&parent],
-    )
-    .unwrap();
+/// Set `HEAD` to `refs/heads/topic/<TOPIC>` and force-checkout that
+/// tree, mirroring the runtime's pre-cycle checkout. Lifecycle
+/// commands commit on the current branch, so the audit must run them
+/// with `topic/<TOPIC>` checked out for the resulting commit graph to
+/// land on the topic branch.
+fn checkout_topic_branch(project_root: &Path) {
+    let repo = Repository::open(project_root).expect("open project repo");
+    let branch_ref = format!("refs/heads/topic/{TOPIC}");
+    repo.set_head(&branch_ref).expect("set HEAD to topic branch");
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.force();
+    repo.checkout_head(Some(&mut co))
+        .expect("checkout topic branch");
+}
+
+/// Switch back to `main` so commands that operate against the project
+/// root (begin-cycle / finish-cycle) see the canonical PI snapshot the
+/// scaffold commit landed on `main`.
+fn checkout_main(project_root: &Path) {
+    let repo = Repository::open(project_root).expect("open project repo");
+    repo.set_head("refs/heads/main").expect("set HEAD to main");
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.force();
+    repo.checkout_head(Some(&mut co)).expect("checkout main");
 }
 
 /// Walk all commits reachable from `refs/heads/topic/<TOPIC>` and
@@ -188,20 +168,26 @@ fn wkas_authored_commits_conform_to_conventional_commits_regex() {
 
     // 1. init → `feat(test-slug): scaffold topic`
     run_init(TOPIC, root, false).expect("wkas init");
-    let worktree = root.join(".wkas").join("worktrees").join(TOPIC);
+
+    // Switch onto `topic/test-slug` so the lifecycle commits land on
+    // the topic branch (the runtime emulates this checkout in
+    // production before spawning a cycle agent).
+    checkout_topic_branch(root);
 
     // 2. pause → `chore(test-slug): state change active → paused`
-    run_pause(TOPIC, &worktree, false).expect("wkas pause");
+    run_pause(TOPIC, root, false).expect("wkas pause");
 
     // 3. resume → `chore(test-slug): state change paused → active`
-    run_resume(TOPIC, &worktree, false).expect("wkas resume");
+    run_resume(TOPIC, root, false).expect("wkas resume");
 
     // 4. priority high → `chore(test-slug): priority normal → high`
-    run_priority(TOPIC, &worktree, PriorityLevel::High, false).expect("wkas priority");
+    run_priority(TOPIC, root, PriorityLevel::High, false).expect("wkas priority");
 
-    // 5. begin/finish cycle on the main worktree (the cycle handlers
-    //    operate against the project root, not the per-topic worktree).
-    copy_topic_to_main(root);
+    // 5. begin/finish cycle on `main`. The cycle handlers operate
+    //    against the project root with `HEAD` on `main` — the snapshot
+    //    capture reads from the main-branch tree where the scaffold
+    //    commit landed the four PI files.
+    checkout_main(root);
     run_begin_cycle(root, TOPIC, false, false, false).expect("begin-cycle");
     let worklog = root.join("worklog.md");
     fs::write(&worklog, "# Worklog\n").unwrap();

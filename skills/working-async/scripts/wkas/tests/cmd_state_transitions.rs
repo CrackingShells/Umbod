@@ -58,8 +58,20 @@ fn git_cli_available() -> bool {
     Command::new("git").arg("--version").output().is_ok()
 }
 
-/// Arrange a topic worktree by running `run_init` inside a fresh repo.
-/// Returns `(project_root_tempdir, worktree_path)`.
+/// Arrange a topic on `topic/<slug>` checked out in the project root.
+///
+/// Post-amendment-A1 `wkas init` scaffolds PI files on `main` at
+/// `<project_root>/__threads__/<slug>/` and creates the
+/// `topic/<slug>` branch from that scaffold commit, but does NOT
+/// switch HEAD. State-change commands commit on the current branch,
+/// so the test fixture must explicitly check out `topic/<slug>` to
+/// emulate the runtime's pre-cycle checkout step.
+///
+/// Returns `(project_root_tempdir, project_root_path)`. The second
+/// value is also the "worktree root" lifecycle commands take as their
+/// `worktree_root` argument — the runtime-owned worktree model
+/// collapses worktree and project root onto the same path in the
+/// post-A1 layout.
 fn arrange_topic(slug: &str) -> Option<(tempfile::TempDir, PathBuf)> {
     if !git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
@@ -68,12 +80,22 @@ fn arrange_topic(slug: &str) -> Option<(tempfile::TempDir, PathBuf)> {
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
     run_init(slug, dir.path(), false).expect("init");
-    // Compile-fix: amendment A1 dropped `worktree_path` from `git_ops`.
-    // Inline the pre-A1 path computation; runtime-correctness of these
-    // tests is fixed in the P3 update_tests leaf.
-    let wt = dir.path().join(".wkas").join("worktrees").join(slug);
-    assert!(wt.is_dir(), "worktree should exist");
-    Some((dir, wt))
+    checkout_topic_branch(dir.path(), slug);
+    let project_root = dir.path().to_path_buf();
+    Some((dir, project_root))
+}
+
+/// Set `HEAD` to `refs/heads/topic/<slug>` and force-checkout that
+/// branch's tree. Mirrors `git checkout topic/<slug>` without
+/// shelling out — this is the runtime's responsibility in production.
+fn checkout_topic_branch(project_root: &Path, slug: &str) {
+    let repo = Repository::open(project_root).expect("open project repo");
+    let branch_ref = format!("refs/heads/topic/{slug}");
+    repo.set_head(&branch_ref).expect("set HEAD to topic branch");
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.force();
+    repo.checkout_head(Some(&mut co))
+        .expect("checkout topic branch HEAD");
 }
 
 /// Force the topic's STATUS state to `target` without going through
