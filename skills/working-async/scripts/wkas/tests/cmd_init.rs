@@ -1,14 +1,17 @@
-//! Integration tests for `wkas init` (Step 1 of cmd-pi-lifecycle).
+//! Integration tests for `wkas init` (post-amendment-A1 semantics).
 //!
 //! Each test creates an isolated temp git repo, calls
 //! [`wkas::commands::pi::init::run_init`] directly (no binary spawn),
-//! and asserts on the on-disk + git outcome.
+//! and asserts on the on-disk + git outcome. The post-A1 contract:
+//! files land under `<project_root>/__threads__/<slug>/` on `main`,
+//! `topic/<slug>` is created from that scaffold commit, and no
+//! worktree directory is created under `<project_root>/.wkas/`.
 
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use git2::Repository;
+use git2::{BranchType, Repository};
 use tempfile::tempdir;
 use wkas::commands::pi::init::run_init;
 use wkas::git_ops::HOOK_SENTINEL;
@@ -37,7 +40,7 @@ fn init_repo_with_main_commit(dir: &Path) -> Repository {
     };
     if let Some(name) = current_name {
         if name != "main" {
-            let mut branch = repo.find_branch(&name, git2::BranchType::Local).unwrap();
+            let mut branch = repo.find_branch(&name, BranchType::Local).unwrap();
             branch.rename("main", false).unwrap();
             repo.set_head("refs/heads/main").unwrap();
         }
@@ -50,25 +53,22 @@ fn git_cli_available() -> bool {
 }
 
 #[test]
-fn cmd_init_happy_path_writes_templates_and_commits() {
+fn cmd_init_happy_path_writes_templates_and_commits_on_main() {
     if !git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let repo = init_repo_with_main_commit(dir.path());
+
+    // Capture .gitignore baseline so we can prove init does not touch it.
+    let gitignore_path = dir.path().join(".gitignore");
+    let gitignore_before: Option<String> = fs::read_to_string(&gitignore_path).ok();
 
     run_init("my-topic", dir.path(), false).expect("init must succeed");
 
-    // Worktree was created.
-    // Compile-fix: amendment A1 dropped `worktree_path` from `git_ops`.
-    // Inline the pre-A1 path computation; runtime-correctness of these
-    // tests is fixed in the P3 update_tests leaf.
-    let wt = dir.path().join(".wkas").join("worktrees").join("my-topic");
-    assert!(wt.is_dir(), "worktree dir should exist at {}", wt.display());
-
-    // Four template files exist inside the worktree's __threads__/<slug>/.
-    let topic_root = wt.join("__threads__").join("my-topic");
+    // Four template files exist under the project root's __threads__/<slug>/.
+    let topic_root = dir.path().join("__threads__").join("my-topic");
     for name in ["STATUS.md", "INTENT.md", "INBOX.md", "QUESTIONS.md"] {
         assert!(
             topic_root.join(name).is_file(),
@@ -85,24 +85,83 @@ fn cmd_init_happy_path_writes_templates_and_commits() {
     assert!(status_body.contains("review_cadence: per-cycle"));
     assert!(status_body.contains("stall_threshold: 3"));
 
+    // HEAD is on `main` and the scaffold commit's tree contains the
+    // four PI files at the expected path.
+    let head_ref = repo.head().unwrap();
+    assert_eq!(head_ref.shorthand(), Some("main"));
+    let head_commit = head_ref.peel_to_commit().unwrap();
+    let head_tree = head_commit.tree().unwrap();
+    let threads_entry = head_tree
+        .get_name("__threads__")
+        .expect("`__threads__` tree must exist on main");
+    let threads_tree = threads_entry
+        .to_object(&repo)
+        .unwrap()
+        .into_tree()
+        .expect("`__threads__` must be a tree");
+    let topic_entry = threads_tree
+        .get_name("my-topic")
+        .expect("`my-topic` tree must exist under `__threads__`");
+    let topic_tree = topic_entry
+        .to_object(&repo)
+        .unwrap()
+        .into_tree()
+        .expect("`my-topic` must be a tree");
+    for name in ["STATUS.md", "INTENT.md", "INBOX.md", "QUESTIONS.md"] {
+        assert!(
+            topic_tree.get_name(name).is_some(),
+            "scaffold commit's tree must contain `{name}` under __threads__/my-topic/"
+        );
+    }
+
+    // The scaffold commit's message is exactly the conventional form.
+    let msg = head_commit.message().unwrap_or("");
+    assert_eq!(msg.trim(), "feat(my-topic): scaffold topic");
+
+    // `topic/my-topic` exists and points at the same commit as `main`.
+    let topic_branch = repo
+        .find_branch("topic/my-topic", BranchType::Local)
+        .expect("topic/my-topic branch must exist");
+    let topic_commit = topic_branch.get().peel_to_commit().unwrap();
+    assert_eq!(
+        topic_commit.id(),
+        head_commit.id(),
+        "topic/my-topic must point at the same commit as main HEAD",
+    );
+
     // Pre-commit hook is installed in the main repo's hooks dir with the sentinel.
     let hook = dir.path().join(".git").join("hooks").join("pre-commit");
     let hook_body = fs::read_to_string(&hook).unwrap();
     assert!(hook_body.contains(HOOK_SENTINEL));
     assert!(hook_body.contains("wkas validate"));
 
-    // .gitignore contains the worktrees entry.
-    let gi = fs::read_to_string(dir.path().join(".gitignore")).unwrap();
-    assert!(gi.contains(".wkas/worktrees/"));
+    // .gitignore is untouched. If it didn't exist before, it must not
+    // exist after; if it did, contents must match exactly.
+    let gitignore_after: Option<String> = fs::read_to_string(&gitignore_path).ok();
+    assert_eq!(
+        gitignore_before, gitignore_after,
+        ".gitignore must not be modified by `wkas init`",
+    );
+}
 
-    // The worktree's HEAD points at topic/my-topic and has a single
-    // commit with the expected message.
-    let wt_repo = Repository::open(&wt).unwrap();
-    let head = wt_repo.head().unwrap();
-    assert_eq!(head.shorthand(), Some("topic/my-topic"));
-    let head_commit = head.peel_to_commit().unwrap();
-    let msg = head_commit.message().unwrap_or("");
-    assert_eq!(msg.trim(), "feat(my-topic): scaffold topic");
+#[test]
+fn cmd_init_no_worktree_dir_created() {
+    if !git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+
+    run_init("my-topic", dir.path(), false).expect("init must succeed");
+
+    let worktrees_dir = dir.path().join(".wkas").join("worktrees");
+    assert!(
+        !worktrees_dir.exists(),
+        "`.wkas/worktrees/` must not exist after init (post-A1 worktree creation \
+         is the LLM runtime's responsibility); found at {}",
+        worktrees_dir.display(),
+    );
 }
 
 #[test]
@@ -147,7 +206,7 @@ fn cmd_init_rejects_collision_with_existing_topic() {
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
 
-    // Pre-create a topic dir under __threads__ in the MAIN working tree.
+    // Pre-create the topic dir under __threads__ in the main working tree.
     let main_topic_dir = dir.path().join("__threads__").join("dup");
     fs::create_dir_all(&main_topic_dir).unwrap();
 
