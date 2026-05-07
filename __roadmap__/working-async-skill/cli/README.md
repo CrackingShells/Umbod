@@ -28,10 +28,10 @@ Deliver a buildable Rust workspace under `skills/working-async/scripts/wkas/` ex
 ```mermaid
 graph TD
     module_state[module_state]:::done
-    module_topics[module_topics]:::planned
-    module_git_ops[module_git_ops]:::planned
-    module_cycles[module_cycles]:::planned
-    module_validate[module_validate]:::planned
+    module_topics[module_topics]:::done
+    module_git_ops[module_git_ops]:::done
+    module_cycles[module_cycles]:::done
+    module_validate[module_validate]:::done
     commands[wkas command implementations]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -44,10 +44,10 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `module_state.md` | 📄 Leaf Task | ✅ Done |
-| `module_topics.md` | 📄 Leaf Task | ⬜ Planned |
-| `module_git_ops.md` | 📄 Leaf Task | ⬜ Planned |
-| `module_cycles.md` | 📄 Leaf Task | ⬜ Planned |
-| `module_validate.md` | 📄 Leaf Task | ⬜ Planned |
+| `module_topics.md` | 📄 Leaf Task | ✅ Done |
+| `module_git_ops.md` | 📄 Leaf Task | ✅ Done |
+| `module_cycles.md` | 📄 Leaf Task | ✅ Done |
+| `module_validate.md` | 📄 Leaf Task | ✅ Done |
 | `commands/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log

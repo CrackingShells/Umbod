@@ -28,7 +28,7 @@ Run the full design-plan walkthrough on a real topic and confirm every step beha
 ## Status
 ```mermaid
 graph TD
-    walkthrough[End-to-end walkthrough on a low-stakes topic]:::planned
+    walkthrough[End-to-end walkthrough on a low-stakes topic]:::inprogress
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -39,7 +39,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `walkthrough.md` | 📄 Leaf Task | ⬜ Planned |
+| `walkthrough.md` | 📄 Leaf Task | 🔄 In Progress |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

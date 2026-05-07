@@ -28,13 +28,13 @@ Deliver `skills/working-async/SKILL.md` and six reference docs under `skills/wor
 ## Status
 ```mermaid
 graph TD
-    skill_md[skill_md]:::planned
-    ref_folder_spec[ref_folder_spec]:::planned
-    ref_cycle_protocol[ref_cycle_protocol]:::planned
-    ref_git_discipline[ref_git_discipline]:::planned
-    ref_honesty_contract[ref_honesty_contract]:::planned
-    ref_verifier_mandate[ref_verifier_mandate]:::planned
-    ref_wkas_cli[ref_wkas_cli]:::planned
+    skill_md[skill_md]:::done
+    ref_folder_spec[ref_folder_spec]:::done
+    ref_cycle_protocol[ref_cycle_protocol]:::done
+    ref_git_discipline[ref_git_discipline]:::done
+    ref_honesty_contract[ref_honesty_contract]:::done
+    ref_verifier_mandate[ref_verifier_mandate]:::done
+    ref_wkas_cli[ref_wkas_cli]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -45,13 +45,13 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `skill_md.md` | 📄 Leaf Task | ⬜ Planned |
-| `ref_folder_spec.md` | 📄 Leaf Task | ⬜ Planned |
-| `ref_cycle_protocol.md` | 📄 Leaf Task | ⬜ Planned |
-| `ref_git_discipline.md` | 📄 Leaf Task | ⬜ Planned |
-| `ref_honesty_contract.md` | 📄 Leaf Task | ⬜ Planned |
-| `ref_verifier_mandate.md` | 📄 Leaf Task | ⬜ Planned |
-| `ref_wkas_cli.md` | 📄 Leaf Task | ⬜ Planned |
+| `skill_md.md` | 📄 Leaf Task | ✅ Done |
+| `ref_folder_spec.md` | 📄 Leaf Task | ✅ Done |
+| `ref_cycle_protocol.md` | 📄 Leaf Task | ✅ Done |
+| `ref_git_discipline.md` | 📄 Leaf Task | ✅ Done |
+| `ref_honesty_contract.md` | 📄 Leaf Task | ✅ Done |
+| `ref_verifier_mandate.md` | 📄 Leaf Task | ✅ Done |
+| `ref_wkas_cli.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
