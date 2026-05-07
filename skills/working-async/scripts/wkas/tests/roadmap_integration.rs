@@ -193,54 +193,13 @@ fn finish_args(
     }
 }
 
-/// `wkas init` puts STATUS/INTENT/etc. inside the topic worktree; the
-/// finish-cycle handler reads them from the main project root via
-/// `enumerate_topics`. Replicate the worktree's `__threads__/<TOPIC>/`
-/// into the project root so the main checkout sees the same files —
-/// matches the pattern the cmd-llm-cycle leaf uses for end-to-end tests.
-fn copy_topic_to_main(project_root: &Path) {
-    let main_topic = project_root.join("__threads__").join(TOPIC);
-    fs::create_dir_all(&main_topic).unwrap();
-    let worktree_topic = project_root
-        .join(".wkas")
-        .join("worktrees")
-        .join(TOPIC)
-        .join("__threads__")
-        .join(TOPIC);
-    for name in ["STATUS.md", "INTENT.md", "INBOX.md", "QUESTIONS.md"] {
-        let src = worktree_topic.join(name);
-        let dst = main_topic.join(name);
-        fs::copy(&src, &dst).unwrap_or_else(|e| {
-            panic!(
-                "failed to copy `{}` -> `{}`: {e}",
-                src.display(),
-                dst.display()
-            )
-        });
-    }
-    // Stage and commit the synthetic copy on `main` so begin-cycle's
-    // snapshot capture finds the files in the index.
-    let repo = Repository::open(project_root).unwrap();
-    let mut idx = repo.index().unwrap();
-    let rel = Path::new("__threads__").join(TOPIC);
-    for name in ["STATUS.md", "INTENT.md", "INBOX.md", "QUESTIONS.md"] {
-        idx.add_path(&rel.join(name)).unwrap();
-    }
-    idx.write().unwrap();
-    let tree_oid = idx.write_tree().unwrap();
-    let tree = repo.find_tree(tree_oid).unwrap();
-    let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
-    let parent = repo.head().unwrap().peel_to_commit().unwrap();
-    repo.commit(
-        Some("HEAD"),
-        &sig,
-        &sig,
-        "test: stage topic on main",
-        &tree,
-        &[&parent],
-    )
-    .unwrap();
-}
+// Post-amendment-A1 `wkas init` already writes the four PI files into
+// `<project_root>/__threads__/<TOPIC>/` and commits them on `main`, so
+// begin-cycle's snapshot capture finds them in the index without any
+// extra staging step. The pre-A1 `copy_topic_to_main` helper (which
+// copied files out of `.wkas/worktrees/<TOPIC>/`) was a no-op in the
+// post-A1 layout and has been removed; tests call `run_begin_cycle`
+// directly after `run_init`.
 
 // ---------------------------------------------------------------------------
 // Test 1: topic_has_roadmap presence/absence detection
@@ -275,7 +234,6 @@ fn finish_cycle_proposed_resolution_marks_leaf_done() {
 
     let _repo = init_repo_with_main_commit(root);
     run_init(TOPIC, root, false).expect("wkas init");
-    copy_topic_to_main(root);
     dirtree_init_topic_roadmap(&script, root);
     let leaf_ref = dirtree_add_leaf(&script, root, "leaf-a");
 
@@ -305,7 +263,6 @@ fn finish_cycle_open_outcome_leaves_roadmap_unchanged() {
 
     let _repo = init_repo_with_main_commit(root);
     run_init(TOPIC, root, false).expect("wkas init");
-    copy_topic_to_main(root);
     dirtree_init_topic_roadmap(&script, root);
     let leaf_ref = dirtree_add_leaf(&script, root, "leaf-b");
 
@@ -335,7 +292,6 @@ fn finish_cycle_blocked_on_questions_marks_leaf_blocked() {
 
     let _repo = init_repo_with_main_commit(root);
     run_init(TOPIC, root, false).expect("wkas init");
-    copy_topic_to_main(root);
     dirtree_init_topic_roadmap(&script, root);
     let leaf_ref = dirtree_add_leaf(&script, root, "leaf-c");
 

@@ -168,7 +168,13 @@ fn ux_summary_init_json_prints_envelope() {
     assert_eq!(v["command"], "init");
     assert_eq!(v["topic"], "demo");
     assert!(v["details"]["branch"].is_string());
-    assert!(v["details"]["worktree"].is_string());
+    // Post-amendment-A1: `wkas init` no longer creates a worktree, so
+    // the success envelope's `details` carries `intent_path` (the
+    // canonical path to the freshly-scaffolded INTENT.md) and
+    // `main_commit` (the scaffold commit's OID) instead of the
+    // pre-A1 `worktree` field.
+    assert!(v["details"]["intent_path"].is_string());
+    assert!(v["details"]["main_commit"].is_string());
 }
 
 #[test]
@@ -182,8 +188,21 @@ fn ux_summary_pause_prints_state_change() {
     let (code, _stdout, stderr) = run_wkas(dir.path(), &["init", "demo"]);
     assert_eq!(code, 0, "init failed: {stderr}");
 
-    let worktree = dir.path().join(".wkas").join("worktrees").join("demo");
-    let (code, stdout, stderr) = run_wkas(&worktree, &["pause", "demo"]);
+    // Post-amendment-A1: `wkas init` leaves HEAD on `main` and creates
+    // `topic/demo`. Switch onto the topic branch so the pause commit
+    // lands there (the runtime emulates this checkout in production
+    // before spawning a cycle agent), then drive `wkas pause` from the
+    // project root — there is no longer a separate worktree directory.
+    let repo = Repository::open(dir.path()).expect("open project repo");
+    repo.set_head("refs/heads/topic/demo")
+        .expect("set HEAD to topic branch");
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.force();
+    repo.checkout_head(Some(&mut co))
+        .expect("checkout topic branch");
+    drop(repo);
+
+    let (code, stdout, stderr) = run_wkas(dir.path(), &["pause", "demo"]);
     assert_eq!(code, 0, "pause should exit 0; stderr={stderr}");
     let line = stdout.lines().last().expect("at least one line");
     assert!(line.contains('\u{2713}'), "summary must include ✓: {line:?}");

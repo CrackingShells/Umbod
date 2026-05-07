@@ -140,18 +140,35 @@ fn run_git(cwd: &Path, shim: &WkasShim, args: &[&str]) -> std::process::Output {
         .expect("spawn git")
 }
 
-/// Set up a repo, run `wkas init <slug>`, and return the `(project_root,
-/// worktree, shim)` triple every test starts from.
+/// Set up a repo, run `wkas init <slug>`, check out `topic/<slug>`, and
+/// return the `(project_root_tempdir, project_root_path, shim)` triple
+/// every test starts from.
+///
+/// Post-amendment-A1 `wkas init` no longer creates `.wkas/worktrees/`;
+/// the runtime owns worktree creation. The `git commit` invocations
+/// these tests drive run against the project root with `HEAD` on the
+/// `topic/<slug>` branch (the runtime emulates this checkout step
+/// before spawning a cycle agent). The pre-commit hook still lives at
+/// `<project_root>/.git/hooks/pre-commit` regardless of the post-A1
+/// layout — there is exactly one hook per project.
 fn setup_initialised(slug: &str) -> (TempDir, PathBuf, WkasShim) {
     let dir = tempdir().expect("tempdir for project");
     init_repo_with_main_commit(dir.path());
     run_init(slug, dir.path(), false).expect("wkas init must succeed");
-    // Compile-fix: amendment A1 dropped `worktree_path` from `git_ops`.
-    // Inline the pre-A1 path computation; runtime-correctness of these
-    // tests is fixed in the P3 update_tests leaf.
-    let wt = dir.path().join(".wkas").join("worktrees").join(slug);
+    // Switch `HEAD` onto `topic/<slug>` so subsequent `git commit`
+    // invocations land on the topic branch, matching what the runtime
+    // does in production before handing the worktree to a cycle agent.
+    let repo = Repository::open(dir.path()).expect("open project repo");
+    let branch_ref = format!("refs/heads/topic/{slug}");
+    repo.set_head(&branch_ref).expect("set HEAD to topic branch");
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.force();
+    repo.checkout_head(Some(&mut co))
+        .expect("checkout topic branch");
+    drop(repo);
+    let project_root = dir.path().to_path_buf();
     let shim = WkasShim::new();
-    (dir, wt, shim)
+    (dir, project_root, shim)
 }
 
 // ---------------------------------------------------------------------------
