@@ -9,19 +9,21 @@
 //! 3. Filters to `state == Active`, ranks via [`crate::topics::select_next_topic`],
 //!    and returns the chosen topic plus the wake-up manifest paths.
 //! 4. Prints the result as either a human-formatted summary (default) or
-//!    a JSON object with `chosen`, `worktree`, `branch`, `manifest_paths`,
-//!    and `auto_flips`.
+//!    a JSON object with `chosen`, `branch`, `manifest_paths`, and
+//!    `auto_flips`.
 //!
-//! The `--dry-run` flag inhibits *all* mutations: STATUS rewrites, stall
-//! counter probes, and worktree implications are surfaced but not
-//! executed. Tests rely on this for state-pure assertions.
+//! Post-amendment-A1, `wake` returns the chosen topic's manifest path
+//! list and leaves the current working directory alone. The LLM runtime
+//! (Cowork / `claude --print` / scheduled task) is responsible for
+//! invoking the cycle agent inside a worktree of `topic/<slug>`; `wkas`
+//! does not own that location and does not emit any "switched to
+//! worktree" message. The `branch` field is surfaced so the agent can
+//! confirm git-branch alignment from inside whatever worktree the
+//! runtime spawned it in.
 //!
-//! ## "Switching to the topic's worktree"
-//!
-//! `wake` cannot `chdir` the parent shell from a child process. The
-//! handler therefore *prints* the worktree path; the LLM is responsible
-//! for `cd`-ing into it. This matches R01's "the LLM consumes structured
-//! output" rule and keeps `wkas` shell-agnostic.
+//! The `--dry-run` flag inhibits *all* mutations: STATUS rewrites and
+//! stall counter probes are surfaced but not executed. Tests rely on
+//! this for state-pure assertions.
 
 use std::path::{Path, PathBuf};
 
@@ -107,21 +109,19 @@ impl AutoFlipJson {
 
 /// JSON output schema for `wkas wake`.
 ///
-/// Carries the chosen topic's slug, branch name, worktree path, the
-/// ordered manifest paths the LLM must read, and the auto-flip events
-/// applied this wake. `chosen` is `None` when no topic was eligible.
+/// Carries the chosen topic's slug, branch name, the ordered manifest
+/// paths the LLM must read, and the auto-flip events applied this wake.
+/// `chosen` is `None` when no topic was eligible. Post-amendment-A1
+/// there is no `worktree` field — the runtime owns worktree placement,
+/// not `wkas`.
 #[derive(Debug, Clone, Serialize)]
 pub struct WakeOutput {
     /// Slug of the selected topic, or `None` when no topic was eligible.
     pub chosen: Option<String>,
     /// `topic/<slug>` branch name. `None` when `chosen` is `None`.
+    /// The LLM agent uses this to confirm git-branch alignment from
+    /// inside whatever worktree the runtime spawned it in.
     pub branch: Option<String>,
-    /// Deprecated; always `None` post-amendment-A1. The sibling leaf
-    /// `wake_returns_manifest_only` will remove this field entirely.
-    /// Pre-A1 this carried `<project_root>/.wkas/worktrees/<slug>/`;
-    /// post-A1 the runtime — not `wkas` — owns worktrees, so wake no
-    /// longer surfaces a path here.
-    pub worktree: Option<PathBuf>,
     /// Ordered list of manifest paths the LLM must read on wake-up. See
     /// [`build_manifest_paths`] for the exact order.
     pub manifest_paths: Vec<PathBuf>,
@@ -134,6 +134,11 @@ pub struct WakeOutput {
 }
 
 /// Run the `wkas wake` command end-to-end against `project_root`.
+///
+/// Returns the chosen topic's manifest paths; the runtime owns the
+/// current working directory and is responsible for invoking the cycle
+/// agent inside a worktree of `topic/<slug>`. `wake` itself does not
+/// `chdir`, fork a worktree, or emit a worktree path.
 ///
 /// Steps (matching the leaf spec):
 ///
@@ -227,12 +232,9 @@ pub fn run_wake(project_root: &Path, dry_run: bool, json: bool) -> Result<()> {
     let output = match chosen {
         Some(t) => {
             let manifest_paths = build_manifest_paths(&t)?;
-            // TODO(A1): worktree field will be removed by sibling leaf
-            // wake_returns_manifest_only.
             WakeOutput {
                 chosen: Some(t.slug.clone()),
                 branch: Some(format!("topic/{slug}", slug = t.slug)),
-                worktree: None,
                 manifest_paths,
                 auto_flips: all_events,
                 result: String::new(),
@@ -241,7 +243,6 @@ pub fn run_wake(project_root: &Path, dry_run: bool, json: bool) -> Result<()> {
         None => WakeOutput {
             chosen: None,
             branch: None,
-            worktree: None,
             manifest_paths: Vec::new(),
             auto_flips: all_events,
             result: "no_eligible_topic".to_owned(),
@@ -299,9 +300,6 @@ fn print_human(out: &WakeOutput) {
         println!("→ wake selected topic: {slug}");
         if let Some(branch) = out.branch.as_ref() {
             println!("  branch: {branch}");
-        }
-        if let Some(wt) = out.worktree.as_ref() {
-            println!("  worktree: {} (cd here)", wt.display());
         }
         if !out.manifest_paths.is_empty() {
             println!("  manifest (read in order):");
