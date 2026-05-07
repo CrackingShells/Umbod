@@ -17,6 +17,11 @@ via clap `next_help_heading`:
 - **LLM cycle** — wake → diff → begin-cycle → finish-cycle → abort-cycle
 - **LLM signaling** — ask, inbox-ack
 
+**Shared** is a tag, not a sixth bucket. Several commands are intended to be
+useful from either side (`validate`, `log`, `search-reports`, `questions`,
+`status`, `show`, `asks`); each is listed under its primary clap heading and
+marked `Shared` in the quick-reference table below.
+
 ## 1. Quick reference
 
 Twenty-four commands. The audience tag is the *primary* caller; commands

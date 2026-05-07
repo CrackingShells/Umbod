@@ -1,6 +1,6 @@
 # cmd_pi_signaling
 
-**Goal**: Implement PI signaling commands: `ack`, `inbox` (append), `questions` (cross-topic dashboard).
+**Goal**: Implement PI signaling commands `ack` and `inbox` (append), plus the Shared `questions` cross-topic dashboard. (Per the plan's "Shared" tag, `questions` is intended to be callable by both PI and LLM; the implementation lives under `commands/shared/`, but it is wired through PI dispatch as well.)
 **Pre-conditions**:
 - [ ] Branch `task/cmd-pi-signaling` from `milestone/working-async-skill`
 - [ ] Core modules complete
