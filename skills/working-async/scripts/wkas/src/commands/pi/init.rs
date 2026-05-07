@@ -1,32 +1,51 @@
-//! `wkas init <slug>` — scaffold a new topic.
+//! `wkas init <slug>` — scaffold a new topic on `main`.
 //!
-//! **Status (amendment A1, transitional).** This module is currently a
-//! validation-only stub: it checks the slug, opens the repo, and creates
-//! `topic/<slug>` off `HEAD`, then bails. The post-A1 semantics
-//! (committing the four PI files into `<project_root>/__threads__/<slug>/`
-//! on `main` before branching) are landed by sibling leaf
-//! `init_commits_on_main`. This stub keeps the workspace compilable and
-//! preserves slug-validation tests until that leaf lands.
+//! Post-amendment-A1 semantics. `wkas init` performs every protocol
+//! action against the project's main checkout in a single pass:
 //!
-//! ## Hook bypass on the initial commit (post-A1)
+//! 1. Validates the slug and refuses on `__threads__/<slug>/` collision.
+//! 2. Refuses if the main working tree has uncommitted tracked changes.
+//! 3. Installs the pre-commit hook (idempotent across topics).
+//! 4. Writes the four PI-owned templates
+//!    (`STATUS.md` / `INTENT.md` / `INBOX.md` / `QUESTIONS.md`) under
+//!    `<project_root>/__threads__/<slug>/`.
+//! 5. Commits exactly those four paths on `main` via libgit2 with
+//!    message `feat(<slug>): scaffold topic`.
+//! 6. Creates `topic/<slug>` from the just-created scaffold commit.
 //!
-//! Once the post-A1 leaf rewires this command to commit on `main` via
-//! libgit2, hook bypass keeps mattering: libgit2 commits do *not* run
-//! git's hooks. This is deliberate so that tests in temporary
+//! Worktree creation is deliberately **not** a `wkas` concern. The
+//! LLM runtime owns the worktree where it spawns the cycle agent, so
+//! this command never touches `.wkas/worktrees/` and never mutates
+//! `.gitignore` (R02 architecture report, A1).
+//!
+//! ## Selective staging
+//!
+//! Step 5 stages only the four scaffolded files via a scratch
+//! `git2::Index` seeded from `HEAD`'s tree (see sibling
+//! `commands::pi::ack`). Any unrelated work the PI may have already
+//! `git add`-ed in their on-disk index is left untouched and does not
+//! leak into the scaffold commit.
+//!
+//! ## Hook bypass on the scaffold commit
+//!
+//! The scaffold commit goes through libgit2 directly, which does NOT
+//! run git hooks. This is deliberate so that tests in temporary
 //! repositories — where the `wkas` binary is not on `PATH` inside the
 //! temp tree — do not flake on the pre-commit hook attempting to spawn
-//! `wkas validate`. Subsequent commits that the PI makes via the `git`
-//! CLI will go through the hook normally.
+//! `wkas validate`. Subsequent commits the PI makes via the `git` CLI
+//! go through the hook normally.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{anyhow, Context as _, Result};
 use chrono::Utc;
 use git2::Repository;
+use serde_json::json;
 
 use crate::commits::{format_message, CommitType};
-use crate::git_ops::create_topic_branch;
+use crate::git_ops::{create_topic_branch, install_precommit_hook, HookInstallResult};
+use crate::ux::json::render_summary;
 
 /// Topic-slug regex applied by [`run_init`].
 ///
@@ -36,27 +55,37 @@ use crate::git_ops::create_topic_branch;
 /// single safe alphabet.
 const SLUG_PATTERN: &str = r"^[a-z][a-z0-9_-]*$";
 
+/// The four PI-owned mailbox files scaffolded under
+/// `__threads__/<slug>/`. Order matches the canonical
+/// STATUS / INTENT / INBOX / QUESTIONS reading order used everywhere
+/// else in the codebase.
+const PI_FILE_NAMES: [&str; 4] = ["STATUS.md", "INTENT.md", "INBOX.md", "QUESTIONS.md"];
+
 /// Run the `wkas init <slug>` command end-to-end.
 ///
-/// **Transitional behaviour (amendment A1).** Validates the slug,
-/// rejects topic-directory collisions, opens the repo, creates the
-/// `topic/<slug>` branch, then bails with a transitional error. The
-/// post-A1 semantics (PI files committed on `main`, no worktree side
-/// effect, pre-commit hook installed) are landed by sibling leaf
-/// `init_commits_on_main`.
+/// Validates the slug, refuses on collision or dirty main, installs
+/// the pre-commit hook, scaffolds the four PI files under
+/// `<project_root>/__threads__/<slug>/`, commits them on `main` via
+/// libgit2, and finally creates `topic/<slug>` from the just-created
+/// scaffold commit. See the module-level doc for the full flow.
 ///
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] for:
 /// - slug failing [`SLUG_PATTERN`];
 /// - topic-directory collision under `__threads__/`;
-/// - dirty main working tree (propagated from [`create_topic_branch`]);
-/// - existing `topic/<slug>` branch (same);
-/// - the transitional bail surfaced after `create_topic_branch`
-///   succeeds (until sibling leaf `init_commits_on_main` lands).
+/// - opening the project repository (no `.git/`, corrupt repo);
+/// - dirty main working tree (uncommitted tracked changes);
+/// - hook installation conflict — surfaces
+///   [`HookInstallResult::ConflictRequiresForce`] as an error so the
+///   PI is not silently left without a hook;
+/// - any I/O failure while writing the four template files;
+/// - any libgit2 failure during selective staging or the scaffold
+///   commit (blob, index, signature, tree, commit);
+/// - the post-commit `topic/<slug>` branch creation
+///   (propagated from [`create_topic_branch`] — branch already exists
+///   is the most common cause).
 pub fn run_init(slug: &str, project_root: &Path, json: bool) -> Result<()> {
-    // Keep slug validation as the first step so existing slug-validation
-    // tests still pass before we bail.
     validate_slug(slug)?;
 
     let topic_dir = project_root.join("__threads__").join(slug);
@@ -67,22 +96,52 @@ pub fn run_init(slug: &str, project_root: &Path, json: bool) -> Result<()> {
         ));
     }
 
-    // TODO(A1): replaced by sibling leaf `init_commits_on_main` —
-    // post-A1 semantics open the repo, scaffold the four PI files into
-    // `<project_root>/__threads__/<slug>/` on `main`, commit them,
-    // create `topic/<slug>` from main HEAD, install the pre-commit
-    // hook, and never touch a worktree. The bail below keeps the
-    // workspace compiling without leaving any half-created state on
-    // disk; the slug-validation and topic-collision checks above are
-    // preserved so callers still see those errors first.
-    let _ = (project_root, json);
-    // Keep the `create_topic_branch` import live until the P2 leaf
-    // wires it back into the post-A1 init flow.
-    let _keep: fn(&Repository, &str) -> _ = create_topic_branch;
-    Err(anyhow!(
-        "wkas init is being rewritten in amendment A1 (init_commits_on_main); \
-         use the sibling leaf's binary for now"
-    ))
+    let repo = Repository::open(project_root).with_context(|| {
+        format!(
+            "failed to open project repository at `{}`",
+            project_root.display()
+        )
+    })?;
+
+    refuse_on_dirty_main(&repo)?;
+
+    // Install the hook BEFORE the scaffold commit so re-runs of init
+    // (after a failure mid-way) do not leave a project with files but
+    // no hook. Hook install is idempotent via the `# wkas-managed`
+    // sentinel; passing `force=false` means a foreign hook surfaces as
+    // ConflictRequiresForce, which we propagate as an error.
+    let hook_status = install_precommit_hook(project_root, false)
+        .context("failed to install pre-commit hook")?;
+    let hook_label = hook_status_label(hook_status);
+    if matches!(hook_status, HookInstallResult::ConflictRequiresForce) {
+        return Err(anyhow!(
+            "refusing to overwrite existing `.git/hooks/pre-commit` (no `# wkas-managed` \
+             sentinel); back it up or remove it before re-running `wkas init {slug}`"
+        ));
+    }
+
+    write_topic_templates(&topic_dir, slug)?;
+
+    let commit_oid = commit_scaffold_on_main(&repo, slug)?;
+
+    create_topic_branch(&repo, slug)
+        .with_context(|| format!("failed to create branch `topic/{slug}`"))?;
+
+    let intent_rel = format!("__threads__/{slug}/INTENT.md");
+    let branch = format!("topic/{slug}");
+    let details_human = format!("branch {branch}, INTENT.md at {intent_rel}");
+    let details_json = json!({
+        "branch": branch,
+        "main_commit": commit_oid.to_string(),
+        "intent_path": intent_rel,
+        "hook_status": hook_label,
+    });
+    let verb_object = format!("initialized topic {slug}");
+    println!(
+        "{}",
+        render_summary("init", Some(slug), &verb_object, &details_human, details_json, json),
+    );
+    Ok(())
 }
 
 /// Validate `slug` against the working-async slug regex.
@@ -103,19 +162,48 @@ fn validate_slug(slug: &str) -> Result<()> {
     Ok(())
 }
 
-/// Compute the absolute path to `__threads__/<slug>/` inside `worktree`.
-// TODO(A1): rewired (and likely renamed to `topic_root_in_main`) by
-// sibling leaf `init_commits_on_main`; kept here under `dead_code` so
-// the private helper can be lifted with minimal diff churn when that
-// leaf lands.
-#[allow(dead_code)]
-fn topic_root_in_worktree(worktree: &Path, slug: &str) -> PathBuf {
-    worktree.join("__threads__").join(slug)
+/// Refuse if `repo`'s working tree has uncommitted tracked changes.
+///
+/// Mirrors [`crate::git_ops::create_topic_branch`]'s dirty-tree check
+/// but applies it before scaffolding so we never write template files
+/// into a tree the PI has not committed. Untracked files are ignored
+/// — `wkas init` itself is about to create new files, and unrelated
+/// scratch files in the project root are not the PI's responsibility
+/// to commit before running this command.
+fn refuse_on_dirty_main(repo: &Repository) -> Result<()> {
+    let mut opts = git2::StatusOptions::new();
+    opts.include_untracked(false).include_ignored(false);
+    let statuses = repo
+        .statuses(Some(&mut opts))
+        .context("failed to read git status on main")?;
+    if !statuses.is_empty() {
+        return Err(anyhow!(
+            "working tree has uncommitted tracked changes; commit or stash before \
+             running `wkas init`"
+        ));
+    }
+    Ok(())
 }
 
-/// Write the four PI-owned template files into the worktree.
+/// Map a [`HookInstallResult`] to the JSON-serialised label used in
+/// `wkas init --json` output.
+const fn hook_status_label(status: HookInstallResult) -> &'static str {
+    match status {
+        HookInstallResult::Installed => "installed",
+        HookInstallResult::Already => "already_present",
+        HookInstallResult::ConflictRequiresForce => "conflict_requires_force",
+        // EXPLICIT: `Overwritten` is currently unreachable because
+        // `run_init` always passes `force=false` to
+        // `install_precommit_hook`. The label is kept so future use of
+        // `force=true` (e.g. a `wkas init --force` flag) does not need
+        // to round-trip back through this match.
+        HookInstallResult::Overwritten => "overwritten",
+    }
+}
+
+/// Write the four PI-owned template files into `topic_dir`.
 ///
-/// Files written (all under `<worktree>/__threads__/<slug>/`):
+/// Files written (all under `topic_dir`):
 /// - `STATUS.md`  — frontmatter with FSM defaults + one-line body.
 /// - `INTENT.md`  — frontmatter with topic + creation date + brief stub.
 /// - `INBOX.md`   — `# Inbox\n` heading.
@@ -124,12 +212,8 @@ fn topic_root_in_worktree(worktree: &Path, slug: &str) -> PathBuf {
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] for any directory-create or write failure.
-// TODO(A1): reused (with adapted target path) by sibling leaf
-// `init_commits_on_main`; kept under `dead_code` until then.
-#[allow(dead_code)]
-fn write_topic_templates(worktree: &Path, slug: &str) -> Result<()> {
-    let topic_dir = topic_root_in_worktree(worktree, slug);
-    fs::create_dir_all(&topic_dir).with_context(|| {
+fn write_topic_templates(topic_dir: &Path, slug: &str) -> Result<()> {
+    fs::create_dir_all(topic_dir).with_context(|| {
         format!(
             "failed to create topic directory `{}`",
             topic_dir.display()
@@ -172,56 +256,92 @@ fn write_topic_templates(worktree: &Path, slug: &str) -> Result<()> {
 
 /// Write `bytes` to `path`. Thin wrapper that attaches the path to any
 /// I/O error for diagnostics.
-// TODO(A1): reused by sibling leaf `init_commits_on_main`; kept under
-// `dead_code` until then.
-#[allow(dead_code)]
 fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
     fs::write(path, bytes)
         .with_context(|| format!("failed to write `{}`", path.display()))?;
     Ok(())
 }
 
-// TODO(A1): rewired by sibling leaf `init_commits_on_main` to commit
-// on `main` (not `topic/<slug>`) before branching off. Kept here under
-// `dead_code` so the libgit2 plumbing can be lifted with minimal diff
-// churn when that leaf lands.
-#[allow(dead_code)]
-/// Commit the four template files on `topic/<slug>` via libgit2.
+/// Selectively stage and commit the four scaffolded PI files on the
+/// current branch (which `run_init` calls while `HEAD` points at
+/// `main`). Returns the new commit's `Oid`.
 ///
-/// Opens the worktree as a `Repository` so that the index, `HEAD`, and
-/// commit all land on the topic branch (the worktree's `HEAD` points at
-/// `refs/heads/topic/<slug>` after the runtime checks it out).
+/// Builds the commit tree from a scratch [`git2::Index`] seeded from
+/// `HEAD`'s tree (when one exists) and overlays only the four PI files
+/// via `repo.blob` + a manual [`git2::IndexEntry`]. This selective
+/// approach mirrors `commands::pi::ack`'s `commit_pending_pi_edits` so
+/// any unrelated content already staged in the user's on-disk index
+/// cannot leak into the scaffold commit's tree. The user's on-disk
+/// index is not touched; a subsequent manual `git commit` still sees
+/// whatever they had staged.
 ///
-/// libgit2's [`Repository::commit`] does NOT run git hooks — see this
-/// module's top-level note on hook bypass.
-///
-/// # Errors
-///
-/// Returns [`anyhow::Error`] for any libgit2 failure (open, index,
-/// signature, tree, commit). The `_main_root` parameter is currently
-/// unused but kept in the signature so future enhancements can stage
-/// files from the main working tree without changing the call site.
-fn commit_initial_state(_main_root: &Path, worktree: &Path, slug: &str) -> Result<()> {
-    let repo = Repository::open(worktree).with_context(|| {
-        format!(
-            "failed to open worktree repo at `{}`",
-            worktree.display()
-        )
-    })?;
-
-    let mut index = repo.index().context("failed to load worktree index")?;
+/// libgit2's [`Repository::commit`] does NOT run git hooks — see the
+/// module-level note on hook bypass.
+fn commit_scaffold_on_main(repo: &Repository, slug: &str) -> Result<git2::Oid> {
+    // The four PI-file paths, relative to the project root. These are
+    // the only entries we overlay onto the scratch index.
     let topic_rel = Path::new("__threads__").join(slug);
-    for name in ["STATUS.md", "INTENT.md", "INBOX.md", "QUESTIONS.md"] {
-        let rel = topic_rel.join(name);
-        index
-            .add_path(&rel)
-            .with_context(|| format!("failed to stage `{}`", rel.display()))?;
+    let workdir = repo
+        .workdir()
+        .ok_or_else(|| anyhow!("repository has no workdir; cannot stage PI files"))?;
+
+    // Parent commit is `None` only on a truly empty repo (no `HEAD`).
+    // The expected production case is a project with at least one
+    // commit on `main`; the empty-repo branch is defensive.
+    let head_tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+    let mut scratch = git2::Index::new().context("failed to create scratch index")?;
+    if let Some(tree) = &head_tree {
+        scratch
+            .read_tree(tree)
+            .context("failed to seed scratch index from HEAD tree")?;
     }
-    index.write().context("failed to write index")?;
-    let tree_oid = index.write_tree().context("failed to write tree")?;
+
+    for name in PI_FILE_NAMES {
+        let rel = topic_rel.join(name);
+        let abs = workdir.join(&rel);
+        let bytes = fs::read(&abs)
+            .with_context(|| format!("failed to read scaffolded `{}`", abs.display()))?;
+        let blob_oid = repo
+            .blob(&bytes)
+            .with_context(|| format!("failed to write blob for `{}`", rel.display()))?;
+        // BORROW: `rel.to_string_lossy()` allocates only when the path
+        // contains non-UTF-8 bytes (never the case under
+        // `__threads__/<slug>/<NAME>.md`); the resulting `Cow` is
+        // consumed immediately into the entry's owned byte vec.
+        let path_str = rel.to_string_lossy();
+        // CAST: blob length on a sane filesystem fits in `u32` (PI
+        // template files are short markdown). A >4 GiB scaffold file
+        // would imply a bug elsewhere; truncation here would silently
+        // mismatch the index entry's `file_size` against the blob.
+        #[allow(clippy::cast_possible_truncation)]
+        let file_size = bytes.len() as u32;
+        let entry = git2::IndexEntry {
+            ctime: git2::IndexTime::new(0, 0),
+            mtime: git2::IndexTime::new(0, 0),
+            dev: 0,
+            ino: 0,
+            // EXPLICIT: `0o100_644` is the canonical git mode for a
+            // regular non-executable file blob.
+            mode: 0o100_644,
+            uid: 0,
+            gid: 0,
+            file_size,
+            id: blob_oid,
+            flags: 0,
+            flags_extended: 0,
+            path: path_str.as_bytes().to_vec(),
+        };
+        scratch
+            .add(&entry)
+            .with_context(|| format!("failed to stage `{}` in scratch index", rel.display()))?;
+    }
+
+    let tree_oid = scratch
+        .write_tree_to(repo)
+        .context("failed to write tree from scratch index")?;
     let tree = repo
         .find_tree(tree_oid)
-        .context("failed to look up tree for initial commit")?;
+        .context("failed to look up tree for scaffold commit")?;
 
     // Synthesize a stable signature so init does not depend on
     // user.name / user.email being set in the repo or globally — tests
@@ -229,21 +349,12 @@ fn commit_initial_state(_main_root: &Path, worktree: &Path, slug: &str) -> Resul
     let sig = git2::Signature::now("wkas", "wkas@invalid.local")
         .context("failed to build commit signature")?;
 
-    let parent_commit = repo
-        .head()
-        .ok()
-        .and_then(|h| h.peel_to_commit().ok());
+    let parent_commit = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
     let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();
 
     let message = format_message(CommitType::Feat, slug, "scaffold topic");
-    repo.commit(
-        Some("HEAD"),
-        &sig,
-        &sig,
-        &message,
-        &tree,
-        &parents,
-    )
-    .context("failed to create initial commit on topic branch")?;
-    Ok(())
+    let oid = repo
+        .commit(Some("HEAD"), &sig, &sig, &message, &tree, &parents)
+        .context("failed to create scaffold commit on main")?;
+    Ok(oid)
 }
