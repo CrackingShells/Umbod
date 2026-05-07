@@ -1,12 +1,12 @@
 //! Integration tests for `wkas wake` and `wkas diff`.
 //!
 //! Each test creates a fresh temp git repo via [`init_repo_with_main_commit`],
-//! scaffolds one or more topics with [`run_init`] (which lays out the
-//! per-topic worktree under `.wkas/worktrees/<slug>/`), and exercises
-//! `run_wake` / `run_diff` directly against that on-disk state.
+//! scaffolds one or more topics directly under `<project>/__threads__/<slug>/`
+//! on main (post-amendment-A1: PI files live on main, not in a worktree),
+//! and exercises `run_wake` / `run_diff` directly against that on-disk state.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use git2::Repository;
@@ -18,6 +18,14 @@ use wkas::cycles::create_cycle_dir;
 use wkas::git_ops::{tag_cycle, write_pi_snapshot};
 use wkas::state::{parse_status, write_status, TopicState};
 use wkas::topics::enumerate_topics;
+
+/// Path to the release `wkas` binary. Tests that need to capture stdout
+/// run the binary as a subprocess; in-process tests use `run_wake`
+/// directly.
+fn wkas_bin() -> PathBuf {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    manifest.join("target").join("release").join("wkas")
+}
 
 fn git_cli_available() -> bool {
     Command::new("git").arg("--version").output().is_ok()
@@ -54,12 +62,10 @@ fn init_repo_with_main_commit(dir: &Path) -> Repository {
     repo
 }
 
-/// Topic project root for tests is the per-topic worktree (init creates
-/// `__threads__/<slug>/` under the worktree). We still use the main
-/// repo dir as the "project root" for cwd-rooted commands, but
-/// enumerate_topics needs `__threads__` to exist there. So we mirror
-/// the worktree layout into the main repo by writing the four PI files
-/// directly under `<main_root>/__threads__/<slug>/`.
+/// Post-amendment-A1, PI files live at `<project>/__threads__/<slug>/`
+/// on main (no worktree indirection). Tests scaffold the four PI files
+/// directly under the project root; `enumerate_topics` reads them from
+/// that conventional path.
 fn scaffold_topic_in_main(main_root: &Path, slug: &str) {
     let topic_dir = main_root.join("__threads__").join(slug);
     fs::create_dir_all(&topic_dir).unwrap();
@@ -176,15 +182,84 @@ fn cmd_wake_persists_auto_flip_when_not_dry_run() {
 #[test]
 fn cmd_wake_no_longer_emits_worktree_path_for_chosen_topic() {
     // Amendment A1: `wkas wake` no longer fabricates a worktree path —
-    // worktree ownership moved to the LLM runtime. We verify here that
-    // wake still succeeds end-to-end against a topic in main; the field
-    // will be removed entirely by sibling leaf
-    // `wake_returns_manifest_only`.
+    // worktree ownership moved to the LLM runtime. The `worktree` field
+    // has been removed from `WakeOutput` entirely. This test is the
+    // in-process smoke check that wake still succeeds end-to-end against
+    // a topic on main; the JSON-schema assertion lives in
+    // `cmd_wake_emits_manifest_paths_for_chosen_topic`.
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
 
     run_wake(dir.path(), false, true).expect("wake must succeed");
+}
+
+#[test]
+fn cmd_wake_emits_manifest_paths_for_chosen_topic() {
+    // Post-A1 schema assertion. Spawns the release binary so we can
+    // capture the JSON stdout and inspect the actual wire format.
+    // Verifies:
+    //   - `chosen` is the expected slug;
+    //   - `branch` is `topic/<slug>`;
+    //   - `manifest_paths` is a non-empty array containing the four PI
+    //     files;
+    //   - there is NO `worktree` key (post-A1 the field is gone).
+    let bin = wkas_bin();
+    if !bin.exists() {
+        eprintln!("skipping: release binary not built at {}", bin.display());
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+
+    let output = Command::new(&bin)
+        .args(["--json", "wake"])
+        .current_dir(dir.path())
+        .output()
+        .expect("failed to spawn wkas binary");
+    assert!(
+        output.status.success(),
+        "wake exited non-zero; stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let json: serde_json::Value =
+        serde_json::from_str(&stdout).expect("wake stdout must be valid JSON");
+
+    assert_eq!(
+        json.get("chosen").and_then(|v| v.as_str()),
+        Some("alpha"),
+        "chosen must be 'alpha'; got {json}"
+    );
+    assert_eq!(
+        json.get("branch").and_then(|v| v.as_str()),
+        Some("topic/alpha"),
+        "branch must be 'topic/alpha'; got {json}"
+    );
+    let manifest = json
+        .get("manifest_paths")
+        .and_then(|v| v.as_array())
+        .expect("manifest_paths must be an array");
+    assert!(
+        !manifest.is_empty(),
+        "manifest_paths must be non-empty for an active topic"
+    );
+    let joined = manifest
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
+    for required in ["STATUS.md", "INTENT.md", "QUESTIONS.md", "INBOX.md"] {
+        assert!(
+            joined.contains(required),
+            "manifest_paths must include {required}; got {joined}"
+        );
+    }
+    assert!(
+        json.get("worktree").is_none(),
+        "post-A1 wake must NOT emit a `worktree` field; got {json}"
+    );
 }
 
 // --- diff -------------------------------------------------------------------
