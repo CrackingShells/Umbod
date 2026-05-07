@@ -29,7 +29,7 @@ tagged Shared are intended to be useful to both.
 
 | Command | Audience | Purpose |
 |---|---|---|
-| `init` | PI | Scaffold a new topic dir, branch, and worktree. |
+| `init` | PI | Scaffold a new topic dir on `main` and cut `topic/<slug>`. |
 | `pause` | PI | Park an active topic so it is skipped on `wake`. |
 | `resume` | PI | Re-enter from `paused` or `stalled`. |
 | `reopen` | PI | Re-enter a `closed` topic (requires `--confirm`). |
@@ -46,7 +46,7 @@ tagged Shared are intended to be useful to both.
 | `ack` | PI | "Reviewed, looks good" — auto-flips `needs-pi-review → active`. |
 | `inbox` | PI | Atomic append to a topic's `INBOX.md`. |
 | `questions` | Shared | Cross-topic question dashboard, filterable. |
-| `wake` | LLM | Topic-selection pipeline; returns chosen topic + manifest. |
+| `wake` | LLM | Topic-selection pipeline; returns chosen topic, branch, and manifest paths (does not change cwd). |
 | `diff` | LLM | Diff PI edits to INTENT/INBOX/QUESTIONS/STATUS across cycles. |
 | `begin-cycle` | LLM | Open a new cycle (folds hard-block check + dir creation). |
 | `finish-cycle` | LLM | Atomic end-of-turn artifact write + STATUS update + tag. |
@@ -100,6 +100,31 @@ The format on stderr is always `wkas: error[<code>]: <message>`. With
 `--json`, the same information is emitted as the
 `crate::ux::json::ErrEnvelope` shape.
 
+### Commit conventions
+
+`wkas` writes commits on the PI's behalf in three places: `init`
+(scaffold), `ack` (PI acknowledgement of cycle review), and
+`finish-cycle` (cycle boundary). Every message follows Conventional
+Commits and the `committing-changes` skill's WHY-focused-body rule. The
+legal commit-type list `wkas` itself emits is:
+
+| Type | Emitted by | Shape |
+|------|------------|-------|
+| `feat` | `wkas init` | `feat(<slug>): scaffold topic` (the four files appear on `main`) |
+| `pi-ack` | `wkas ack` | `pi-ack(<slug>): <summary>` when STATUS/INTENT/INBOX/QUESTIONS differ from HEAD; otherwise no commit |
+| `chore` | `wkas finish-cycle` | `chore(<slug>): close cycle-NNN` (the boundary commit; paired with the `cycle/<slug>/NNN` tag — see `git-discipline.md` §4) |
+
+PI acknowledgements are searchable by their type prefix:
+
+```bash
+git log --grep='^pi-ack' --oneline
+```
+
+Mid-cycle commits emitted by the LLM agent (multiple per cycle, per
+`git-discipline.md` §3) are governed by the `committing-changes` skill
+directly and use whatever Conventional Commits type fits the change
+(`feat` / `fix` / `docs` / `refactor` / …).
+
 > **Note on the design plan's older mapping.** Earlier drafts of the plan
 > reserved exit 2 for "no eligible topic" (`wake`) and exit 3/4 for
 > specific `finish-cycle` / `begin-cycle` failures. The implementation
@@ -121,13 +146,22 @@ The format on stderr is always `wkas: error[<code>]: <message>`. With
 
 **Synopsis**: `wkas init <topic-slug>`
 
-**Behavior**: Creates `__threads__/<slug>/` with the four canonical files
-(`STATUS.md`, `INTENT.md`, `INBOX.md`, `QUESTIONS.md`) and an empty
-`cycles/` directory; cuts `topic/<slug>` off `main`; adds a worktree at
-`.wkas/worktrees/<slug>/`; idempotently appends `.wkas/worktrees/` to
-`.gitignore`; pins the snapshot ref namespace via
+**Behavior**: Scaffolds the four PI files (`STATUS.md`, `INTENT.md`,
+`INBOX.md`, `QUESTIONS.md`) into `<project>/__threads__/<slug>/` on
+`main`, alongside an empty `cycles/` directory; commits them on `main`
+with `feat(<slug>): scaffold topic`; creates `topic/<slug>` from `main`
+HEAD; on first project use installs the pre-commit hook and pins the
+snapshot ref namespace via
 `gc.reflogExpireUnreachable.refs/wkas/snapshots = never`. The slug must
 be kebab-case and unique under `__threads__/`.
+
+`wkas init` does **not** provision a worktree of `topic/<slug>`. The
+runtime that fires the cycle agent (Cowork / `claude --print` / cron)
+provisions its own worktree at a path of its choosing when it
+dispatches the agent (see `git-discipline.md` §2). On `main`, the four files are
+visible to the PI directly; on `topic/<slug>` (and any worktree of it
+the runtime spawns), the same files are inherited from the scaffold
+commit.
 
 **Flags**: none on the CLI surface. (`force_hook` exists as a library-API
 parameter on the in-process handler for test/bootstrap callers; it is not
@@ -136,17 +170,16 @@ a flag on the current `wkas init` command line.)
 **Exit codes**:
 - 0: topic created.
 - 4 (`E_NOTFOUND`): repo root not located.
-- 7 (`E_REFUSED`): slug already exists, slug is reserved, or worktree
-  path collides.
+- 7 (`E_REFUSED`): slug already exists, or slug is reserved.
 - 8 (`E_ARGUMENT`): slug failed the kebab-case regex.
 
 **Examples**:
 
     $ wkas init crp-structure-function
-    initialized __threads__/crp-structure-function/ on topic/crp-structure-function
+    initialized __threads__/crp-structure-function/ on main; topic/crp-structure-function created
 
-**See also**: `folder-spec.md` §1 (layout), `git-discipline.md` §1–§2
-(branch + worktree creation).
+**See also**: `folder-spec.md` §1 (layout), `git-discipline.md` §1
+(branch creation) and §2 (worktree ownership).
 
 ### `wkas pause` — park an active topic
 
@@ -205,8 +238,10 @@ Resets the per-topic stall counter.
 
 **Behavior**: Flips `state: closed → active`. `--confirm` is required
 because reopening a closed topic crosses a deliberate boundary (the topic
-branch was already merged into `main` at close). The CLI re-creates the
-worktree if needed.
+branch was already merged into `main` at close). If the topic branch was
+deleted at close, `wkas reopen` re-creates `topic/<slug>` off `main` so
+future cycle commits have a place to land. Worktree provisioning, as
+elsewhere, is the runtime's concern.
 
 **Flags**:
 - `--confirm`: required acknowledgement that reopen is intentional.
@@ -219,7 +254,7 @@ worktree if needed.
 **Examples**:
 
     $ wkas reopen crp-structure-function --confirm
-    state: closed → active (worktree restored at .wkas/worktrees/crp-structure-function)
+    state: closed → active (topic/crp-structure-function re-created off main)
 
 **See also**: `folder-spec.md` §4, `git-discipline.md` §2.
 
@@ -229,11 +264,12 @@ worktree if needed.
 
 **Synopsis**: `wkas close <topic>`
 
-**Behavior**: Sets `state: closed`; checks out `main`; runs a `--no-ff`
-merge of `topic/<slug>` into `main` (preserving the cycle topology); on a
-clean merge, removes the worktree at `.wkas/worktrees/<slug>/` and
-deletes the topic branch. Prompts (or refuses, in `--json` mode) if the
-topic was very recently active.
+**Behavior**: Sets `state: closed`; runs a `--no-ff` merge of
+`topic/<slug>` into `main` (preserving the cycle topology); on a clean
+merge, deletes the topic branch. The runtime is responsible for
+cleaning up its own worktree of `topic/<slug>` if it created one;
+`wkas close` does not remove worktrees. Prompts (or refuses, in
+`--json` mode) if the topic was very recently active.
 
 **Flags**: none on the current surface.
 
@@ -241,7 +277,7 @@ topic was very recently active.
 - 0: closed and merged.
 - 3 (`E_CONFLICT`): merge conflict on `--no-ff` into `main`.
 - 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): topic was already closed, or worktree dirty.
+- 7 (`E_REFUSED`): topic was already closed, or `main` is dirty.
 
 **Examples**:
 
@@ -249,7 +285,7 @@ topic was very recently active.
     merged topic/crp-structure-function into main (--no-ff); state → closed
 
 **See also**: `git-discipline.md` §1 (`--no-ff` rationale), §2 (worktree
-teardown).
+ownership: runtime, not `wkas`).
 
 ### `wkas priority` — set topic priority
 
@@ -501,26 +537,42 @@ LLM's wake-up context-gathering.
 
 **Audience**: PI
 
-**Synopsis**: `wkas ack <topic>`
+**Synopsis**: `wkas ack <topic> [--summary "<text>"]`
 
 **Behavior**: The minimum-friction "I reviewed, looks good, continue"
 signal. Counts as a resolution-shaped signal and auto-flips
 `needs-pi-review → active` immediately so the topic becomes eligible on
-the next `wake`. Records an `ack` entry in `INBOX.md` for replay.
+the next `wake`. Writes a marker file recording PI acknowledgement.
 
-**Flags**: none.
+If any of `STATUS.md` / `INTENT.md` / `INBOX.md` / `QUESTIONS.md` differs
+from `HEAD` (because the PI revised intent or appended to the inbox in
+the same edit pass that produced the ack), `wkas ack` also commits those
+four files on `main` with a `pi-ack(<slug>): <summary>` Conventional
+Commits message. The summary is taken from `--summary` if provided, else
+auto-generated from which files changed (e.g. `pi-ack(crp): revise intent
++ inbox note`). The commit step is idempotent: multiple back-to-back
+runs of `wkas ack` without intervening edits create at most one commit.
+
+`pi-ack` commits are searchable with `git log --grep='^pi-ack' --oneline`
+(see the Commit conventions section above) so the PI's review trail is
+discoverable from git history alone.
+
+**Flags**:
+- `--summary <text>`: override the auto-generated `pi-ack` commit
+  subject. Ignored if no PI files differ from HEAD.
 
 **Exit codes**:
-- 0: acked.
+- 0: acked (and committed if PI files changed).
 - 4 (`E_NOTFOUND`): topic not found.
 - 7 (`E_REFUSED`): topic is not in `needs-pi-review` (would be a no-op).
 
 **Examples**:
 
     $ wkas ack crp-structure-function
-    state: needs-pi-review → active (ack recorded in INBOX.md)
+    state: needs-pi-review → active; pi-ack(crp-structure-function): clarified intent committed on main
 
-**See also**: `folder-spec.md` §5 (`WkasAck` signal class).
+**See also**: `folder-spec.md` §5 (`WkasAck` signal class), Commit
+conventions (above) for the `pi-ack` type.
 
 ### `wkas inbox` — append to INBOX
 
@@ -594,10 +646,13 @@ open questions are shown.
 **Behavior**: Step 0 of the per-cycle script. Enumerates
 `__threads__/<topic>/`, evaluates auto-flip rules against the snapshot
 captured at the prior cycle's `begin-cycle`, ranks eligible topics by
-priority and last-cycle age, switches the LLM into the chosen topic's
-worktree, and returns the wake-up manifest (topic slug, branch, resolved
-absolute paths, list of auto-flips applied). With `--dry-run`, prints
-what would happen without switching branch or recording state.
+priority and last-cycle age, and returns the wake-up manifest: chosen
+topic, `topic/<slug>` branch name, resolved absolute paths to read in
+the documented order (see `cycle-protocol.md` §3), and the list of
+auto-flips applied. `wake` does **not** change cwd and does not check
+out `topic/<slug>` — the runtime that fires the cycle agent is what
+provisions a worktree on that branch (see `git-discipline.md` §2). With
+`--dry-run`, prints the selection without recording state.
 
 **Flags**:
 - `--dry-run`: print the selection without committing to it.
