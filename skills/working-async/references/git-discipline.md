@@ -34,35 +34,51 @@ gitGraph
 a `--no-ff` merge keeps the cycle tags discoverable as ancestors of a
 single merge commit on `main`. `wkas close` always passes `--no-ff`.
 
-## 2. Worktrees — one tree per active topic
+## 2. Worktrees — runtime-owned, not `wkas`-owned
 
-The PI's main working tree (where they edit `INTENT.md`, scan reports,
-read drafts) must never be `git checkout`-thrashed across topics. Each
-active topic gets its own worktree under `<project>/.wkas/worktrees/<slug>/`,
-checked out to `topic/<slug>`. The LLM `cd`s into that worktree for the
-duration of a cycle.
+**Worktrees are runtime-owned, not `wkas`-owned.** The runtime that fires
+the LLM cycle agent — Cowork scheduled task, `claude --print`
+orchestrator, cron-driven harness, or any equivalent — creates a worktree
+of `topic/<slug>` at a path of its choosing, invokes the agent inside it,
+and may remove the worktree afterward. `wkas init` does not create a
+worktree; `wkas close` does not remove one. The PI's main checkout
+carries `__threads__/<slug>/` directly — `wkas` does not maintain any
+worktree path under the project root.
 
+The topic branch's purpose is to isolate cycle commits in git history;
+`wkas close` merges `--no-ff` to main to fold the cycle history back into
+the project narrative. Branch lifecycle is the only thing `wkas` owns
+about topology; tree provisioning is delegated to the runtime.
+
+```mermaid
+gitGraph
+    commit id: "main: scaffold topic"
+    branch topic/crp-structure-function
+    commit id: "cycle-001 (in runtime worktree)"
+    commit id: "close cycle-001" tag: "cycle/crp-structure-function/001"
+    checkout main
+    merge topic/crp-structure-function
 ```
-<project>/                            ← PI's main tree, on whatever branch they like
-├── __threads__/<slug>/               ← shared substrate (visible from all worktrees)
-├── .wkas/
-│   └── worktrees/
-│       ├── crp-structure-function/   ← worktree on topic/crp-structure-function
-│       └── grant-2026-jst/           ← worktree on topic/grant-2026-jst
-└── ...
-```
 
-Lifecycle:
+The runtime's worktree is intentionally not drawn — it is out of `wkas`
+scope and may be ephemeral. `wkas` reasons about branches and tags; the
+runtime reasons about checkouts and CWDs.
 
-| Step | Effect |
-|------|--------|
-| `wkas init <slug>` | `git branch topic/<slug> main` + `git worktree add .wkas/worktrees/<slug> topic/<slug>`. Adds `.wkas/worktrees/` to `.gitignore` (idempotent). |
-| `wkas wake` | Returns the worktree path for the chosen topic; LLM `cd`s there before any work. |
-| `wkas close <slug>` | After the merge into `main`, runs `git worktree remove .wkas/worktrees/<slug>` and deletes `topic/<slug>` if fully merged. |
+Responsibility split:
 
-The `.gitignore` entry is the only repo-level mutation `wkas init` makes.
-Adding it is idempotent: `wkas init` no-ops if the line is already
-present.
+| Concern | Owner |
+|---------|-------|
+| Create `topic/<slug>` branch off `main` | `wkas init` |
+| Scaffold `__threads__/<slug>/` on `main` and commit it | `wkas init` |
+| Create a worktree of `topic/<slug>` and `cd` the agent into it | runtime (Cowork / `claude --print` / cron) |
+| Tear down the runtime's worktree after the cycle | runtime |
+| Merge `topic/<slug>` `--no-ff` into `main` at close | `wkas close` |
+| Delete the topic branch when fully merged | `wkas close` |
+
+If a future tool wants to manage worktrees on top of this, it can — but
+that is its concern, not `wkas`'s. The PI never enters a topic worktree;
+they edit on `main` and the runtime sees those edits because the four
+files were committed on `main` and inherited by `topic/<slug>`.
 
 ## 3. Commits within a cycle
 
@@ -147,7 +163,7 @@ Why a separate ref namespace:
 |----------|-----------|----------------|
 | Out of `git log` | refs live under `refs/wkas/`, not `refs/heads/` or `refs/tags/` | snapshots don't pollute the narrative history a stakeholder reads |
 | Reachable for `wkas diff` | `git diff <snap-N> <snap-N+1>` reads both refs, produces PI-edit diff for the wake-up manifest | precise diffs supersede mtime guesses on sync-mounted drives |
-| Persistent across worktree teardown | refs live in the bare `.git/`, not in any worktree | survives `wkas close` of a topic that may be `wkas reopen`'d later |
+| Persistent across runtime worktree teardown | refs live in the bare `.git/`, not in any worktree | survives the runtime removing its ephemeral worktree, and survives `wkas close` of a topic that may be `wkas reopen`'d later |
 
 **`git gc` warning.** Snapshot commits are reachable only via the
 `refs/wkas/` namespace. Default `git gc` keeps them, but an aggressive
