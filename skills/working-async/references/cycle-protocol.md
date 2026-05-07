@@ -30,13 +30,16 @@ free-form judgement happens *between* CLI calls, never instead of them.
 ## 2. Step 0 — Topic selection
 
 Run `wkas wake`. The CLI handles enumeration of `__threads__/<topic>/`,
-auto-flip evaluation (per `folder-spec.md` §5), priority ranking, and
-worktree switch. The LLM does no filesystem work in this step.
+auto-flip evaluation (per `folder-spec.md` §5), and priority ranking.
+Returns the chosen topic, the `topic/<slug>` branch name, and the
+manifest paths to read in the documented order.
+The runtime is responsible for invoking the cycle agent inside a worktree of `topic/<slug>`; `wkas wake` does not change cwd.
+The LLM does no filesystem work in this step beyond reading the returned manifest.
 
 | Output field | Meaning |
 |--------------|---------|
 | `topic` | The chosen topic slug (or `no_eligible_topic`) |
-| `branch` | The `topic/<slug>` branch the worktree is on |
+| `branch` | The `topic/<slug>` branch the runtime should check out (if it has not already) |
 | `manifest_paths` | Resolved absolute paths for the read order in §3 |
 | `auto_flips_applied` | Which `needs-pi-review → active` or `blocked → active` flips fired |
 
@@ -145,6 +148,13 @@ per cadence policy, optional roadmap update via `dirtree-rdm`, final
 commit, and `cycle/<topic>/NNN` tag (see `git-discipline.md`). The LLM
 does not stage, commit, or tag by hand.
 
+`finish-cycle` does not touch worktrees: it leaves the cycle agent's
+checkout intact for the runtime to clean up. End-of-topic close
+(`wkas close`) merges `topic/<slug>` `--no-ff` into `main` and ends the
+branch's life, but does not remove any worktree either — that is the
+runtime's responsibility, since the runtime is what created the
+worktree in the first place (see `git-discipline.md` §2).
+
 ## 8. Cycle outcomes
 
 | Outcome | When to use | What the CLI does to STATUS |
@@ -186,4 +196,4 @@ flowchart LR
 - `folder-spec.md` — STATUS schema, FSM, auto-flip semantics, file roles
 - `verifier-mandate.md` — verifier sub-agent prompt template + verdict format
 - `wkas-cli.md` — full command reference (`wake`, `begin-cycle`, `ask`, `inbox-ack`, `finish-cycle`, `diff`, ...)
-- `git-discipline.md` — `topic/<slug>` branches, worktrees, `cycle/<topic>/NNN` tags, pre-commit hook
+- `git-discipline.md` — `topic/<slug>` branches, runtime-owned worktrees, `cycle/<topic>/NNN` tags, pre-commit hook
