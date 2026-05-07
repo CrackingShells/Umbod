@@ -113,12 +113,13 @@ against `INTENT.md` and the wake-up manifest, and returns a verdict:
 
 | Verdict | Agent response |
 |---------|----------------|
-| `pass` | Proceed with `finish-cycle` and the planned outcome. |
-| `partial` | Fold the verdict verbatim into `HANDOFF.md`; typically downgrade `proposed-resolution` → `open` with a remediation note. |
-| `drift detected` | Self-correct (rewrite the offending claims, re-run verifier) or escalate. Never silent-commit past a drift verdict. |
+| `aligned` | Proceed with `finish-cycle` and the planned outcome. |
+| `minor-concern` | Fold the verdict verbatim into `HANDOFF.md`; typically downgrade `proposed-resolution` → `open` with a remediation note, or self-correct in this cycle and re-run the verifier. |
+| `drift-detected` | Self-correct (rewrite the offending claims, re-run the verifier) or escalate via `wkas finish-cycle --outcome escalated --escalation-reason "verifier drift: ..."`. Never silent-commit past a drift verdict. |
 
-A failing verdict does not block the CLI — it is signal for the PI, not
-a gate. The contract is what makes the agent treat it as binding anyway.
+A non-aligned verdict does not block the CLI — it is signal for the PI,
+not a gate. The contract is what makes the agent treat it as binding
+anyway.
 
 ## See also
 
