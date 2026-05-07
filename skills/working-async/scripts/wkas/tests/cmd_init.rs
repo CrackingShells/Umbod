@@ -164,6 +164,42 @@ fn cmd_init_no_worktree_dir_created() {
     );
 }
 
+/// Architectural-invariant guard: `wkas init` must never create
+/// `<project_root>/.wkas/worktrees/`. The amendment-A1 contract puts
+/// worktree creation entirely in the LLM runtime's lane; if a future
+/// regression silently re-introduces a `git worktree add` call inside
+/// `run_init`, this test fails loudly the next time the suite runs.
+///
+/// The sibling [`cmd_init_no_worktree_dir_created`] covers the same
+/// invariant, but is co-located with the broader happy-path checks.
+/// This dedicated guard is named after the invariant so a future
+/// breakage shows up in test output as a one-line failure message that
+/// pinpoints the architectural rule, not a side effect.
+#[test]
+fn cmd_init_never_creates_wkas_worktrees_dir() {
+    if !git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+
+    let worktrees_dir = dir.path().join(".wkas").join("worktrees");
+    assert!(
+        !Path::new(&worktrees_dir).exists(),
+        "fixture precondition: `.wkas/worktrees/` must not exist before init",
+    );
+
+    run_init("guard-topic", dir.path(), false).expect("init must succeed");
+
+    assert!(
+        !Path::new(&worktrees_dir).exists(),
+        "regression: `wkas init` must never create `{}`; the LLM runtime owns \
+         worktree creation per amendment A1 (R02 architecture report)",
+        worktrees_dir.display(),
+    );
+}
+
 #[test]
 fn cmd_init_rejects_invalid_slug_uppercase() {
     let dir = tempdir().unwrap();
