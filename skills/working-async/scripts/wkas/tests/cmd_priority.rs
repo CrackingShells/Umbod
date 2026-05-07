@@ -9,7 +9,6 @@ use tempfile::tempdir;
 use wkas::cli::PriorityLevel;
 use wkas::commands::pi::init::run_init;
 use wkas::commands::pi::priority::run_priority;
-use wkas::git_ops::worktree_path;
 use wkas::state::{parse_status, write_status, Priority, TopicState};
 
 const TOPIC: &str = "demo";
@@ -57,7 +56,10 @@ fn arrange_topic(slug: &str) -> Option<(tempfile::TempDir, PathBuf)> {
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
     run_init(slug, dir.path(), false).expect("init");
-    let wt = worktree_path(dir.path(), slug);
+    // Compile-fix: amendment A1 dropped `worktree_path` from `git_ops`.
+    // Inline the pre-A1 path computation; runtime-correctness of these
+    // tests is fixed in the P3 update_tests leaf.
+    let wt = dir.path().join(".wkas").join("worktrees").join(slug);
     assert!(wt.is_dir());
     Some((dir, wt))
 }

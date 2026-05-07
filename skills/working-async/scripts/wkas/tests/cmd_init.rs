@@ -11,7 +11,7 @@ use std::process::Command;
 use git2::Repository;
 use tempfile::tempdir;
 use wkas::commands::pi::init::run_init;
-use wkas::git_ops::{worktree_path, HOOK_SENTINEL};
+use wkas::git_ops::HOOK_SENTINEL;
 
 /// Initialise a fresh repo at `dir` with one `main` commit.
 fn init_repo_with_main_commit(dir: &Path) -> Repository {
@@ -61,7 +61,10 @@ fn cmd_init_happy_path_writes_templates_and_commits() {
     run_init("my-topic", dir.path(), false).expect("init must succeed");
 
     // Worktree was created.
-    let wt = worktree_path(dir.path(), "my-topic");
+    // Compile-fix: amendment A1 dropped `worktree_path` from `git_ops`.
+    // Inline the pre-A1 path computation; runtime-correctness of these
+    // tests is fixed in the P3 update_tests leaf.
+    let wt = dir.path().join(".wkas").join("worktrees").join("my-topic");
     assert!(wt.is_dir(), "worktree dir should exist at {}", wt.display());
 
     // Four template files exist inside the worktree's __threads__/<slug>/.

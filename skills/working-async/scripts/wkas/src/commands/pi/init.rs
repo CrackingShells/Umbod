@@ -1,20 +1,22 @@
 //! `wkas init <slug>` — scaffold a new topic.
 //!
-//! Atomically creates `__threads__/<slug>/` with the four template files,
-//! creates the `topic/<slug>` branch off the project's current `HEAD`,
-//! checks out a per-topic worktree at `<project_root>/.wkas/worktrees/<slug>/`,
-//! installs the wkas-managed pre-commit hook (idempotent across topics in
-//! the same project), and commits the initial template state on
-//! `topic/<slug>` with the message `feat(<slug>): scaffold topic`.
+//! **Status (amendment A1, transitional).** This module is currently a
+//! validation-only stub: it checks the slug, opens the repo, and creates
+//! `topic/<slug>` off `HEAD`, then bails. The post-A1 semantics
+//! (committing the four PI files into `<project_root>/__threads__/<slug>/`
+//! on `main` before branching) are landed by sibling leaf
+//! `init_commits_on_main`. This stub keeps the workspace compilable and
+//! preserves slug-validation tests until that leaf lands.
 //!
-//! ## Hook bypass on the initial commit
+//! ## Hook bypass on the initial commit (post-A1)
 //!
-//! [`run_init`] uses [`git2::Repository::commit`] for the initial commit.
-//! libgit2 commits do *not* run git's hooks. This is deliberate so that
-//! tests in temporary repositories — where the `wkas` binary is not on
-//! `PATH` inside the temp tree — do not flake on the pre-commit hook
-//! attempting to spawn `wkas validate`. Subsequent commits that the PI
-//! makes via the `git` CLI will go through the hook normally.
+//! Once the post-A1 leaf rewires this command to commit on `main` via
+//! libgit2, hook bypass keeps mattering: libgit2 commits do *not* run
+//! git's hooks. This is deliberate so that tests in temporary
+//! repositories — where the `wkas` binary is not on `PATH` inside the
+//! temp tree — do not flake on the pre-commit hook attempting to spawn
+//! `wkas validate`. Subsequent commits that the PI makes via the `git`
+//! CLI will go through the hook normally.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,13 +24,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, Context as _, Result};
 use chrono::Utc;
 use git2::Repository;
-use serde_json::json;
 
 use crate::commits::{format_message, CommitType};
-use crate::git_ops::{
-    create_topic_branch, create_worktree, ensure_gitignore_entry, install_precommit_hook,
-};
-use crate::ux::json::render_summary;
+use crate::git_ops::create_topic_branch;
 
 /// Topic-slug regex applied by [`run_init`].
 ///
@@ -40,23 +38,12 @@ const SLUG_PATTERN: &str = r"^[a-z][a-z0-9_-]*$";
 
 /// Run the `wkas init <slug>` command end-to-end.
 ///
-/// Steps (all-or-nothing per the leaf spec — any failure leaves the
-/// repository as it was):
-///
-/// 1. Validate `slug` against [`SLUG_PATTERN`].
-/// 2. Refuse if `<project_root>/__threads__/<slug>/` already exists
-///    (collision with another topic).
-/// 3. Refuse if `topic/<slug>` already exists or the working tree is
-///    dirty (delegated to [`create_topic_branch`]).
-/// 4. Create the topic branch and worktree.
-/// 5. Append `.wkas/worktrees/` to `.gitignore` (idempotent).
-/// 6. Install the wkas pre-commit hook (idempotent across re-init).
-/// 7. Write the four template files into the worktree's `__threads__/<slug>/`.
-/// 8. Commit those files on `topic/<slug>` via libgit2 with message
-///    `feat(<slug>): scaffold topic`.
-/// 9. Print a one-line success summary (human form `✓ initialized
-///    topic <slug>: branch <branch>, worktree <path>` or the
-///    [`crate::ux::json::OkEnvelope`] form when `json` is `true`).
+/// **Transitional behaviour (amendment A1).** Validates the slug,
+/// rejects topic-directory collisions, opens the repo, creates the
+/// `topic/<slug>` branch, then bails with a transitional error. The
+/// post-A1 semantics (PI files committed on `main`, no worktree side
+/// effect, pre-commit hook installed) are landed by sibling leaf
+/// `init_commits_on_main`.
 ///
 /// # Errors
 ///
@@ -65,9 +52,11 @@ const SLUG_PATTERN: &str = r"^[a-z][a-z0-9_-]*$";
 /// - topic-directory collision under `__threads__/`;
 /// - dirty main working tree (propagated from [`create_topic_branch`]);
 /// - existing `topic/<slug>` branch (same);
-/// - any libgit2 / I/O failure during branch / worktree / hook / file
-///   creation or the initial commit.
+/// - the transitional bail surfaced after `create_topic_branch`
+///   succeeds (until sibling leaf `init_commits_on_main` lands).
 pub fn run_init(slug: &str, project_root: &Path, json: bool) -> Result<()> {
+    // Keep slug validation as the first step so existing slug-validation
+    // tests still pass before we bail.
     validate_slug(slug)?;
 
     let topic_dir = project_root.join("__threads__").join(slug);
@@ -88,35 +77,15 @@ pub fn run_init(slug: &str, project_root: &Path, json: bool) -> Result<()> {
     create_topic_branch(&repo, slug)
         .map_err(|e| anyhow!("failed to create branch `topic/{slug}`: {e}"))?;
 
-    let worktree = create_worktree(&repo, slug)
-        .map_err(|e| anyhow!("failed to create worktree for `topic/{slug}`: {e}"))?;
-
-    ensure_gitignore_entry(project_root)
-        .map_err(|e| anyhow!("failed to update .gitignore: {e}"))?;
-
-    install_precommit_hook(project_root, false)
-        .map_err(|e| anyhow!("failed to install pre-commit hook: {e}"))?;
-
-    write_topic_templates(&worktree, slug)?;
-
-    commit_initial_state(project_root, &worktree, slug)?;
-
-    let branch = format!("topic/{slug}");
-    let worktree_display = worktree.display().to_string();
-    // BORROW: build short string slices for the human form once;
-    // `render_summary` takes &str so the format! results live exactly
-    // long enough.
-    let verb_object = format!("initialized topic {slug}");
-    let details_human = format!("branch {branch}, worktree {worktree_display}");
-    let details_json = json!({
-        "branch": branch,
-        "worktree": worktree_display,
-    });
-    println!(
-        "{}",
-        render_summary("init", Some(slug), &verb_object, &details_human, details_json, json),
-    );
-    Ok(())
+    // TODO(A1): replaced by sibling leaf `init_commits_on_main` —
+    // post-A1 semantics commit the four PI files on `main`, install
+    // the pre-commit hook, and never touch a worktree. The bail
+    // below keeps the workspace compiling until that leaf lands.
+    let _ = (json, &repo);
+    Err(anyhow!(
+        "wkas init is being rewritten in amendment A1 (init_commits_on_main); \
+         use the sibling leaf's binary for now"
+    ))
 }
 
 /// Validate `slug` against the working-async slug regex.
@@ -138,6 +107,11 @@ fn validate_slug(slug: &str) -> Result<()> {
 }
 
 /// Compute the absolute path to `__threads__/<slug>/` inside `worktree`.
+// TODO(A1): rewired (and likely renamed to `topic_root_in_main`) by
+// sibling leaf `init_commits_on_main`; kept here under `dead_code` so
+// the private helper can be lifted with minimal diff churn when that
+// leaf lands.
+#[allow(dead_code)]
 fn topic_root_in_worktree(worktree: &Path, slug: &str) -> PathBuf {
     worktree.join("__threads__").join(slug)
 }
@@ -153,6 +127,9 @@ fn topic_root_in_worktree(worktree: &Path, slug: &str) -> PathBuf {
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] for any directory-create or write failure.
+// TODO(A1): reused (with adapted target path) by sibling leaf
+// `init_commits_on_main`; kept under `dead_code` until then.
+#[allow(dead_code)]
 fn write_topic_templates(worktree: &Path, slug: &str) -> Result<()> {
     let topic_dir = topic_root_in_worktree(worktree, slug);
     fs::create_dir_all(&topic_dir).with_context(|| {
@@ -198,17 +175,25 @@ fn write_topic_templates(worktree: &Path, slug: &str) -> Result<()> {
 
 /// Write `bytes` to `path`. Thin wrapper that attaches the path to any
 /// I/O error for diagnostics.
+// TODO(A1): reused by sibling leaf `init_commits_on_main`; kept under
+// `dead_code` until then.
+#[allow(dead_code)]
 fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
     fs::write(path, bytes)
         .with_context(|| format!("failed to write `{}`", path.display()))?;
     Ok(())
 }
 
+// TODO(A1): rewired by sibling leaf `init_commits_on_main` to commit
+// on `main` (not `topic/<slug>`) before branching off. Kept here under
+// `dead_code` so the libgit2 plumbing can be lifted with minimal diff
+// churn when that leaf lands.
+#[allow(dead_code)]
 /// Commit the four template files on `topic/<slug>` via libgit2.
 ///
 /// Opens the worktree as a `Repository` so that the index, `HEAD`, and
 /// commit all land on the topic branch (the worktree's `HEAD` points at
-/// `refs/heads/topic/<slug>` after [`create_worktree`]).
+/// `refs/heads/topic/<slug>` after the runtime checks it out).
 ///
 /// libgit2's [`Repository::commit`] does NOT run git hooks — see this
 /// module's top-level note on hook bypass.
