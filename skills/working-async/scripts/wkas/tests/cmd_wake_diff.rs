@@ -15,7 +15,7 @@ use wkas::commands::llm::diff::run_diff;
 use wkas::commands::llm::wake::run_wake;
 use wkas::commands::pi::init::run_init;
 use wkas::cycles::create_cycle_dir;
-use wkas::git_ops::{tag_cycle, write_pi_snapshot, worktree_path};
+use wkas::git_ops::{tag_cycle, write_pi_snapshot};
 use wkas::state::{parse_status, write_status, TopicState};
 use wkas::topics::enumerate_topics;
 
@@ -174,16 +174,15 @@ fn cmd_wake_persists_auto_flip_when_not_dry_run() {
 }
 
 #[test]
-fn cmd_wake_emits_worktree_path_for_chosen_topic() {
+fn cmd_wake_no_longer_emits_worktree_path_for_chosen_topic() {
+    // Amendment A1: `wkas wake` no longer fabricates a worktree path —
+    // worktree ownership moved to the LLM runtime. We verify here that
+    // wake still succeeds end-to-end against a topic in main; the field
+    // will be removed entirely by sibling leaf
+    // `wake_returns_manifest_only`.
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
-
-    // We can only assert the worktree-path computation; capturing
-    // stdout is an integration test concern. Verify the helper agrees
-    // with what wake will compute.
-    let expected = worktree_path(dir.path(), "alpha");
-    assert!(expected.ends_with(".wkas/worktrees/alpha"));
 
     run_wake(dir.path(), false, true).expect("wake must succeed");
 }

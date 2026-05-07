@@ -30,7 +30,7 @@ use git2::Repository;
 use serde::Serialize;
 
 use crate::cycles::{cycle_dir_path, latest_cycle};
-use crate::git_ops::{worktree_path, GitSnapshotLoader};
+use crate::git_ops::GitSnapshotLoader;
 use crate::state::{auto_flip, write_status, AutoFlipEvent};
 use crate::topics::{enumerate_topics, select_next_topic, CycleClock, Topic};
 
@@ -116,9 +116,11 @@ pub struct WakeOutput {
     pub chosen: Option<String>,
     /// `topic/<slug>` branch name. `None` when `chosen` is `None`.
     pub branch: Option<String>,
-    /// Absolute path to the topic's worktree under
-    /// `<project_root>/.wkas/worktrees/<slug>/`. `None` when no topic
-    /// was eligible.
+    /// Deprecated; always `None` post-amendment-A1. The sibling leaf
+    /// `wake_returns_manifest_only` will remove this field entirely.
+    /// Pre-A1 this carried `<project_root>/.wkas/worktrees/<slug>/`;
+    /// post-A1 the runtime — not `wkas` — owns worktrees, so wake no
+    /// longer surfaces a path here.
     pub worktree: Option<PathBuf>,
     /// Ordered list of manifest paths the LLM must read on wake-up. See
     /// [`build_manifest_paths`] for the exact order.
@@ -225,10 +227,12 @@ pub fn run_wake(project_root: &Path, dry_run: bool, json: bool) -> Result<()> {
     let output = match chosen {
         Some(t) => {
             let manifest_paths = build_manifest_paths(&t)?;
+            // TODO(A1): worktree field will be removed by sibling leaf
+            // wake_returns_manifest_only.
             WakeOutput {
                 chosen: Some(t.slug.clone()),
                 branch: Some(format!("topic/{slug}", slug = t.slug)),
-                worktree: Some(worktree_path(project_root, &t.slug)),
+                worktree: None,
                 manifest_paths,
                 auto_flips: all_events,
                 result: String::new(),

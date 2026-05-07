@@ -11,8 +11,10 @@
 //! - No orphan cycle directory (a `cycle-NNN/` on disk whose
 //!   `cycle/<slug>/<NNN>` lightweight tag is missing) — delegated to
 //!   [`crate::cycles::detect_orphan_cycle`].
-//! - Worktree branch alignment — best-effort check that the current
-//!   branch in the topic's per-topic worktree is `topic/<slug>`.
+//! - Branch alignment — best-effort check that HEAD of the agent's
+//!   invocation cwd is `topic/<slug>` (post-amendment-A1, the runtime
+//!   owns the worktree, so `wkas validate` runs from whatever cwd the
+//!   runtime spawned the agent in).
 //! - Cycle-dir immutability — delegated to
 //!   [`crate::cycles::check_cycle_immutability`] for every finalized
 //!   cycle.
@@ -36,7 +38,6 @@ use std::path::{Path, PathBuf};
 use git2::Repository;
 
 use crate::cycles::{self, CyclesError};
-use crate::git_ops::worktree_path;
 use crate::questions;
 use crate::state;
 use crate::topics::{enumerate_topics, Topic, TopicsError};
@@ -231,59 +232,54 @@ pub fn check_orphan_cycles(topic: &Topic, repo: &Repository) -> Result<(), Vec<V
 
 /// Best-effort branch alignment check.
 ///
-/// In production each active topic gets a per-topic worktree at
-/// `<project_root>/.wkas/worktrees/<slug>/` (R01 §"Worktree-per-active
-/// -topic"). This check opens that worktree as a `Repository`, reads
-/// its `HEAD`, and verifies the symbolic ref equals
-/// `refs/heads/topic/<slug>`. Any mismatch yields a
-/// [`ViolationCode::BranchMisaligned`] violation.
+/// Post-amendment-A1, the runtime owns worktrees; this check verifies
+/// the agent's invocation cwd has HEAD on the expected topic branch.
+/// It opens `project_root` directly as a `git2::Repository`, reads
+/// `HEAD`, and verifies the symbolic ref equals `refs/heads/topic/<slug>`.
+/// Any mismatch yields a [`ViolationCode::BranchMisaligned`] violation.
 ///
-/// **Best effort.** When the worktree directory does not yet exist
-/// (`wkas init` in progress, fresh clone) or the worktree's `HEAD`
-/// cannot be peeled, the check returns `Ok(())`. Reporting a missing
-/// worktree as a violation here would generate noise on every fresh
-/// project; the check is only load-bearing once the topic is in active
-/// use.
+/// **Best effort.** When the repository cannot be opened, `HEAD` cannot
+/// be resolved, or `HEAD` is detached, the check returns `Ok(())`. The
+/// runtime may legitimately invoke `wkas validate` from a fresh checkout
+/// where these conditions hold transiently; reporting them as violations
+/// would generate noise.
 ///
 /// # Errors
 ///
-/// Returns a single-element `Vec<Violation>` when the worktree exists
+/// Returns a single-element `Vec<Violation>` when the repo opens cleanly
 /// and its `HEAD` resolves to a branch other than `topic/<slug>`.
 pub fn check_branch_alignment(
     topic: &Topic,
     project_root: &Path,
 ) -> Result<(), Vec<Violation>> {
-    let wt_path = worktree_path(project_root, &topic.slug);
-    if !wt_path.is_dir() {
-        // Init in progress or topic has no worktree yet: skip.
-        // EXPLICIT: deliberate no-op — the design states best-effort.
-        return Ok(());
-    }
-    let wt_repo = match Repository::open(&wt_path) {
+    let repo = match Repository::open(project_root) {
         Ok(r) => r,
-        // EXPLICIT: opening the worktree may fail because git2 cannot
-        // discern a freshly-created directory; treat as "skip" rather
-        // than violation, matching the `is_dir` guard above.
+        // EXPLICIT: opening may fail when project_root is not a git
+        // checkout (fresh sandbox, runtime mis-cwd); treat as skip.
         Err(_) => return Ok(()),
     };
-    let head = match wt_repo.head() {
+    let head = match repo.head() {
         Ok(h) => h,
         Err(_) => return Ok(()),
     };
     // BORROW: `shorthand` returns a borrowed view of the ref name; we
-    // only compare it to the expected string and never retain the
-    // borrow.
-    let actual = head.shorthand().unwrap_or("<detached>").to_owned();
+    // copy into an owned String for the diagnostic message only.
+    let Some(actual_ref) = head.shorthand() else {
+        // EXPLICIT: detached HEAD treated as skip — best-effort spirit.
+        return Ok(());
+    };
+    let actual = actual_ref.to_owned();
     let expected = format!("topic/{}", topic.slug);
     if actual == expected {
         Ok(())
     } else {
         Err(vec![Violation::whole_file(
-            wt_path,
+            project_root.to_path_buf(),
             ViolationCode::BranchMisaligned,
             format!(
-                "worktree HEAD is `{actual}` but expected `{expected}`; \
-                 run `git -C <worktree> checkout {expected}` to realign"
+                "HEAD at `{root}` is `{actual}` but expected `{expected}`; \
+                 run `git -C {root} checkout {expected}` to realign",
+                root = project_root.display(),
             ),
         )])
     }
@@ -483,8 +479,9 @@ pub type ValidateResult<T> = std::result::Result<T, ValidateError>;
 /// 6. [`check_orphan_cycles`]
 /// 7. [`check_cycle_immutability`]
 ///
-/// `project_root` is the path that contains `__threads__/` and (in
-/// production) `.wkas/worktrees/<slug>/`; checks 5–7 use it.
+/// `project_root` is the path that contains `__threads__/` and (post
+/// amendment-A1) is also the cwd of the runtime-spawned cycle agent;
+/// checks 5–7 use it.
 #[must_use]
 pub fn validate_topic(
     topic: &Topic,
