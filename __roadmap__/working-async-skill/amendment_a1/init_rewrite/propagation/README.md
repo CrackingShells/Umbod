@@ -28,7 +28,7 @@ Reference docs and test suite reflect post-A1 reality (`__threads__/<slug>/` on 
 graph TD
     revise_references[Revise reference docs for runtime-managed worktrees]:::amendment
     update_tests[Update tests to assert PI files on main]:::amendment
-    verification[Phase 4: walkthrough verification]:::planned
+    verification[Phase 4: walkthrough verification]:::amendment
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -41,7 +41,7 @@ graph TD
 |:-----|:-----|:-------|
 | `revise_references.md` | 📄 Leaf Task | 🔵 Amendment |
 | `update_tests.md` | 📄 Leaf Task | 🔵 Amendment |
-| `verification/` | 📁 Directory | ⬜ Planned |
+| `verification/` | 📁 Directory | 🔵 Amendment |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

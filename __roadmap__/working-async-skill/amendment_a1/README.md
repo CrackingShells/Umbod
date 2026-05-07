@@ -32,7 +32,7 @@ graph TD
     wake_returns_manifest_only[Wake returns manifest only, no working-tree switch]:::amendment
     ack_commits_pi_edits[Wkas ack commits pending PI file edits]:::amendment
     plan_reconciliation[Reconcile plan file with corrected interpretation]:::amendment
-    init_rewrite[Phase 2: rewrite wkas init]:::planned
+    init_rewrite[Phase 2: rewrite wkas init]:::amendment
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -47,7 +47,7 @@ graph TD
 | `wake_returns_manifest_only.md` | 📄 Leaf Task | 🔵 Amendment |
 | `ack_commits_pi_edits.md` | 📄 Leaf Task | 🔵 Amendment |
 | `plan_reconciliation.md` | 📄 Leaf Task | 🔵 Amendment |
-| `init_rewrite/` | 📁 Directory | ⬜ Planned |
+| `init_rewrite/` | 📁 Directory | 🔵 Amendment |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

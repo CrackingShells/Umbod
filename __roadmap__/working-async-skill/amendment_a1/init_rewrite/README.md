@@ -27,7 +27,7 @@ Phase 2 of amendment A1: rewrite `commands::pi::run_init` to scaffold + commit t
 ```mermaid
 graph TD
     init_commits_on_main[Wkas init commits four PI files on main]:::amendment
-    propagation[Phase 3: propagate to docs and tests]:::planned
+    propagation[Phase 3: propagate to docs and tests]:::amendment
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -39,7 +39,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `init_commits_on_main.md` | 📄 Leaf Task | 🔵 Amendment |
-| `propagation/` | 📁 Directory | ⬜ Planned |
+| `propagation/` | 📁 Directory | 🔵 Amendment |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
