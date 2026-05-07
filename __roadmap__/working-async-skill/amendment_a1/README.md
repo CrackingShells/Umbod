@@ -28,7 +28,7 @@ Land the four-leaf P1 layer (drop worktree API + wake manifest-only + ack PI com
 ## Status
 ```mermaid
 graph TD
-    git_ops_drop_worktree_api[Drop worktree management API from git_ops]:::amendment
+    git_ops_drop_worktree_api[Drop worktree management API from git_ops]:::done
     wake_returns_manifest_only[Wake returns manifest only, no working-tree switch]:::amendment
     ack_commits_pi_edits[Wkas ack commits pending PI file edits]:::amendment
     plan_reconciliation[Reconcile plan file with corrected interpretation]:::amendment
@@ -43,7 +43,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `git_ops_drop_worktree_api.md` | 📄 Leaf Task | 🔵 Amendment |
+| `git_ops_drop_worktree_api.md` | 📄 Leaf Task | ✅ Done |
 | `wake_returns_manifest_only.md` | 📄 Leaf Task | 🔵 Amendment |
 | `ack_commits_pi_edits.md` | 📄 Leaf Task | 🔵 Amendment |
 | `plan_reconciliation.md` | 📄 Leaf Task | 🔵 Amendment |
