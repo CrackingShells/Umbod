@@ -67,21 +67,18 @@ pub fn run_init(slug: &str, project_root: &Path, json: bool) -> Result<()> {
         ));
     }
 
-    let repo = Repository::open(project_root).with_context(|| {
-        format!(
-            "failed to open git repository at `{}`",
-            project_root.display()
-        )
-    })?;
-
-    create_topic_branch(&repo, slug)
-        .map_err(|e| anyhow!("failed to create branch `topic/{slug}`: {e}"))?;
-
     // TODO(A1): replaced by sibling leaf `init_commits_on_main` —
-    // post-A1 semantics commit the four PI files on `main`, install
-    // the pre-commit hook, and never touch a worktree. The bail
-    // below keeps the workspace compiling until that leaf lands.
-    let _ = (json, &repo);
+    // post-A1 semantics open the repo, scaffold the four PI files into
+    // `<project_root>/__threads__/<slug>/` on `main`, commit them,
+    // create `topic/<slug>` from main HEAD, install the pre-commit
+    // hook, and never touch a worktree. The bail below keeps the
+    // workspace compiling without leaving any half-created state on
+    // disk; the slug-validation and topic-collision checks above are
+    // preserved so callers still see those errors first.
+    let _ = (project_root, json);
+    // Keep the `create_topic_branch` import live until the P2 leaf
+    // wires it back into the post-A1 init flow.
+    let _keep: fn(&Repository, &str) -> _ = create_topic_branch;
     Err(anyhow!(
         "wkas init is being rewritten in amendment A1 (init_commits_on_main); \
          use the sibling leaf's binary for now"
