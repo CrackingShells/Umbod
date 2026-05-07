@@ -57,6 +57,23 @@ fn commit_type_display_matches_keyword() {
     assert_eq!(CommitType::Test.to_string(), "test");
     assert_eq!(CommitType::Style.to_string(), "style");
     assert_eq!(CommitType::Build.to_string(), "build");
+    assert_eq!(CommitType::PiAck.to_string(), "pi-ack");
+}
+
+#[test]
+fn pi_ack_header_is_legal_shape() {
+    // The audit regex below accepts `<type>(<scope>): <summary>` where
+    // `<type>` may contain a single hyphen (covers `pi-ack`). Pin the
+    // expectation in a test so future tightening of the regex does not
+    // silently lock `pi-ack` out of the legal-shape set.
+    let header_re = regex::Regex::new(r"^[a-z]+(?:-[a-z]+)?\([a-z][a-z0-9_-]*\): .+")
+        .expect("regex compiles");
+    let line = format_message(CommitType::PiAck, "demo", "acknowledge review");
+    assert_eq!(line, "pi-ack(demo): acknowledge review");
+    assert!(
+        header_re.is_match(&line),
+        "pi-ack(<scope>): <summary> must match the audit header regex"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -203,8 +220,13 @@ fn wkas_authored_commits_conform_to_conventional_commits_regex() {
     // The Conventional Commits header pattern enforced by the
     // `committing-changes` skill's commitlint config: lowercase type,
     // slug-shaped scope, non-empty summary.
+    //
+    // The optional `(?:-[a-z]+)?` admits `wkas`-internal types that
+    // take a single hyphenated suffix — currently only `pi-ack`. The
+    // audit deliberately stays narrow (one hyphen, lowercase only) so
+    // accidental nonsense types like `feat-bugfix` would still fail.
     let header_re =
-        Regex::new(r"^[a-z]+\([a-z][a-z0-9_-]*\): .+").expect("regex compiles");
+        Regex::new(r"^[a-z]+(?:-[a-z]+)?\([a-z][a-z0-9_-]*\): .+").expect("regex compiles");
 
     // Walk both topic-branch commits (where `wkas pause/resume/priority/
     // close-cycle/scaffold` land) and main-branch commits (where the

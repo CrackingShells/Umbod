@@ -37,7 +37,16 @@ use std::fmt;
 /// types that show up in `wkas`-authored history. Adding a new variant
 /// is a deliberate review point — both the audit test in
 /// `tests/commit_format.rs` and the `committing-changes` skill's
-/// commitlint config are kept in lockstep with this enum.
+/// commitlint config must be kept in lockstep with this enum.
+///
+/// Note: [`CommitType::PiAck`] (rendered `pi-ack`) is a `wkas`-internal
+/// type produced strictly by the `wkas ack` handler to mark commits
+/// that capture pending PI-mailbox edits on `main`. It does NOT appear
+/// in the `committing-changes` skill's playbook commitlint config —
+/// human authors writing commits by hand should never emit `pi-ack`.
+/// The audit test in `tests/commit_format.rs` is the single source of
+/// truth that admits `pi-ack(<slug>): <description>` as a legal shape
+/// for `wkas`-authored history.
 #[allow(clippy::exhaustive_enums)]
 // EXHAUSTIVE: this enum is matched at exactly one site (the `Display`
 // impl below). Variants outside the Conventional Commits subset would
@@ -62,6 +71,16 @@ pub enum CommitType {
     Style,
     /// Build-system or tooling change (`build(...)`).
     Build,
+    /// PI acknowledgement commit (`pi-ack(...)`) — `wkas`-internal.
+    ///
+    /// Produced exclusively by `wkas ack <topic>` when committing
+    /// pending edits to the four PI-mailbox files (STATUS, INTENT,
+    /// INBOX, QUESTIONS). Lets downstream tooling find PI-authored
+    /// commits trivially via `git log --grep '^pi-ack'`. This variant
+    /// is not part of the standard Conventional Commits taxonomy and
+    /// is intentionally absent from the `committing-changes` skill's
+    /// commitlint config.
+    PiAck,
 }
 
 impl fmt::Display for CommitType {
@@ -75,6 +94,7 @@ impl fmt::Display for CommitType {
             Self::Test => "test",
             Self::Style => "style",
             Self::Build => "build",
+            Self::PiAck => "pi-ack",
         };
         f.write_str(s)
     }
