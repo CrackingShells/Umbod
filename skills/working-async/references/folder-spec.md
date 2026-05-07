@@ -38,10 +38,27 @@ itself — drafts, source files, datasets, manuscripts — lives at project
 root. `cycles/cycle-NNN/ARTIFACTS.md` references those project paths;
 threads never duplicate project content. See §10 for the boundary.
 
+**`__threads__/<topic>/` lives at project root on `main`**, exactly like
+`__roadmap__/` and `__reports__/`. The four PI files (`STATUS.md`,
+`INTENT.md`, `INBOX.md`, `QUESTIONS.md`) are committed on `main` by
+`wkas init`, so they are visible from any branch checkout — the PI's
+own working tree on `main`, or any worktree of `topic/<slug>` the
+runtime spawns to fire a cycle agent. There is no `.wkas/worktrees/`
+indirection: worktrees are runtime-owned, not `wkas`-owned (see
+[`git-discipline.md` §2 — Worktrees are runtime-owned](git-discipline.md#2-worktrees--runtime-owned-not-wkas-owned)).
+
 ## 2. Role asymmetry
 
 Each file has one canonical writer. Crossing the line silently corrupts
 state — the pre-commit hook will refuse such commits.
+
+PI edits happen at the project-root path on `main` (e.g.
+`<project>/__threads__/<slug>/INTENT.md`), in the PI's normal working
+tree. The PI never enters a worktree of `topic/<slug>`. The LLM cycle
+agent, by contrast, runs inside a worktree of `topic/<slug>` that the
+runtime spawned for the cycle (see `git-discipline.md` §2). Both sides
+see the same `__threads__/<slug>/` files because they are committed on
+`main` and inherited by `topic/<slug>`.
 
 | File | PI writes | LLM writes |
 |------|-----------|------------|
@@ -309,5 +326,5 @@ small files) and keeps project content authoritative in one place.
 
 - `cycle-protocol.md` — wake → diff → begin-cycle → execute → finish-cycle,
   with the exact triggers for each FSM transition.
-- `git-discipline.md` — `topic/<slug>` branches, per-active-topic worktrees,
+- `git-discipline.md` — `topic/<slug>` branches, runtime-owned worktrees,
   `cycle/<topic>/NNN` tags, the pre-commit hook, merge-on-close.
