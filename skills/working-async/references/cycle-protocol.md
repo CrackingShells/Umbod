@@ -112,9 +112,12 @@ Bounded cycle. Two non-negotiable rules:
    thread stays small: it dispatches, integrates results, and writes the
    handoff. Sub-agents own implementation, search, and analysis.
 2. **Always produce at least one stakeholder-reviewable report** under
-   `__reports__/<topic>/`, following the `writing-reports` taxonomy
-   (architecture / test-plan / knowledge-transfer). The agent picks the
-   type from the cycle outcome.
+   `__reports__/<topic>/`. Before writing, consult the `writing-reports`
+   skill — invoke it via the Skill tool, or read its `SKILL.md`
+   navigation table directly. That taxonomy evolves and is the single
+   source of truth for which report types exist and when each fits;
+   pick the type from there based on the cycle's situation rather than
+   from memory.
 
 **Verifier dispatch.** Before calling `finish-cycle`, dispatch the
 verifier sub-agent per `verifier-mandate.md`. Its verdict (`aligned` /

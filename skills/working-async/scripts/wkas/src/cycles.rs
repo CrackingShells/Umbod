@@ -37,14 +37,14 @@
 //! - [`check_cycle_immutability`] — recompute and compare; surface
 //!   [`CyclesError::ImmutabilityDrift`] on mismatch.
 //!
-//! Step 4 — Concurrent-PI-edit drift detection:
-//! - [`detect_concurrent_pi_edit`] — bare-bones drift check: compare
-//!   the begin-cycle `pi_files_hash` against the current one. Returns
-//!   a [`DriftReport`] populated only with a one-line summary.
-//! - [`detect_concurrent_pi_edit_with_snapshot`] — same plus per-file
-//!   drift identification via [`crate::git_ops::diff_pi_snapshot`]
-//!   against the begin-cycle snapshot ref written by
-//!   [`crate::git_ops::write_pi_snapshot`].
+//! Concurrent-PI-edit drift detection has been removed. Earlier
+//! versions of this module surfaced a `DriftReport` /
+//! `detect_concurrent_pi_edit*` family that gated `wkas finish-cycle`
+//! on the begin-cycle PI snapshot. The walkthrough cycle-0 work
+//! determined that PI co-edits during a cycle are out-of-protocol;
+//! the begin-cycle snapshot ref is still written and remains
+//! load-bearing for `wkas diff`'s after-the-fact reconciliation, but
+//! is no longer consulted as a finish-cycle gate.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -102,14 +102,6 @@ pub enum CyclesError {
         /// observed digest).
         message: String,
     },
-    /// PI overwrote one or more PI files between `begin-cycle` and
-    /// `finish-cycle`. Caller must reconcile (typically by aborting the
-    /// cycle and re-beginning).
-    #[error("concurrent PI edit detected: {} file(s) drifted", report.drifted_files.len())]
-    ConcurrentPiEdit {
-        /// Drift summary returned by [`detect_concurrent_pi_edit`].
-        report: DriftReport,
-    },
     /// Frontmatter validation failed (Step 2 writers).
     #[error("invalid HANDOFF frontmatter at `{path}`: {message}")]
     InvalidHandoff {
@@ -139,42 +131,6 @@ fn io_err(path: &std::path::Path, source: std::io::Error) -> CyclesError {
     CyclesError::Io {
         path: path.display().to_string(),
         source,
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Drift report (used by Step 4; kept here so the typed error variant can
-// reference the shape from Step 1 onward)
-// ---------------------------------------------------------------------------
-
-/// Summary returned by [`detect_concurrent_pi_edit`].
-///
-/// Empty `drifted_files` plus an empty `diff_summary` means "no drift
-/// observed". Callers convert a non-empty report into
-/// [`CyclesError::ConcurrentPiEdit`] at finish-cycle time.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct DriftReport {
-    /// PI-file paths (basenames such as `INTENT.md`) whose bytes differ
-    /// between the begin-cycle snapshot and the current working tree.
-    pub drifted_files: Vec<PathBuf>,
-    /// Human-readable diff summary suitable for direct surfacing to the
-    /// PI. Empty when [`Self::drifted_files`] is empty.
-    pub diff_summary: String,
-}
-
-impl DriftReport {
-    /// `true` iff no drift was observed.
-    ///
-    /// Cleanliness is the conjunction of both fields being empty:
-    /// [`detect_concurrent_pi_edit`] reports drift via `diff_summary`
-    /// alone (it has no snapshot to enumerate per-file changes against),
-    /// while [`detect_concurrent_pi_edit_with_snapshot`] populates
-    /// `drifted_files` too. A non-empty `diff_summary` is therefore a
-    /// load-bearing signal of drift even when `drifted_files` is
-    /// empty — the dirty-but-no-snapshot case.
-    #[must_use]
-    pub fn is_clean(&self) -> bool {
-        self.drifted_files.is_empty() && self.diff_summary.is_empty()
     }
 }
 
@@ -902,107 +858,3 @@ pub fn check_cycle_immutability(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Step 4: Concurrent-PI-edit drift detection
-// ---------------------------------------------------------------------------
-
-/// Detect whether the PI overwrote any PI file between begin-cycle and
-/// the current call.
-///
-/// Compares the current [`crate::state::pi_files_hash`] against the
-/// `begin_hash` argument (captured at begin-cycle time and threaded
-/// through to finish-cycle by the caller). Returns:
-/// - a clean [`DriftReport`] (`drifted_files` empty, `diff_summary`
-///   empty) when the hashes match;
-/// - a "dirty" [`DriftReport`] with a one-line summary when they
-///   differ. The `drifted_files` list is **empty** in this minimal
-///   variant — per-file identification needs the begin-cycle snapshot
-///   ref and lives in [`detect_concurrent_pi_edit_with_snapshot`].
-///
-/// `wkas finish-cycle` (a later leaf) converts a non-clean report to
-/// [`CyclesError::ConcurrentPiEdit`]; the recovery path is `wkas
-/// abort-cycle`.
-///
-/// # Errors
-///
-/// Returns [`CyclesError::Io`] for any I/O failure recomputing the
-/// PI-files hash from `topic.root`.
-///
-/// # Memory
-///
-/// Reads the four PI files fully into memory via [`crate::state::pi_files_hash`].
-/// The files are bounded by editor-friendly sizes (rarely > 100 KiB
-/// combined); the function does not stream.
-pub fn detect_concurrent_pi_edit(
-    topic: &Topic,
-    begin_hash: [u8; 32],
-) -> CyclesResult<DriftReport> {
-    let current = crate::state::pi_files_hash(&topic.root)
-        .map_err(|source| io_err(&topic.root, source))?;
-    if current == begin_hash {
-        return Ok(DriftReport::default());
-    }
-    Ok(DriftReport {
-        drifted_files: Vec::new(),
-        diff_summary: format!(
-            "PI files drifted between begin-cycle and now: begin={begin_hex}, current={current_hex}",
-            begin_hex = hex_lower(&begin_hash),
-            current_hex = hex_lower(&current),
-        ),
-    })
-}
-
-/// Same as [`detect_concurrent_pi_edit`] but identifies *which* PI
-/// files drifted by diffing against the begin-cycle snapshot ref
-/// `refs/wkas/snapshots/<slug>/<NNN>` written by
-/// [`crate::git_ops::write_pi_snapshot`].
-///
-/// The hash check still runs first; if it passes we return a clean
-/// report without touching git. On mismatch we call
-/// [`crate::git_ops::diff_pi_snapshot`] with `from_cycle = begin_cycle`
-/// and `to_cycle = None` (compare snapshot to current working tree)
-/// and translate every non-equal entry into [`DriftReport::drifted_files`].
-///
-/// # Errors
-///
-/// - [`CyclesError::Io`] for any I/O failure recomputing the PI-files
-///   hash.
-/// - [`CyclesError::GitOps`] for any libgit2 / snapshot-ref failure.
-pub fn detect_concurrent_pi_edit_with_snapshot(
-    topic: &Topic,
-    repo: &Repository,
-    begin_cycle: u32,
-    begin_hash: [u8; 32],
-) -> CyclesResult<DriftReport> {
-    let current = crate::state::pi_files_hash(&topic.root)
-        .map_err(|source| io_err(&topic.root, source))?;
-    if current == begin_hash {
-        return Ok(DriftReport::default());
-    }
-    let diff = crate::git_ops::diff_pi_snapshot(repo, &topic.slug, begin_cycle, None)?;
-    let drifted_files: Vec<PathBuf> = diff.entries.iter().map(|e| e.path.clone()).collect();
-    let names: Vec<String> = drifted_files
-        .iter()
-        // BORROW: file_name returns Option<&OsStr>; we only need the
-        // UTF-8 view to format a one-line summary.
-        .map(|p| {
-            p.file_name()
-                .and_then(|os| os.to_str())
-                .unwrap_or("<non-utf8>")
-                .to_owned()
-        })
-        .collect();
-    let diff_summary = if names.is_empty() {
-        format!(
-            "PI hash drifted but snapshot diff empty (begin={begin_hex}, current={current_hex})",
-            begin_hex = hex_lower(&begin_hash),
-            current_hex = hex_lower(&current),
-        )
-    } else {
-        format!("PI files drifted: {}", names.join(", "))
-    };
-    Ok(DriftReport {
-        drifted_files,
-        diff_summary,
-    })
-}
