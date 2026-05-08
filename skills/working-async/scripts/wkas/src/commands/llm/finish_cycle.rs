@@ -5,31 +5,34 @@
 //! per-topic flock at `<root>/__threads__/<slug>/.wkas/cycle.lock`:
 //!
 //! 1. Acquire the per-topic exclusive flock.
-//! 2. Drift check the begin-cycle PI snapshot via
-//!    [`detect_concurrent_pi_edit_with_snapshot`]. On drift, refuse with
-//!    the populated [`DriftReport`] surfaced verbatim.
-//! 3. Write the immutable HANDOFF / ARTIFACTS / WORKLOG triple via
+//! 2. Write the immutable HANDOFF / ARTIFACTS / WORKLOG triple via
 //!    [`write_cycle_files`] (which chmods them read-only).
-//! 4. Update STATUS frontmatter per the cadence policy:
+//! 3. Update STATUS frontmatter per the cadence policy:
 //!    - `per-cycle` → `state: NeedsPiReview` always;
 //!    - `on-milestones` → `state: NeedsPiReview` only when outcome ∈
 //!      {Escalated, ProposedResolution, BlockedOnQuestions}.
 //!
 //!    Outcome side-effects also set `proposed_resolution: true` and the
 //!    `escalation_reason` field where applicable.
-//! 5. Update the persistent stall counter ([`classify_signal`] +
+//! 4. Update the persistent stall counter ([`classify_signal`] +
 //!    [`increment_stall_counter`] / [`reset_stall_counter`]). When the
 //!    counter reaches `stall_threshold`, flip `state: Stalled`.
-//! 6. Best-effort roadmap update: for each `--roadmap-refs` entry, shell
+//! 5. Best-effort roadmap update: for each `--roadmap-refs` entry, shell
 //!    out to `dirtree-rdm.sh update <ref> done`. Failures are logged but
 //!    do not abort finish-cycle.
-//! 7. Stamp the cycle's immutability hash via [`store_cycle_hash`] so a
+//! 6. Stamp the cycle's immutability hash via [`store_cycle_hash`] so a
 //!    later `wkas validate` can detect post-hoc edits to cycle files.
-//! 8. Final commit `chore(<slug>): close cycle-NNN` via libgit2 (which
+//! 7. Final commit `chore(<slug>): close cycle-NNN` via libgit2 (which
 //!    does not run hooks; consistent with `commands::pi::init`).
-//! 9. Lightweight tag `cycle/<slug>/NNN` via [`tag_cycle`] unless
+//! 8. Lightweight tag `cycle/<slug>/NNN` via [`tag_cycle`] unless
 //!    `no_tag` is set.
-//! 10. Drop the flock guard.
+//! 9. Drop the flock guard.
+//!
+//! Working assumption: the PI does not co-edit while a cycle is in
+//! flight; drift detection was removed in favour of trust + post-cycle
+//! visibility (see `wkas diff`). The begin-cycle snapshot ref is still
+//! written and remains load-bearing for `wkas diff`'s after-the-fact
+//! reconciliation, but is no longer consulted as a finish-cycle gate.
 //!
 //! The CLI variant in [`crate::cli::Command::FinishCycle`] carries owned
 //! Strings and a [`PathBuf`]; [`FinishCycleArgs`] mirrors that shape so
@@ -48,8 +51,8 @@ use serde::Serialize;
 use crate::cli::CycleOutcome;
 use crate::commits::{format_message, CommitType};
 use crate::cycles::{
-    cycle_dir_path, compute_cycle_dir_hash, detect_concurrent_pi_edit_with_snapshot,
-    latest_cycle, store_cycle_hash, write_cycle_files, FinishCycleArgs as LibFinishCycleArgs,
+    cycle_dir_path, compute_cycle_dir_hash, latest_cycle, store_cycle_hash, write_cycle_files,
+    FinishCycleArgs as LibFinishCycleArgs,
 };
 use crate::git_ops::{tag_cycle, GitSnapshotLoader};
 use crate::integration::roadmap::{topic_has_roadmap, update_roadmap_node, RoadmapError};
@@ -123,9 +126,6 @@ pub struct FinishCycleOutput {
 /// - acquiring the per-topic flock fails;
 /// - no cycle has been opened (begin-cycle was never run);
 /// - `outcome == Escalated` but `escalation_reason` is `None`;
-/// - the begin-cycle snapshot ref is missing (would happen only if
-///   begin-cycle skipped its snapshot write — a protocol violation);
-/// - the drift check reports a non-clean [`crate::cycles::DriftReport`];
 /// - any of the cycle-file writes, STATUS write, immutability-hash
 ///   store, final commit, or tag-creation steps fails.
 #[allow(clippy::too_many_lines)]
@@ -168,35 +168,14 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
             )
         })?;
 
-    // -- 2. Drift check against the begin-cycle snapshot --------------------
+    // -- 2. Write HANDOFF / ARTIFACTS / WORKLOG -----------------------------
+    //
+    // Working assumption: the PI does not co-edit while a cycle is in
+    // flight, so no drift gate is applied here. The begin-cycle
+    // snapshot ref is still written (load-bearing for `wkas diff`); it
+    // is simply no longer consulted as a finish-cycle pre-condition.
     let loader = GitSnapshotLoader::new(&repo);
-    let snapshot_map = {
-        use crate::state::SnapshotLoader as _;
-        loader
-            .load_snapshot(&topic.slug, cycle_n)
-            .with_context(|| {
-                format!(
-                    "failed to load begin-cycle snapshot for `{slug}/{cycle_n:03}`",
-                    slug = topic.slug
-                )
-            })?
-    };
-    // Reconstruct the begin-cycle PI hash from the snapshot bytes by
-    // writing them to a scratch tree we never touch — simpler is to read
-    // the snapshot ref's tree directly. We already have the bytes via
-    // SnapshotLoader; rebuild the framed hash with the same scheme as
-    // pi_files_hash but from the snapshot map.
-    let begin_hash = hash_snapshot_pi_files(&snapshot_map);
-    let drift = detect_concurrent_pi_edit_with_snapshot(topic, &repo, cycle_n, begin_hash)
-        .with_context(|| format!("drift check failed for cycle {cycle_n:03}"))?;
-    if !drift.is_clean() {
-        return Err(anyhow!(
-            "concurrent PI edit detected between begin-cycle and finish-cycle: {summary}",
-            summary = drift.diff_summary,
-        ));
-    }
 
-    // -- 3. Write HANDOFF / ARTIFACTS / WORKLOG -----------------------------
     let lib_args = LibFinishCycleArgs {
         next_decision: args.next_decision.as_str(),
         artifacts: args.artifacts.as_slice(),
@@ -207,7 +186,7 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
     write_cycle_files(topic, cycle_n, lib_args)
         .with_context(|| format!("failed to write cycle files for cycle {cycle_n:03}"))?;
 
-    // -- 4. STATUS update per cadence policy --------------------------------
+    // -- 3. STATUS update per cadence policy --------------------------------
     let (status, body) = parse_status(&topic.status_path).with_context(|| {
         format!(
             "failed to parse STATUS.md at `{}`",
@@ -217,7 +196,7 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
     let mut new_status = status;
     apply_cadence_and_outcome(&mut new_status, args);
 
-    // -- 5. Stall counter ---------------------------------------------------
+    // -- 4. Stall counter ---------------------------------------------------
     let signal = classify_signal(&topic.root, &topic.slug, &loader)
         .with_context(|| format!("failed to classify PI signal for `{}`", args.topic))?;
     let counter_now =
@@ -242,28 +221,28 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
         )
     })?;
 
-    // -- 6. Roadmap update (best-effort) ------------------------------------
+    // -- 5. Roadmap update (best-effort) ------------------------------------
     update_roadmap_best_effort(project_root, &args.topic, &args.roadmap_refs, args.outcome);
 
-    // -- 7. Cycle immutability hash -----------------------------------------
+    // -- 6. Cycle immutability hash -----------------------------------------
     let cycle_dir = cycle_dir_path(topic, cycle_n);
     let hash = compute_cycle_dir_hash(&cycle_dir)
         .with_context(|| format!("failed to compute cycle hash for cycle {cycle_n:03}"))?;
     store_cycle_hash(&repo, &topic.slug, cycle_n, &hash)
         .with_context(|| format!("failed to store cycle hash for cycle {cycle_n:03}"))?;
 
-    // -- 8. Final commit `chore(<slug>): close cycle-NNN` -------------------
+    // -- 7. Final commit `chore(<slug>): close cycle-NNN` -------------------
     let commit_oid = commit_close_cycle(&repo, project_root, topic, cycle_n)
         .with_context(|| format!("failed to commit close of cycle {cycle_n:03}"))?;
 
-    // -- 9. Lightweight tag `cycle/<slug>/NNN` ------------------------------
+    // -- 8. Lightweight tag `cycle/<slug>/NNN` ------------------------------
     let tagged = !args.no_tag;
     if tagged {
         tag_cycle(&repo, &topic.slug, cycle_n, commit_oid)
             .with_context(|| format!("failed to tag cycle {cycle_n:03}"))?;
     }
 
-    // -- 10. Drop flock guard (implicit at function exit) -------------------
+    // -- 9. Drop flock guard (implicit at function exit) --------------------
     drop(_lock_guard);
 
     Ok(FinishCycleOutput {
@@ -325,31 +304,6 @@ impl Drop for LockGuard {
         // releases the lock when the process exits anyway.
         let _ = fs2::FileExt::unlock(&self.0);
     }
-}
-
-/// Recompute the framed PI-files SHA-256 from a snapshot map.
-///
-/// Mirrors the framing rules of [`crate::state::pi_files_hash`] so the
-/// digest matches what begin-cycle would have computed against the live
-/// PI files (which the snapshot captured byte-for-byte).
-fn hash_snapshot_pi_files(map: &std::collections::HashMap<String, Vec<u8>>) -> [u8; 32] {
-    use sha2::{Digest as _, Sha256};
-    let mut hasher = Sha256::new();
-    for name in crate::state::PI_FILES {
-        let empty: Vec<u8> = Vec::new();
-        let bytes = map.get(name).unwrap_or(&empty);
-        hasher.update(name.as_bytes());
-        hasher.update(b":");
-        hasher.update(bytes);
-        hasher.update(b"\0");
-    }
-    let out = hasher.finalize();
-    let mut hash = [0u8; 32];
-    // INDEX: copy the 32-byte SHA-256 digest into a fixed-size array.
-    // `Sha256` outputs `GenericArray<u8, U32>`, so the slice is exactly
-    // 32 bytes; bounds-safe by construction.
-    hash.copy_from_slice(&out);
-    hash
 }
 
 /// Apply outcome + cadence side-effects to `status` in place.

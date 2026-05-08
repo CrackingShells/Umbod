@@ -297,30 +297,6 @@ fn cmd_finish_cycle_on_milestones_escalated_flips_to_review() {
     assert_eq!(out.state, TopicState::NeedsPiReview);
 }
 
-// --- drift detection: PI overwrote INTENT mid-cycle -------------------------
-
-#[test]
-fn cmd_finish_cycle_refuses_on_concurrent_pi_edit() {
-    let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
-    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
-    checkout_topic_branch(&repo, "alpha");
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
-
-    // Mid-cycle PI overwrites INTENT.md.
-    let intent = dir.path().join("__threads__").join("alpha").join("INTENT.md");
-    fs::write(&intent, "intent v2 — PI revised\n").unwrap();
-
-    let worklog = write_worklog(dir.path());
-    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
-    let err = run_finish_cycle(&args, dir.path()).unwrap_err();
-    let msg = err.to_string();
-    assert!(
-        msg.contains("concurrent PI edit") || msg.contains("INTENT.md"),
-        "expected drift diagnostic, got: {msg}"
-    );
-}
-
 // --- stall counter ----------------------------------------------------------
 
 #[test]
