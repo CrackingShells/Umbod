@@ -20,6 +20,7 @@ use std::path::Path;
 use std::sync::{Arc, Barrier};
 use std::thread;
 
+use git2::Repository;
 use tempfile::tempdir;
 use wkas::commands::llm::inbox_ack::{entry_digest, run_inbox_ack, split_entries};
 use wkas::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
@@ -297,4 +298,115 @@ fn cmd_inbox_ack_empty_items_is_noop() {
     assert_eq!(before, after, "INBOX unchanged on empty items");
     let archive = read_archive(dir.path(), TOPIC, 1);
     assert!(archive.is_empty(), "no archive on empty items");
+}
+
+// --- audit-trail commit (acked > 0 path) ------------------------------------
+
+/// Lay out a synthetic topic inside a real git repository and commit
+/// the topic dir on `main` so HEAD has a tree the inbox-ack scratch
+/// index can seed from.
+fn make_topic_in_repo(root: &Path, slug: &str, fm: &StatusFrontmatter) -> Repository {
+    let repo = Repository::init(root).expect("init");
+    {
+        let mut cfg = repo.config().expect("config");
+        cfg.set_str("user.name", "wkas-test").unwrap();
+        cfg.set_str("user.email", "wkas-test@invalid.local").unwrap();
+    }
+    make_topic(root, slug, fm);
+
+    // Stage and commit the topic scaffold so HEAD exists. We add only
+    // the topic dir; no .gitignore / README needed.
+    let mut idx = repo.index().expect("index");
+    let topic_rel = Path::new("__threads__").join(slug);
+    for name in ["STATUS.md", "INTENT.md", "INBOX.md", "QUESTIONS.md"] {
+        idx.add_path(&topic_rel.join(name)).unwrap();
+    }
+    idx.write().unwrap();
+    let tree_oid = idx.write_tree().unwrap();
+    {
+        let tree = repo.find_tree(tree_oid).unwrap();
+        let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "init topic", &tree, &[])
+            .unwrap();
+    }
+    repo
+}
+
+#[test]
+fn cmd_inbox_ack_commits_inbox_clear_and_archive() {
+    let dir = tempdir().unwrap();
+    let repo = make_topic_in_repo(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
+    let topics = enumerate_topics(dir.path()).unwrap();
+    let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
+
+    append_inbox(&topic, "ts-1\nfirst entry\n\n").unwrap();
+
+    // Capture HEAD before the ack so we can assert it advances by
+    // exactly one commit.
+    let head_before = repo.head().unwrap().peel_to_commit().unwrap().id();
+
+    let entries = split_entries(&read_inbox(dir.path(), TOPIC));
+    assert_eq!(entries.len(), 1);
+    let h = entry_digest(&entries[0]);
+
+    run_inbox_ack(TOPIC, &[h], dir.path(), false).expect("inbox-ack must succeed");
+
+    // HEAD advanced by exactly one commit.
+    let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
+    assert_ne!(head_commit.id(), head_before, "HEAD must advance");
+    let parent = head_commit.parent(0).unwrap();
+    assert_eq!(parent.id(), head_before, "exactly one new commit");
+
+    // Commit message header.
+    let message = head_commit.message().unwrap_or("");
+    let expected_prefix = format!("chore({TOPIC}): consume 1 inbox item(s) for cycle-");
+    assert!(
+        message.starts_with(&expected_prefix),
+        "expected header `{expected_prefix}`, got: {message:?}"
+    );
+
+    // Tree contains both files. INBOX.md is empty (cleared); archive
+    // contains the original entry text.
+    let tree = head_commit.tree().unwrap();
+    let inbox_entry = tree
+        .get_path(Path::new(&format!("__threads__/{TOPIC}/INBOX.md")))
+        .expect("INBOX in tree");
+    let inbox_blob = inbox_entry.to_object(&repo).unwrap().peel_to_blob().unwrap();
+    assert!(
+        inbox_blob.content().is_empty(),
+        "cleared INBOX must be empty in commit tree, got {} bytes",
+        inbox_blob.content().len()
+    );
+
+    // Find the archive's cycle-NNN/INBOX-consumed.md (cycle is 1 in
+    // this fixture because make_topic seeded cycle-001).
+    let archive_path = format!("__threads__/{TOPIC}/cycles/cycle-001/INBOX-consumed.md");
+    let archive_entry = tree
+        .get_path(Path::new(&archive_path))
+        .expect("INBOX-consumed in tree");
+    let archive_blob = archive_entry.to_object(&repo).unwrap().peel_to_blob().unwrap();
+    let archive_text = std::str::from_utf8(archive_blob.content()).unwrap();
+    assert!(
+        archive_text.contains("first entry"),
+        "archive blob must contain entry text, got: {archive_text:?}"
+    );
+}
+
+#[test]
+fn cmd_inbox_ack_no_commit_when_no_items() {
+    let dir = tempdir().unwrap();
+    let repo = make_topic_in_repo(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
+    let topics = enumerate_topics(dir.path()).unwrap();
+    let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
+
+    append_inbox(&topic, "ts-x\nuntouched\n\n").unwrap();
+
+    let head_before = repo.head().unwrap().peel_to_commit().unwrap().id();
+    run_inbox_ack(TOPIC, &[], dir.path(), false).expect("empty ack succeeds");
+    let head_after = repo.head().unwrap().peel_to_commit().unwrap().id();
+
+    assert_eq!(
+        head_before, head_after,
+        "HEAD must NOT advance when acked == 0"
+    );
 }
