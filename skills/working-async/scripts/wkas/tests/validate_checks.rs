@@ -14,8 +14,8 @@ use wkas::cycles::{
 };
 use wkas::topics::{enumerate_topics, Topic};
 use wkas::validate::{
-    check_branch_alignment, check_cycle_immutability, check_intent_present, check_orphan_cycles,
-    check_pi_files_present, check_questions_format, check_status_schema, ViolationCode,
+    check_cycle_immutability, check_intent_present, check_orphan_cycles, check_pi_files_present,
+    check_questions_format, check_status_schema, ViolationCode,
 };
 
 // --- fixtures ---------------------------------------------------------------
@@ -175,43 +175,9 @@ fn validate_checks_orphan_cycles_flags_finalized_dir_without_tag() {
     assert_eq!(v[0].code, ViolationCode::OrphanCycleDir);
 }
 
-// --- check_branch_alignment -------------------------------------------------
-
-#[test]
-fn validate_checks_branch_alignment_skips_when_no_repo() {
-    let dir = tempdir().unwrap();
-    let topic = scaffold_topic(dir.path(), "alpha");
-    // No git repo at `dir.path()` — `check_branch_alignment` must
-    // treat that as best-effort skip and return Ok.
-    assert!(check_branch_alignment(&topic, dir.path()).is_ok());
-}
-
-#[test]
-fn validate_checks_branch_alignment_flags_wrong_branch() {
-    let dir = tempdir().unwrap();
-    let topic = scaffold_topic(dir.path(), "alpha");
-    // Post-amendment-A1 `check_branch_alignment` opens `project_root`
-    // directly and asserts HEAD is on `refs/heads/topic/<slug>`. To
-    // exercise the misalignment branch, init a real repo at the
-    // project root, make one commit so HEAD resolves to a branch, and
-    // leave that branch named anything other than `topic/alpha`. The
-    // pre-A1 fixture (which planted a fake worktree at
-    // `.wkas/worktrees/alpha/`) no longer matches the production
-    // surface — runtime worktrees are out of `wkas`'s scope.
-    let repo = init_repo(dir.path());
-    let sig = repo.signature().unwrap();
-    let tree_oid = repo.treebuilder(None).unwrap().write().unwrap();
-    let tree = repo.find_tree(tree_oid).unwrap();
-    repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
-        .unwrap();
-    // Default branch is `main` or `master`; in either case it is NOT
-    // `topic/alpha`, so the alignment check must fail.
-
-    let v = check_branch_alignment(&topic, dir.path())
-        .expect_err("HEAD on wrong branch must surface BranchMisaligned");
-    assert_eq!(v.len(), 1);
-    assert_eq!(v[0].code, ViolationCode::BranchMisaligned);
-}
+// Branch alignment was a seventh primitive here pre-relocation. It now
+// lives as a precondition of `wkas begin-cycle` — see
+// `tests/cmd_begin_cycle.rs::cmd_begin_cycle_refuses_when_head_not_on_topic_branch`.
 
 // --- check_cycle_immutability -----------------------------------------------
 

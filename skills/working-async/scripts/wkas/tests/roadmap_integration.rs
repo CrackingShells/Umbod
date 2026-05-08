@@ -201,6 +201,20 @@ fn finish_args(
 // post-A1 layout and has been removed; tests call `run_begin_cycle`
 // directly after `run_init`.
 
+/// Switch HEAD onto the `topic/<TOPIC>` branch `wkas init` already
+/// created from the scaffold commit. `run_begin_cycle` refuses unless
+/// HEAD is on this branch (precondition relocated from the former
+/// `wkas validate` branch-alignment check).
+fn checkout_topic_branch(project_root: &Path) {
+    let repo = Repository::open(project_root).expect("open project repo");
+    let branch_ref = format!("refs/heads/topic/{TOPIC}");
+    repo.set_head(&branch_ref).expect("set HEAD to topic branch");
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.force();
+    repo.checkout_head(Some(&mut co))
+        .expect("checkout topic branch");
+}
+
 // ---------------------------------------------------------------------------
 // Test 1: topic_has_roadmap presence/absence detection
 // ---------------------------------------------------------------------------
@@ -237,6 +251,7 @@ fn finish_cycle_proposed_resolution_marks_leaf_done() {
     dirtree_init_topic_roadmap(&script, root);
     let leaf_ref = dirtree_add_leaf(&script, root, "leaf-a");
 
+    checkout_topic_branch(root);
     run_begin_cycle(root, TOPIC, false, false, false).expect("begin-cycle");
     let args = finish_args(
         root,
@@ -268,6 +283,7 @@ fn finish_cycle_open_outcome_leaves_roadmap_unchanged() {
 
     let before = dirtree_status_of(&script, root, &leaf_ref);
 
+    checkout_topic_branch(root);
     run_begin_cycle(root, TOPIC, false, false, false).expect("begin-cycle");
     let args = finish_args(root, CycleOutcome::Open, vec![leaf_ref.clone()], None);
     run_finish_cycle(&args, root).expect("finish-cycle");
@@ -295,6 +311,7 @@ fn finish_cycle_blocked_on_questions_marks_leaf_blocked() {
     dirtree_init_topic_roadmap(&script, root);
     let leaf_ref = dirtree_add_leaf(&script, root, "leaf-c");
 
+    checkout_topic_branch(root);
     run_begin_cycle(root, TOPIC, false, false, false).expect("begin-cycle");
     let args = finish_args(
         root,

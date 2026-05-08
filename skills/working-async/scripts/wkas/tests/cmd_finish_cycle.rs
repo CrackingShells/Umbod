@@ -79,6 +79,23 @@ fn write_worklog(dir: &Path) -> std::path::PathBuf {
     p
 }
 
+/// Create branch `topic/<slug>` from current HEAD and switch HEAD onto
+/// it. `run_begin_cycle` refuses unless HEAD is on this branch — every
+/// test that drives the LLM cycle pipeline must call this before
+/// `run_begin_cycle`.
+fn checkout_topic_branch(repo: &Repository, slug: &str) {
+    let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
+    let branch_name = format!("topic/{slug}");
+    if repo
+        .find_branch(&branch_name, git2::BranchType::Local)
+        .is_err()
+    {
+        repo.branch(&branch_name, &head_commit, false).unwrap();
+    }
+    let branch_ref = format!("refs/heads/{branch_name}");
+    repo.set_head(&branch_ref).unwrap();
+}
+
 fn finish_args(
     slug: &str,
     outcome: CycleOutcome,
@@ -103,8 +120,9 @@ fn finish_args(
 #[test]
 fn cmd_finish_cycle_per_cycle_open_flips_needs_pi_review() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
 
     let worklog = write_worklog(dir.path());
@@ -141,8 +159,9 @@ fn cmd_finish_cycle_per_cycle_open_flips_needs_pi_review() {
 #[test]
 fn cmd_finish_cycle_proposed_resolution_sets_flag() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
 
     let worklog = write_worklog(dir.path());
@@ -171,8 +190,9 @@ fn cmd_finish_cycle_proposed_resolution_sets_flag() {
 #[test]
 fn cmd_finish_cycle_blocked_on_questions_flips_to_review() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
 
     let worklog = write_worklog(dir.path());
@@ -192,8 +212,9 @@ fn cmd_finish_cycle_blocked_on_questions_flips_to_review() {
 #[test]
 fn cmd_finish_cycle_escalated_requires_escalation_reason() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
 
     let worklog = write_worklog(dir.path());
@@ -208,8 +229,9 @@ fn cmd_finish_cycle_escalated_requires_escalation_reason() {
 #[test]
 fn cmd_finish_cycle_escalated_records_reason_in_status() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
 
     let worklog = write_worklog(dir.path());
@@ -240,8 +262,9 @@ fn cmd_finish_cycle_escalated_records_reason_in_status() {
 #[test]
 fn cmd_finish_cycle_on_milestones_open_keeps_active() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "on-milestones", 99);
+    checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
 
     let worklog = write_worklog(dir.path());
@@ -257,8 +280,9 @@ fn cmd_finish_cycle_on_milestones_open_keeps_active() {
 #[test]
 fn cmd_finish_cycle_on_milestones_escalated_flips_to_review() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "on-milestones", 99);
+    checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
 
     let worklog = write_worklog(dir.path());
@@ -278,8 +302,9 @@ fn cmd_finish_cycle_on_milestones_escalated_flips_to_review() {
 #[test]
 fn cmd_finish_cycle_refuses_on_concurrent_pi_edit() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
 
     // Mid-cycle PI overwrites INTENT.md.
@@ -301,8 +326,9 @@ fn cmd_finish_cycle_refuses_on_concurrent_pi_edit() {
 #[test]
 fn cmd_finish_cycle_stall_counter_increments_on_open_no_signal() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "on-milestones", 99);
+    checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
 
     let worklog = write_worklog(dir.path());
@@ -322,8 +348,9 @@ fn cmd_finish_cycle_stall_counter_increments_on_open_no_signal() {
 #[test]
 fn cmd_finish_cycle_stall_counter_resets_on_resolution_signal() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "on-milestones", 99);
+    checkout_topic_branch(&repo, "alpha");
 
     // Cycle 0: Open + no signal → counter=1.
     run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle 0");
@@ -352,8 +379,9 @@ fn cmd_finish_cycle_stall_counter_resets_on_resolution_signal() {
 #[test]
 fn cmd_finish_cycle_counter_threshold_flips_to_stalled() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "on-milestones", 2);
+    checkout_topic_branch(&repo, "alpha");
 
     let worklog = write_worklog(dir.path());
 
@@ -381,6 +409,7 @@ fn cmd_finish_cycle_no_tag_skips_cycle_tag() {
     let dir = tempdir().unwrap();
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
 
     let worklog = write_worklog(dir.path());
@@ -404,6 +433,7 @@ fn cmd_finish_cycle_replay_from_git_via_tag() {
     let dir = tempdir().unwrap();
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
 
     let worklog = write_worklog(dir.path());

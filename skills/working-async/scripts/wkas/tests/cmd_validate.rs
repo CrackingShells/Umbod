@@ -40,11 +40,10 @@ fn init_repo(dir: &Path) -> Repository {
 
 /// Create a clean topic with all four required files + non-empty INTENT.
 ///
-/// Post-amendment-A1 `check_branch_alignment` opens the project repo
-/// and asserts `HEAD` is on `refs/heads/topic/<slug>`, so a clean
-/// fixture must also create that branch and switch HEAD onto it.
-/// Without the branch, every "clean" fixture would surface a
-/// `BranchMisaligned` violation and turn the suite red.
+/// `wkas validate` no longer consults the current branch (the former
+/// branch-alignment check was relocated to `wkas begin-cycle` as a
+/// precondition), so this fixture only seeds the on-disk layout. HEAD
+/// can stay wherever `init_repo` left it.
 fn make_clean_topic(root: &Path, slug: &str) {
     let topic_dir = root.join("__threads__").join(slug);
     fs::create_dir_all(&topic_dir).unwrap();
@@ -69,21 +68,6 @@ fn make_clean_topic(root: &Path, slug: &str) {
     .unwrap();
     fs::write(topic_dir.join("INBOX.md"), "# Inbox\n").unwrap();
     fs::write(topic_dir.join("QUESTIONS.md"), "# Questions\n").unwrap();
-
-    // Create `topic/<slug>` from the current HEAD and switch onto it
-    // so `check_branch_alignment` sees the expected ref.
-    if let Ok(repo) = Repository::open(root) {
-        let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
-        let branch_name = format!("topic/{slug}");
-        if repo
-            .find_branch(&branch_name, git2::BranchType::Local)
-            .is_err()
-        {
-            repo.branch(&branch_name, &head_commit, false).unwrap();
-        }
-        let branch_ref = format!("refs/heads/{branch_name}");
-        repo.set_head(&branch_ref).unwrap();
-    }
 }
 
 fn run_validate_str(

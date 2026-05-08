@@ -267,27 +267,6 @@ fn validate_fix_skips_intent_missing() {
 }
 
 #[test]
-fn validate_fix_skips_branch_misaligned() {
-    let dir = tempdir().unwrap();
-    let topic = scaffold_topic(dir.path(), "alpha");
-    let report = report_with(
-        "alpha",
-        vec![whole_file(
-            topic.root.clone(),
-            ViolationCode::BranchMisaligned,
-            "wrong branch",
-        )],
-    );
-    let summary = fix_violations(&[report], true).unwrap();
-    assert!(summary.fixes_applied.is_empty());
-    assert_eq!(summary.fixes_skipped.len(), 1);
-    assert_eq!(
-        summary.fixes_skipped[0].code,
-        ViolationCode::BranchMisaligned
-    );
-}
-
-#[test]
 fn validate_fix_skips_orphan_cycle_dir() {
     let dir = tempdir().unwrap();
     let topic = scaffold_topic(dir.path(), "alpha");

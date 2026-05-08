@@ -2,24 +2,34 @@
 //!
 //! Step 2 of the cmd-llm-cycle leaf. Atomically:
 //!
-//! 1. Detects orphan prior cycles via [`detect_orphan_cycle`]. Without
+//! 1. Verifies HEAD of the project repo is `topic/<slug>` (precondition
+//!    relocated from `wkas validate`'s former branch-alignment check).
+//!    A mismatch refuses immediately, before any state mutation, with a
+//!    diagnostic naming both the actual and expected branch.
+//! 2. Detects orphan prior cycles via [`detect_orphan_cycle`]. Without
 //!    `--resume` or `--abort-prior` this refuses with a structured
 //!    diagnostic naming the orphan path; the LLM must pick one of the
 //!    two recovery flags.
-//! 2. With `--abort-prior`: shells out to a private abort helper that
+//! 3. With `--abort-prior`: shells out to a private abort helper that
 //!    deletes the orphan dir before continuing.
-//! 3. With `--resume`: takes ownership of the orphan dir; no fresh dir
+//! 4. With `--resume`: takes ownership of the orphan dir; no fresh dir
 //!    is created. The orphan keeps its original cycle number.
-//! 4. Otherwise: allocates `next_cycle_number(topic)` and creates the
+//! 5. Otherwise: allocates `next_cycle_number(topic)` and creates the
 //!    `cycles/cycle-NNN/` directory.
-//! 5. Snapshots the four PI files into
+//! 6. Snapshots the four PI files into
 //!    `refs/wkas/snapshots/<slug>/<NNN>` via [`write_pi_snapshot`].
-//! 6. Prints the cycle number, branch, and manifest paths the LLM will
+//! 7. Prints the cycle number, branch, and manifest paths the LLM will
 //!    consume during the cycle (mirrors `wake`'s manifest contract).
 //!
 //! Refusing on orphan keeps the cycle FSM monotone: every numbered
 //! cycle on disk corresponds to either a finalized tag or an explicit
 //! recovery path. The LLM does not silently overwrite a partial cycle.
+//!
+//! The branch precondition is the moment misalignment actually matters:
+//! cycle artifacts about to be written go to whichever tree HEAD points
+//! at. Catching the mismatch here (rather than in `wkas validate`) keeps
+//! the validate surface to pure content/filesystem invariants, so PI
+//! commits from `main` no longer trip the pre-commit hook.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -63,16 +73,20 @@ pub struct BeginCycleOutput {
 /// Run the `wkas begin-cycle` command end-to-end.
 ///
 /// `project_root` is the project's git root; `topic` is the slug. The
-/// handler enumerates topics, picks the matching one, runs the orphan
-/// check, and dispatches to the resume / fresh path. The PI snapshot
-/// ref is written before the function returns so a finish-cycle drift
-/// check has something to compare against.
+/// handler enumerates topics, picks the matching one, asserts HEAD is
+/// on `topic/<slug>`, runs the orphan check, and dispatches to the
+/// resume / fresh path. The PI snapshot ref is written before the
+/// function returns so a finish-cycle drift check has something to
+/// compare against.
 ///
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] when:
 /// - `topic` is not present under `__threads__/`;
 /// - opening the git repository fails;
+/// - HEAD of the project repo is not on `topic/<slug>` — the
+///   precondition relocated from the former `wkas validate` branch
+///   alignment check; detached HEAD is surfaced as `<detached>`;
 /// - orphan detection fails (I/O reading the cycles dir);
 /// - an orphan exists and neither `--resume` nor `--abort-prior` was
 ///   passed (the structured-refusal path);
@@ -100,6 +114,14 @@ pub fn run_begin_cycle(
             project_root.display()
         )
     })?;
+
+    // ---- Branch precondition ---------------------------------------------
+    // Refuse before any state mutation if HEAD is not on `topic/<slug>`.
+    // This is the moment misalignment matters: the cycle dir, snapshot
+    // ref, and downstream artifacts will all attach to whichever tree
+    // HEAD names. The check was relocated here from `wkas validate`,
+    // where it misfired on every legitimate PI commit from `main`.
+    assert_head_on_topic_branch(&repo, &resolved.slug)?;
 
     // ---- Orphan handling --------------------------------------------------
     let orphan = detect_orphan_cycle(resolved, &repo)
@@ -233,6 +255,47 @@ fn relax_readonly(dir: &Path) {
             }
         }
     }
+}
+
+/// Refuse if HEAD of `repo` is not on `refs/heads/topic/<slug>`.
+///
+/// The check reads HEAD's shorthand and compares it against
+/// `topic/<slug>`. Detached HEAD surfaces as the literal string
+/// `<detached>` in the diagnostic, with the same recovery hint —
+/// `git checkout topic/<slug>` from the project root realigns either
+/// case.
+///
+/// # Errors
+///
+/// Returns [`anyhow::Error`] when HEAD cannot be resolved at all (the
+/// repo has no commits yet — pre-`wkas init` state), when HEAD is
+/// detached, or when HEAD's shorthand differs from `topic/<slug>`. The
+/// diagnostic includes both the actual and expected branch names so
+/// the LLM can choose between `git checkout` and re-invocation from a
+/// runtime-spawned worktree.
+fn assert_head_on_topic_branch(repo: &Repository, slug: &str) -> Result<()> {
+    let expected = format!("topic/{slug}");
+    let head = repo.head().with_context(|| {
+        format!(
+            "could not read HEAD; expected branch `{expected}` (run \
+             `wkas init` first if this is a fresh project)",
+        )
+    })?;
+    // BORROW: `shorthand` returns a borrowed view of the ref name
+    // owned by `head`; we copy into a String for the diagnostic.
+    let actual: String = head
+        .shorthand()
+        .map_or_else(|| "<detached>".to_owned(), str::to_owned);
+    if actual == expected {
+        return Ok(());
+    }
+    Err(anyhow!(
+        "refusing to begin cycle for topic `{slug}`: expected HEAD on \
+         `{expected}`, but currently on `{actual}`. Run \
+         `git checkout {expected}` from the project root (or invoke \
+         `wkas begin-cycle` from inside the runtime-spawned worktree of \
+         `{expected}`).",
+    ))
 }
 
 /// Find the [`Topic`] matching `slug`.

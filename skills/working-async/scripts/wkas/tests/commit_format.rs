@@ -132,6 +132,11 @@ fn checkout_topic_branch(project_root: &Path) {
 /// Switch back to `main` so commands that operate against the project
 /// root (begin-cycle / finish-cycle) see the canonical PI snapshot the
 /// scaffold commit landed on `main`.
+///
+/// Note: `wkas begin-cycle` now refuses unless HEAD is on
+/// `topic/<slug>`. This helper remains for completeness but is unused
+/// in the cycle commit-shape audit; the test stays on `topic/<TOPIC>`.
+#[allow(dead_code)]
 fn checkout_main(project_root: &Path) {
     let repo = Repository::open(project_root).expect("open project repo");
     repo.set_head("refs/heads/main").expect("set HEAD to main");
@@ -183,11 +188,12 @@ fn wkas_authored_commits_conform_to_conventional_commits_regex() {
     // 4. priority high → `chore(test-slug): priority normal → high`
     run_priority(TOPIC, root, PriorityLevel::High, false).expect("wkas priority");
 
-    // 5. begin/finish cycle on `main`. The cycle handlers operate
-    //    against the project root with `HEAD` on `main` — the snapshot
-    //    capture reads from the main-branch tree where the scaffold
-    //    commit landed the four PI files.
-    checkout_main(root);
+    // 5. begin/finish cycle on `topic/<TOPIC>`. The cycle handlers now
+    //    refuse unless HEAD is on the topic branch (precondition
+    //    relocated from the former `wkas validate` branch-alignment
+    //    check). The scaffold commit on `topic/<TOPIC>` shares the
+    //    four PI files with the same commit on `main`, so the
+    //    snapshot capture reads the same tree.
     run_begin_cycle(root, TOPIC, false, false, false).expect("begin-cycle");
     let worklog = root.join("worklog.md");
     fs::write(&worklog, "# Worklog\n").unwrap();

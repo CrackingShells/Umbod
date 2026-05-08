@@ -167,7 +167,6 @@ fn plan_repair(report: &ValidationReport) -> Vec<RepairAction> {
             // forces an audit at this site.
             ViolationCode::QuestionsMalformed
             | ViolationCode::OrphanCycleDir
-            | ViolationCode::BranchMisaligned
             | ViolationCode::CycleDirHashDrift => {}
         }
     }
@@ -233,7 +232,6 @@ fn apply_repair(action: &RepairAction) -> Result<()> {
         // a logic bug.
         ViolationCode::QuestionsMalformed
         | ViolationCode::OrphanCycleDir
-        | ViolationCode::BranchMisaligned
         | ViolationCode::CycleDirHashDrift => {
             return Err(anyhow!(
                 "internal: code `{}` reached apply_repair; planner should have filtered it",

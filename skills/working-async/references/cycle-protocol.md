@@ -68,9 +68,12 @@ intent since last cycle — it supersedes any guesswork from mtimes.
 
 ## 4. Step 2 — Hard-block + begin-cycle
 
-Run `wkas begin-cycle <topic>`. The CLI auto-checks the hard-block
-(`folder-spec.md` §6: any open Q with empty `*answer:*` blocks the
-cycle). Two paths:
+Run `wkas begin-cycle <topic>`. The CLI first verifies HEAD is on
+`topic/<slug>` and refuses otherwise — the runtime-owned-worktree
+contract already implied this, but `begin-cycle` now enforces it
+explicitly so cycle artifacts can never land on the wrong branch. Then
+the CLI auto-checks the hard-block (`folder-spec.md` §6: any open Q
+with empty `*answer:*` blocks the cycle). Two paths:
 
 ```mermaid
 flowchart TD
