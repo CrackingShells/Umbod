@@ -23,7 +23,11 @@
 //! 6. Stamp the cycle's immutability hash via [`store_cycle_hash`] so a
 //!    later `wkas validate` can detect post-hoc edits to cycle files.
 //! 7. Final commit `chore(<slug>): close cycle-NNN` via libgit2 (which
-//!    does not run hooks; consistent with `commands::pi::init`).
+//!    does not run hooks; consistent with `commands::pi::init`). Also
+//!    stages any `--artifacts` path that lies under
+//!    `<project_root>/__reports__/<slug>/`; foreign-prefix or missing
+//!    paths emit a one-line stderr warning and are skipped without
+//!    aborting the cycle.
 //! 8. Lightweight tag `cycle/<slug>/NNN` via [`tag_cycle`] unless
 //!    `no_tag` is set.
 //! 9. Drop the flock guard.
@@ -127,7 +131,10 @@ pub struct FinishCycleOutput {
 /// - no cycle has been opened (begin-cycle was never run);
 /// - `outcome == Escalated` but `escalation_reason` is `None`;
 /// - any of the cycle-file writes, STATUS write, immutability-hash
-///   store, final commit, or tag-creation steps fails.
+///   store, final commit, or tag-creation steps fails;
+/// - reading an `--artifacts` file from disk for staging fails. Note
+///   that an artifact path *outside* `__reports__/<slug>/` is NOT an
+///   error — it is warned-and-skipped so the cycle still closes.
 #[allow(clippy::too_many_lines)]
 pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<FinishCycleOutput> {
     if matches!(args.outcome, CycleOutcome::Escalated) && args.escalation_reason.is_none() {
@@ -232,8 +239,9 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
         .with_context(|| format!("failed to store cycle hash for cycle {cycle_n:03}"))?;
 
     // -- 7. Final commit `chore(<slug>): close cycle-NNN` -------------------
-    let commit_oid = commit_close_cycle(&repo, project_root, topic, cycle_n)
-        .with_context(|| format!("failed to commit close of cycle {cycle_n:03}"))?;
+    let commit_oid =
+        commit_close_cycle(&repo, project_root, topic, cycle_n, args.artifacts.as_slice())
+            .with_context(|| format!("failed to commit close of cycle {cycle_n:03}"))?;
 
     // -- 8. Lightweight tag `cycle/<slug>/NNN` ------------------------------
     let tagged = !args.no_tag;
@@ -431,8 +439,15 @@ fn log_roadmap_warning(err: &RoadmapError, node: &str, status: &str) {
 /// Commit `chore(<slug>): close cycle-NNN` on the topic branch via libgit2.
 ///
 /// Stages every file under `__threads__/<slug>/cycles/cycle-NNN/` plus
-/// the topic's `STATUS.md` (the cadence/stall update). libgit2 commits
-/// do not run hooks; this matches the bypass used by
+/// the topic's `STATUS.md` (the cadence/stall update) plus any
+/// `--artifacts` paths that lie under
+/// `<project_root>/__reports__/<slug>/`. Artifact paths outside that
+/// prefix produce a stderr warning and are skipped without aborting
+/// the cycle (preserves backward compat with agents that pass roadmap
+/// leaf paths or other non-report references). Missing artifact paths
+/// (file does not exist on disk) are also warned-and-skipped.
+///
+/// libgit2 commits do not run hooks; this matches the bypass used by
 /// [`crate::commands::pi::init`] and tests in temp repos that have no
 /// `wkas` on PATH.
 ///
@@ -442,12 +457,14 @@ fn log_roadmap_warning(err: &RoadmapError, node: &str, status: &str) {
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] for any libgit2 failure (open, index,
-/// signature, tree, commit) or path-arithmetic failure.
+/// signature, tree, commit), I/O failure reading an artifact file
+/// from disk for staging, or path-arithmetic failure.
 fn commit_close_cycle(
     _repo: &Repository,
     project_root: &Path,
     topic: &Topic,
     cycle_n: u32,
+    artifacts: &[String],
 ) -> Result<git2::Oid> {
     // Stage paths relative to the project root. The repository may have
     // been opened against the main worktree's path, so we re-open at
@@ -479,6 +496,32 @@ fn commit_close_cycle(
     index
         .add_path(&status_rel)
         .with_context(|| format!("failed to stage `{}`", status_rel.display()))?;
+
+    // Stage `--artifacts` paths under `__reports__/<slug>/`. Foreign
+    // paths warn-and-skip; we never abort the cycle for an artifact
+    // path issue, because the cycle's audit trail (HANDOFF + WORKLOG)
+    // is already on its way to disk.
+    let artifact_prefix = Path::new("__reports__").join(&topic.slug);
+    for raw in artifacts {
+        match resolve_artifact_path(project_root, &artifact_prefix, raw)? {
+            ArtifactResolution::Stage { rel, abs } => {
+                if !abs.exists() {
+                    eprintln!(
+                        "wkas finish-cycle: warning: artifact `{}` does not exist on disk; not staged",
+                        abs.display()
+                    );
+                    continue;
+                }
+                index
+                    .add_path(&rel)
+                    .with_context(|| format!("failed to stage artifact `{}`", rel.display()))?;
+            }
+            ArtifactResolution::Skip { reason } => {
+                eprintln!("wkas finish-cycle: warning: {reason}; not staged");
+            }
+        }
+    }
+
     index.write().context("failed to write index")?;
     let tree_oid = index.write_tree().context("failed to write tree")?;
     let tree = scoped
@@ -502,6 +545,64 @@ fn commit_close_cycle(
         .commit(Some("HEAD"), &sig, &sig, &message, &tree, &parents)
         .context("failed to create close-cycle commit")?;
     Ok(oid)
+}
+
+/// Resolution outcome for one `--artifacts` path during close-cycle
+/// staging.
+enum ArtifactResolution {
+    /// Path is under `__reports__/<slug>/` and should be staged.
+    Stage {
+        /// Project-root-relative form (used by `Index::add_path`).
+        rel: PathBuf,
+        /// Absolute form (used for the on-disk existence probe).
+        abs: PathBuf,
+    },
+    /// Path is outside the artifact prefix; emit a stderr warning and
+    /// skip. Recovery is left to the agent who will see the close
+    /// commit succeed but the artifact unstaged.
+    Skip {
+        /// Human-readable diagnostic naming the offending path.
+        reason: String,
+    },
+}
+
+/// Classify an `--artifacts` path against the
+/// `<project_root>/__reports__/<slug>/` prefix.
+///
+/// Inputs may be absolute or project-root-relative. The relative form
+/// is preserved verbatim (it is what `Index::add_path` expects);
+/// absolute paths are stripped of the `project_root` prefix.
+fn resolve_artifact_path(
+    project_root: &Path,
+    artifact_prefix: &Path,
+    raw: &str,
+) -> Result<ArtifactResolution> {
+    let raw_path = Path::new(raw);
+    let (rel, abs) = if raw_path.is_absolute() {
+        let stripped = raw_path
+            .strip_prefix(project_root)
+            .map_err(|_| {
+                anyhow!(
+                    "artifact path `{raw}` is absolute but not under project root `{}`",
+                    project_root.display()
+                )
+            })?;
+        (stripped.to_path_buf(), raw_path.to_path_buf())
+    } else {
+        (raw_path.to_path_buf(), project_root.join(raw_path))
+    };
+
+    if rel.starts_with(artifact_prefix) {
+        Ok(ArtifactResolution::Stage { rel, abs })
+    } else {
+        Ok(ArtifactResolution::Skip {
+            reason: format!(
+                "artifact path `{}` is outside `{}/`; not committed in close-cycle",
+                rel.display(),
+                artifact_prefix.display()
+            ),
+        })
+    }
 }
 
 /// Handler called from [`crate::commands::llm::finish_cycle`] (the shim).

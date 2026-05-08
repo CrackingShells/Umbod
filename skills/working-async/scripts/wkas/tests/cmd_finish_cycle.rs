@@ -402,6 +402,70 @@ fn cmd_finish_cycle_no_tag_skips_cycle_tag() {
     );
 }
 
+// --- --artifacts staging in close commit ------------------------------------
+
+#[test]
+fn cmd_finish_cycle_commits_listed_artifacts() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
+    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+
+    // Write a real report under __reports__/<topic>/ so the artifact
+    // path resolves and exists on disk.
+    let reports_dir = dir.path().join("__reports__").join("alpha");
+    fs::create_dir_all(&reports_dir).unwrap();
+    let report_rel = "__reports__/alpha/cycle-000-result.md";
+    let report_abs = dir.path().join(report_rel);
+    let report_body = "# Cycle 0 result\n\nbody\n";
+    fs::write(&report_abs, report_body).unwrap();
+
+    let worklog = write_worklog(dir.path());
+    let mut args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    args.artifacts = vec![report_rel.to_owned()];
+    let _out = run_finish_cycle(&args, dir.path()).expect("finish-cycle must succeed");
+
+    // The HEAD commit must be the close-cycle commit; assert the
+    // report blob is reachable through its tree.
+    let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
+    let tree = head_commit.tree().unwrap();
+    let entry = tree
+        .get_path(Path::new(report_rel))
+        .expect("artifact must be in close commit tree");
+    let blob = entry.to_object(&repo).unwrap().peel_to_blob().unwrap();
+    let blob_text = std::str::from_utf8(blob.content()).unwrap();
+    assert_eq!(blob_text, report_body, "artifact blob content must match");
+}
+
+#[test]
+fn cmd_finish_cycle_ignores_artifacts_outside_reports_dir() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
+    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+
+    // Write a draft at the project root — outside __reports__/alpha/.
+    let draft_rel = "draft.md";
+    fs::write(dir.path().join(draft_rel), "draft body\n").unwrap();
+
+    let worklog = write_worklog(dir.path());
+    let mut args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    args.artifacts = vec![draft_rel.to_owned()];
+    let _out = run_finish_cycle(&args, dir.path())
+        .expect("finish-cycle must succeed even with foreign artifact");
+
+    // The close commit's tree must NOT contain `draft.md`.
+    let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
+    let tree = head_commit.tree().unwrap();
+    let entry = tree.get_path(Path::new(draft_rel));
+    assert!(
+        entry.is_err(),
+        "foreign artifact must NOT be staged in close commit"
+    );
+}
+
 // --- replay-from-git: checkout the cycle tag → cycle dir reproduced ---------
 
 #[test]
