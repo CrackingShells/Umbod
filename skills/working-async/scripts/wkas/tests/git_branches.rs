@@ -1,9 +1,13 @@
 //! Integration tests for `git_ops` branch creation (post-A1).
 //!
-//! Pre-amendment-A1 this file also exercised worktree create/remove and
-//! `.gitignore` management; those APIs were dropped in A1 (the runtime
-//! owns worktrees, not `wkas`). The file now covers only the surviving
-//! `create_topic_branch` surface.
+//! Pre-amendment-A1 this file also exercised worktree create/remove
+//! and worktree-related `.gitignore` mutation; those APIs were dropped
+//! in A1 (the runtime owns worktrees, not `wkas`). A separate
+//! `crate::gitignore::ensure_gitignore_entries` helper now manages the
+//! wkas-owned `.wkas/` rule for runtime-local state under
+//! `<topic_root>/.wkas/` (ack marker, stall counter, `cycle.lock`);
+//! see `tests/cmd_init.rs` for its coverage. This file now covers
+//! only the surviving `create_topic_branch` surface.
 //!
 //! Each test creates an isolated temp git repo via `tempfile::tempdir()`
 //! plus `git2::Repository::init()`, plants an initial commit (libgit2
