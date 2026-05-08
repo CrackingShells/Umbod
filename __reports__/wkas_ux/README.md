@@ -1,0 +1,13 @@
+# Reports — wkas_ux
+
+UX observations and enhancement notices for the `wkas` CLI surfaced during the V0 walkthrough and downstream use.
+
+| # | File | Type | Date | Status |
+|---|------|------|------|--------|
+| 00 | [00-inbox_ack_item_ids_v0.md](00-inbox_ack_item_ids_v0.md) | notice | 2026-05-08 | **open** |
+
+## Status
+
+Topic opened to capture wkas-internal UX findings as the V0 walkthrough exercises the CLI in real PI hands. Each notice is independent and triageable in under a minute via its front matter.
+
+Notices in this folder describe `wkas` improvements that are out of scope for whatever is currently on the milestone branch but should be considered before/after the next walkthrough attempt.
