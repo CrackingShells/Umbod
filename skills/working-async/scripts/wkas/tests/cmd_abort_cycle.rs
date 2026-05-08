@@ -71,13 +71,31 @@ fn scaffold_topic_in_main(main_root: &Path, slug: &str) {
     fs::write(topic_dir.join("QUESTIONS.md"), "# Questions\n").unwrap();
 }
 
+/// Create branch `topic/<slug>` from current HEAD and switch HEAD onto
+/// it. `run_begin_cycle` refuses unless HEAD is on this branch — every
+/// test that drives the LLM cycle pipeline must call this before
+/// `run_begin_cycle`.
+fn checkout_topic_branch(repo: &Repository, slug: &str) {
+    let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
+    let branch_name = format!("topic/{slug}");
+    if repo
+        .find_branch(&branch_name, git2::BranchType::Local)
+        .is_err()
+    {
+        repo.branch(&branch_name, &head_commit, false).unwrap();
+    }
+    let branch_ref = format!("refs/heads/{branch_name}");
+    repo.set_head(&branch_ref).unwrap();
+}
+
 // --- happy path: abort after begin-cycle ------------------------------------
 
 #[test]
 fn cmd_abort_cycle_removes_cycle_dir_after_begin_cycle() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
+    checkout_topic_branch(&repo, "alpha");
 
     run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
 
@@ -99,8 +117,9 @@ fn cmd_abort_cycle_removes_cycle_dir_after_begin_cycle() {
 #[test]
 fn cmd_abort_cycle_refuses_on_tagged_cycle() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
+    checkout_topic_branch(&repo, "alpha");
 
     run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
 
@@ -133,8 +152,9 @@ fn cmd_abort_cycle_refuses_on_tagged_cycle() {
 #[test]
 fn cmd_abort_cycle_then_begin_cycle_succeeds() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
+    checkout_topic_branch(&repo, "alpha");
 
     run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle 0");
     run_abort_cycle(dir.path(), "alpha").expect("abort-cycle");

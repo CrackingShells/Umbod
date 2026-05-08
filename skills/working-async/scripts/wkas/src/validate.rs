@@ -1,8 +1,10 @@
 //! Schema-level validation and narrow `--fix` repair surface.
 //!
 //! Powers `wkas validate` and the pre-commit hook installed by `wkas
-//! init`. This module is the convergence point for every per-topic
-//! invariant the design plan (R01) requires:
+//! init`. This module is the convergence point for the six pure
+//! content/filesystem invariants the design plan (R01) requires —
+//! every check answers "is the project well-formed?" without consulting
+//! the current branch or cwd:
 //!
 //! - STATUS.md frontmatter schema correctness — delegated to
 //!   [`crate::state::parse_status`].
@@ -11,16 +13,19 @@
 //! - No orphan cycle directory (a `cycle-NNN/` on disk whose
 //!   `cycle/<slug>/<NNN>` lightweight tag is missing) — delegated to
 //!   [`crate::cycles::detect_orphan_cycle`].
-//! - Branch alignment — best-effort check that HEAD of the agent's
-//!   invocation cwd is `topic/<slug>` (post-amendment-A1, the runtime
-//!   owns the worktree, so `wkas validate` runs from whatever cwd the
-//!   runtime spawned the agent in).
 //! - Cycle-dir immutability — delegated to
 //!   [`crate::cycles::check_cycle_immutability`] for every finalized
 //!   cycle.
 //! - Required PI files present (INTENT.md, INBOX.md, QUESTIONS.md). The
 //!   loud one is INTENT.md — the protocol forbids auto-creating a brief
 //!   on the PI's behalf.
+//!
+//! Branch alignment used to be a seventh invariant here, but it is the
+//! only role-sensitive check ("are you running from the right cwd?")
+//! and misfired on every legitimate PI commit from `main`. It was
+//! relocated to [`crate::commands::llm::begin_cycle::run_begin_cycle`]
+//! as a precondition — the moment the agent declares intent to write
+//! cycle artifacts.
 //!
 //! The `--fix` design contract is **intentionally narrow** (R01 §"--fix
 //! is intentionally narrow"): only schema-level repairs that re-emit
@@ -41,6 +46,11 @@ use crate::cycles::{self, CyclesError};
 use crate::questions;
 use crate::state;
 use crate::topics::{enumerate_topics, Topic, TopicsError};
+
+// `git2::Repository` is still imported above and used by the
+// orphan-cycle / cycle-immutability primitives; the branch-alignment
+// check that previously consumed it directly was relocated to
+// `commands::llm::begin_cycle::run_begin_cycle`.
 
 // ===========================================================================
 // Step 1: types and per-invariant primitives
@@ -69,8 +79,6 @@ pub enum ViolationCode {
     /// `cycle/<slug>/<NNN>` tag is missing — `finish-cycle` was
     /// interrupted between writing artifacts and stamping the tag.
     OrphanCycleDir,
-    /// Current branch in the topic's worktree is not `topic/<slug>`.
-    BranchMisaligned,
     /// A finalized cycle directory's contents drifted from the digest
     /// stored at `refs/wkas/cycle-hashes/<slug>/<NNN>`.
     CycleDirHashDrift,
@@ -92,7 +100,6 @@ impl ViolationCode {
             Self::StatusFrontmatterSchema => "status-frontmatter-schema",
             Self::QuestionsMalformed => "questions-malformed",
             Self::OrphanCycleDir => "orphan-cycle-dir",
-            Self::BranchMisaligned => "branch-misaligned",
             Self::CycleDirHashDrift => "cycle-dir-hash-drift",
             Self::MissingPiFile => "missing-pi-file",
             Self::IntentMissing => "intent-missing",
@@ -113,7 +120,7 @@ pub struct Violation {
     /// File the violation applies to. Absolute path when the check
     /// runs through a [`Topic`] (paths are precomputed there); the
     /// topic root itself is used for whole-topic failures (orphan
-    /// cycle, branch misalignment).
+    /// cycle).
     pub file: PathBuf,
     /// 1-based line number when the parser surfaces one, else `None`.
     pub line: Option<u32>,
@@ -227,61 +234,6 @@ pub fn check_orphan_cycles(topic: &Topic, repo: &Repository) -> Result<(), Vec<V
             ViolationCode::OrphanCycleDir,
             format!("orphan-cycle detector failed: {err}"),
         )]),
-    }
-}
-
-/// Best-effort branch alignment check.
-///
-/// Post-amendment-A1, the runtime owns worktrees; this check verifies
-/// the agent's invocation cwd has HEAD on the expected topic branch.
-/// It opens `project_root` directly as a `git2::Repository`, reads
-/// `HEAD`, and verifies the symbolic ref equals `refs/heads/topic/<slug>`.
-/// Any mismatch yields a [`ViolationCode::BranchMisaligned`] violation.
-///
-/// **Best effort.** When the repository cannot be opened, `HEAD` cannot
-/// be resolved, or `HEAD` is detached, the check returns `Ok(())`. The
-/// runtime may legitimately invoke `wkas validate` from a fresh checkout
-/// where these conditions hold transiently; reporting them as violations
-/// would generate noise.
-///
-/// # Errors
-///
-/// Returns a single-element `Vec<Violation>` when the repo opens cleanly
-/// and its `HEAD` resolves to a branch other than `topic/<slug>`.
-pub fn check_branch_alignment(
-    topic: &Topic,
-    project_root: &Path,
-) -> Result<(), Vec<Violation>> {
-    let repo = match Repository::open(project_root) {
-        Ok(r) => r,
-        // EXPLICIT: opening may fail when project_root is not a git
-        // checkout (fresh sandbox, runtime mis-cwd); treat as skip.
-        Err(_) => return Ok(()),
-    };
-    let head = match repo.head() {
-        Ok(h) => h,
-        Err(_) => return Ok(()),
-    };
-    // BORROW: `shorthand` returns a borrowed view of the ref name; we
-    // copy into an owned String for the diagnostic message only.
-    let Some(actual_ref) = head.shorthand() else {
-        // EXPLICIT: detached HEAD treated as skip — best-effort spirit.
-        return Ok(());
-    };
-    let actual = actual_ref.to_owned();
-    let expected = format!("topic/{}", topic.slug);
-    if actual == expected {
-        Ok(())
-    } else {
-        Err(vec![Violation::whole_file(
-            project_root.to_path_buf(),
-            ViolationCode::BranchMisaligned,
-            format!(
-                "HEAD at `{root}` is `{actual}` but expected `{expected}`; \
-                 run `git -C {root} checkout {expected}` to realign",
-                root = project_root.display(),
-            ),
-        )])
     }
 }
 
@@ -415,7 +367,7 @@ pub fn check_pi_files_present(topic: &Topic) -> Result<(), Vec<Violation>> {
 /// Aggregated check result for a single topic.
 ///
 /// `checks_run` counts how many primitive checks executed for this
-/// topic — useful for the human-readable summary line ("3 of 7 checks
+/// topic — useful for the human-readable summary line ("3 of 6 checks
 /// flagged a violation"). The count is incremented for every primitive
 /// the aggregator dispatches, regardless of whether it returned `Ok`
 /// or `Err`.
@@ -428,9 +380,9 @@ pub struct ValidationReport {
     /// Every violation the per-check primitives surfaced for this
     /// topic, in the order the checks ran.
     pub violations: Vec<Violation>,
-    /// Number of primitive checks executed (always 7 in the current
-    /// taxonomy: status, questions, orphan, branch, cycle-immutability,
-    /// intent, pi-files).
+    /// Number of primitive checks executed (always 6 in the current
+    /// taxonomy: status, questions, intent, pi-files, orphan,
+    /// cycle-immutability).
     pub checks_run: u32,
 }
 
@@ -475,18 +427,18 @@ pub type ValidateResult<T> = std::result::Result<T, ValidateError>;
 /// 2. [`check_questions_format`]
 /// 3. [`check_intent_present`]
 /// 4. [`check_pi_files_present`]
-/// 5. [`check_branch_alignment`]
-/// 6. [`check_orphan_cycles`]
-/// 7. [`check_cycle_immutability`]
+/// 5. [`check_orphan_cycles`]
+/// 6. [`check_cycle_immutability`]
 ///
-/// `project_root` is the path that contains `__threads__/` and (post
-/// amendment-A1) is also the cwd of the runtime-spawned cycle agent;
-/// checks 5–7 use it.
+/// `project_root` is the path that contains `__threads__/`. The git
+/// repository handle `repo` is opened once by [`validate_project`] and
+/// reused across topics; the orphan-cycle and cycle-immutability
+/// primitives consult it.
 #[must_use]
 pub fn validate_topic(
     topic: &Topic,
     repo: &Repository,
-    project_root: &Path,
+    _project_root: &Path,
 ) -> ValidationReport {
     let mut violations: Vec<Violation> = Vec::new();
     let mut checks_run: u32 = 0;
@@ -502,10 +454,6 @@ pub fn validate_topic(
     run(check_questions_format(topic), &mut checks_run);
     run(check_intent_present(topic), &mut checks_run);
     run(check_pi_files_present(topic), &mut checks_run);
-    run(
-        check_branch_alignment(topic, project_root),
-        &mut checks_run,
-    );
     run(check_orphan_cycles(topic, repo), &mut checks_run);
     run(check_cycle_immutability(topic, repo), &mut checks_run);
 
@@ -844,7 +792,6 @@ impl FixSummary {
 /// Never auto-fixed (always recorded in `fixes_skipped`):
 /// - [`ViolationCode::QuestionsMalformed`] — semantic content.
 /// - [`ViolationCode::IntentMissing`] — PI authors the brief.
-/// - [`ViolationCode::BranchMisaligned`] — git operation, not a file edit.
 /// - [`ViolationCode::OrphanCycleDir`] — `wkas abort-cycle` recovery path.
 /// - [`ViolationCode::CycleDirHashDrift`] — drift demands PI audit.
 ///
@@ -928,13 +875,6 @@ pub fn fix_violations(
                     file: v.file.clone(),
                     code: v.code,
                     reason: "INTENT.md is PI-authored; the LLM never invents a brief".to_owned(),
-                }),
-                ViolationCode::BranchMisaligned => skipped.push(FixSkipped {
-                    file: v.file.clone(),
-                    code: v.code,
-                    reason:
-                        "branch misalignment is a git checkout operation, not a file edit"
-                            .to_owned(),
                 }),
                 ViolationCode::OrphanCycleDir => skipped.push(FixSkipped {
                     file: v.file.clone(),

@@ -55,7 +55,7 @@ fn validate_aggregator_topic_clean_when_all_files_valid() {
     let report = validate_topic(&topic, &repo, dir.path());
     assert_eq!(report.topic, "alpha");
     assert!(report.is_clean(), "report not clean: {report:?}");
-    assert_eq!(report.checks_run, 7);
+    assert_eq!(report.checks_run, 6);
     assert!(report.violations.is_empty());
 }
 
@@ -75,21 +75,21 @@ fn validate_aggregator_topic_collects_multiple_violations() {
 
     let report = validate_topic(&topic, &repo, dir.path());
     assert!(!report.is_clean());
-    assert_eq!(report.checks_run, 7);
+    assert_eq!(report.checks_run, 6);
     let codes: Vec<ViolationCode> = report.violations.iter().map(|v| v.code).collect();
     assert!(codes.contains(&ViolationCode::IntentMissing));
     assert!(codes.contains(&ViolationCode::QuestionsMalformed));
 }
 
 #[test]
-fn validate_aggregator_topic_runs_all_seven_checks_even_when_clean() {
+fn validate_aggregator_topic_runs_all_six_checks_even_when_clean() {
     let dir = tempdir().unwrap();
     let topic = scaffold_topic(dir.path(), "alpha");
     let repo = init_repo(dir.path());
     let report = validate_topic(&topic, &repo, dir.path());
     // Every primitive contributed exactly one increment, regardless
     // of pass/fail outcome.
-    assert_eq!(report.checks_run, 7);
+    assert_eq!(report.checks_run, 6);
 }
 
 // --- validate_project -------------------------------------------------------
@@ -194,7 +194,7 @@ fn validate_aggregator_report_json_is_valid_array() {
     let arr = parsed.as_array().unwrap();
     assert_eq!(arr.len(), 1);
     assert_eq!(arr[0]["topic"], "alpha");
-    assert_eq!(arr[0]["checks_run"], 7);
+    assert_eq!(arr[0]["checks_run"], 6);
     assert!(arr[0]["violations"].is_array());
 }
 

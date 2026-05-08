@@ -425,11 +425,15 @@ rationale.
 
 **Synopsis**: `wkas validate [--fix --confirm]`
 
-**Behavior**: Walks every `__threads__/<topic>/`, checks STATUS schema,
-QUESTIONS format, cycle-dir immutability, and `topic` field vs folder
-name. Read-only by default. With `--fix --confirm` performs *narrow*
-schema-level repairs: missing `*answer:*` line, drifted `topic` field,
-malformed YAML key order. Refuses anything that requires judgement.
+**Behavior**: Walks every `__threads__/<topic>/` and runs the six pure
+content/filesystem invariants: STATUS frontmatter schema, QUESTIONS
+format, INTENT presence, required PI files present, orphan cycle dir,
+and cycle-dir immutability. Read-only by default. With `--fix
+--confirm` performs *narrow* schema-level repairs: missing `*answer:*`
+line, drifted `topic` field, malformed YAML key order. Refuses anything
+that requires judgement. Branch alignment is *not* checked here — that
+precondition lives in `wkas begin-cycle` (the moment misalignment
+matters), so PI commits from `main` no longer trip the pre-commit hook.
 
 **Flags**:
 - `--fix`: apply schema-level repairs (requires `--confirm`).
@@ -709,13 +713,16 @@ content-hashed, not mtime-based).
 
 **Synopsis**: `wkas begin-cycle <topic> [--resume] [--abort-prior]`
 
-**Behavior**: Step 2 of the cycle script. Auto-checks the open-Q
-hard-block (refuses to start if any Q has an empty `*answer:*` block);
-captures the live PI files into `refs/wkas/snapshots/<topic>/<NNN>`;
-creates `cycles/cycle-NNN/`; records the cycle's start. If a prior
-cycle dir exists without a tag (orphan from a crash), refuses unless
-`--resume` (continue writing into it) or `--abort-prior` (delete and
-start fresh) is passed.
+**Behavior**: Step 2 of the cycle script. Verifies HEAD is on
+`topic/<slug>` before any state mutation (precondition relocated from
+the former `wkas validate` branch-alignment check) and refuses with a
+clear diagnostic naming the actual and expected branch on mismatch;
+auto-checks the open-Q hard-block (refuses to start if any Q has an
+empty `*answer:*` block); captures the live PI files into
+`refs/wkas/snapshots/<topic>/<NNN>`; creates `cycles/cycle-NNN/`;
+records the cycle's start. If a prior cycle dir exists without a tag
+(orphan from a crash), refuses unless `--resume` (continue writing
+into it) or `--abort-prior` (delete and start fresh) is passed.
 
 **Flags**:
 - `--resume`: resume a partially-written prior cycle instead of starting fresh.
@@ -724,9 +731,11 @@ start fresh) is passed.
 **Exit codes**:
 - 0: cycle opened.
 - 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): hard-block fired (open Q exists), or orphan cycle
-  detected without `--resume`/`--abort-prior`, or topic state is
-  ineligible.
+- 7 (`E_REFUSED`): hard-block fired (open Q exists), or HEAD is not on
+  `topic/<slug>` (run `git checkout topic/<slug>` from the project
+  root, or invoke from inside the runtime-spawned worktree of
+  `topic/<slug>`), or orphan cycle detected without
+  `--resume`/`--abort-prior`, or topic state is ineligible.
 
 **Examples**:
 

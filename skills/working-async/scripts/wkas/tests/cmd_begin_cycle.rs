@@ -68,13 +68,30 @@ fn scaffold_topic_in_main(main_root: &Path, slug: &str) {
     fs::write(topic_dir.join("QUESTIONS.md"), "# Questions\n").unwrap();
 }
 
+/// Create branch `topic/<slug>` from current HEAD and switch HEAD onto
+/// it. `run_begin_cycle` refuses unless HEAD is on this branch — every
+/// happy-path test must invoke this helper after scaffolding.
+fn checkout_topic_branch(repo: &Repository, slug: &str) {
+    let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
+    let branch_name = format!("topic/{slug}");
+    if repo
+        .find_branch(&branch_name, git2::BranchType::Local)
+        .is_err()
+    {
+        repo.branch(&branch_name, &head_commit, false).unwrap();
+    }
+    let branch_ref = format!("refs/heads/{branch_name}");
+    repo.set_head(&branch_ref).unwrap();
+}
+
 // --- happy path -------------------------------------------------------------
 
 #[test]
 fn cmd_begin_cycle_creates_cycle_zero_for_first_cycle_topic() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
+    checkout_topic_branch(&repo, "alpha");
 
     run_begin_cycle(dir.path(), "alpha", false, false, false)
         .expect("begin-cycle must succeed");
@@ -102,6 +119,7 @@ fn cmd_begin_cycle_increments_cycle_number_after_finalized_prior() {
     create_cycle_dir(&topic, 0).unwrap();
     let head = repo.head().unwrap().peel_to_commit().unwrap().id();
     tag_cycle(&repo, "alpha", 0, head).unwrap();
+    checkout_topic_branch(&repo, "alpha");
 
     run_begin_cycle(dir.path(), "alpha", false, false, true)
         .expect("begin-cycle on cycle 1 must succeed");
@@ -114,6 +132,7 @@ fn cmd_begin_cycle_writes_pi_snapshot_ref() {
     let dir = tempdir().unwrap();
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
+    checkout_topic_branch(&repo, "alpha");
 
     run_begin_cycle(dir.path(), "alpha", false, false, false)
         .expect("begin-cycle must succeed");
@@ -128,7 +147,7 @@ fn cmd_begin_cycle_writes_pi_snapshot_ref() {
 #[test]
 fn cmd_begin_cycle_refuses_on_orphan_without_flags() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
 
     let topic = enumerate_topics(dir.path())
@@ -138,6 +157,7 @@ fn cmd_begin_cycle_refuses_on_orphan_without_flags() {
         .unwrap();
     // Plant cycle 0 on disk but never tag it → orphan.
     create_cycle_dir(&topic, 0).unwrap();
+    checkout_topic_branch(&repo, "alpha");
 
     let err = run_begin_cycle(dir.path(), "alpha", false, false, false).unwrap_err();
     let msg = err.to_string();
@@ -150,7 +170,7 @@ fn cmd_begin_cycle_refuses_on_orphan_without_flags() {
 #[test]
 fn cmd_begin_cycle_resume_takes_ownership_of_orphan() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
 
     let topic = enumerate_topics(dir.path())
@@ -160,6 +180,7 @@ fn cmd_begin_cycle_resume_takes_ownership_of_orphan() {
         .unwrap();
     let orphan_dir = create_cycle_dir(&topic, 0).unwrap();
     fs::write(orphan_dir.join("scratch.md"), "partial work\n").unwrap();
+    checkout_topic_branch(&repo, "alpha");
 
     run_begin_cycle(dir.path(), "alpha", true, false, false)
         .expect("begin-cycle --resume must succeed");
@@ -173,7 +194,7 @@ fn cmd_begin_cycle_resume_takes_ownership_of_orphan() {
 #[test]
 fn cmd_begin_cycle_abort_prior_discards_orphan_and_starts_fresh() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
 
     let topic = enumerate_topics(dir.path())
@@ -183,6 +204,7 @@ fn cmd_begin_cycle_abort_prior_discards_orphan_and_starts_fresh() {
         .unwrap();
     let orphan_dir = create_cycle_dir(&topic, 0).unwrap();
     fs::write(orphan_dir.join("scratch.md"), "doomed work\n").unwrap();
+    checkout_topic_branch(&repo, "alpha");
 
     run_begin_cycle(dir.path(), "alpha", false, true, false)
         .expect("begin-cycle --abort-prior must succeed");
@@ -228,17 +250,54 @@ fn cmd_begin_cycle_topic_not_found_errors() {
 #[test]
 fn cmd_begin_cycle_proceeds_on_paused_topic() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
     // Manually flip the topic to paused.
     let path = dir.path().join("__threads__").join("alpha").join("STATUS.md");
     let content = fs::read_to_string(&path).unwrap();
     let modified = content.replace("state: active", "state: paused");
     fs::write(&path, modified).unwrap();
+    checkout_topic_branch(&repo, "alpha");
 
     // The leaf spec doesn't require begin-cycle to refuse paused; the
     // guard happens upstream at wake-time. begin-cycle proceeds.
     run_begin_cycle(dir.path(), "alpha", false, false, false)
         .expect("begin-cycle must not gate on paused state");
     let _ = TopicState::Paused;
+}
+
+// --- branch precondition (relocated from former validate check) -------------
+
+#[test]
+fn cmd_begin_cycle_refuses_when_head_not_on_topic_branch() {
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+    // HEAD is on `main` (init helper guarantees this). Do NOT check
+    // out `topic/alpha` — the precondition must refuse.
+
+    let err = run_begin_cycle(dir.path(), "alpha", false, false, false).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("topic/alpha"),
+        "diagnostic must name expected branch: {msg}"
+    );
+    assert!(
+        msg.contains("main"),
+        "diagnostic must surface actual branch: {msg}"
+    );
+}
+
+#[test]
+fn cmd_begin_cycle_succeeds_on_topic_branch() {
+    // Mirrors `cmd_begin_cycle_creates_cycle_zero_for_first_cycle_topic`
+    // but is named to make the precondition's happy-path explicit so a
+    // future regression on branch handling fails with a focused name.
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+    checkout_topic_branch(&repo, "alpha");
+
+    run_begin_cycle(dir.path(), "alpha", false, false, false)
+        .expect("begin-cycle must succeed when HEAD is on topic/<slug>");
 }
