@@ -22,6 +22,12 @@ mod cycles;
 // the worktree / snapshot / hook ops into the dispatch table.
 #[allow(dead_code)]
 mod git_ops;
+// `gitignore` helper module for managing the wkas-managed `.wkas/`
+// rule. Consumed by `commands::pi::init`; also exposed via `lib.rs`
+// so tests can drive it directly. `dead_code` suppression mirrors the
+// other shared modules pending broader call-site adoption.
+#[allow(dead_code)]
+mod gitignore;
 // Symbols defined in `state` are exposed via `lib.rs` and consumed by
 // integration tests under `tests/`; the binary itself does not yet
 // reference them (handlers are still scaffold stubs). Suppress dead_code

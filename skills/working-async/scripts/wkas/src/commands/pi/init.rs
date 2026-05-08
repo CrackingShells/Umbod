@@ -6,17 +6,24 @@
 //! 1. Validates the slug and refuses on `__threads__/<slug>/` collision.
 //! 2. Refuses if the main working tree has uncommitted tracked changes.
 //! 3. Installs the pre-commit hook (idempotent across topics).
-//! 4. Writes the four PI-owned templates
+//! 4. Ensures `<project_root>/.gitignore` carries the wkas-managed
+//!    `.wkas/` rule (idempotent across topics) so machine-local
+//!    runtime state under `<topic_root>/.wkas/` (ack marker, stall
+//!    counter, `cycle.lock`) does not surface as untracked clutter
+//!    in `git status` after PI ack.
+//! 5. Writes the four PI-owned templates
 //!    (`STATUS.md` / `INTENT.md` / `INBOX.md` / `QUESTIONS.md`) under
 //!    `<project_root>/__threads__/<slug>/`.
-//! 5. Commits exactly those four paths on `main` via libgit2 with
-//!    message `feat(<slug>): scaffold topic`.
-//! 6. Creates `topic/<slug>` from the just-created scaffold commit.
+//! 6. Commits the four paths (plus `.gitignore` when step 4 modified
+//!    it) on `main` via libgit2 with message
+//!    `feat(<slug>): scaffold topic`.
+//! 7. Creates `topic/<slug>` from the just-created scaffold commit.
 //!
 //! Worktree creation is deliberately **not** a `wkas` concern. The
 //! LLM runtime owns the worktree where it spawns the cycle agent, so
-//! this command never touches `.wkas/worktrees/` and never mutates
-//! `.gitignore` (R02 architecture report, A1).
+//! this command never touches `.wkas/worktrees/`. The `.gitignore`
+//! mutation is limited to the wkas-managed sentinel block (see
+//! [`crate::gitignore`]); user-authored rules are preserved verbatim.
 //!
 //! ## Selective staging
 //!
@@ -45,7 +52,14 @@ use serde_json::json;
 
 use crate::commits::{format_message, CommitType};
 use crate::git_ops::{install_precommit_hook, HookInstallResult};
+use crate::gitignore::ensure_gitignore_entries;
 use crate::ux::json::render_summary;
+
+/// The wkas-managed `.gitignore` entries. Currently a single rule:
+/// `.wkas/`, which gitignores the runtime-state directory each topic
+/// root grows after `wkas ack` / cycle work (`ack` marker, stall
+/// `counter`, `cycle.lock`).
+const GITIGNORE_WKAS_ENTRIES: &[&str] = &[".wkas/"];
 
 /// Topic-slug regex applied by [`run_init`].
 ///
@@ -79,6 +93,9 @@ const PI_FILE_NAMES: [&str; 4] = ["STATUS.md", "INTENT.md", "INBOX.md", "QUESTIO
 /// - hook installation conflict — surfaces
 ///   [`HookInstallResult::ConflictRequiresForce`] as an error so the
 ///   PI is not silently left without a hook;
+/// - any I/O failure while ensuring the wkas-managed `.gitignore`
+///   block (read, atomic write, rename) — see
+///   [`crate::gitignore::ensure_gitignore_entries`];
 /// - any I/O failure while writing the four template files;
 /// - existing `topic/<slug>` branch (refused before any filesystem
 ///   side effect so a re-run on a half-failed init does not silently
@@ -137,9 +154,17 @@ pub fn run_init(slug: &str, project_root: &Path, json: bool) -> Result<()> {
         ));
     }
 
+    let gitignore_modified = ensure_gitignore_entries(project_root, GITIGNORE_WKAS_ENTRIES)
+        .with_context(|| {
+            format!(
+                "failed to ensure wkas-managed `.gitignore` entries at `{}`",
+                project_root.display()
+            )
+        })?;
+
     write_topic_templates(&topic_dir, slug)?;
 
-    let commit_oid = commit_scaffold_on_main(&repo, slug)?;
+    let commit_oid = commit_scaffold_on_main(&repo, slug, gitignore_modified)?;
 
     // Create the branch directly from the scaffold commit OID. We
     // bypass `git_ops::create_topic_branch` here because that helper
@@ -163,6 +188,7 @@ pub fn run_init(slug: &str, project_root: &Path, json: bool) -> Result<()> {
         "main_commit": commit_oid.to_string(),
         "intent_path": intent_rel,
         "hook_status": hook_label,
+        "gitignore_modified": gitignore_modified,
     });
     let verb_object = format!("initialized topic {slug}");
     println!(
@@ -290,13 +316,66 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Selectively stage and commit the four scaffolded PI files on the
-/// current branch (which `run_init` calls while `HEAD` points at
-/// `main`). Returns the new commit's `Oid`.
+/// Stage one workdir-relative path into a scratch [`git2::Index`] by
+/// reading the file from disk, writing a blob, and pushing a manual
+/// [`git2::IndexEntry`]. Used by [`commit_scaffold_on_main`] for both
+/// the four PI files and `.gitignore` (when modified).
+fn stage_workdir_path(
+    repo: &Repository,
+    scratch: &mut git2::Index,
+    workdir: &Path,
+    rel: &Path,
+) -> Result<()> {
+    let abs = workdir.join(rel);
+    let bytes = fs::read(&abs)
+        .with_context(|| format!("failed to read scaffolded `{}`", abs.display()))?;
+    let blob_oid = repo
+        .blob(&bytes)
+        .with_context(|| format!("failed to write blob for `{}`", rel.display()))?;
+    // BORROW: `rel.to_string_lossy()` allocates only when the path
+    // contains non-UTF-8 bytes (never the case under
+    // `__threads__/<slug>/<NAME>.md` or the literal `.gitignore`);
+    // the resulting `Cow` is consumed immediately into the entry's
+    // owned byte vec.
+    let path_str = rel.to_string_lossy();
+    // CAST: blob length on a sane filesystem fits in `u32` (PI
+    // template files are short markdown; `.gitignore` for a wkas
+    // project is a handful of lines). A >4 GiB scaffolded file would
+    // imply a bug elsewhere; truncation here would silently mismatch
+    // the index entry's `file_size` against the blob.
+    #[allow(clippy::cast_possible_truncation)]
+    let file_size = bytes.len() as u32;
+    let entry = git2::IndexEntry {
+        ctime: git2::IndexTime::new(0, 0),
+        mtime: git2::IndexTime::new(0, 0),
+        dev: 0,
+        ino: 0,
+        // EXPLICIT: `0o100_644` is the canonical git mode for a
+        // regular non-executable file blob.
+        mode: 0o100_644,
+        uid: 0,
+        gid: 0,
+        file_size,
+        id: blob_oid,
+        flags: 0,
+        flags_extended: 0,
+        path: path_str.as_bytes().to_vec(),
+    };
+    scratch
+        .add(&entry)
+        .with_context(|| format!("failed to stage `{}` in scratch index", rel.display()))?;
+    Ok(())
+}
+
+/// Selectively stage and commit the scaffolded PI files (and
+/// optionally `.gitignore`) on the current branch — which `run_init`
+/// calls while `HEAD` points at `main`. Returns the new commit's
+/// `Oid`.
 ///
 /// Builds the commit tree from a scratch [`git2::Index`] seeded from
-/// `HEAD`'s tree (when one exists) and overlays only the four PI files
-/// via `repo.blob` + a manual [`git2::IndexEntry`]. This selective
+/// `HEAD`'s tree (when one exists) and overlays only the four PI
+/// files (plus `.gitignore` when `include_gitignore` is true) via
+/// `repo.blob` + a manual [`git2::IndexEntry`]. This selective
 /// approach mirrors `commands::pi::ack`'s `commit_pending_pi_edits` so
 /// any unrelated content already staged in the user's on-disk index
 /// cannot leak into the scaffold commit's tree. The user's on-disk
@@ -305,7 +384,11 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
 ///
 /// libgit2's [`Repository::commit`] does NOT run git hooks — see the
 /// module-level note on hook bypass.
-fn commit_scaffold_on_main(repo: &Repository, slug: &str) -> Result<git2::Oid> {
+fn commit_scaffold_on_main(
+    repo: &Repository,
+    slug: &str,
+    include_gitignore: bool,
+) -> Result<git2::Oid> {
     // The four PI-file paths, relative to the project root. These are
     // the only entries we overlay onto the scratch index.
     let topic_rel = Path::new("__threads__").join(slug);
@@ -326,42 +409,17 @@ fn commit_scaffold_on_main(repo: &Repository, slug: &str) -> Result<git2::Oid> {
 
     for name in PI_FILE_NAMES {
         let rel = topic_rel.join(name);
-        let abs = workdir.join(&rel);
-        let bytes = fs::read(&abs)
-            .with_context(|| format!("failed to read scaffolded `{}`", abs.display()))?;
-        let blob_oid = repo
-            .blob(&bytes)
-            .with_context(|| format!("failed to write blob for `{}`", rel.display()))?;
-        // BORROW: `rel.to_string_lossy()` allocates only when the path
-        // contains non-UTF-8 bytes (never the case under
-        // `__threads__/<slug>/<NAME>.md`); the resulting `Cow` is
-        // consumed immediately into the entry's owned byte vec.
-        let path_str = rel.to_string_lossy();
-        // CAST: blob length on a sane filesystem fits in `u32` (PI
-        // template files are short markdown). A >4 GiB scaffold file
-        // would imply a bug elsewhere; truncation here would silently
-        // mismatch the index entry's `file_size` against the blob.
-        #[allow(clippy::cast_possible_truncation)]
-        let file_size = bytes.len() as u32;
-        let entry = git2::IndexEntry {
-            ctime: git2::IndexTime::new(0, 0),
-            mtime: git2::IndexTime::new(0, 0),
-            dev: 0,
-            ino: 0,
-            // EXPLICIT: `0o100_644` is the canonical git mode for a
-            // regular non-executable file blob.
-            mode: 0o100_644,
-            uid: 0,
-            gid: 0,
-            file_size,
-            id: blob_oid,
-            flags: 0,
-            flags_extended: 0,
-            path: path_str.as_bytes().to_vec(),
-        };
-        scratch
-            .add(&entry)
-            .with_context(|| format!("failed to stage `{}` in scratch index", rel.display()))?;
+        stage_workdir_path(repo, &mut scratch, workdir, &rel)?;
+    }
+    if include_gitignore {
+        // EXPLICIT: only overlay `.gitignore` when
+        // `ensure_gitignore_entries` actually modified the file. A
+        // no-op gitignore on re-run for a sibling topic must not
+        // re-stage `.gitignore` (the on-disk content is identical to
+        // HEAD's tree entry, so the scratch-index commit would still
+        // succeed, but skipping the stage avoids needless blob writes
+        // and keeps the commit minimal).
+        stage_workdir_path(repo, &mut scratch, workdir, Path::new(".gitignore"))?;
     }
 
     let tree_oid = scratch
@@ -400,6 +458,12 @@ fn commit_scaffold_on_main(repo: &Repository, slug: &str) -> Result<git2::Oid> {
         let rel = topic_rel.join(name);
         on_disk_index
             .add_path(&rel)
+            .with_context(|| format!("failed to refresh on-disk index for `{}`", rel.display()))?;
+    }
+    if include_gitignore {
+        let rel = Path::new(".gitignore");
+        on_disk_index
+            .add_path(rel)
             .with_context(|| format!("failed to refresh on-disk index for `{}`", rel.display()))?;
     }
     on_disk_index

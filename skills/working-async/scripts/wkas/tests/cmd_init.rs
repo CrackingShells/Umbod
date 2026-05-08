@@ -6,6 +6,14 @@
 //! files land under `<project_root>/__threads__/<slug>/` on `main`,
 //! `topic/<slug>` is created from that scaffold commit, and no
 //! worktree directory is created under `<project_root>/.wkas/`.
+//!
+//! `wkas init` does write a wkas-managed `.wkas/` rule into
+//! `<project_root>/.gitignore` so machine-local runtime state under
+//! `<topic_root>/.wkas/` (ack marker, stall counter, `cycle.lock`)
+//! does not surface as untracked clutter in `git status`. The block
+//! is sentinel-bracketed and idempotent across topics; user-authored
+//! rules outside the block are preserved verbatim. See the dedicated
+//! tests below.
 
 use std::fs;
 use std::path::Path;
@@ -61,9 +69,7 @@ fn cmd_init_happy_path_writes_templates_and_commits_on_main() {
     let dir = tempdir().unwrap();
     let repo = init_repo_with_main_commit(dir.path());
 
-    // Capture .gitignore baseline so we can prove init does not touch it.
     let gitignore_path = dir.path().join(".gitignore");
-    let gitignore_before: Option<String> = fs::read_to_string(&gitignore_path).ok();
 
     run_init("my-topic", dir.path(), false).expect("init must succeed");
 
@@ -135,12 +141,140 @@ fn cmd_init_happy_path_writes_templates_and_commits_on_main() {
     assert!(hook_body.contains(HOOK_SENTINEL));
     assert!(hook_body.contains("wkas validate"));
 
-    // .gitignore is untouched. If it didn't exist before, it must not
-    // exist after; if it did, contents must match exactly.
-    let gitignore_after: Option<String> = fs::read_to_string(&gitignore_path).ok();
+    // .gitignore exists, carries the wkas-managed `.wkas/` rule
+    // inside the sentinel-bracketed block.
+    let gitignore_after = fs::read_to_string(&gitignore_path).expect(".gitignore must exist");
+    assert!(
+        gitignore_after.contains("\n.wkas/\n") || gitignore_after.starts_with(".wkas/\n"),
+        "`.wkas/` rule missing in .gitignore: {gitignore_after}",
+    );
+    assert!(
+        gitignore_after.contains("# >>> wkas-managed (do not edit between these markers) >>>"),
+        "opening sentinel missing: {gitignore_after}",
+    );
+    assert!(
+        gitignore_after.contains("# <<< wkas-managed <<<"),
+        "closing sentinel missing: {gitignore_after}",
+    );
+}
+
+#[test]
+fn cmd_init_writes_wkas_gitignore_rule() {
+    if !git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+
+    let gitignore_path = dir.path().join(".gitignore");
+    assert!(
+        !gitignore_path.exists(),
+        "fixture precondition: .gitignore must not exist before init",
+    );
+
+    run_init("alpha", dir.path(), false).expect("init must succeed");
+
+    let body = fs::read_to_string(&gitignore_path).expect(".gitignore must exist after init");
+    let lines: Vec<&str> = body.lines().collect();
+    let begin_idx = lines
+        .iter()
+        .position(|l| l.trim_end() == "# >>> wkas-managed (do not edit between these markers) >>>")
+        .expect("opening sentinel must be present");
+    let end_idx = lines
+        .iter()
+        .position(|l| l.trim_end() == "# <<< wkas-managed <<<")
+        .expect("closing sentinel must be present");
+    assert!(
+        end_idx > begin_idx,
+        "closing sentinel must follow opening sentinel",
+    );
+    let inside: Vec<&&str> = lines[(begin_idx + 1)..end_idx].iter().collect();
+    assert!(
+        inside.iter().any(|l| l.trim_end() == ".wkas/"),
+        "`.wkas/` rule must be inside the sentinel block: {body}",
+    );
+}
+
+#[test]
+fn cmd_init_gitignore_idempotent() {
+    if !git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+
+    run_init("alpha", dir.path(), false).expect("first init must succeed");
+    run_init("bravo", dir.path(), false).expect("second init must succeed");
+
+    let body = fs::read_to_string(dir.path().join(".gitignore"))
+        .expect(".gitignore must exist after init");
+    let wkas_count = body.lines().filter(|l| l.trim_end() == ".wkas/").count();
     assert_eq!(
-        gitignore_before, gitignore_after,
-        ".gitignore must not be modified by `wkas init`",
+        wkas_count, 1,
+        "`.wkas/` rule must appear exactly once across topics: {body}",
+    );
+    let begin_count = body
+        .lines()
+        .filter(|l| l.trim_end() == "# >>> wkas-managed (do not edit between these markers) >>>")
+        .count();
+    let end_count = body
+        .lines()
+        .filter(|l| l.trim_end() == "# <<< wkas-managed <<<")
+        .count();
+    assert_eq!(begin_count, 1, "opening sentinel must appear once: {body}");
+    assert_eq!(end_count, 1, "closing sentinel must appear once: {body}");
+}
+
+#[test]
+fn cmd_init_gitignore_preserves_user_rules() {
+    if !git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+
+    // Pre-populate .gitignore with user rules and commit so the dirty
+    // check inside run_init does not refuse.
+    let gitignore_path = dir.path().join(".gitignore");
+    fs::write(&gitignore_path, "target/\nnode_modules/\n").unwrap();
+    {
+        let mut idx = repo.index().unwrap();
+        idx.add_path(Path::new(".gitignore")).unwrap();
+        idx.write().unwrap();
+        let tree_oid = idx.write_tree().unwrap();
+        let tree = repo.find_tree(tree_oid).unwrap();
+        let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
+        let parent = repo.head().unwrap().peel_to_commit().unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "add user gitignore", &tree, &[&parent])
+            .unwrap();
+    }
+
+    run_init("alpha", dir.path(), false).expect("init must succeed");
+
+    let body = fs::read_to_string(&gitignore_path).expect(".gitignore must exist after init");
+    assert!(
+        body.contains("target/\n"),
+        "user rule `target/` must be preserved verbatim: {body}",
+    );
+    assert!(
+        body.contains("node_modules/\n"),
+        "user rule `node_modules/` must be preserved verbatim: {body}",
+    );
+    assert!(
+        body.contains(".wkas/"),
+        "wkas-managed `.wkas/` rule must be appended: {body}",
+    );
+    // User rules must come before the sentinel block (we append).
+    let target_pos = body.find("target/").unwrap();
+    let sentinel_pos = body
+        .find("# >>> wkas-managed")
+        .expect("sentinel must be present");
+    assert!(
+        target_pos < sentinel_pos,
+        "wkas block must be appended after user rules, not prepended: {body}",
     );
 }
 

@@ -19,6 +19,11 @@ pub mod questions;
 #[path = "git_ops.rs"]
 pub mod git_ops;
 
+/// `.gitignore` helper that writes the wkas-managed `.wkas/` rule
+/// inside a sentinel-bracketed block. See `src/gitignore.rs`.
+#[path = "gitignore.rs"]
+pub mod gitignore;
+
 #[path = "cycles.rs"]
 pub mod cycles;
 
