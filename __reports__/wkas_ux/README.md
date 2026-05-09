@@ -5,6 +5,7 @@ UX observations and enhancement notices for the `wkas` CLI surfaced during the V
 | # | File | Type | Date | Status |
 |---|------|------|------|--------|
 | 00 | [00-inbox_ack_item_ids_v0.md](00-inbox_ack_item_ids_v0.md) | notice | 2026-05-08 | **open** |
+| 01 | [01-finish_cycle_commits_roadmap_files_v0.md](01-finish_cycle_commits_roadmap_files_v0.md) | notice | 2026-05-10 | **open** |
 
 ## Status
 
