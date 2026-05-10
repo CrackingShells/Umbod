@@ -25,12 +25,14 @@
 //! stall counter probes are surfaced but not executed. Tests rely on
 //! this for state-pure assertions.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context as _, Result};
 use git2::Repository;
 use serde::Serialize;
 
+use crate::commands::llm::inbox_ack::{build_inbox_entry_views, InboxEntryView};
 use crate::cycles::{cycle_dir_path, latest_cycle};
 use crate::git_ops::GitSnapshotLoader;
 use crate::state::{auto_flip, write_status, AutoFlipEvent};
@@ -128,6 +130,13 @@ pub struct WakeOutput {
     /// Auto-flip events recorded across all topics this wake (not just
     /// the chosen topic). The PI sees every state mutation surfaced.
     pub auto_flips: Vec<AutoFlipJson>,
+    /// Current INBOX entries for the chosen topic, each carrying the
+    /// SHA-256 id that `wkas inbox-ack --items <id>` accepts. Empty
+    /// when `chosen` is `None` or when INBOX is empty.
+    ///
+    /// Sourced via [`build_inbox_entry_views`] so the ids are
+    /// byte-equal to what `inbox-ack` will verify.
+    pub inbox: Vec<InboxEntryView>,
     /// Diagnostic for the empty-result case. Set to
     /// `"no_eligible_topic"` when `chosen` is `None`; empty otherwise.
     pub result: String,
@@ -228,15 +237,21 @@ pub fn run_wake(project_root: &Path, dry_run: bool, json: bool) -> Result<()> {
 
     let chosen = select_next_topic(post_flip, &FsCycleClock);
 
-    // Step 4: build manifest paths against the chosen topic.
+    // Step 4: build manifest paths and INBOX views against the chosen
+    // topic. INBOX-read failures degrade to an empty list rather than a
+    // hard error — `wake` runs even when INBOX is missing (fresh
+    // topic), and surfacing ids is best-effort relative to picking a
+    // topic.
     let output = match chosen {
         Some(t) => {
             let manifest_paths = build_manifest_paths(&t)?;
+            let inbox = read_inbox_entry_views(&t);
             WakeOutput {
                 chosen: Some(t.slug.clone()),
                 branch: Some(format!("topic/{slug}", slug = t.slug)),
                 manifest_paths,
                 auto_flips: all_events,
+                inbox,
                 result: String::new(),
             }
         }
@@ -245,6 +260,7 @@ pub fn run_wake(project_root: &Path, dry_run: bool, json: bool) -> Result<()> {
             branch: None,
             manifest_paths: Vec::new(),
             auto_flips: all_events,
+            inbox: Vec::new(),
             result: "no_eligible_topic".to_owned(),
         },
     };
@@ -294,6 +310,17 @@ fn build_manifest_paths(topic: &Topic) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
+/// Read `topic.inbox_path` and return the [`InboxEntryView`] list.
+///
+/// Best-effort: any I/O failure (missing file, transient FS error)
+/// degrades to an empty list. `wake` must keep producing a usable
+/// manifest even when INBOX is absent (fresh topic) or unreadable.
+fn read_inbox_entry_views(topic: &Topic) -> Vec<InboxEntryView> {
+    // BORROW: `inbox_text` is owned; the views borrow nothing back.
+    let inbox_text = fs::read_to_string(&topic.inbox_path).unwrap_or_default();
+    build_inbox_entry_views(&inbox_text)
+}
+
 /// Print the wake result in human-readable form.
 fn print_human(out: &WakeOutput) {
     if let Some(slug) = out.chosen.as_ref() {
@@ -305,6 +332,18 @@ fn print_human(out: &WakeOutput) {
             println!("  manifest (read in order):");
             for p in &out.manifest_paths {
                 println!("    - {}", p.display());
+            }
+        }
+        if !out.inbox.is_empty() {
+            println!(
+                "  INBOX entries (pass id to `wkas inbox-ack --items <id>`):"
+            );
+            for entry in &out.inbox {
+                let short = crate::commands::llm::inbox_ack::short_entry_id(&entry.id);
+                println!(
+                    "    - [ID {short}…]  {preview}",
+                    preview = entry.preview,
+                );
             }
         }
     } else {

@@ -262,6 +262,96 @@ fn cmd_wake_emits_manifest_paths_for_chosen_topic() {
     );
 }
 
+#[test]
+fn wake_json_includes_inbox_entries_with_ids() {
+    // Regression for the wkas_ux/00-inbox_ack_item_ids notice. Two
+    // INBOX entries are appended to the chosen topic; wake --json
+    // must surface them with stable SHA-256 ids that match what
+    // inbox-ack would verify against.
+    let bin = wkas_bin();
+    if !bin.exists() {
+        eprintln!("skipping: release binary not built at {}", bin.display());
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+
+    // Append two real-shaped INBOX entries via the topic helper.
+    let topic = wkas::topics::enumerate_topics(dir.path())
+        .unwrap()
+        .into_iter()
+        .find(|t| t.slug == "alpha")
+        .unwrap();
+    wkas::topics::append_inbox(&topic, "ts-1\nfirst entry body\n\n").unwrap();
+    wkas::topics::append_inbox(&topic, "ts-2\nsecond entry body\n\n").unwrap();
+
+    let output = Command::new(&bin)
+        .args(["--json", "wake"])
+        .current_dir(dir.path())
+        .output()
+        .expect("failed to spawn wkas binary");
+    assert!(
+        output.status.success(),
+        "wake exited non-zero; stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let json: serde_json::Value =
+        serde_json::from_str(&stdout).expect("wake stdout must be valid JSON");
+
+    let inbox = json
+        .get("inbox")
+        .and_then(|v| v.as_array())
+        .expect("wake JSON must have an `inbox` array");
+    assert_eq!(inbox.len(), 2, "two INBOX entries surfaced; got {json}");
+
+    // Verify each entry shape: 64-char hex id, non-empty preview, full_text.
+    for entry in inbox {
+        let id = entry
+            .get("id")
+            .and_then(|v| v.as_str())
+            .expect("entry must have a string id");
+        assert_eq!(
+            id.len(),
+            64,
+            "id must be 64-char SHA-256 hex; got `{id}` ({} chars)",
+            id.len(),
+        );
+        assert!(
+            id.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+            "id must be lowercase ASCII hex; got `{id}`",
+        );
+        let preview = entry
+            .get("preview")
+            .and_then(|v| v.as_str())
+            .expect("entry must have a string preview");
+        assert!(!preview.is_empty(), "preview must be non-empty");
+        let full_text = entry
+            .get("full_text")
+            .and_then(|v| v.as_str())
+            .expect("entry must have a string full_text");
+        // Re-hashing full_text must reproduce id — this is the contract
+        // that prevents drift between wake's surfaced ids and what
+        // inbox-ack will accept.
+        let recomputed = wkas::commands::llm::inbox_ack::entry_digest(full_text);
+        assert_eq!(
+            recomputed, id,
+            "id must equal entry_digest(full_text); got id=`{id}` recomputed=`{recomputed}`"
+        );
+    }
+
+    // End-to-end contract: feeding the surfaced ids back into
+    // run_inbox_ack must succeed without "did not match" errors.
+    // This is the byte-equality proof tying the two surfaces together.
+    let ids: Vec<String> = inbox
+        .iter()
+        .map(|e| e.get("id").and_then(|v| v.as_str()).unwrap().to_owned())
+        .collect();
+    wkas::commands::llm::inbox_ack::run_inbox_ack("alpha", &ids, dir.path(), false)
+        .expect("ids surfaced by wake must round-trip through inbox-ack");
+}
+
 // --- diff -------------------------------------------------------------------
 
 #[test]

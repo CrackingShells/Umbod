@@ -309,10 +309,31 @@ pub enum Command {
     },
 
     /// Acknowledge consumed INBOX items so the CLI can clear them atomically.
-    #[command(next_help_heading = "LLM signaling", about = "[LLM] Acknowledge INBOX items")]
+    ///
+    /// Each `--items` value is the lowercase 64-char SHA-256 hex digest
+    /// of an INBOX entry's normalized text. ids come from `wkas wake` /
+    /// `wkas show` output (the `inbox[].id` field in `--json` mode, or
+    /// the `[ID <hex>…]` prefix in human mode).
+    ///
+    /// Example:
+    ///   wkas inbox-ack alpha --items dc6a9a68a1c0b2d3e4f50617283940a1b2c3d4e5f6071829304a5b6c7d8e9f01,dc6a9a68a1c0b2d3e4f50617283940a1b2c3d4e5f6071829304a5b6c7d8e9f02
+    #[command(
+        next_help_heading = "LLM signaling",
+        about = "[LLM] Acknowledge INBOX items",
+        long_about = "Acknowledge consumed INBOX items so the CLI can clear them atomically.\n\
+                      \n\
+                      Each --items value is the lowercase 64-char SHA-256 hex digest of an \
+                      INBOX entry's normalized text. ids come from `wkas wake` / `wkas show` \
+                      output (the `inbox[].id` field in --json mode, or the `[ID <hex>…]` \
+                      prefix in human mode).\n\
+                      \n\
+                      Example:\n  \
+                      wkas inbox-ack alpha --items dc6a9a68a1c0b2d3e4f50617283940a1b2c3d4e5f6071829304a5b6c7d8e9f01,dc6a9a68a1c0b2d3e4f50617283940a1b2c3d4e5f6071829304a5b6c7d8e9f02"
+    )]
     InboxAck {
         topic: String,
-        /// Comma-separated INBOX item IDs to clear.
+        /// Comma-separated INBOX item ids (lowercase 64-char SHA-256
+        /// hex). ids come from `wkas wake` / `wkas show` output.
         #[arg(long, value_delimiter = ',')]
         items: Vec<String>,
     },
