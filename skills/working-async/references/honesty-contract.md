@@ -76,7 +76,7 @@ Four outcomes, chosen at `wkas finish-cycle --outcome <…>`:
 |---------|------|---------------|
 | `open` | Default. Routine cycle, more work next time. | No special signal to PI beyond per-cadence review. |
 | `proposed-resolution` | Topic is complete in the agent's judgement. | Sets `proposed_resolution: true` in STATUS; PI confirms with `wkas close`. Do not use speculatively. |
-| `blocked-on-questions` | An open Q in `QUESTIONS.md` cannot be answered from available context. | Question was recorded mid-cycle via `wkas ask`. Cycle exits via `wkas finish-cycle --outcome blocked-on-questions`. |
+| `blocked-on-questions` | An open hard Q in `QUESTIONS.md` cannot be answered from available context. | Question was recorded mid-cycle via `wkas ask --hard` (soft questions never gate the cycle — see §6). Cycle exits via `wkas finish-cycle --outcome blocked-on-questions`. |
 | `escalated` | A promote-to-Code trigger has been met (§5). | Agent does NOT continue producing work after escalating. Trigger is written into `--escalation-reason`. |
 
 Choosing the wrong outcome is itself a contract violation. In particular:
