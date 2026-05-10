@@ -12,7 +12,7 @@ use serde_json::json;
 
 use crate::commands::pi::style::{Styler, Tier};
 use crate::cycles::{cycle_dir_path, latest_cycle, validate_handoff, HandoffFrontmatter};
-use crate::questions::{parse_questions, Question};
+use crate::questions::{parse_questions, Question, QuestionPriority};
 use crate::state::TopicState;
 use crate::topics::{enumerate_topics, Topic};
 
@@ -143,7 +143,14 @@ fn render_asks_human(rows: &[AsksRow], styler: &Styler) -> String {
                 n = row.open_questions.len(),
             ));
             for q in &row.open_questions {
-                out.push_str(&format!("    - {} {}\n", q.id, q.prompt));
+                // Soft questions get a `[soft]` marker so the PI can
+                // tell at a glance which questions actually gate the
+                // cycle (hard, unmarked) and which are steering-only.
+                let tag = match q.priority {
+                    QuestionPriority::Hard => "",
+                    QuestionPriority::Soft => " [soft]",
+                };
+                out.push_str(&format!("    - {} {}{tag}\n", q.id, q.prompt));
             }
         }
         if let Some(n) = row.latest_cycle {
@@ -162,10 +169,15 @@ fn render_asks_json(rows: &[AsksRow]) -> String {
                 .open_questions
                 .iter()
                 .map(|q| {
+                    let priority_label = match q.priority {
+                        QuestionPriority::Hard => "hard",
+                        QuestionPriority::Soft => "soft",
+                    };
                     json!({
                         "id": q.id,
                         "prompt": q.prompt,
                         "asked_cycle": q.asked_cycle,
+                        "priority": priority_label,
                     })
                 })
                 .collect();

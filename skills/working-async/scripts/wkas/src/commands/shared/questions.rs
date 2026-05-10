@@ -30,7 +30,7 @@ use anyhow::{Context as _, Result};
 use serde_json::json;
 
 use crate::commands::pi::style::{Styler, Tier};
-use crate::questions::{parse_questions, Question};
+use crate::questions::{parse_questions, Question, QuestionPriority};
 use crate::state::TopicState;
 use crate::topics::{enumerate_topics, Topic};
 
@@ -262,7 +262,17 @@ fn render_human(rows: &[Row], styler: &Styler) -> String {
     for row in rows {
         let topic_cell = format!("{:<topic_w$}", row.slug);
         let id_cell = format!("{:<id_w$}", row.question.id);
-        let prompt_cell = format!("{:<prompt_w$}", snippet(&row.question.prompt, prompt_w));
+        // Soft questions get a leading `[soft] ` marker on the prompt
+        // so the PI can distinguish steering questions from blocking
+        // ones at a glance. Hard is the default and prints unmarked.
+        let prompt_text = match row.question.priority {
+            QuestionPriority::Hard => snippet(&row.question.prompt, prompt_w),
+            QuestionPriority::Soft => snippet(
+                &format!("[soft] {prompt}", prompt = row.question.prompt),
+                prompt_w,
+            ),
+        };
+        let prompt_cell = format!("{prompt_text:<prompt_w$}");
         let cycle_cell = format!(
             "{:<cycle_w$}",
             row.question
@@ -297,12 +307,20 @@ fn render_json(rows: &[Row]) -> String {
     let entries: Vec<serde_json::Value> = rows
         .iter()
         .map(|r| {
+            // `priority` is always populated (legacy questions resolve
+            // to "hard" via the parser default) so consumers can rely
+            // on the field being present in every row.
+            let priority_label = match r.question.priority {
+                QuestionPriority::Hard => "hard",
+                QuestionPriority::Soft => "soft",
+            };
             json!({
                 "topic": r.slug,
                 "topic_state": format!("{}", r.state),
                 "id": r.question.id,
                 "prompt": r.question.prompt,
                 "asked_cycle": r.question.asked_cycle,
+                "priority": priority_label,
                 "answer": r.question.answer,
                 "status": if r.is_open() { "open" } else { "answered" },
             })

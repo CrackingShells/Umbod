@@ -1,5 +1,5 @@
-//! `wkas ask <topic> "<question>"` — atomic append to a topic's
-//! `QUESTIONS.md` with an auto-incremented Q-ID.
+//! `wkas ask <topic> "<question>" [--hard]` — atomic append to a
+//! topic's `QUESTIONS.md` with an auto-incremented Q-ID.
 //!
 //! Step 1 of the cmd-llm-signaling leaf. Atomically:
 //!
@@ -10,14 +10,28 @@
 //!    drafting the very first question for a brand-new topic).
 //! 3. Delegates to [`append_question`], which mints the next `Q-NNN`,
 //!    writes the section atomically (temp + rename), and returns the
-//!    minted ID.
-//! 4. Prints the minted ID + topic slug as either a single-line human
-//!    summary or a `{ "q_id": ..., "topic": ... }` JSON object.
+//!    minted ID. The per-question priority is recorded as
+//!    `*priority: soft*` (default) or `*priority: hard*` (when `--hard`
+//!    was passed).
+//! 4. Prints the minted ID + topic slug + priority as either a
+//!    single-line human summary or a
+//!    `{ "q_id": ..., "topic": ..., "priority": "soft"|"hard" }` JSON
+//!    object.
 //!
 //! Re-using [`append_question`] keeps the on-disk format and the
 //! atomicity guarantee in one place: the writer is exercised by
 //! `tests/questions_parser.rs` and now (transitively) by the cmd-ask
 //! integration tests.
+//!
+//! # Soft vs hard semantics
+//!
+//! Soft `wkas ask` records a steering question without halting the
+//! cycle: the topic stays `active`, the agent keeps producing the work
+//! it can do without the answer, and the open question surfaces in
+//! `wkas asks` / `wkas questions` so the PI sees it. Hard `wkas ask`
+//! preserves the legacy "cycle cannot proceed" semantic: the next
+//! `wkas wake` observes the topic as `blocked` and the agent stops
+//! until the PI fills the `*answer:*` block.
 
 use std::path::Path;
 
@@ -25,29 +39,35 @@ use anyhow::{anyhow, Context as _, Result};
 use serde::Serialize;
 
 use crate::cycles::latest_cycle;
-use crate::questions::append_question;
+use crate::questions::{append_question, QuestionPriority};
 use crate::topics::{enumerate_topics, Topic};
 
 /// JSON output schema for `wkas ask`.
 ///
-/// Mirrors the leaf spec's `{ "q_id": "Q-NNN", "topic": "<slug>" }`
-/// shape. Field order matches the declaration order; `serde_json`
-/// emits keys in struct order.
+/// Mirrors the leaf spec's `{ "q_id": "Q-NNN", "topic": "<slug>",
+/// "priority": "soft"|"hard" }` shape. Field order matches the
+/// declaration order; `serde_json` emits keys in struct order.
 #[derive(Debug, Clone, Serialize)]
 pub struct AskOutput {
     /// The newly minted Q-ID (e.g. `Q-001`).
     pub q_id: String,
     /// The topic slug that received the question.
     pub topic: String,
+    /// Priority recorded for this question — `"soft"` or `"hard"`. The
+    /// agent uses this to confirm what was actually written to disk.
+    pub priority: &'static str,
 }
 
 /// Run the `wkas ask` command end-to-end.
 ///
 /// `project_root` is the project / worktree root; tests bypass the
-/// cwd resolver in [`crate::commands::llm::ask`] and pass an explicit
-/// `tempfile::tempdir()` path here. `json` toggles the output shape:
-/// `false` prints a single-line human summary; `true` prints a JSON
-/// object with `q_id` and `topic` fields.
+/// cwd resolver in [`crate::commands::llm`] and pass an explicit
+/// `tempfile::tempdir()` path here. `hard` mirrors the clap flag:
+/// `false` (default) records the question as soft (cycle keeps
+/// running); `true` records it as hard so the next `wkas wake` flips
+/// the topic to `blocked`. `json` toggles the output shape: `false`
+/// prints a single-line human summary; `true` prints a JSON object
+/// with `q_id`, `topic`, and `priority` fields.
 ///
 /// # Errors
 ///
@@ -61,7 +81,13 @@ pub struct AskOutput {
 ///   `QUESTIONS.md`, or any I/O error during the atomic write);
 /// - JSON serialization fails when `json` is `true` (essentially
 ///   impossible for the closed schema).
-pub fn run_ask(topic: &str, question_text: &str, project_root: &Path, json: bool) -> Result<()> {
+pub fn run_ask(
+    topic: &str,
+    question_text: &str,
+    hard: bool,
+    project_root: &Path,
+    json: bool,
+) -> Result<()> {
     let topics = enumerate_topics(project_root).with_context(|| {
         format!(
             "failed to enumerate topics under `{}`",
@@ -77,12 +103,22 @@ pub fn run_ask(topic: &str, question_text: &str, project_root: &Path, json: bool
     let asked_cycle = latest_cycle(resolved)
         .with_context(|| format!("failed to read cycles for topic `{topic}`"))?;
 
-    let new_id = append_question(&resolved.questions_path, question_text, asked_cycle)
+    // EXPLICIT: the soft default is the new behaviour from R01-amendment
+    // "wkas-ask softening"; `--hard` opts back into the legacy blocking
+    // semantic for genuinely cycle-blocking questions.
+    let priority = if hard {
+        QuestionPriority::Hard
+    } else {
+        QuestionPriority::Soft
+    };
+
+    let new_id = append_question(&resolved.questions_path, question_text, asked_cycle, priority)
         .with_context(|| format!("failed to append question to QUESTIONS.md for topic `{topic}`"))?;
 
     let output = AskOutput {
         q_id: new_id,
         topic: resolved.slug.clone(),
+        priority: priority.label(),
     };
 
     if json {
@@ -90,8 +126,9 @@ pub fn run_ask(topic: &str, question_text: &str, project_root: &Path, json: bool
         println!("{s}");
     } else {
         println!(
-            "✓ ask: {q_id} appended to topic `{slug}`.",
+            "✓ ask: {q_id} ({prio}) appended to topic `{slug}`.",
             q_id = output.q_id,
+            prio = output.priority,
             slug = output.topic,
         );
     }

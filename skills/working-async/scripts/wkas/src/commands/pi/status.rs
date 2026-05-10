@@ -221,7 +221,12 @@ fn flip_label(evt: &AutoFlipEvent) -> String {
         AutoFlipEvent::NeedsPiReviewToActive { signal } => {
             format!("needs-pi-review→active ({})", signal_label(signal))
         }
-        AutoFlipEvent::BlockedToActive => "blocked→active (all questions answered)".to_owned(),
+        AutoFlipEvent::BlockedToActive => {
+            "blocked→active (all hard questions answered)".to_owned()
+        }
+        AutoFlipEvent::ActiveToBlocked { hard_open } => {
+            format!("active→blocked (hard open: {hard_open})")
+        }
         AutoFlipEvent::FlippedToStalled { counter } => {
             format!("active→stalled (counter={counter})")
         }

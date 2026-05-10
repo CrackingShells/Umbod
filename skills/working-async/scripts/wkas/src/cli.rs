@@ -301,11 +301,46 @@ pub enum Command {
 
     // ----- LLM signaling -----
     /// Atomically append a question to QUESTIONS.md with a stable ID.
-    #[command(next_help_heading = "LLM signaling", about = "[LLM] Ask a question")]
+    ///
+    /// Default behaviour records the question with `*priority: soft*` —
+    /// the cycle keeps running and the LLM can still produce useful
+    /// work around the open question. `--hard` writes
+    /// `*priority: hard*` instead, which causes the next `wkas wake` to
+    /// observe the topic as `blocked` until the PI answers.
+    ///
+    /// Use `--hard` when the cycle genuinely cannot proceed without the
+    /// answer. Use the default when the question is steering-shaped:
+    /// "I would like guidance, but I have non-blocking work to do
+    /// while you think about it."
+    #[command(
+        next_help_heading = "LLM signaling",
+        about = "[LLM] Ask a question (soft by default; --hard to block)",
+        long_about = "Atomically append a question to QUESTIONS.md with a stable ID.\n\
+                      \n\
+                      Default behaviour records the question as soft (`*priority: soft*`): \
+                      the cycle keeps running and the LLM can still produce useful work \
+                      around the open question. Pass --hard to write `*priority: hard*`, \
+                      which causes the next `wkas wake` to observe the topic as `blocked` \
+                      until the PI answers.\n\
+                      \n\
+                      Use --hard when the cycle genuinely cannot proceed without the \
+                      answer. Use the default when the question is steering-shaped: \
+                      \"I would like guidance, but I have non-blocking work to do while \
+                      you think about it.\"\n\
+                      \n\
+                      Legacy QUESTIONS.md files authored before the priority field \
+                      existed parse as all-hard so the original blocking semantic is \
+                      preserved on upgrade."
+    )]
     Ask {
         topic: String,
         /// The question text (atomic append; do not hand-edit QUESTIONS.md).
         question: String,
+        /// Mark the question as cycle-blocking (`*priority: hard*`).
+        /// Without this flag the question is recorded as soft and the
+        /// topic stays `active`.
+        #[arg(long)]
+        hard: bool,
     },
 
     /// Acknowledge consumed INBOX items so the CLI can clear them atomically.
