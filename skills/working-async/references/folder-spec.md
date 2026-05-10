@@ -6,6 +6,20 @@ rules, and the `_errands` convention. This document is the substrate spec.
 For per-cycle execution see `cycle-protocol.md`; for branching see
 `git-discipline.md`.
 
+## Contents
+
+- 1. Layout
+- 2. Role asymmetry
+- 3. STATUS.md schema
+- 4. State machine
+- 5. Auto-flip rules
+- 6. QUESTIONS.md format
+- 7. INBOX.md format
+- 8. Cycle dir immutability
+- 9. The `_errands` convention
+- 10. What lives at project root
+- See also
+
 ## 1. Layout
 
 `__threads__/` is the typed PI↔LLM blackboard. It sits next to — never

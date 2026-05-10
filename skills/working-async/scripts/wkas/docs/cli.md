@@ -3,10 +3,10 @@
 Full command reference for the `wkas` binary — the working-async runtime that
 algorithmically enforces the topic FSM, folder protocol, and cycle invariants
 so the LLM does not have to internalize them. For the substrate schema see
-`folder-spec.md`; for the per-cycle script see `cycle-protocol.md`; for the
-branching/tag conventions see `git-discipline.md`; for the outcome discipline
-that drives `finish-cycle` see `honesty-contract.md`; for the verifier
-sub-agent referenced under `finish-cycle` see `verifier-mandate.md`.
+`../../../references/folder-spec.md`; for the per-cycle script see `../../../references/cycle-protocol.md`; for the
+branching/tag conventions see `../../../references/git-discipline.md`; for the outcome discipline
+that drives `finish-cycle` see `../../../references/honesty-contract.md`; for the verifier
+sub-agent referenced under `finish-cycle` see `../../../references/verifier-mandate.md`.
 
 The surface is grouped into five audience buckets, visible in `wkas --help`
 via clap `next_help_heading`:
@@ -21,6 +21,17 @@ via clap `next_help_heading`:
 useful from either side (`validate`, `log`, `search-reports`, `questions`,
 `status`, `show`, `asks`); each is listed under its primary clap heading and
 marked `Shared` in the quick-reference table below.
+
+## Contents
+
+- 1. Quick reference
+- 2. Global flags
+- 3. Exit codes
+- 4. PI lifecycle (`init`, `pause`, `resume`, `reopen`, `close`, `priority`)
+- 5. PI read (`status`, `show`, `asks`, `next`, `validate`, `repair`, `log`, `search-reports`)
+- 6. PI signaling (`ack`, `inbox`, `questions`)
+- 7. LLM cycle (`wake`, `diff`, `begin-cycle`, `finish-cycle`, `abort-cycle`)
+- 8. LLM signaling (`ask`, `inbox-ack`)
 
 ## 1. Quick reference
 
@@ -112,7 +123,7 @@ legal commit-type list `wkas` itself emits is:
 |------|------------|-------|
 | `feat` | `wkas init` | `feat(<slug>): scaffold topic` (the four files appear on `main`) |
 | `pi-ack` | `wkas ack` | `pi-ack(<slug>): <summary>` when STATUS/INTENT/INBOX/QUESTIONS differ from HEAD; otherwise no commit |
-| `chore` | `wkas finish-cycle` | `chore(<slug>): close cycle-NNN` (the boundary commit; paired with the `cycle/<slug>/NNN` tag — see `git-discipline.md` §4) |
+| `chore` | `wkas finish-cycle` | `chore(<slug>): close cycle-NNN` (the boundary commit; paired with the `cycle/<slug>/NNN` tag — see `../../../references/git-discipline.md` §4) |
 
 PI acknowledgements are searchable by their type prefix:
 
@@ -121,7 +132,7 @@ git log --grep='^pi-ack' --oneline
 ```
 
 Mid-cycle commits emitted by the LLM agent (multiple per cycle, per
-`git-discipline.md` §3) are governed by the `committing-changes` skill
+`../../../references/git-discipline.md` §3) are governed by the `committing-changes` skill
 directly and use whatever Conventional Commits type fits the change
 (`feat` / `fix` / `docs` / `refactor` / …).
 
@@ -158,7 +169,7 @@ be kebab-case and unique under `__threads__/`.
 `wkas init` does **not** provision a worktree of `topic/<slug>`. The
 runtime that fires the cycle agent (Cowork / `claude --print` / cron)
 provisions its own worktree at a path of its choosing when it
-dispatches the agent (see `git-discipline.md` §2). On `main`, the four files are
+dispatches the agent (see `../../../references/git-discipline.md` §2). On `main`, the four files are
 visible to the PI directly; on `topic/<slug>` (and any worktree of it
 the runtime spawns), the same files are inherited from the scaffold
 commit.
@@ -178,7 +189,7 @@ a flag on the current `wkas init` command line.)
     $ wkas init crp-structure-function
     initialized __threads__/crp-structure-function/ on main; topic/crp-structure-function created
 
-**See also**: `folder-spec.md` §1 (layout), `git-discipline.md` §1
+**See also**: `../../../references/folder-spec.md` §1 (layout), `../../../references/git-discipline.md` §1
 (branch creation) and §2 (worktree ownership).
 
 ### `wkas pause` — park an active topic
@@ -203,7 +214,7 @@ the substrate.
     $ wkas pause crp-structure-function
     state: active → paused
 
-**See also**: `folder-spec.md` §4 (FSM).
+**See also**: `../../../references/folder-spec.md` §4 (FSM).
 
 ### `wkas resume` — re-enter from paused or stalled
 
@@ -213,7 +224,7 @@ the substrate.
 
 **Behavior**: Flips `state: paused → active` or `state: stalled → active`.
 This is the *only* exit from `stalled` — there is no auto-flip out of
-stalled, by design (the deferred-decision brake; see `folder-spec.md` §5).
+stalled, by design (the deferred-decision brake; see `../../../references/folder-spec.md` §5).
 Resets the per-topic stall counter.
 
 **Flags**: none.
@@ -228,7 +239,7 @@ Resets the per-topic stall counter.
     $ wkas resume crp-structure-function
     state: stalled → active (stall counter reset)
 
-**See also**: `folder-spec.md` §4 (FSM), §5 (stall counter mechanics).
+**See also**: `../../../references/folder-spec.md` §4 (FSM), §5 (stall counter mechanics).
 
 ### `wkas reopen` — re-enter a closed topic
 
@@ -256,7 +267,7 @@ elsewhere, is the runtime's concern.
     $ wkas reopen crp-structure-function --confirm
     state: closed → active (topic/crp-structure-function re-created off main)
 
-**See also**: `folder-spec.md` §4, `git-discipline.md` §2.
+**See also**: `../../../references/folder-spec.md` §4, `../../../references/git-discipline.md` §2.
 
 ### `wkas close` — mark a topic done
 
@@ -284,7 +295,7 @@ cleaning up its own worktree of `topic/<slug>` if it created one;
     $ wkas close crp-structure-function
     merged topic/crp-structure-function into main (--no-ff); state → closed
 
-**See also**: `git-discipline.md` §1 (`--no-ff` rationale), §2 (worktree
+**See also**: `../../../references/git-discipline.md` §1 (`--no-ff` rationale), §2 (worktree
 ownership: runtime, not `wkas`).
 
 ### `wkas priority` — set topic priority
@@ -309,7 +320,7 @@ rebalance of an active cycle.
     $ wkas priority grant-2026-jst high
     priority: normal → high
 
-**See also**: `folder-spec.md` §3 (STATUS schema).
+**See also**: `../../../references/folder-spec.md` §3 (STATUS schema).
 
 ---
 
@@ -341,8 +352,8 @@ live from filesystem ground truth; no caches.
     grant-2026-jst              needs-pi-review  normal 002   0/3
     _errands                    active           low    011   0/3
 
-**See also**: `folder-spec.md` §3 (computed-live fields), §5 (stall
-counter), `cycle-protocol.md` §1.
+**See also**: `../../../references/folder-spec.md` §3 (computed-live fields), §5 (stall
+counter), `../../../references/cycle-protocol.md` §1.
 
 ### `wkas show` — full topic detail
 
@@ -365,7 +376,7 @@ needed.
 
     $ wkas show crp-structure-function
 
-**See also**: `folder-spec.md` §3, `cycle-protocol.md` §3 (manifest order).
+**See also**: `../../../references/folder-spec.md` §3, `../../../references/cycle-protocol.md` §3 (manifest order).
 
 ### `wkas asks` — cross-topic "what does the LLM want?"
 
@@ -395,7 +406,7 @@ gate the topic FSM.
     crp-structure-function  Q-005  Should we widen scope to mutants? [soft]
     grant-2026-jst          Q-001  Section 4 budget cap for travel?
 
-**See also**: `folder-spec.md` §6 (QUESTIONS format), `wkas questions`
+**See also**: `../../../references/folder-spec.md` §6 (QUESTIONS format), `wkas questions`
 (richer filtering), `wkas ask --hard` for the soft/hard distinction.
 
 ### `wkas next` — predict next wake target
@@ -423,7 +434,7 @@ rationale.
     chosen: crp-structure-function
     rationale: priority=high, last_cycle_age=18h, auto_flips_applied=[IntentRevised]
 
-**See also**: `cycle-protocol.md` §2 (Step 0), `folder-spec.md` §5
+**See also**: `../../../references/cycle-protocol.md` §2 (Step 0), `../../../references/folder-spec.md` §5
 (auto-flip rules).
 
 ### `wkas validate` — validate or repair every topic
@@ -459,7 +470,7 @@ matters), so PI commits from `main` no longer trip the pre-commit hook.
     grant-2026-jst          ERR  STATUS.md: 'topic' (grant-2026) does not match folder name
     1 topic with violations; rerun with `wkas repair grant-2026-jst --confirm`
 
-**See also**: `wkas repair` (per-topic), `folder-spec.md` §3 (schema).
+**See also**: `wkas repair` (per-topic), `../../../references/folder-spec.md` §3 (schema).
 
 ### `wkas repair` — repair a single topic
 
@@ -485,7 +496,7 @@ prints the planned changes. `--confirm` applies them.
     plan: rewrite STATUS.md 'topic' field grant-2026 → grant-2026-jst
     (re-run with --confirm to apply)
 
-**See also**: `wkas validate`, `folder-spec.md` §3.
+**See also**: `wkas validate`, `../../../references/folder-spec.md` §3.
 
 ### `wkas log` — render a cycle's WORKLOG/HANDOFF
 
@@ -509,7 +520,7 @@ worktree and the LLM from re-deriving the path.
 
     $ wkas log crp-structure-function --cycle 2
 
-**See also**: `folder-spec.md` §1 (cycle dir layout), `cycle-protocol.md`
+**See also**: `../../../references/folder-spec.md` §1 (cycle dir layout), `../../../references/cycle-protocol.md`
 §3 (manifest order).
 
 ### `wkas search-reports` — search `__reports__/`
@@ -538,7 +549,7 @@ LLM's wake-up context-gathering.
     $ wkas search-reports "disulfide pattern" --topic crp-structure-function
     __reports__/crp-structure-function/r02-architecture.md:14: ...inhibitor-cystine-knot...
 
-**See also**: the `writing-reports` skill, `folder-spec.md` §10.
+**See also**: the `writing-reports` skill, `../../../references/folder-spec.md` §10.
 
 ---
 
@@ -582,7 +593,7 @@ discoverable from git history alone.
     $ wkas ack crp-structure-function
     state: needs-pi-review → active; pi-ack(crp-structure-function): clarified intent committed on main
 
-**See also**: `folder-spec.md` §5 (`WkasAck` signal class), Commit
+**See also**: `../../../references/folder-spec.md` §5 (`WkasAck` signal class), Commit
 conventions (above) for the `pi-ack` type.
 
 ### `wkas inbox` — append to INBOX
@@ -610,7 +621,7 @@ PI editing the file by hand, but safe under concurrent writes. With
 
     $ wkas inbox crp-structure-function --append "next cycle: also check oxidation state" --re-cycle 2
 
-**See also**: `folder-spec.md` §5, §7 (INBOX format and `re:` tag).
+**See also**: `../../../references/folder-spec.md` §5, §7 (INBOX format and `re:` tag).
 
 ### `wkas questions` — cross-topic question dashboard
 
@@ -648,7 +659,7 @@ without a recorded priority parse as hard and render unmarked. See
     Q-001  Does the disulfide pattern in CRP-X match the canonical knot?
            answer: yes — matches inhibitor-cystine-knot. — PI, 2026-05-03
 
-**See also**: `folder-spec.md` §6 (QUESTIONS format), `wkas ask --hard`
+**See also**: `../../../references/folder-spec.md` §6 (QUESTIONS format), `wkas ask --hard`
 for the soft/hard priority distinction.
 
 ---
@@ -666,10 +677,10 @@ for the soft/hard priority distinction.
 captured at the prior cycle's `begin-cycle`, ranks eligible topics by
 priority and last-cycle age, and returns the wake-up manifest: chosen
 topic, `topic/<slug>` branch name, resolved absolute paths to read in
-the documented order (see `cycle-protocol.md` §3), and the list of
+the documented order (see `../../../references/cycle-protocol.md` §3), and the list of
 auto-flips applied. `wake` does **not** change cwd and does not check
 out `topic/<slug>` — the runtime that fires the cycle agent is what
-provisions a worktree on that branch (see `git-discipline.md` §2). With
+provisions a worktree on that branch (see `../../../references/git-discipline.md` §2). With
 `--dry-run`, prints the selection without recording state.
 
 **Flags**:
@@ -690,8 +701,8 @@ provisions a worktree on that branch (see `git-discipline.md` §2). With
     auto_flips_applied: [IntentRevised]
     manifest_paths: ...
 
-**See also**: `cycle-protocol.md` §2 (Step 0), `folder-spec.md` §5
-(auto-flip rules), `git-discipline.md` §5 (snapshot refs).
+**See also**: `../../../references/cycle-protocol.md` §2 (Step 0), `../../../references/folder-spec.md` §5
+(auto-flip rules), `../../../references/git-discipline.md` §5 (snapshot refs).
 
 ### `wkas diff` — diff PI edits across cycles
 
@@ -718,7 +729,7 @@ content-hashed, not mtime-based).
 
     $ wkas diff crp-structure-function --from 2
 
-**See also**: `cycle-protocol.md` §3 (manifest item 9), `git-discipline.md`
+**See also**: `../../../references/cycle-protocol.md` §3 (manifest item 9), `../../../references/git-discipline.md`
 §5 (snapshot ref namespace).
 
 ### `wkas begin-cycle` — open a new cycle
@@ -756,8 +767,8 @@ into it) or `--abort-prior` (delete and start fresh) is passed.
     $ wkas begin-cycle crp-structure-function
     cycle-003 opened (snapshot: refs/wkas/snapshots/crp-structure-function/003)
 
-**See also**: `cycle-protocol.md` §4 (Step 2), `folder-spec.md` §6
-(open-Q hard-block), `git-discipline.md` §5 (snapshot ref).
+**See also**: `../../../references/cycle-protocol.md` §4 (Step 2), `../../../references/folder-spec.md` §6
+(open-Q hard-block), `../../../references/git-discipline.md` §5 (snapshot ref).
 
 ### `wkas finish-cycle` — finish a cycle atomically
 
@@ -782,7 +793,7 @@ ARTIFACTS}.md`; updates `STATUS.md` per the cadence policy
 optionally updates `__roadmap__/` via the `dirtree-rdm` integration;
 emits the boundary commit `chore(<slug>): close cycle-NNN`; tags
 `cycle/<slug>/NNN`. The LLM does not stage, commit, or tag by hand. The
-agent must dispatch the verifier sub-agent (per `verifier-mandate.md`)
+agent must dispatch the verifier sub-agent (per `../../../references/verifier-mandate.md`)
 before invoking this command.
 
 **Flags**:
@@ -818,10 +829,10 @@ before invoking this command.
         --worklog-file /tmp/worklog-cycle-003.md
     cycle-003 closed; tag cycle/crp-structure-function/003 pushed; STATUS → needs-pi-review
 
-**See also**: `cycle-protocol.md` §7 (Step 5), `honesty-contract.md`
+**See also**: `../../../references/cycle-protocol.md` §7 (Step 5), `../../../references/honesty-contract.md`
 §4 (outcome discipline) and §5 (escalation triggers),
-`verifier-mandate.md` (verifier dispatched before this call),
-`git-discipline.md` §4 (boundary commit + tag).
+`../../../references/verifier-mandate.md` (verifier dispatched before this call),
+`../../../references/git-discipline.md` §4 (boundary commit + tag).
 
 ### `wkas abort-cycle` — discard a partially-written cycle
 
@@ -848,7 +859,7 @@ next `begin-cycle` will reuse the same NNN.
     $ wkas abort-cycle crp-structure-function
     aborted cycle-003 (snapshot ref deleted; next begin-cycle will reuse 003)
 
-**See also**: `git-discipline.md` §4 (immutability), `cycle-protocol.md` §4.
+**See also**: `../../../references/git-discipline.md` §4 (immutability), `../../../references/cycle-protocol.md` §4.
 
 ---
 
@@ -919,8 +930,8 @@ question.
     $ wkas ask crp-structure-function "Is the disulfide pattern even correct?" --hard
     ✓ ask: Q-005 (hard) appended to topic `crp-structure-function`.
 
-**See also**: `folder-spec.md` §6 (QUESTIONS format), `cycle-protocol.md`
-§5 (decide-step usage), `honesty-contract.md` §6 (operational test for
+**See also**: `../../../references/folder-spec.md` §6 (QUESTIONS format), `../../../references/cycle-protocol.md`
+§5 (decide-step usage), `../../../references/honesty-contract.md` §6 (operational test for
 soft vs hard).
 
 ### `wkas inbox-ack` — acknowledge consumed INBOX items
@@ -949,20 +960,20 @@ how, before they are cleared from the file.
 
     $ wkas inbox-ack crp-structure-function --items i3,i4
 
-**See also**: `folder-spec.md` §7 (INBOX two-phase ack model),
-`cycle-protocol.md` §5 (decide step).
+**See also**: `../../../references/folder-spec.md` §7 (INBOX two-phase ack model),
+`../../../references/cycle-protocol.md` §5 (decide step).
 
 ---
 
 ## See also
 
-- `folder-spec.md` — the substrate schema this CLI enforces (STATUS,
+- `../../../references/folder-spec.md` — the substrate schema this CLI enforces (STATUS,
   FSM, file roles, auto-flip rules, QUESTIONS / INBOX formats)
-- `cycle-protocol.md` — the per-cycle 6-step script that wraps `wake`,
+- `../../../references/cycle-protocol.md` — the per-cycle 6-step script that wraps `wake`,
   `diff`, `begin-cycle`, `finish-cycle`
-- `git-discipline.md` — branch/worktree/tag mechanics behind `init`,
+- `../../../references/git-discipline.md` — branch/worktree/tag mechanics behind `init`,
   `close`, `finish-cycle`, `begin-cycle` (snapshot refs)
-- `honesty-contract.md` — outcome discipline driving `--outcome` and
+- `../../../references/honesty-contract.md` — outcome discipline driving `--outcome` and
   `--escalation-reason` on `finish-cycle`
-- `verifier-mandate.md` — the verifier sub-agent the LLM dispatches
+- `../../../references/verifier-mandate.md` — the verifier sub-agent the LLM dispatches
   before `finish-cycle`
