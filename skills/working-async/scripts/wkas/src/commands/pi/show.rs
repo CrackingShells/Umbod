@@ -15,7 +15,7 @@ use crate::commands::llm::inbox_ack::{
     build_inbox_entry_views, short_entry_id, InboxEntryView,
 };
 use crate::cycles::{cycle_dir_path, latest_cycle};
-use crate::questions::{count_open, parse_questions, Question};
+use crate::questions::{count_open, parse_questions, Question, QuestionPriority};
 use crate::topics::{enumerate_topics, Topic};
 
 /// Number of recent commits on the topic branch to surface.
@@ -132,7 +132,14 @@ pub fn run_show_to<W: std::io::Write>(
 
         buf.push_str(&format!("## Open questions: {open_q}\n\n"));
         for q in questions.iter().filter(|q| q.is_open()) {
-            buf.push_str(&format!("- {} {}\n", q.id, q.prompt));
+            // Soft open questions get a `[soft]` tag so the PI sees at
+            // a glance which questions actually gate the cycle (hard,
+            // unmarked) versus which are steering-only (soft).
+            let tag = match q.priority {
+                QuestionPriority::Hard => "",
+                QuestionPriority::Soft => " [soft]",
+            };
+            buf.push_str(&format!("- {} {}{tag}\n", q.id, q.prompt));
         }
         if open_q == 0 {
             buf.push_str("(none)\n");
@@ -278,11 +285,22 @@ fn frontmatter_json(topic: &Topic) -> serde_json::Value {
 }
 
 /// Render one [`Question`] as JSON.
+///
+/// The `priority` field is surfaced here so the agent can confirm what
+/// is on disk for each question (`"soft"` or `"hard"`) — load-bearing
+/// for the soft/hard split where soft open questions appear in
+/// dashboards but do not gate the topic FSM. Legacy questions parse as
+/// [`QuestionPriority::Hard`] so the field is always populated.
 fn question_json(q: &Question) -> serde_json::Value {
+    let priority_label = match q.priority {
+        QuestionPriority::Hard => "hard",
+        QuestionPriority::Soft => "soft",
+    };
     json!({
         "id": q.id,
         "prompt": q.prompt,
         "asked_cycle": q.asked_cycle,
+        "priority": priority_label,
         "answer": q.answer,
         "is_open": q.is_open(),
     })

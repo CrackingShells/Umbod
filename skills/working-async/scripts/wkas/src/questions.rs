@@ -7,16 +7,25 @@
 //!
 //! ## Q-001 Does the disulfide bond pattern match the canonical knot?
 //! *asked: cycle-002*
+//! *priority: hard*
 //! *answer:*
 //!
 //! ## Q-002 Concentration range for the binding assay?
 //! *asked: cycle-003*
+//! *priority: soft*
 //! *answer:* 1 nM to 10 µM, log-spaced. — PI, 2026-05-04
 //! ```
 //!
 //! Rules:
 //! - Each question is an `## Q-NNN <prompt>` H2 with a non-empty prompt.
 //! - The `*asked: cycle-N*` line is optional; absent → `asked_cycle: None`.
+//! - The `*priority: soft*` / `*priority: hard*` line is optional. When
+//!   present it controls whether the question gates the topic FSM:
+//!   `hard` open questions flip the topic to `blocked` at wake; `soft`
+//!   open questions are surfaced in the dashboards but do not block the
+//!   cycle. **Absence-of-line defaults to `hard`** so any QUESTIONS.md
+//!   authored before this field existed keeps the original "ask blocks"
+//!   semantic untouched.
 //! - The `*answer:*` line is required. Anything between `*answer:*` and the
 //!   next `## ` (or EOF) — including content on the same line as
 //!   `*answer:*` itself — is the answer body.
@@ -28,7 +37,9 @@
 //! Strictness: the [`parse_questions`] parser is strict. Malformed sections
 //! (missing `*answer:*` line, duplicate Q-ID, missing prompt, malformed
 //! Q-ID) produce [`QuestionsError`]. The `validate` module surfaces these
-//! as user-facing warnings.
+//! as user-facing warnings. An unrecognised `*priority:* …` value is NOT
+//! a strict error — the parser falls back to `hard` so a typo cannot
+//! silently demote a blocking question to soft.
 
 use std::fs;
 use std::io::Write as _;
@@ -42,6 +53,64 @@ use crate::topics::Topic;
 // Types
 // ---------------------------------------------------------------------------
 
+/// Per-question priority that controls whether an open question gates
+/// the topic FSM.
+///
+/// `Hard` is the legacy / default behaviour: an open hard question flips
+/// the topic to `blocked` at the next `wake` so the LLM stops producing
+/// progress-shaped output until the PI answers. `Soft` records the
+/// steering question without halting the cycle — the topic keeps running
+/// while the LLM works around the open question.
+///
+/// Absence of a `*priority:*` line in `QUESTIONS.md` parses as
+/// [`QuestionPriority::Hard`] so any file authored before this field
+/// existed retains the original blocking semantic.
+// EXHAUSTIVE: the soft/hard split is the closed taxonomy R01-amendment
+// fixed for the wkas-ask softening change. Adding a third tier would be
+// a protocol-visible amendment, not a forward-compat hook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum QuestionPriority {
+    /// Open question gates the topic FSM (legacy default).
+    #[default]
+    Hard,
+    /// Open question is recorded for steering but does not block the cycle.
+    Soft,
+}
+
+impl QuestionPriority {
+    /// Lower-case label used in the `*priority: <label>*` metadata line
+    /// and in JSON output. Round-trips through [`Self::parse`].
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Hard => "hard",
+            Self::Soft => "soft",
+        }
+    }
+
+    /// Parse a label as written between the italic markers
+    /// (`hard` / `soft`). Returns `None` for any other value so the
+    /// caller can decide how to recover; [`parse_or_default`] folds the
+    /// failure into the legacy `Hard` default.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "hard" => Some(Self::Hard),
+            "soft" => Some(Self::Soft),
+            _ => None,
+        }
+    }
+
+    /// Lenient parser used by the strict question parser: unrecognised
+    /// values fall back to [`Self::Hard`] so a typo cannot silently
+    /// demote a blocking question to soft. The `validate` module
+    /// surfaces unknown labels as a separate user-facing warning.
+    #[must_use]
+    pub fn parse_or_default(s: &str) -> Self {
+        Self::parse(s).unwrap_or_default()
+    }
+}
+
 /// Parsed view of a single H2 section in a `QUESTIONS.md` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
@@ -51,6 +120,11 @@ pub struct Question {
     pub asked_cycle: Option<u32>,
     /// Prompt text following the Q-ID on the H2 line. Trimmed.
     pub prompt: String,
+    /// Per-question priority. `Hard` is the default both for newly
+    /// minted questions written without the `--hard` flag opt-out (see
+    /// [`append_question`]) and for legacy files authored before this
+    /// field existed (absent `*priority:*` line → `Hard`).
+    pub priority: QuestionPriority,
     /// Answer body. `None` iff the answer block is empty/whitespace,
     /// indicating an *open* question. The discriminant is set so a
     /// caller can match `q.answer.is_none()` directly without re-running
@@ -63,6 +137,15 @@ impl Question {
     #[must_use]
     pub const fn is_open(&self) -> bool {
         self.answer.is_none()
+    }
+
+    /// `true` iff the question is open AND its priority is
+    /// [`QuestionPriority::Hard`]. This is the predicate the wake-time
+    /// auto-flip rules use to decide whether a topic should be observed
+    /// as `blocked`: only hard open questions gate the FSM.
+    #[must_use]
+    pub const fn is_open_hard(&self) -> bool {
+        self.is_open() && matches!(self.priority, QuestionPriority::Hard)
     }
 }
 
@@ -157,6 +240,15 @@ fn asked_re() -> Regex {
     Regex::new(r"^\*asked:\s*cycle-(\d+)\*\s*$").expect("asked-cycle regex compiles")
 }
 
+fn priority_re() -> Regex {
+    // `*priority: <label>*` — italic markers required; `<label>` is
+    // free-text whose canonical values are `hard` and `soft`. The
+    // parser routes the captured label through
+    // [`QuestionPriority::parse_or_default`] so an unknown value
+    // silently falls back to the safe `Hard` default.
+    Regex::new(r"^\*priority:\s*([^*]+?)\s*\*\s*$").expect("priority regex compiles")
+}
+
 /// Parse a `QUESTIONS.md`-shaped file at `path` into ordered questions.
 ///
 /// # Errors
@@ -201,6 +293,7 @@ pub fn parse_questions_from_str(
 fn parse_questions_str(path: &Path, raw: &str) -> QuestionsResult<Vec<Question>> {
     let header = header_re();
     let asked = asked_re();
+    let priority = priority_re();
 
     #[derive(Default)]
     struct Pending {
@@ -208,6 +301,7 @@ fn parse_questions_str(path: &Path, raw: &str) -> QuestionsResult<Vec<Question>>
         rank: u32,
         prompt: String,
         asked_cycle: Option<u32>,
+        priority: Option<QuestionPriority>,
         answer_seen: bool,
         answer_buf: String,
     }
@@ -230,6 +324,11 @@ fn parse_questions_str(path: &Path, raw: &str) -> QuestionsResult<Vec<Question>>
             };
             let prompt = std::mem::take(&mut pending.prompt);
             let asked_cycle = pending.asked_cycle.take();
+            // EXPLICIT: absence of `*priority:*` line resolves to
+            // `QuestionPriority::Hard` via the `Default` impl. This
+            // preserves blocking semantics for any QUESTIONS.md authored
+            // before the field existed.
+            let priority = pending.priority.take().unwrap_or_default();
             let answer_raw = std::mem::take(&mut pending.answer_buf);
             let answer_seen = pending.answer_seen;
             pending.answer_seen = false;
@@ -265,6 +364,7 @@ fn parse_questions_str(path: &Path, raw: &str) -> QuestionsResult<Vec<Question>>
                 id,
                 asked_cycle,
                 prompt: prompt.trim().to_owned(),
+                priority,
                 answer,
             });
             Ok(())
@@ -292,6 +392,7 @@ fn parse_questions_str(path: &Path, raw: &str) -> QuestionsResult<Vec<Question>>
             pending.rank = rank;
             pending.prompt = prompt_raw.to_owned();
             pending.asked_cycle = None;
+            pending.priority = None;
             pending.answer_seen = false;
             pending.answer_buf.clear();
         } else if in_section {
@@ -299,6 +400,12 @@ fn parse_questions_str(path: &Path, raw: &str) -> QuestionsResult<Vec<Question>>
                 if let Some(n) = caps.get(1).and_then(|m| m.as_str().parse::<u32>().ok()) {
                     pending.asked_cycle = Some(n);
                 }
+            } else if let Some(caps) = priority.captures(line) {
+                // BORROW: `caps.get(1)` borrows from `line`; we copy via
+                // `parse_or_default` into a value-typed enum so the
+                // borrow ends with this branch.
+                let label = caps.get(1).expect("priority label capture").as_str();
+                pending.priority = Some(QuestionPriority::parse_or_default(label));
             } else if let Some(tail) = line.strip_prefix("*answer:*") {
                 pending.answer_seen = true;
                 pending.answer_buf.clear();
@@ -313,9 +420,9 @@ fn parse_questions_str(path: &Path, raw: &str) -> QuestionsResult<Vec<Question>>
                 pending.answer_buf.push_str(line);
             }
             // EXPLICIT: lines before `*answer:*` and after the optional
-            // `*asked:*` line are intentionally discarded — the format
-            // does not assign them a slot. `validate` warns on them via
-            // a separate lint.
+            // `*asked:*` / `*priority:*` lines are intentionally
+            // discarded — the format does not assign them a slot.
+            // `validate` warns on them via a separate lint.
         }
     }
 
@@ -330,9 +437,16 @@ fn parse_questions_str(path: &Path, raw: &str) -> QuestionsResult<Vec<Question>>
 // Counting / next-ID
 // ---------------------------------------------------------------------------
 
-/// Count open questions for `topic` (i.e. `q.answer.is_none()`).
+/// Count open questions for `topic` (i.e. `q.answer.is_none()`),
+/// regardless of priority.
 ///
 /// Returns `0` if `QUESTIONS.md` is absent.
+///
+/// Callers driving the topic FSM should prefer [`count_open_hard`] /
+/// [`count_open_hard_at`] so soft open questions do not gate state
+/// transitions; this function is kept for non-FSM consumers (e.g.
+/// `wkas show` "open questions: N" labels) that intentionally surface
+/// the full count.
 ///
 /// # Errors
 ///
@@ -352,6 +466,36 @@ pub fn count_open(topic: &Topic) -> QuestionsResult<usize> {
 pub fn count_open_at(path: &Path) -> QuestionsResult<usize> {
     let qs = parse_questions(path)?;
     Ok(qs.iter().filter(|q| q.is_open()).count())
+}
+
+/// Count *hard* open questions for `topic` — the predicate the wake-time
+/// auto-flip rules use to decide whether a topic should be observed as
+/// `blocked`.
+///
+/// Soft open questions are surfaced in `wkas asks` / `wkas questions`
+/// dashboards but do not contribute to this count: they record a
+/// steering question without halting the cycle. Legacy questions
+/// authored before the priority field existed parse as `Hard` per
+/// [`QuestionPriority::default`] and therefore still gate the FSM.
+///
+/// Returns `0` if `QUESTIONS.md` is absent.
+///
+/// # Errors
+///
+/// Any [`QuestionsError`] from the strict parser. Missing file is
+/// silently treated as zero.
+pub fn count_open_hard(topic: &Topic) -> QuestionsResult<usize> {
+    count_open_hard_at(&topic.questions_path)
+}
+
+/// Path-targeted counterpart of [`count_open_hard`].
+///
+/// # Errors
+///
+/// See [`count_open_hard`].
+pub fn count_open_hard_at(path: &Path) -> QuestionsResult<usize> {
+    let qs = parse_questions(path)?;
+    Ok(qs.iter().filter(|q| q.is_open_hard()).count())
 }
 
 /// Determine the next Q-ID to mint at `path`.
@@ -386,7 +530,8 @@ pub fn next_q_id(path: &Path) -> QuestionsResult<String> {
 ///
 /// ```text
 /// ## <new-id> <prompt>
-/// *asked: cycle-<N>*    (only when `asked_cycle.is_some()`)
+/// *asked: cycle-<N>*       (only when `asked_cycle.is_some()`)
+/// *priority: <hard|soft>*
 /// *answer:*
 ///
 /// ```
@@ -398,6 +543,11 @@ pub fn next_q_id(path: &Path) -> QuestionsResult<String> {
 ///    new H2 begins on its own paragraph.
 /// 4. Returns the newly minted Q-ID.
 ///
+/// The `priority` argument is recorded verbatim in a `*priority:* …`
+/// line emitted between `*asked:* …` (when present) and `*answer:*`.
+/// Hard is the legacy / blocking default; soft records the steering
+/// question without flipping the topic to `blocked` at the next wake.
+///
 /// # Errors
 ///
 /// - [`QuestionsError::Io`] for any I/O failure.
@@ -408,6 +558,7 @@ pub fn append_question(
     path: &Path,
     prompt: &str,
     asked_cycle: Option<u32>,
+    priority: QuestionPriority,
 ) -> QuestionsResult<String> {
     let new_id = next_q_id(path)?;
 
@@ -437,6 +588,7 @@ pub fn append_question(
     if let Some(cycle) = asked_cycle {
         buf.push_str(&format!("*asked: cycle-{cycle}*\n"));
     }
+    buf.push_str(&format!("*priority: {label}*\n", label = priority.label()));
     buf.push_str("*answer:*\n\n");
 
     // Atomic write: temp + rename.

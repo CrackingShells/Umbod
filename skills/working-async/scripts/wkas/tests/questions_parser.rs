@@ -4,8 +4,8 @@
 use std::fs;
 use tempfile::tempdir;
 use wkas::questions::{
-    append_question, count_open_at, format_q_id, next_q_id, parse_questions,
-    parse_questions_from_str, QuestionsError,
+    append_question, count_open_at, count_open_hard_at, format_q_id, next_q_id, parse_questions,
+    parse_questions_from_str, QuestionPriority, QuestionsError,
 };
 
 // --- format_q_id ------------------------------------------------------------
@@ -200,12 +200,14 @@ fn questions_parser_next_q_id_no_pad_above_thousand() {
 fn questions_parser_append_creates_file_with_heading() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("QUESTIONS.md");
-    let new_id = append_question(&path, "first question?", Some(2)).unwrap();
+    let new_id =
+        append_question(&path, "first question?", Some(2), QuestionPriority::Hard).unwrap();
     assert_eq!(new_id, "Q-001");
     let raw = fs::read_to_string(&path).unwrap();
     assert!(raw.starts_with("# Questions\n"), "got: {raw:?}");
     assert!(raw.contains("## Q-001 first question?"));
     assert!(raw.contains("*asked: cycle-2*"));
+    assert!(raw.contains("*priority: hard*"));
     assert!(raw.contains("*answer:*"));
 }
 
@@ -213,9 +215,9 @@ fn questions_parser_append_creates_file_with_heading() {
 fn questions_parser_append_increments_id() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("QUESTIONS.md");
-    let id1 = append_question(&path, "first?", Some(1)).unwrap();
-    let id2 = append_question(&path, "second?", Some(2)).unwrap();
-    let id3 = append_question(&path, "third?", None).unwrap();
+    let id1 = append_question(&path, "first?", Some(1), QuestionPriority::Hard).unwrap();
+    let id2 = append_question(&path, "second?", Some(2), QuestionPriority::Hard).unwrap();
+    let id3 = append_question(&path, "third?", None, QuestionPriority::Hard).unwrap();
     assert_eq!(id1, "Q-001");
     assert_eq!(id2, "Q-002");
     assert_eq!(id3, "Q-003");
@@ -230,13 +232,106 @@ fn questions_parser_append_increments_id() {
 fn questions_parser_append_round_trip_via_strict_parser() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("QUESTIONS.md");
-    append_question(&path, "what dtype?", Some(2)).unwrap();
+    append_question(&path, "what dtype?", Some(2), QuestionPriority::Hard).unwrap();
     let qs = parse_questions(&path).unwrap();
     assert_eq!(qs.len(), 1);
     assert_eq!(qs[0].id, "Q-001");
     assert_eq!(qs[0].prompt, "what dtype?");
     assert_eq!(qs[0].asked_cycle, Some(2));
+    assert_eq!(qs[0].priority, QuestionPriority::Hard);
     assert!(qs[0].is_open());
+}
+
+// --- priority field --------------------------------------------------------
+
+#[test]
+fn questions_parser_priority_line_parsed_as_soft() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("QUESTIONS.md");
+    let raw = "## Q-001 a?\n*priority: soft*\n*answer:*\n";
+    fs::write(&path, raw).unwrap();
+    let qs = parse_questions(&path).unwrap();
+    assert_eq!(qs.len(), 1);
+    assert_eq!(qs[0].priority, QuestionPriority::Soft);
+    assert!(qs[0].is_open());
+    assert!(!qs[0].is_open_hard(), "soft open Q must not gate FSM");
+}
+
+#[test]
+fn questions_parser_priority_line_parsed_as_hard() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("QUESTIONS.md");
+    let raw = "## Q-001 a?\n*priority: hard*\n*answer:*\n";
+    fs::write(&path, raw).unwrap();
+    let qs = parse_questions(&path).unwrap();
+    assert_eq!(qs.len(), 1);
+    assert_eq!(qs[0].priority, QuestionPriority::Hard);
+    assert!(qs[0].is_open_hard());
+}
+
+#[test]
+fn questions_parser_missing_priority_defaults_to_hard() {
+    // Legacy QUESTIONS.md authored before the priority field existed:
+    // the parser must default to `Hard` so the original blocking
+    // semantic survives the upgrade.
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("QUESTIONS.md");
+    let raw = "## Q-001 a?\n*asked: cycle-1*\n*answer:*\n";
+    fs::write(&path, raw).unwrap();
+    let qs = parse_questions(&path).unwrap();
+    assert_eq!(qs.len(), 1);
+    assert_eq!(
+        qs[0].priority,
+        QuestionPriority::Hard,
+        "absent priority line must default to Hard"
+    );
+    assert!(qs[0].is_open_hard(), "legacy open Q must still gate FSM");
+}
+
+#[test]
+fn questions_parser_unknown_priority_label_falls_back_to_hard() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("QUESTIONS.md");
+    let raw = "## Q-001 a?\n*priority: medium*\n*answer:*\n";
+    fs::write(&path, raw).unwrap();
+    let qs = parse_questions(&path).unwrap();
+    assert_eq!(qs.len(), 1);
+    assert_eq!(
+        qs[0].priority,
+        QuestionPriority::Hard,
+        "unknown label must not silently demote to soft"
+    );
+}
+
+#[test]
+fn questions_parser_count_open_hard_excludes_soft() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("QUESTIONS.md");
+    let raw = "\
+## Q-001 a?\n*priority: hard*\n*answer:*\n\n\
+## Q-002 b?\n*priority: soft*\n*answer:*\n\n\
+## Q-003 c?\n*priority: soft*\n*answer:* yes\n";
+    fs::write(&path, raw).unwrap();
+    assert_eq!(count_open_at(&path).unwrap(), 2, "all open Qs counted");
+    assert_eq!(
+        count_open_hard_at(&path).unwrap(),
+        1,
+        "only hard open Qs gate the FSM"
+    );
+}
+
+#[test]
+fn questions_parser_append_records_soft_priority_line() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("QUESTIONS.md");
+    append_question(&path, "soft?", Some(1), QuestionPriority::Soft).unwrap();
+    let raw = fs::read_to_string(&path).unwrap();
+    assert!(
+        raw.contains("*priority: soft*"),
+        "soft priority line missing; got: {raw}"
+    );
+    let qs = parse_questions(&path).unwrap();
+    assert_eq!(qs[0].priority, QuestionPriority::Soft);
 }
 
 // --- parse_questions_from_str ----------------------------------------------

@@ -75,10 +75,19 @@ pub enum AutoFlipJson {
         /// `intent-revised`, …) for human readability.
         signal: String,
     },
-    /// `blocked → active` triggered by zero open questions.
+    /// `blocked → active` triggered by zero hard open questions.
     BlockedToActive {
         /// Topic slug whose state flipped.
         topic: String,
+    },
+    /// `active → blocked` triggered by at least one hard open question
+    /// in the topic's `QUESTIONS.md`. Soft open questions are excluded
+    /// from this predicate.
+    ActiveToBlocked {
+        /// Topic slug whose state flipped.
+        topic: String,
+        /// Number of hard open questions that triggered the flip.
+        hard_open: u32,
     },
     /// Stall counter reached the threshold; topic flipped to `stalled`.
     FlippedToStalled {
@@ -100,6 +109,10 @@ impl AutoFlipJson {
             },
             AutoFlipEvent::BlockedToActive => Self::BlockedToActive {
                 topic: slug.to_owned(),
+            },
+            AutoFlipEvent::ActiveToBlocked { hard_open } => Self::ActiveToBlocked {
+                topic: slug.to_owned(),
+                hard_open: *hard_open,
             },
             AutoFlipEvent::FlippedToStalled { counter } => Self::FlippedToStalled {
                 topic: slug.to_owned(),

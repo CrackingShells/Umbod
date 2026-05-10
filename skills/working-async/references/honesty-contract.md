@@ -101,9 +101,28 @@ It commits the PI to an answer they never gave, buries the open question
 under prose, and burns cycles the stall counter is meant to brake.
 
 Operational test: before starting substantive work, ask "is the next
-useful step a thing I can do, or a thing I need a decision on?" If the
-latter, the cycle ends with `wkas ask` or `--outcome escalated`, not
-with a draft.
+useful step a thing I can do, or a thing I need a decision on?" Then
+choose the right shape:
+
+- **"Decision pending, but I can still produce useful work"** → `wkas
+  ask <topic> "..."` (soft; default). The question is recorded for PI
+  steering, the topic stays `active`, and the cycle continues on the
+  branches that don't depend on the answer. This is the dominant
+  shape: most steering questions do not justify halting the entire
+  topic.
+- **"I cannot proceed without an answer"** → `wkas ask <topic> "..."
+  --hard` (or end the cycle with `wkas finish-cycle --outcome
+  blocked-on-questions`, or `--outcome escalated` for a higher-level
+  problem). Hard ask flips the topic to `blocked` at the next wake;
+  the agent stops on that topic until the PI answers.
+
+Picking the wrong shape is itself a failure mode: filing every
+question as `--hard` halts cycles unnecessarily and trains the PI to
+ignore the blocking signal; filing every question as soft and then
+proceeding to fabricate progress around it reproduces the anti-pattern
+this section names. The honest move is to spell out which shape the
+question is — and which work, if any, the agent intends to do
+meanwhile — when filing it.
 
 ## 7. The verifier's role
 

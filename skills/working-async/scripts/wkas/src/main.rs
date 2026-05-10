@@ -205,7 +205,11 @@ fn dispatch(args: Cli) -> Result<()> {
         Command::AbortCycle { topic } => commands::llm::abort_cycle(&topic, json),
 
         // LLM signaling
-        Command::Ask { topic, question } => commands::llm::ask(&topic, &question, json),
+        Command::Ask {
+            topic,
+            question,
+            hard,
+        } => commands::llm::ask(&topic, &question, hard, json),
         Command::InboxAck { topic, items } => commands::llm::inbox_ack(&topic, &items, json),
     }
 }

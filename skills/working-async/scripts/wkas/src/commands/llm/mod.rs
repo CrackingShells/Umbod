@@ -113,14 +113,18 @@ pub fn abort_cycle(topic: &str, json: bool) -> Result<()> {
     abort_cycle::run_and_print(&root, topic, json)
 }
 
-/// `wkas ask <topic> "<question>"` shim — see [`ask::run_ask`].
+/// `wkas ask <topic> "<question>" [--hard]` shim — see [`ask::run_ask`].
+///
+/// `hard` mirrors the clap flag: `false` (default) records the question
+/// as soft (cycle keeps running); `true` records it as hard so the next
+/// `wkas wake` flips the topic to `blocked`.
 ///
 /// # Errors
 ///
 /// Propagates any error from [`ask::run_ask`].
-pub fn ask(topic: &str, question: &str, json: bool) -> Result<()> {
+pub fn ask(topic: &str, question: &str, hard: bool, json: bool) -> Result<()> {
     let root = cwd_project_root()?;
-    ask::run_ask(topic, question, &root, json)
+    ask::run_ask(topic, question, hard, &root, json)
 }
 
 /// `wkas inbox-ack <topic> --items i1,i2,...` shim — see
