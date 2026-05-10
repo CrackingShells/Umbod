@@ -24,37 +24,33 @@ for what you need, escalate — do not improvise.
 
 ## Working as a team leader
 
-The main thread is the team leader. Two principles are binding.
+Three binding rules. Each is a one-line signal with a pointer to the file
+that carries the rationale and operational test.
 
-**1. Delegate substantive work to sub-agent threads.** The main thread's
-context is a scarce shared resource: it must remain a clean integration
-surface across the whole cycle. Every substantive unit of work — literature
-search, code change, data analysis, paper-writing pass, deep web search —
-is dispatched via the runtime's Agent/Task tool to a focused sub-agent. The
-sub-agent returns a focused result; the main thread integrates it into the
-cycle artifacts. The main thread does not itself perform the deep work.
+**1. Delegate substantive work to sub-agent threads.** The orchestrator
+stays small: it dispatches, integrates, and writes the handoff. Sub-agents
+own implementation, search, and analysis. See `references/cycle-protocol.md`
+§6.
 
-**2. A verifier sub-agent is required before `wkas finish-cycle`.** Before
-finishing any cycle, dispatch a verifier sub-agent. It reads `INTENT.md`, the
-latest roadmap state, the prior cycle's `HANDOFF.md`, and the current cycle's
-WORKLOG-in-progress, then returns a verdict — `aligned`, `minor concern`, or
-`drift detected` — with a one-paragraph rationale. The main thread records
-the verdict in `HANDOFF.md`. On `drift detected`: either self-correct and
-re-verify, or call `wkas finish-cycle --outcome escalated --escalation-reason
-"drift verdict: ..."` and stop.
+**2. Dispatch the verifier sub-agent before `wkas finish-cycle`.** It
+returns `aligned` / `minor-concern` / `drift-detected` plus rationale; fold
+the verdict into `HANDOFF.md` verbatim. See
+`references/verifier-mandate.md`.
 
-Why this matters: drift detection is the single highest-leverage check in an
-async campaign — small misalignments compound across cycles, and the verifier
-is the only mechanism that catches them before they harden into the record.
-See `references/verifier-mandate.md` for the full dispatch contract.
+**3. Surface steering decisions via `wkas ask`.** Soft by default — records
+to `QUESTIONS.md` and the `wkas asks` / `wkas questions` dashboards without
+halting the cycle. Use `wkas ask --hard` only when the cycle truly cannot
+proceed. **Never bury steering questions in report bodies.** See
+`references/honesty-contract.md` §6.
 
 ## Cycle protocol overview
 
 A cycle runs as: `wkas wake` → read the manifest → `wkas diff` → `wkas
 begin-cycle` → execute the work (with sub-agents and the verifier) → `wkas
-finish-cycle`. The CLI enforces ordering and rejects out-of-order transitions.
-See `references/cycle-protocol.md` for the precise sequence, required inputs
-at each step, and the exact artifacts produced.
+finish-cycle`. The CLI enforces ordering and rejects out-of-order
+transitions. See `references/cycle-protocol.md` for the precise sequence,
+required inputs at each step, and the exact artifacts produced;
+`references/wkas-patterns.md` for copy-paste incantations per task.
 
 ## Build bootstrap
 
@@ -65,14 +61,21 @@ available; if `cargo` is missing, escalate before doing anything else.
 
 ## Navigation
 
-| When... | Read |
+References are organised by *when to read*. Operational refs are read on
+every cycle; conceptual refs are read on the first cycle and cached
+thereafter; the PI-facing reference is rarely needed because
+`wkas <cmd> --help` covers the vast majority of detail-level questions
+the agent might have.
+
+| When to read | File |
 |---|---|
-| Setting up a topic / understanding files | `references/folder-spec.md` |
-| Running a cycle | `references/cycle-protocol.md` |
-| Branching, worktrees, tags | `references/git-discipline.md` |
-| Honesty, citations, escalation | `references/honesty-contract.md` |
-| Dispatching the verifier sub-agent | `references/verifier-mandate.md` |
-| CLI command reference | `references/wkas-cli.md` |
+| Every cycle (operational — copy-paste incantations) | `references/wkas-patterns.md` |
+| Every cycle (operational — ordering discipline) | `references/cycle-protocol.md` |
+| First cycle, then cached (conceptual — files, FSM, role asymmetry) | `references/folder-spec.md` |
+| First cycle, then cached (conceptual — claim-tagging, outcomes, escalation) | `references/honesty-contract.md` |
+| Before dispatching the verifier sub-agent | `references/verifier-mandate.md` |
+| When branching, worktrees, or tags get non-obvious | `references/git-discipline.md` |
+| Rarely — only when `wkas <cmd> --help` is insufficient (PI-facing) | `scripts/wkas/docs/cli.md` |
 
 ## Composition
 
