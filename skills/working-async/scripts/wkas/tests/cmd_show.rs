@@ -1,0 +1,182 @@
+//! Integration tests for `wkas show <topic>`.
+//!
+//! Covers the inbox-ack id surfacing contract introduced by the
+//! `wkas_ux/00-inbox_ack_item_ids` notice: the JSON payload must
+//! expose every INBOX entry's SHA-256 id so the LLM can pass it
+//! straight back to `wkas inbox-ack --items <id>`, and the human
+//! mode must prefix each entry with the 7-hex-char short id so the
+//! agent can grep without parsing JSON.
+
+use std::fs;
+use std::path::Path;
+
+use git2::Repository;
+use tempfile::tempdir;
+use wkas::commands::llm::inbox_ack::entry_digest;
+use wkas::commands::pi::show::run_show_to;
+use wkas::topics::{append_inbox, enumerate_topics};
+
+/// Init a tempdir as a git repo with a single `main` commit so
+/// `enumerate_topics` and downstream commands have a real repo to
+/// resolve against. Mirrors the helper in `cmd_wake_diff.rs` but
+/// kept local so this file is self-contained.
+fn init_repo_with_main_commit(dir: &Path) -> Repository {
+    let repo = Repository::init(dir).expect("init");
+    {
+        let mut cfg = repo.config().expect("config");
+        cfg.set_str("user.name", "wkas-test").unwrap();
+        cfg.set_str("user.email", "wkas-test@invalid.local").unwrap();
+    }
+    fs::write(dir.join("README.md"), "init\n").unwrap();
+    {
+        let mut idx = repo.index().expect("index");
+        idx.add_path(Path::new("README.md")).unwrap();
+        idx.write().unwrap();
+        let tree_oid = idx.write_tree().unwrap();
+        let tree = repo.find_tree(tree_oid).unwrap();
+        let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[]).unwrap();
+    }
+    let current_name: Option<String> = {
+        let head = repo.head().unwrap();
+        head.shorthand().map(str::to_owned)
+    };
+    if let Some(name) = current_name {
+        if name != "main" {
+            let mut branch = repo.find_branch(&name, git2::BranchType::Local).unwrap();
+            branch.rename("main", false).unwrap();
+            repo.set_head("refs/heads/main").unwrap();
+        }
+    }
+    repo
+}
+
+/// Scaffold a topic at `<project>/__threads__/<slug>/` with the
+/// canonical four PI files. Mirrors `cmd_wake_diff.rs` for
+/// cross-test consistency.
+fn scaffold_topic_in_main(main_root: &Path, slug: &str) {
+    let topic_dir = main_root.join("__threads__").join(slug);
+    fs::create_dir_all(&topic_dir).unwrap();
+    let status = format!(
+        "---\n\
+         topic: {slug}\n\
+         state: active\n\
+         priority: normal\n\
+         review_cadence: per-cycle\n\
+         stall_threshold: 3\n\
+         escalation_reason: null\n\
+         proposed_resolution: false\n\
+         ---\n\
+         body\n",
+    );
+    fs::write(topic_dir.join("STATUS.md"), status).unwrap();
+    fs::write(topic_dir.join("INTENT.md"), "intent\n").unwrap();
+    fs::write(topic_dir.join("INBOX.md"), "").unwrap();
+    fs::write(topic_dir.join("QUESTIONS.md"), "# Questions\n").unwrap();
+}
+
+/// Append two real-shaped INBOX entries via the topic helper, then
+/// return the topic root for downstream assertions.
+fn topic_with_two_inbox_entries(dir: &Path, slug: &str) {
+    scaffold_topic_in_main(dir, slug);
+    let topic = enumerate_topics(dir)
+        .unwrap()
+        .into_iter()
+        .find(|t| t.slug == slug)
+        .unwrap();
+    append_inbox(&topic, "ts-1\nfirst entry body\n\n").unwrap();
+    append_inbox(&topic, "ts-2\nsecond entry body\n\n").unwrap();
+}
+
+#[test]
+fn show_json_includes_inbox_entries_with_ids() {
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    topic_with_two_inbox_entries(dir.path(), "alpha");
+
+    let mut buf: Vec<u8> = Vec::new();
+    run_show_to(dir.path(), "alpha", true, &mut buf)
+        .expect("show --json must succeed for a scaffolded topic");
+    let stdout = String::from_utf8(buf).expect("show stdout must be UTF-8");
+    let json: serde_json::Value =
+        serde_json::from_str(&stdout).expect("show --json must emit valid JSON");
+
+    let inbox = json
+        .get("inbox")
+        .and_then(|v| v.as_array())
+        .expect("show JSON must include an `inbox` array");
+    assert_eq!(
+        inbox.len(),
+        2,
+        "two INBOX entries expected; got {json}",
+    );
+    for entry in inbox {
+        let id = entry
+            .get("id")
+            .and_then(|v| v.as_str())
+            .expect("entry must have a string id");
+        assert_eq!(
+            id.len(),
+            64,
+            "id must be 64-char SHA-256 hex; got `{id}`",
+        );
+        let full_text = entry
+            .get("full_text")
+            .and_then(|v| v.as_str())
+            .expect("entry must have a string full_text");
+        // Re-hash full_text and require byte-equality with id — the
+        // contract that wake/show ids round-trip through inbox-ack.
+        assert_eq!(
+            entry_digest(full_text),
+            id,
+            "entry_digest(full_text) must equal id; entry={entry}",
+        );
+        assert!(
+            entry.get("preview").and_then(|v| v.as_str()).is_some(),
+            "entry must have a string preview; entry={entry}",
+        );
+    }
+}
+
+#[test]
+fn show_human_includes_short_inbox_ids() {
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    topic_with_two_inbox_entries(dir.path(), "alpha");
+
+    let mut buf: Vec<u8> = Vec::new();
+    run_show_to(dir.path(), "alpha", false, &mut buf)
+        .expect("show (human) must succeed for a scaffolded topic");
+    let stdout = String::from_utf8(buf).expect("show stdout must be UTF-8");
+
+    // Recompute the expected short ids from the on-disk INBOX and
+    // assert each appears as `[ID <7hex>…]` somewhere in the human
+    // output. Using entry_digest here is the same byte-equality
+    // contract as the JSON test, exercised through the human path.
+    let inbox_text = fs::read_to_string(
+        dir.path()
+            .join("__threads__")
+            .join("alpha")
+            .join("INBOX.md"),
+    )
+    .unwrap();
+    let entries = wkas::commands::llm::inbox_ack::split_entries(&inbox_text);
+    assert_eq!(entries.len(), 2);
+    for entry in &entries {
+        let id = entry_digest(entry);
+        // INDEX: `entry_digest` always returns 64-char ASCII hex; the
+        // 7-char prefix is the canonical short form.
+        let short = &id[..7];
+        let needle = format!("[ID {short}…]");
+        assert!(
+            stdout.contains(&needle),
+            "human show must include `{needle}`; got:\n{stdout}",
+        );
+    }
+
+    // Sanity: the section header is present.
+    assert!(
+        stdout.contains("## INBOX entries:"),
+        "human show must include the INBOX entries section; got:\n{stdout}",
+    );
+}
