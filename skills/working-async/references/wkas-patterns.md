@@ -102,7 +102,7 @@ wkas show <slug> --json | jq '.inbox'
 # cycles/cycle-NNN/INBOX-consumed.md, and records a chore commit.
 wkas inbox-ack <slug> --items \
     dc6a9a68624dbeca7f879a7a2a78e491317dbb93be07391afe5c2213832a68d0,\
-    97f47ec76407fc8b50dba6c0c9e4f3c1b1234567890abcdef1234567890abcdef
+    bb62cad362b3eac5835d2a598d939e4d54f0da97cbb8cb3a5f0f928bf02e810b
 # → ✓ inbox-ack: 2 items consumed for cycle-003
 ```
 
