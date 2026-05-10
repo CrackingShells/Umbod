@@ -11,7 +11,9 @@ reversibility: easy (additive output field; no breaking change)
 evidence: observed
 spotted-during: V0 walkthrough cycle-0 — both test_2 and test_3 runs hit the same id-format friction; agent first tried `--items i1`, failed, then read `wkas show` + source code to derive the SHA-256 hex format
 date: 2026-05-08
-status: open
+status: accepted
+accepted: 2026-05-10
+acceptance-evidence: V0 walkthrough cycle-1 on test_3 reproduced the same friction loop (4 inbox-ack retries spanning ~95s, including a colgrep over wkas source to recover the SHA-256 format). The analyzer flagged the retry cluster automatically. Friction surfacing in two consecutive cycles is the trigger for promotion.
 ---
 
 ## TL;DR
