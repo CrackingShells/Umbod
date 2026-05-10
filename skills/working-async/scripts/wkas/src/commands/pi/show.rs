@@ -11,6 +11,9 @@ use anyhow::{anyhow, Context as _, Result};
 use git2::{Oid, Repository};
 use serde_json::json;
 
+use crate::commands::llm::inbox_ack::{
+    build_inbox_entry_views, short_entry_id, InboxEntryView,
+};
 use crate::cycles::{cycle_dir_path, latest_cycle};
 use crate::questions::{count_open, parse_questions, Question};
 use crate::topics::{enumerate_topics, Topic};
@@ -54,6 +57,11 @@ pub fn run_show_to<W: std::io::Write>(
         .ok_or_else(|| anyhow!("topic `{topic_slug}` not found under __threads__/"))?;
 
     let intent_body = fs::read_to_string(&topic.intent_path).unwrap_or_default();
+    // Read INBOX as best-effort: a missing or unreadable file degrades
+    // to an empty view list rather than failing the whole show. This
+    // mirrors the existing best-effort posture for HANDOFF / WORKLOG.
+    let inbox_text = fs::read_to_string(&topic.inbox_path).unwrap_or_default();
+    let inbox_entries: Vec<InboxEntryView> = build_inbox_entry_views(&inbox_text);
     let last_cycle_n = latest_cycle(topic).ok().flatten();
     let (handoff_text, worklog_text) = match last_cycle_n {
         Some(n) => {
@@ -91,6 +99,7 @@ pub fn run_show_to<W: std::io::Write>(
                     "summary": c.summary,
                 }))
                 .collect::<Vec<_>>(),
+            "inbox": inbox_entries,
         });
         writeln!(
             out,
@@ -127,6 +136,31 @@ pub fn run_show_to<W: std::io::Write>(
         }
         if open_q == 0 {
             buf.push_str("(none)\n");
+        }
+
+        // INBOX section: each entry tagged with its short SHA-256 id so
+        // the agent can grep this output for `[ID <hex>` and pass the
+        // matching full id back to `wkas inbox-ack --items <id>`. Full
+        // 64-char ids live in the JSON view; the human path prints the
+        // 7-char prefix to mirror `git log --oneline`.
+        buf.push_str(&format!(
+            "\n## INBOX entries: {count}\n\n",
+            count = inbox_entries.len(),
+        ));
+        if inbox_entries.is_empty() {
+            buf.push_str("(none)\n");
+        } else {
+            for entry in &inbox_entries {
+                let short = short_entry_id(&entry.id);
+                buf.push_str(&format!(
+                    "- [ID {short}…]  {preview}\n",
+                    preview = entry.preview,
+                ));
+            }
+            buf.push_str(
+                "\n(pass the full id from `wkas show --json` / `wkas wake --json` \
+                 to `wkas inbox-ack --items <id>`)\n",
+            );
         }
 
         buf.push_str(&format!(
