@@ -1,0 +1,235 @@
+# Wkas Patterns — LLM cookbook
+
+Use-case oriented. This file covers what the LLM agent does inside a cycle:
+copy-paste incantations, one cluster per task. For canonical per-command
+detail beyond `wkas <cmd> --help` (every flag, every exit code, every PI
+verb), see `../scripts/wkas/docs/cli.md`. For ordering rationale see
+`cycle-protocol.md`. For why the FSM behaves the way it does see
+`folder-spec.md`. For claim-tagging and outcome discipline see
+`honesty-contract.md`.
+
+## Contents
+
+- 1. I just woke up
+- 2. I have a question for the PI
+- 3. I am consuming PI signals (INBOX-ack)
+- 4. I am done with the cycle
+- 5. I escalated and need to stop
+- 6. Crash / abort recovery
+- 7. The PI ecosystem (brief awareness map)
+- See also
+
+## 1. I just woke up
+
+The machine spine of every cycle, top to bottom. `wake` returns the manifest
+paths; read them in the order returned, then derive your plan.
+
+```bash
+# Pick a topic and emit the wake-up manifest paths (deterministic).
+wkas wake --json
+# → { "topic": "<slug>", "branch": "topic/<slug>",
+#     "manifest_paths": [ ".../STATUS.md",
+#                         ".../INTENT.md",
+#                         ".../QUESTIONS.md",
+#                         ".../INBOX.md",
+#                         ".../cycles/cycle-(N-1)/HANDOFF.md",
+#                         ... ],
+#     "inbox": [ { "id": "<sha256>", "preview": "...", "full_text": "..." }, ... ],
+#     "auto_flips_applied": [ ... ] }
+
+# Read the manifest paths IN THE ORDER RETURNED. STATUS first, INTENT
+# second, QUESTIONS third, INBOX fourth — the order is bounded so
+# cycles are replayable. Do not skip ahead, do not re-read out of order.
+
+# Get the precise diff of PI edits since the previous cycle's snapshot.
+wkas diff <slug>
+# Authoritative diff of PI intent (INTENT, INBOX, QUESTIONS, STATUS).
+# Supersedes any guesswork from mtimes.
+
+# Open the cycle directory + take the content snapshot the next cycle
+# will diff against. Refuses if HEAD is not on topic/<slug>.
+wkas begin-cycle <slug>
+```
+
+After `begin-cycle`, you own `cycles/cycle-NNN/`. Write WORKLOG/HANDOFF/
+ARTIFACTS only via `wkas finish-cycle`; never hand-edit them.
+
+## 2. I have a question for the PI
+
+Two shapes. Default soft (cycle keeps going); `--hard` only when the cycle
+genuinely cannot proceed without an answer. **Never bury steering questions
+in a report body** — the PI's question dashboard goes empty if you do, and
+the PI has to hunt the report to find what needs review. See
+`honesty-contract.md` §6 for the operational test.
+
+```bash
+# Soft default: record a steering question without halting the cycle.
+# The topic stays `active`; the question shows in `wkas asks` /
+# `wkas questions` dashboards. Use this when you can keep producing
+# useful work meanwhile.
+wkas ask <slug> "Concentration range for the binding assay?"
+# → ✓ ask: Q-004 (soft) appended to topic `<slug>`.
+
+# Hard: cycle-blocking. Records the question AND `wkas wake` will
+# observe the topic as `blocked` next time (auto-flip predicate counts
+# only hard open Qs). Pair with --outcome blocked-on-questions at
+# end-of-cycle.
+wkas ask <slug> "Is the disulfide pattern even correct?" --hard
+# → ✓ ask: Q-005 (hard) appended to topic `<slug>`.
+```
+
+The forward `active → blocked` and reverse `blocked → active` edges are
+both wake-time content-derived from `count_open_hard_questions`. STATUS.md's
+`state` field is a cached projection refreshed on every wake; you never
+write it directly.
+
+## 3. I am consuming PI signals (INBOX-ack)
+
+PI INBOX entries carry SHA-256 ids visible in `wake --json` and
+`show --json` output (and the human form of `show` prints `[ID <7hex>…]`
+prefixes). Pass the full 64-char hex digest of each entry you consumed.
+
+```bash
+# Inspect what is in the inbox right now.
+wkas show <slug> --json | jq '.inbox'
+# → [ { "id": "dc6a9a68624dbeca7f879a7a2a78e491317dbb93be07391afe5c2213832a68d0",
+#       "preview": "focus on disulfide topology before active-site geometry",
+#       "full_text": "focus on disulfide topology before active-site geometry" },
+#     ... ]
+
+# Acknowledge the entries you filed. The CLI verifies the digests and
+# atomically clears those entries from INBOX.md, archives them under
+# cycles/cycle-NNN/INBOX-consumed.md, and records a chore commit.
+wkas inbox-ack <slug> --items \
+    dc6a9a68624dbeca7f879a7a2a78e491317dbb93be07391afe5c2213832a68d0,\
+    97f47ec76407fc8b50dba6c0c9e4f3c1b1234567890abcdef1234567890abcdef
+# → ✓ inbox-ack: 2 items consumed for cycle-003
+```
+
+Ids are the lowercase 64-char SHA-256 hex of the entry's *normalized text*
+(leading/trailing whitespace stripped). The same `entry_digest` function
+backs both surfacing (`wake`/`show`) and verification (`inbox-ack`), so the
+ids you see are the ids the CLI accepts — no transformation needed.
+
+## 4. I am done with the cycle
+
+One CLI call writes WORKLOG/HANDOFF/ARTIFACTS, updates STATUS, optionally
+updates roadmap nodes via `dirtree-rdm`, commits, and tags
+`cycle/<slug>/NNN`. Pick the outcome that matches the cycle's actual
+disposition; outcome discipline is a verifier check (see
+`honesty-contract.md` §4).
+
+```bash
+# Routine: more work next time. STATUS → needs-pi-review (per-cycle
+# cadence) or stays active (on-milestones cadence).
+wkas finish-cycle <slug> \
+    --outcome open \
+    --next-decision "PI to confirm next-cycle scope or revise INTENT" \
+    --artifacts "__reports__/<slug>/03-intermediate_result_v1.md" \
+    --worklog-file /tmp/worklog-<slug>-cycle-NNN.md
+
+# I judge the topic complete. Sets proposed_resolution: true. PI confirms
+# by running `wkas close <slug>`. Use sparingly — labelling a cycle
+# proposed-resolution while the uncertainty section has substantive
+# doubts is a verifier failure.
+wkas finish-cycle <slug> \
+    --outcome proposed-resolution \
+    --next-decision "PI confirm-and-close" \
+    --artifacts "__reports__/<slug>/04-knowledge_transfer_v0.md" \
+    --worklog-file /tmp/worklog-<slug>-cycle-NNN.md
+
+# A hard question is open and the cycle cannot proceed. Pair with
+# `wkas ask --hard` (see §2). STATUS → blocked; auto-flips back to
+# active when every hard Q has a non-empty *answer:* block.
+wkas finish-cycle <slug> \
+    --outcome blocked-on-questions \
+    --next-decision "answer Q-005, Q-007 in QUESTIONS.md" \
+    --worklog-file /tmp/worklog-<slug>-cycle-NNN.md
+
+# Promote-to-Code trigger met (see honesty-contract §5). Producing more
+# artifacts after this point is a contract violation.
+wkas finish-cycle <slug> \
+    --outcome escalated \
+    --escalation-reason "irreversible: PI must approve before publish" \
+    --worklog-file /tmp/worklog-<slug>-cycle-NNN.md
+```
+
+`--worklog-file` takes a path, not piped argv. Write to a temp file first,
+then point to it; this avoids fragile shell-quoting on multi-line content.
+
+## 5. I escalated and need to stop
+
+After `--outcome escalated`, the agent stops. Don't write a follow-up
+report, don't open another sub-agent, don't keep working "while I have you
+on the line." The escalation is the signal; producing additional work
+dilutes it. See `honesty-contract.md` §5 (triggers) and §6 (anti-pattern).
+
+```bash
+# Pattern: escalate the moment the trigger fires, before producing
+# progress-shaped output that papers over the unresolved decision.
+wkas finish-cycle <slug> \
+    --outcome escalated \
+    --escalation-reason "tight back-and-forth needed; async cannot support" \
+    --worklog-file /tmp/worklog-<slug>-cycle-NNN.md
+# → cycle-NNN closed; STATUS: needs-pi-review with escalation_reason set.
+# Stop. The PI sees the escalation in `wkas status` (cycle outcome column).
+```
+
+## 6. Crash / abort recovery
+
+If a cycle was created but the work is unrecoverable (the agent crashed
+mid-cycle, the orchestrator timed out, etc.), discard the partial cycle
+directory and the snapshot ref so the next `begin-cycle` reuses the same
+slot.
+
+```bash
+# Refuses if the cycle is already tagged (cycle/<slug>/NNN exists) — the
+# tag is the immutability boundary; abort-cycle never violates it.
+wkas abort-cycle <slug>
+# → aborted cycle-NNN (snapshot ref deleted; next begin-cycle will reuse NNN)
+```
+
+The hidden snapshot ref lives at `refs/wkas/snapshots/<slug>/<NNN>`; it is
+what `wkas diff` walks the next cycle. After abort, the next `begin-cycle`
+takes a fresh snapshot from the current PI files and proceeds normally.
+
+## 7. The PI ecosystem (brief awareness map)
+
+These exist; the PI invokes them between cycles. **The agent never invokes
+any of these.** They are listed here only so the agent recognises the
+commands when they appear in commit logs, terminal output, or PI-side
+documentation. For canonical detail see `../scripts/wkas/docs/cli.md`.
+
+| Command | Audience | Why it exists |
+|---|---|---|
+| `wkas init <slug>` | PI | Scaffolds a new topic, cuts `topic/<slug>` from `main`. |
+| `wkas pause <slug>` | PI | Parks an active topic so it is skipped on `wake`. |
+| `wkas resume <slug>` | PI | Re-enters a `paused` or `stalled` topic. |
+| `wkas reopen <slug> --confirm` | PI | Re-enters a `closed` topic; `--confirm` gates accidents. |
+| `wkas close <slug>` | PI | Marks done; merges `topic/<slug>` `--no-ff` into `main`. |
+| `wkas priority <slug> <high\|normal\|low>` | PI | Adjusts wake-time ranking. |
+| `wkas ack <slug>` | PI | "I reviewed, looks good, continue" — a resolution-shaped signal that auto-flips `needs-pi-review → active` without forcing a content edit. |
+| `wkas inbox <slug> --append "..."` | PI | Atomic append to INBOX.md. |
+| `wkas status` | PI | Per-topic dashboard ("morning-coffee command"). |
+| `wkas show <slug>` | Shared | Full topic detail (state, last cycle, open Qs, branch, recent commits). The agent reads this at wake; the PI reads it during review. |
+| `wkas asks` | PI | Cross-topic "what does the LLM want from me?" |
+| `wkas questions` | Shared | Cross-topic question dashboard. |
+| `wkas next [--explain]` | PI | Predicts which topic the LLM will pick next wake. |
+| `wkas validate [--fix]` | PI | Sanity-check or repair every topic. |
+| `wkas repair <slug>` | PI | Repair one topic's STATUS frontmatter. |
+| `wkas log <slug> [--cycle N]` | Shared | Render a cycle's WORKLOG/HANDOFF without filesystem nav. |
+| `wkas search-reports <query>` | Shared | Scan `__reports__/`. |
+
+The asymmetry is load-bearing: the PI steers the topic between cycles
+through these commands and through editing the four PI files (INTENT,
+INBOX, QUESTIONS, STATUS); the agent reads the result on next wake and
+reacts. The agent never reaches across the boundary.
+
+## See also
+
+- `cycle-protocol.md` — the 6-step ordering discipline these incantations slot into
+- `folder-spec.md` — `__threads__/<slug>/` schema, FSM, auto-flip rules, role asymmetry
+- `honesty-contract.md` — claim-tagging, outcome discipline, escalation triggers, the steering-question anti-pattern
+- `verifier-mandate.md` — the verifier sub-agent dispatch contract that runs before every `finish-cycle`
+- `git-discipline.md` — branches, runtime worktrees, `cycle/<slug>/NNN` tags, the pre-commit hook
+- `../scripts/wkas/docs/cli.md` — canonical per-command CLI documentation (PI-facing; the agent rarely needs this)
