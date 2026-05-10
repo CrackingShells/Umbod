@@ -5,6 +5,17 @@ sub-agent the main agent dispatches before `wkas finish-cycle`. For where in
 the cycle this happens see `cycle-protocol.md` §6. For the relationship
 between `drift-detected` verdicts and escalation see `honesty-contract.md`.
 
+## Contents
+
+- 1. Why a verifier
+- 2. Mandate
+- 3. Inputs the verifier must read
+- 4. Verdict format
+- 5. Prompt template
+- 6. How the main agent uses the verdict
+- 7. Cost discipline
+- See also
+
 ## 1. Why a verifier
 
 Drift detection is cheap, high-leverage, and cannot be reliably done

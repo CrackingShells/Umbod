@@ -3,8 +3,23 @@
 The per-cycle script the LLM runs on every wake. Six steps, each delegating
 all structural concerns to a single `wkas` invocation. For the substrate
 schema (STATUS fields, FSM, auto-flip semantics) see `folder-spec.md`. For
-the verifier prompt template see `verifier-mandate.md`. For command details
-see `wkas-cli.md`. For the `cycle-NNN` tag mechanics see `git-discipline.md`.
+the verifier prompt template see `verifier-mandate.md`. For LLM-side use-case
+clusters and command incantations see `wkas-patterns.md`. For the `cycle-NNN`
+tag mechanics see `git-discipline.md`. For canonical per-command CLI detail
+beyond `wkas <cmd> --help`, see `../scripts/wkas/docs/cli.md`.
+
+## Contents
+
+- 1. The principle
+- 2. Step 0 — Topic selection
+- 3. Step 1 — Wake-up manifest
+- 4. Step 2 — Hard-block + begin-cycle
+- 5. Step 3 — Decide
+- 6. Step 4 — Execute
+- 7. Step 5 — Finish-cycle
+- 8. Cycle outcomes
+- 9. Bounds discipline
+- See also
 
 ## 1. The principle
 

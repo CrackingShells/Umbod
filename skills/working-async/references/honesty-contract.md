@@ -6,6 +6,17 @@ triggers. For the cycle script see `cycle-protocol.md`; for the verifier
 sub-agent see `verifier-mandate.md`; for the STATUS fields these rules
 write to (`escalation_reason`, `proposed_resolution`) see `folder-spec.md`.
 
+## Contents
+
+- 1. Why this contract exists
+- 2. Claim-tagging
+- 3. Uncertainty section
+- 4. Cycle outcome discipline
+- 5. Promote-to-Code triggers
+- 6. Anti-pattern: progress-shaped output
+- 7. The verifier's role
+- See also
+
 ## 1. Why this contract exists
 
 Asymmetric LLM↔PI cycles fail most when the agent confidently produces

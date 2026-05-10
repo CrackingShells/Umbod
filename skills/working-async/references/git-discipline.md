@@ -3,8 +3,19 @@
 The branching, worktree, commit, and tag conventions that make every cycle
 replayable from `git` alone. This document covers what `wkas` does to the
 repo. For the substrate (STATUS, FSM, file roles) see `folder-spec.md`. For
-the per-cycle script see `cycle-protocol.md`. For command surface details
-see `wkas-cli.md`.
+the per-cycle script see `cycle-protocol.md`. For LLM-side use-case clusters
+see `wkas-patterns.md`. For canonical per-command CLI detail beyond
+`wkas <cmd> --help`, see `../scripts/wkas/docs/cli.md`.
+
+## Contents
+
+- 1. Branch hierarchy
+- 2. Worktrees — runtime-owned, not `wkas`-owned
+- 3. Commits within a cycle
+- 4. Cycle boundary marker
+- 5. Hidden snapshot refs
+- 6. Compatibility with sibling skills
+- See also
 
 ## 1. Branch hierarchy
 
