@@ -881,6 +881,15 @@ auto-flip). Use this when the cycle genuinely cannot proceed without
 the answer — the same situation `--outcome blocked-on-questions`
 covers at end-of-cycle.
 
+The state mutation is **deliberately lazy**, not an oversight. Both
+edges of `active ⇄ blocked` are derivation-based (computed at wake from
+`count_open_hard_questions`), so the FSM stays symmetric: there is no
+PI verb that says "unblock" — `blocked → active` falls out of every
+hard Q being answered — and forcing the forward edge to be eager would
+make the model harder to reason about. `wkas ask` writes content;
+`wkas wake` observes it. STATUS.md's `state` field is a cached
+projection of `QUESTIONS.md` ground truth, refreshed on every wake.
+
 The wake-time auto-flip predicate counts only **hard** open questions:
 soft open questions never gate `active → blocked` and never gate the
 `blocked → active` unblock. A topic with one hard + one soft open Q
