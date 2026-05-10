@@ -377,6 +377,12 @@ needed.
 topic's latest `next_decision` from the most recent `HANDOFF.md`. The PI
 sees in one screen what is waiting on them.
 
+Soft questions (those filed without `--hard`) are tagged `[soft]` in
+the human render and carry `"priority": "soft"` in the JSON output;
+hard questions are unmarked. Hard questions are the ones currently
+blocking a topic; soft questions are recorded for steering and do not
+gate the topic FSM.
+
 **Flags**: none.
 
 **Exit codes**:
@@ -386,10 +392,11 @@ sees in one screen what is waiting on them.
 
     $ wkas asks
     crp-structure-function  Q-004  Concentration range for the binding assay?
+    crp-structure-function  Q-005  Should we widen scope to mutants? [soft]
     grant-2026-jst          Q-001  Section 4 budget cap for travel?
 
 **See also**: `folder-spec.md` §6 (QUESTIONS format), `wkas questions`
-(richer filtering).
+(richer filtering), `wkas ask --hard` for the soft/hard distinction.
 
 ### `wkas next` — predict next wake target
 
@@ -617,6 +624,12 @@ regardless of state; `--topic <slug>` restricts to one. `--open` and
 `--answered` are mutually exclusive filters; if neither is set, only
 open questions are shown.
 
+The render surfaces per-question priority: soft questions are
+prefixed `[soft]` in the human prompt column; the JSON output carries
+a `"priority": "soft"|"hard"` field on every row. Legacy questions
+without a recorded priority parse as hard and render unmarked. See
+`wkas ask --hard` for the soft/hard semantics.
+
 **Flags**:
 - `--all`: show questions for every topic (mutually exclusive with `--topic`).
 - `--topic <slug>`: restrict to a single topic.
@@ -635,7 +648,8 @@ open questions are shown.
     Q-001  Does the disulfide pattern in CRP-X match the canonical knot?
            answer: yes — matches inhibitor-cystine-knot. — PI, 2026-05-03
 
-**See also**: `folder-spec.md` §6 (QUESTIONS format).
+**See also**: `folder-spec.md` §6 (QUESTIONS format), `wkas ask --hard`
+for the soft/hard priority distinction.
 
 ---
 
@@ -844,29 +858,61 @@ next `begin-cycle` will reuse the same NNN.
 
 **Audience**: LLM
 
-**Synopsis**: `wkas ask <topic> "<question>"`
+**Synopsis**: `wkas ask <topic> "<question>" [--hard]`
 
 **Behavior**: Atomic append to `QUESTIONS.md` with an auto-incremented
-`Q-NNN` ID. Writes the `*asked: cycle-NNN*` and an empty `*answer:*`
-block per the schema. Triggers `state → blocked` if the topic was
-`active` at call time. The LLM never hand-edits `QUESTIONS.md` — that
-makes the auto-increment race-prone and breaks the open-iff-empty
-detector.
+`Q-NNN` ID. Writes the `*asked: cycle-NNN*` line, a
+`*priority: <soft|hard>*` line, and an empty `*answer:*` block per the
+schema. The LLM never hand-edits `QUESTIONS.md` — that makes the
+auto-increment race-prone and breaks the open-iff-empty detector.
 
-**Flags**: none. Both arguments are positional.
+**Default is soft**. Without flags, `wkas ask` records the question
+with `*priority: soft*`: the question is logged for PI review without
+halting the cycle. The topic stays `active`, surfacing the open
+question in `wkas asks` / `wkas questions` while the LLM continues
+producing the work it can complete without the answer. Use this shape
+when the question is steering — "I'd like guidance, but I have
+non-blocking work to do meanwhile."
+
+**`--hard` opts back into the legacy blocking semantic**. With
+`--hard` the question is recorded with `*priority: hard*` and the next
+`wkas wake` observes the topic as `blocked` (`active → blocked`
+auto-flip). Use this when the cycle genuinely cannot proceed without
+the answer — the same situation `--outcome blocked-on-questions`
+covers at end-of-cycle.
+
+The wake-time auto-flip predicate counts only **hard** open questions:
+soft open questions never gate `active → blocked` and never gate the
+`blocked → active` unblock. A topic with one hard + one soft open Q
+flips back to `active` the moment the hard one is answered, leaving
+the soft Q open for continued discussion.
+
+**Backward compatibility**. A `QUESTIONS.md` authored before the
+priority field existed is parsed as all-hard, so the original blocking
+semantic is preserved verbatim on upgrade. Unknown `*priority:*`
+labels fall back to `hard` so a typo cannot silently demote a blocking
+question.
+
+**Flags**:
+- `--hard`: mark the question cycle-blocking (`*priority: hard*`).
+  Without this flag the question is recorded as soft.
 
 **Exit codes**:
-- 0: question recorded; STATUS updated.
+- 0: question recorded.
 - 3 (`E_CONFLICT`): two writers raced and the second was rejected.
 - 4 (`E_NOTFOUND`): topic not found.
 
 **Examples**:
 
     $ wkas ask crp-structure-function "Concentration range for the binding assay?"
-    recorded Q-004; state: active → blocked
+    ✓ ask: Q-004 (soft) appended to topic `crp-structure-function`.
+
+    $ wkas ask crp-structure-function "Is the disulfide pattern even correct?" --hard
+    ✓ ask: Q-005 (hard) appended to topic `crp-structure-function`.
 
 **See also**: `folder-spec.md` §6 (QUESTIONS format), `cycle-protocol.md`
-§5 (decide-step usage).
+§5 (decide-step usage), `honesty-contract.md` §6 (operational test for
+soft vs hard).
 
 ### `wkas inbox-ack` — acknowledge consumed INBOX items
 
