@@ -228,6 +228,114 @@ pub fn entry_digest(text: &str) -> String {
     s
 }
 
+/// JSON-serialisable view of one INBOX entry, exposed by `wkas wake`
+/// and `wkas show` so the LLM (or PI) can pass the `id` straight back
+/// to `wkas inbox-ack --items <id>` without re-deriving the digest.
+///
+/// `id` is the lowercase 64-char SHA-256 hex computed by
+/// [`entry_digest`] over the *normalized* (trimmed) entry text — the
+/// exact same value that `inbox-ack` verifies against. `preview` is a
+/// short, single-line excerpt suitable for human display; `full_text`
+/// preserves the verbatim normalized entry so consumers can render the
+/// whole block without re-reading INBOX.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct InboxEntryView {
+    /// Lowercase 64-char SHA-256 hex digest of the entry's normalized
+    /// (trimmed) text. Pass this verbatim to
+    /// `wkas inbox-ack --items <id>`.
+    pub id: String,
+    /// Single-line preview of the entry (first ~60 chars; embedded
+    /// newlines collapsed to a space). Intended for human-readable
+    /// listings; not for hashing.
+    pub preview: String,
+    /// The full normalized entry text (leading/trailing whitespace
+    /// stripped, internal newlines preserved). Hashing this string
+    /// reproduces `id`.
+    pub full_text: String,
+}
+
+/// Build the [`InboxEntryView`] list for `inbox` content, reusing
+/// [`split_entries`] + [`entry_digest`] so `wkas wake` and
+/// `wkas show` surface ids that are byte-equal to what `inbox-ack`
+/// will accept.
+///
+/// This is the single source of truth that prevents drift between the
+/// id-producing surfaces (`wake`/`show`) and the id-consuming surface
+/// (`inbox-ack`): all three call [`split_entries`] then
+/// [`entry_digest`] over the same normalized entry strings.
+#[must_use]
+pub fn build_inbox_entry_views(inbox: &str) -> Vec<InboxEntryView> {
+    let entries = split_entries(inbox);
+    let mut out: Vec<InboxEntryView> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let id = entry_digest(&entry);
+        let preview = entry_preview(&entry);
+        out.push(InboxEntryView {
+            id,
+            preview,
+            full_text: entry,
+        });
+    }
+    out
+}
+
+/// Length cap (in chars, not bytes) for the single-line preview text
+/// surfaced by [`InboxEntryView::preview`].
+const INBOX_PREVIEW_MAX_CHARS: usize = 60;
+
+/// Build a single-line preview of `entry` capped at
+/// [`INBOX_PREVIEW_MAX_CHARS`]. Embedded newlines collapse to a
+/// single space; trailing whitespace is trimmed; an ellipsis (`…`)
+/// is appended when the entry was truncated.
+fn entry_preview(entry: &str) -> String {
+    // EXPLICIT: collapse every run of whitespace (including embedded
+    // `\n`) to a single space so the preview is always one line.
+    let mut collapsed = String::with_capacity(entry.len().min(INBOX_PREVIEW_MAX_CHARS * 2));
+    let mut last_was_space = false;
+    for ch in entry.chars() {
+        if ch.is_whitespace() {
+            if !last_was_space && !collapsed.is_empty() {
+                collapsed.push(' ');
+            }
+            last_was_space = true;
+        } else {
+            collapsed.push(ch);
+            last_was_space = false;
+        }
+    }
+    let trimmed = collapsed.trim_end();
+    // EXPLICIT: count chars (not bytes) so multibyte UTF-8 entries do
+    // not break the truncation cap on a non-char-boundary slice.
+    let char_count = trimmed.chars().count();
+    if char_count <= INBOX_PREVIEW_MAX_CHARS {
+        return trimmed.to_owned();
+    }
+    let mut out = String::with_capacity(INBOX_PREVIEW_MAX_CHARS * 2 + 4);
+    for (i, ch) in trimmed.chars().enumerate() {
+        if i >= INBOX_PREVIEW_MAX_CHARS {
+            break;
+        }
+        out.push(ch);
+    }
+    out.push('…');
+    out
+}
+
+/// Short-form (7-hex-char) display id for human-mode listings, mirroring
+/// the `git log --oneline` short-sha convention. Pairs with the full
+/// 64-char `id` surfaced in JSON.
+///
+/// [`entry_digest`] always returns a 64-char ASCII hex string, so the
+/// 7-char prefix is always on a valid char boundary. Defensive fallback
+/// returns the input unchanged when the digest is shorter than 7 chars
+/// (cannot happen for `entry_digest`-produced ids).
+#[must_use]
+pub fn short_entry_id(id: &str) -> &str {
+    // INDEX: `entry_digest` produces lowercase ASCII hex; every byte is
+    // also a char, so `id.get(..7)` is bounds-safe for the contract.
+    id.get(..7).unwrap_or(id)
+}
+
 /// Split `inbox` content into entry blocks separated by one-or-more
 /// blank lines (matching the shape produced by
 /// [`crate::topics::append_inbox`]). Returns the list of normalized
