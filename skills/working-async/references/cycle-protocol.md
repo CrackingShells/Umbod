@@ -66,15 +66,19 @@ report. The PI will see the empty wake in their next `wkas status`.
 Read in this exact order. The order is bounded and deterministic so cycles
 are replayable; do not skip ahead and do not re-read out of order.
 
-1. `STATUS.md` — full
-2. `INTENT.md` — full (revisions are the strongest PI signal)
-3. `QUESTIONS.md` — full
-4. `INBOX.md` — full
-5. `cycles/cycle-(N-1)/HANDOFF.md` — full (null if first cycle)
-6. `cycles/cycle-(N-1)/WORKLOG.md` — for continuity reasoning only
-7. Latest report under `__reports__/<topic>/`, if any
-8. Roadmap leaves referenced in last `HANDOFF.md` — frontmatter only
-9. `wkas diff` output — precise diffs of PI edits since last cycle
+```
+Wake-up manifest checklist (copy and tick off as you read):
+
+- [ ] 1. STATUS.md — full
+- [ ] 2. INTENT.md — full (revisions are the strongest PI signal)
+- [ ] 3. QUESTIONS.md — full
+- [ ] 4. INBOX.md — full
+- [ ] 5. cycles/cycle-(N-1)/HANDOFF.md — full (null if first cycle)
+- [ ] 6. cycles/cycle-(N-1)/WORKLOG.md — for continuity reasoning only
+- [ ] 7. Latest report under __reports__/<topic>/, if any
+- [ ] 8. Roadmap leaves referenced in last HANDOFF.md — frontmatter only
+- [ ] 9. wkas diff output — precise diffs of PI edits since last cycle
+```
 
 Items 1–4 are the live PI↔LLM channels. Items 5–6 anchor continuity.
 Items 7–8 surface artifacts and decomposition context without pulling
@@ -112,7 +116,8 @@ mutually exclusive — handle each that applies, in this order:
 |-----------|--------|
 | First cycle (no `cycle-(N-1)`) | Optionally produce an analysis-style report scoping the work; see `writing-reports`. |
 | PI revised `INTENT.md` (visible in `wkas diff`) | Integrate the scope change before doing new substantive work. |
-| `INBOX.md` has new entries | File each: next-cycle work / new question via `wkas ask` / acknowledged-no-action. Then `wkas inbox-ack --items i1,i2,...` to record consumption (atomic). |
+| `INBOX.md` has new entries | File each: next-cycle work / new question (promote a PI question via `wkas ask`; soft default — see `wkas-patterns.md` §2) / acknowledged-no-action. Then `wkas inbox-ack --items <sha256>,...` to record consumption (atomic). Ids surfaced in `wake --json` `inbox` array. |
+| You identified a steering decision the PI must make | `wkas ask <topic> "..."` (soft default) records it to QUESTIONS.md and the `wkas asks` dashboard without halting the cycle. Use `--hard` only if the cycle truly cannot proceed. **Never bury steering questions in report bodies** — see `honesty-contract.md` §6. |
 | Promote-to-Code trigger met | `wkas finish-cycle --outcome escalated --escalation-reason "..."` and exit. |
 
 The decide step produces a one-paragraph plan recorded in `WORKLOG.md`
@@ -215,6 +220,8 @@ flowchart LR
 ## See also
 
 - `folder-spec.md` — STATUS schema, FSM, auto-flip semantics, file roles
+- `wkas-patterns.md` — LLM-side cookbook with copy-paste incantations for every step
+- `honesty-contract.md` — claim-tagging, outcome discipline, escalation triggers, the steering-question anti-pattern
 - `verifier-mandate.md` — verifier sub-agent prompt template + verdict format
-- `wkas-cli.md` — full command reference (`wake`, `begin-cycle`, `ask`, `inbox-ack`, `finish-cycle`, `diff`, ...)
 - `git-discipline.md` — `topic/<slug>` branches, runtime-owned worktrees, `cycle/<topic>/NNN` tags, pre-commit hook
+- `../scripts/wkas/docs/cli.md` — canonical PI-facing CLI reference, beyond what `wkas <cmd> --help` covers
