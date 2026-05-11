@@ -350,8 +350,13 @@ pub enum Command {
     /// `wkas show` output (the `inbox[].id` field in `--json` mode, or
     /// the `[ID <hex>…]` prefix in human mode).
     ///
-    /// Example:
-    ///   wkas inbox-ack alpha --items dc6a9a68a1c0b2d3e4f50617283940a1b2c3d4e5f6071829304a5b6c7d8e9f01,dc6a9a68a1c0b2d3e4f50617283940a1b2c3d4e5f6071829304a5b6c7d8e9f02
+    /// `--items` accepts either space-separated values (the
+    /// LLM-friendly shape) or a single comma-separated value (the
+    /// legacy shape); both forms produce the same `Vec<String>`.
+    ///
+    /// Examples:
+    ///   wkas inbox-ack alpha --items <sha256> <sha256>
+    ///   wkas inbox-ack alpha --items <sha256>,<sha256>
     #[command(
         next_help_heading = "LLM signaling",
         about = "[LLM] Acknowledge INBOX items",
@@ -362,14 +367,21 @@ pub enum Command {
                       output (the `inbox[].id` field in --json mode, or the `[ID <hex>…]` \
                       prefix in human mode).\n\
                       \n\
-                      Example:\n  \
-                      wkas inbox-ack alpha --items dc6a9a68a1c0b2d3e4f50617283940a1b2c3d4e5f6071829304a5b6c7d8e9f01,dc6a9a68a1c0b2d3e4f50617283940a1b2c3d4e5f6071829304a5b6c7d8e9f02"
+                      --items accepts either space-separated values (the LLM-friendly shape) \
+                      or a single comma-separated value (the legacy shape); both produce the \
+                      same id list.\n\
+                      \n\
+                      Examples:\n  \
+                      wkas inbox-ack alpha --items <sha256> <sha256>\n  \
+                      wkas inbox-ack alpha --items <sha256>,<sha256>"
     )]
     InboxAck {
         topic: String,
-        /// Comma-separated INBOX item ids (lowercase 64-char SHA-256
-        /// hex). ids come from `wkas wake` / `wkas show` output.
-        #[arg(long, value_delimiter = ',')]
+        /// INBOX item ids (lowercase 64-char SHA-256 hex). ids come
+        /// from `wkas wake` / `wkas show` output. Accepts either
+        /// space-separated values (`--items id1 id2 id3`) or a
+        /// single comma-separated value (`--items id1,id2,id3`).
+        #[arg(long, num_args = 1.., value_delimiter = ',')]
         items: Vec<String>,
     },
 }
