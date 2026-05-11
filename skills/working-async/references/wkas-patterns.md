@@ -112,11 +112,20 @@ ids you see are the ids the CLI accepts — no transformation needed.
 
 ## 4. I am done with the cycle
 
+Before invoking `finish-cycle`, the working tree must be clean of
+untraced files — `wkas finish-cycle` refuses (`E_REFUSED`, exit 7) if
+any uncommitted, non-gitignored file exists outside
+`__reports__/<slug>/` (auto-staged via `--artifacts`) or
+`__roadmap__/<topic>/` (auto-staged by roadmap updates). Commit
+substantive work via the `committing-changes` skill as you go; this L3
+gate is the last-line-of-defence catch for the honesty contract
+(`honesty-contract.md` §5).
+
 One CLI call writes WORKLOG/HANDOFF/ARTIFACTS, updates STATUS, optionally
 updates roadmap nodes via `dirtree-rdm`, commits, and tags
 `cycle/<slug>/NNN`. Pick the outcome that matches the cycle's actual
-disposition; outcome discipline is a verifier check (see
-`honesty-contract.md` §4).
+disposition; the outcome must match what the verifier sub-agent saw
+(see `verifier-mandate.md`).
 
 ```bash
 # Routine: more work next time. STATUS → needs-pi-review (per-cycle
