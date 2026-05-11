@@ -126,7 +126,7 @@ during execution. It does not produce side effects beyond `wkas ask` and
 
 ## 6. Step 4 — Execute
 
-Bounded cycle. Two non-negotiable rules:
+Bounded cycle. Three non-negotiable rules:
 
 1. **Delegate substantive work to sub-agent threads.** The orchestrator
    thread stays small: it dispatches, integrates results, and writes the
@@ -138,6 +138,16 @@ Bounded cycle. Two non-negotiable rules:
    source of truth for which report types exist and when each fits;
    pick the type from there based on the cycle's situation rather than
    from memory.
+3. **Operate under the honesty contract.** Every artifact you write
+   is committed before `finish-cycle` (use the `committing-changes`
+   skill; `managing-roadmaps`' 1-step-1-commit handles decomposed
+   work automatically). When dispatching sub-agents, include the
+   worker mandate directive from `references/honesty-contract.md` §4
+   in the prompt — the contract travels with delegation by reference,
+   not by inlining. `wkas finish-cycle` refuses on untraced tree
+   state (see `wkas-patterns.md` §4 for the gate semantics). Read
+   `references/honesty-contract.md` on your first cycle if you have
+   not.
 
 **Verifier dispatch.** Before calling `finish-cycle`, dispatch the
 verifier sub-agent per `verifier-mandate.md`. Its verdict (`aligned` /
