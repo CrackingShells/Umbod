@@ -4,6 +4,10 @@
 //! "finish-cycle" sequence end-to-end as one atomic unit guarded by a
 //! per-topic flock at `<root>/__threads__/<slug>/.wkas/cycle.lock`:
 //!
+//! 0. **L3 honesty-contract gate.** Refuse on an untraced non-artifact
+//!    working tree (see [`assert_clean_non_artifact_tree`]). The gate
+//!    fires before any other side effect so the agent sees the refuse
+//!    even if the cycle would otherwise succeed.
 //! 1. Acquire the per-topic exclusive flock.
 //! 2. Write the immutable HANDOFF / ARTIFACTS / WORKLOG triple via
 //!    [`write_cycle_files`] (which chmods them read-only).
@@ -65,6 +69,7 @@ use crate::state::{
     ReviewCadence, SignalClass, TopicState,
 };
 use crate::topics::{enumerate_topics, Topic};
+use crate::ux::error::WkasError;
 
 /// CLI-side, owned variant of finish-cycle inputs.
 ///
@@ -127,6 +132,9 @@ pub struct FinishCycleOutput {
 /// Returns [`anyhow::Error`] when:
 /// - the topic is not present under `__threads__/`;
 /// - opening the git repository fails;
+/// - the L3 honesty-contract gate refuses on an untraced non-artifact
+///   working tree — surfaces as [`WkasError::Refused`] (`E_REFUSED`,
+///   exit 7); see [`assert_clean_non_artifact_tree`];
 /// - acquiring the per-topic flock fails;
 /// - no cycle has been opened (begin-cycle was never run);
 /// - `outcome == Escalated` but `escalation_reason` is `None`;
@@ -160,6 +168,19 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
             project_root.display()
         )
     })?;
+
+    // -- L3 gate: refuse on untraced non-artifact working-tree state -------
+    //
+    // The honesty contract requires every artifact to trace to a commit
+    // hash. Before doing any work, enumerate the working tree and refuse
+    // if any uncommitted, non-gitignored file lies outside the artifact
+    // exemption set (`__reports__/<slug>/`, `__roadmap__/<slug>/`).
+    // Reports under `__reports__/<slug>/` are auto-staged via
+    // `--artifacts` later in this function; roadmap files under
+    // `__roadmap__/<slug>/` are auto-staged by the roadmap-update step.
+    // Everything else must be committed (or removed) by the agent
+    // before finish-cycle.
+    assert_clean_non_artifact_tree(&repo, &topic.slug)?;
 
     // -- 1. Per-topic exclusive flock ---------------------------------------
     let _lock_guard = acquire_cycle_lock(topic)?;
@@ -312,6 +333,111 @@ impl Drop for LockGuard {
         // releases the lock when the process exits anyway.
         let _ = fs2::FileExt::unlock(&self.0);
     }
+}
+
+/// Refuse if the working tree has uncommitted, non-gitignored files
+/// outside the artifact exemption set.
+///
+/// This is the L3 honesty-contract gate: every artifact must trace to
+/// a commit hash, so finish-cycle refuses to close on a tree where the
+/// agent left work uncommitted. The exemption set is:
+///
+/// - `__reports__/<slug>/**` — auto-staged via `--artifacts` later in
+///   `commit_close_cycle` (these are *expected* to be uncommitted at
+///   gate-time; the close commit picks them up);
+/// - `__roadmap__/<slug>/**` — auto-staged by the roadmap-update step
+///   when present;
+/// - anything matching `.gitignore` — exempt by definition (untracked
+///   exploratory state the PI deliberately ignored).
+///
+/// The check walks `git status` with `include_untracked(true)`,
+/// `recurse_untracked_dirs(true)`, `include_ignored(false)`, then
+/// filters paths against the two exemption prefixes. Submodules and
+/// `.git/`-internal noise are excluded so a project that nests other
+/// git repos still passes when its outer tree is clean.
+///
+/// On refusal, the diagnostic lists up to `MAX_REFUSAL_PATHS` offending
+/// paths (truncated with `(... N more)` if longer), points at the
+/// `committing-changes` skill for next steps, and surfaces as
+/// [`WkasError::Refused`] (`E_REFUSED`, exit code 7) — same shape as
+/// the begin-cycle branch-precondition refuse.
+///
+/// # Errors
+///
+/// - [`WkasError::Refused`] wrapping the offending-path list when the
+///   tree has untraced non-artifact files;
+/// - [`anyhow::Error`] from `Repository::statuses` for any libgit2
+///   failure reading the working-tree status.
+fn assert_clean_non_artifact_tree(repo: &Repository, slug: &str) -> Result<()> {
+    let mut opts = git2::StatusOptions::new();
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_ignored(false)
+        .exclude_submodules(true);
+    let statuses = repo
+        .statuses(Some(&mut opts))
+        .context("failed to read git status for the finish-cycle L3 gate")?;
+
+    let reports_prefix = format!("__reports__/{slug}/");
+    let roadmap_prefix = format!("__roadmap__/{slug}/");
+    let mut offenders: Vec<String> = Vec::new();
+    for entry in statuses.iter() {
+        let Some(raw_path) = entry.path() else {
+            continue;
+        };
+        // Normalise to forward-slash form so prefix matching is
+        // portable across platforms. `git2` already returns POSIX-style
+        // separators, but normalising here is cheap and keeps the
+        // contract explicit.
+        let path = raw_path.replace('\\', "/");
+        if path.starts_with(&reports_prefix) || path.starts_with(&roadmap_prefix) {
+            continue;
+        }
+        offenders.push(path);
+    }
+
+    if offenders.is_empty() {
+        return Ok(());
+    }
+
+    Err(WkasError::Refused(format_l3_refusal(&offenders)).into())
+}
+
+/// Maximum number of offending paths included in the L3 refusal
+/// diagnostic. Long lists are truncated with a `(... N more)` line so
+/// the stderr blob stays readable.
+const MAX_REFUSAL_PATHS: usize = 10;
+
+/// Render the L3-gate refusal message for an offending-paths list.
+///
+/// Format mirrors the leaf spec: one-line header, indented bullet list
+/// of paths (up to [`MAX_REFUSAL_PATHS`]), trailing `(... N more)` if
+/// truncated, then a pointer at the `committing-changes` skill plus the
+/// exemption-set reminder.
+///
+/// Separated from [`assert_clean_non_artifact_tree`] so tests can pin
+/// the wording without rebuilding a libgit2 repo.
+fn format_l3_refusal(offenders: &[String]) -> String {
+    let mut out = String::new();
+    out.push_str(
+        "working tree has uncommitted, non-artifact files; commit or remove them before \
+         finish-cycle:\n",
+    );
+    for path in offenders.iter().take(MAX_REFUSAL_PATHS) {
+        out.push_str("    ");
+        out.push_str(path);
+        out.push('\n');
+    }
+    if offenders.len() > MAX_REFUSAL_PATHS {
+        let more = offenders.len() - MAX_REFUSAL_PATHS;
+        out.push_str(&format!("    (... {more} more)\n"));
+    }
+    out.push_str(
+        "  Use the `committing-changes` skill (or git add/commit by hand) for the commit \
+         messages. Files under __reports__/<slug>/ and __roadmap__/<topic>/ and gitignored \
+         paths are exempt from this check",
+    );
+    out
 }
 
 /// Apply outcome + cadence side-effects to `status` in place.

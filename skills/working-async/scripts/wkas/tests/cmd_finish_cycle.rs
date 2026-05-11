@@ -71,6 +71,49 @@ fn scaffold_topic_in_main(main_root: &Path, slug: &str, cadence: &str, threshold
     fs::write(topic_dir.join("INTENT.md"), "intent\n").unwrap();
     fs::write(topic_dir.join("INBOX.md"), "").unwrap();
     fs::write(topic_dir.join("QUESTIONS.md"), "# Questions\n").unwrap();
+    // Honesty-contract L3 gate: finish-cycle refuses on a tree with
+    // untraced non-artifact files. Commit the scaffolded topic and
+    // gitignore the test worklog so the fixture is clean by the time
+    // run_finish_cycle walks the working tree.
+    write_test_gitignore(main_root);
+    commit_workdir(main_root, "test: scaffold topic for fixture");
+}
+
+/// Write the test fixture's `.gitignore`. Entries cover ephemeral
+/// scratch files the tests create at the project root (worklogs, draft
+/// markdown) so the finish-cycle L3 gate treats them as exempt.
+fn write_test_gitignore(main_root: &Path) {
+    // Mirrors the wkas-managed gitignore block planted by `wkas init`
+    // in production (`.wkas/` for runtime state under topic dirs) and
+    // adds the scratch files this test suite creates at the project
+    // root (worklog, draft markdown).
+    let body = "\
+        .wkas/\n\
+        worklog.md\n\
+        worklog*.md\n\
+        wl.md\n\
+        draft.md\n\
+    ";
+    fs::write(main_root.join(".gitignore"), body).unwrap();
+}
+
+/// Stage every untracked + modified file under `repo` and commit them
+/// on the current HEAD. Used by the test fixtures to mirror what
+/// `wkas init` would do in production (commit the topic scaffold) so
+/// the honesty-contract L3 gate does not refuse on finish-cycle.
+fn commit_workdir(main_root: &Path, summary: &str) {
+    let repo = git2::Repository::open(main_root).expect("open repo");
+    let mut idx = repo.index().expect("index");
+    idx.add_all(["."].iter(), git2::IndexAddOption::DEFAULT, None)
+        .expect("add_all");
+    idx.write().expect("write index");
+    let tree_oid = idx.write_tree().expect("write tree");
+    let tree = repo.find_tree(tree_oid).unwrap();
+    let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
+    let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+    let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+    repo.commit(Some("HEAD"), &sig, &sig, summary, &tree, &parents)
+        .expect("commit");
 }
 
 fn write_worklog(dir: &Path) -> std::path::PathBuf {
@@ -500,4 +543,102 @@ fn cmd_finish_cycle_replay_from_git_via_tag() {
             "missing `{name}` in tagged tree"
         );
     }
+}
+
+// --- L3 honesty-contract gate ---------------------------------------------
+//
+// `wkas finish-cycle` refuses on a working tree with uncommitted,
+// non-gitignored files outside the artifact exemption set
+// (`__reports__/<slug>/`, `__roadmap__/<slug>/`). The gate fires before
+// any other side effect, so a tree that violates it never reaches the
+// snapshot-drift check or the cycle-file writes.
+
+#[test]
+fn finish_cycle_refuses_with_uncommitted_non_artifact_files() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
+    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+
+    // Untraced file outside the exemption set: the L3 gate must catch
+    // this. `data/` does not match either `__reports__/<slug>/` or
+    // `__roadmap__/<slug>/`, and it is not gitignored, so the gate
+    // refuses the cycle.
+    let data_dir = dir.path().join("data");
+    fs::create_dir(&data_dir).unwrap();
+    fs::write(data_dir.join("foo.txt"), "scratch data the agent forgot to commit").unwrap();
+
+    let worklog = write_worklog(dir.path());
+    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let err = run_finish_cycle(&args, dir.path()).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("non-artifact"),
+        "expected L3-gate refusal diagnostic, got: {msg}"
+    );
+    assert!(
+        msg.contains("data/foo.txt"),
+        "expected offending path in diagnostic, got: {msg}"
+    );
+}
+
+#[test]
+fn finish_cycle_allows_uncommitted_under_reports_prefix() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
+    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+
+    // Untraced report under `__reports__/<slug>/`: the close commit
+    // auto-stages files passed via `--artifacts`, so leaving them
+    // uncommitted at gate-time is *expected* — the gate must exempt
+    // this prefix.
+    let reports_dir = dir.path().join("__reports__").join("alpha");
+    fs::create_dir_all(&reports_dir).unwrap();
+    fs::write(reports_dir.join("03-result.md"), "# cycle report\n").unwrap();
+
+    let worklog = write_worklog(dir.path());
+    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    run_finish_cycle(&args, dir.path()).expect("L3 gate must exempt __reports__/<slug>/");
+}
+
+#[test]
+fn finish_cycle_allows_uncommitted_under_roadmap_prefix() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
+    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+
+    // Untraced roadmap leaf under `__roadmap__/<slug>/`: the
+    // roadmap-update step (when present) auto-stages these, so the
+    // gate exempts the prefix forward-compat with Notice 01's
+    // accepted-but-not-yet-implemented work.
+    let roadmap_dir = dir.path().join("__roadmap__").join("alpha");
+    fs::create_dir_all(&roadmap_dir).unwrap();
+    fs::write(roadmap_dir.join("leaf.md"), "# leaf task\n").unwrap();
+
+    let worklog = write_worklog(dir.path());
+    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    run_finish_cycle(&args, dir.path()).expect("L3 gate must exempt __roadmap__/<slug>/");
+}
+
+#[test]
+fn finish_cycle_allows_gitignored_files() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
+    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+
+    // `wl.md` is in the test fixture's `.gitignore` (see
+    // `write_test_gitignore`). git status with `include_ignored(false)`
+    // does not surface it, so the L3 gate must not refuse.
+    fs::write(dir.path().join("wl.md"), "untracked but gitignored scratch\n").unwrap();
+
+    let worklog = write_worklog(dir.path());
+    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    run_finish_cycle(&args, dir.path()).expect("L3 gate must exempt gitignored files");
 }
