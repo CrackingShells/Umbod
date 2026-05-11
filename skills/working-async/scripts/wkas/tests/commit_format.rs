@@ -195,7 +195,12 @@ fn wkas_authored_commits_conform_to_conventional_commits_regex() {
     //    four PI files with the same commit on `main`, so the
     //    snapshot capture reads the same tree.
     run_begin_cycle(root, TOPIC, false, false, false).expect("begin-cycle");
-    let worklog = root.join("worklog.md");
+    // The worklog source file must live outside the project tree so
+    // the honesty-contract L3 gate does not refuse on it. In
+    // production agents follow the same convention (see
+    // `references/wkas-patterns.md` §4 — `/tmp/worklog-<slug>-...`).
+    let worklog_holder = tempdir().unwrap();
+    let worklog = worklog_holder.path().join("worklog.md");
     fs::write(&worklog, "# Worklog\n").unwrap();
     let args = FinishCycleArgs {
         topic: TOPIC.to_owned(),

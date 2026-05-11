@@ -69,6 +69,34 @@ fn scaffold_topic_in_main(main_root: &Path, slug: &str) {
     fs::write(topic_dir.join("INTENT.md"), "intent\n").unwrap();
     fs::write(topic_dir.join("INBOX.md"), "").unwrap();
     fs::write(topic_dir.join("QUESTIONS.md"), "# Questions\n").unwrap();
+    // Honesty-contract L3 gate: finish-cycle refuses on a tree with
+    // untraced non-artifact files. Commit the scaffolded topic and
+    // plant the wkas-managed `.gitignore` entries so the fixture
+    // matches what `wkas init` would leave in production.
+    fs::write(
+        main_root.join(".gitignore"),
+        ".wkas/\nworklog.md\nworklog*.md\n",
+    )
+    .unwrap();
+    let repo = git2::Repository::open(main_root).expect("open repo");
+    let mut idx = repo.index().expect("index");
+    idx.add_all(["."].iter(), git2::IndexAddOption::DEFAULT, None)
+        .expect("add_all");
+    idx.write().expect("write index");
+    let tree_oid = idx.write_tree().expect("write tree");
+    let tree = repo.find_tree(tree_oid).unwrap();
+    let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
+    let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+    let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+    repo.commit(
+        Some("HEAD"),
+        &sig,
+        &sig,
+        "test: scaffold topic for fixture",
+        &tree,
+        &parents,
+    )
+    .expect("commit");
 }
 
 /// Create branch `topic/<slug>` from current HEAD and switch HEAD onto

@@ -179,7 +179,11 @@ fn finish_args(
     roadmap_refs: Vec<String>,
     escalation_reason: Option<&str>,
 ) -> FinishCycleArgs {
-    let worklog = dir.join("worklog.md");
+    // Honesty-contract L3 gate: keep the worklog out of the project
+    // tree so finish-cycle does not refuse on a non-artifact untraced
+    // file. Production agents follow the same `/tmp/...` convention.
+    let worklog = dir.join(".wkas").join("test-worklog.md");
+    fs::create_dir_all(worklog.parent().unwrap()).unwrap();
     fs::write(&worklog, "# Worklog\nWork.\n").unwrap();
     FinishCycleArgs {
         topic: TOPIC.to_owned(),
