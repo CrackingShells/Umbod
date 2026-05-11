@@ -100,9 +100,8 @@ wkas show <slug> --json | jq '.inbox'
 # Acknowledge the entries you filed. The CLI verifies the digests and
 # atomically clears those entries from INBOX.md, archives them under
 # cycles/cycle-NNN/INBOX-consumed.md, and records a chore commit.
-wkas inbox-ack <slug> --items \
-    dc6a9a68624dbeca7f879a7a2a78e491317dbb93be07391afe5c2213832a68d0,\
-    bb62cad362b3eac5835d2a598d939e4d54f0da97cbb8cb3a5f0f928bf02e810b
+# `--items` accepts space-separated ids — keep them on one line.
+wkas inbox-ack <slug> --items dc6a9a68624dbeca7f879a7a2a78e491317dbb93be07391afe5c2213832a68d0 bb62cad362b3eac5835d2a598d939e4d54f0da97cbb8cb3a5f0f928bf02e810b
 # → ✓ inbox-ack: 2 items consumed for cycle-003
 ```
 
@@ -126,7 +125,7 @@ wkas finish-cycle <slug> \
     --outcome open \
     --next-decision "PI to confirm next-cycle scope or revise INTENT" \
     --artifacts "__reports__/<slug>/03-intermediate_result_v1.md" \
-    --worklog-file /tmp/worklog-<slug>-cycle-NNN.md
+    --worklog /tmp/worklog-<slug>-cycle-NNN.md
 
 # I judge the topic complete. Sets proposed_resolution: true. PI confirms
 # by running `wkas close <slug>`. Use sparingly — labelling a cycle
@@ -136,7 +135,7 @@ wkas finish-cycle <slug> \
     --outcome proposed-resolution \
     --next-decision "PI confirm-and-close" \
     --artifacts "__reports__/<slug>/04-knowledge_transfer_v0.md" \
-    --worklog-file /tmp/worklog-<slug>-cycle-NNN.md
+    --worklog /tmp/worklog-<slug>-cycle-NNN.md
 
 # A hard question is open and the cycle cannot proceed. Pair with
 # `wkas ask --hard` (see §2). STATUS → blocked; auto-flips back to
@@ -144,17 +143,17 @@ wkas finish-cycle <slug> \
 wkas finish-cycle <slug> \
     --outcome blocked-on-questions \
     --next-decision "answer Q-005, Q-007 in QUESTIONS.md" \
-    --worklog-file /tmp/worklog-<slug>-cycle-NNN.md
+    --worklog /tmp/worklog-<slug>-cycle-NNN.md
 
 # Promote-to-Code trigger met (see honesty-contract §5). Producing more
 # artifacts after this point is a contract violation.
 wkas finish-cycle <slug> \
     --outcome escalated \
     --escalation-reason "irreversible: PI must approve before publish" \
-    --worklog-file /tmp/worklog-<slug>-cycle-NNN.md
+    --worklog /tmp/worklog-<slug>-cycle-NNN.md
 ```
 
-`--worklog-file` takes a path, not piped argv. Write to a temp file first,
+`--worklog` takes a path, not piped argv. Write to a temp file first,
 then point to it; this avoids fragile shell-quoting on multi-line content.
 
 ## 5. I escalated and need to stop
@@ -170,7 +169,7 @@ dilutes it. See `honesty-contract.md` §5 (triggers) and §6 (anti-pattern).
 wkas finish-cycle <slug> \
     --outcome escalated \
     --escalation-reason "tight back-and-forth needed; async cannot support" \
-    --worklog-file /tmp/worklog-<slug>-cycle-NNN.md
+    --worklog /tmp/worklog-<slug>-cycle-NNN.md
 # → cycle-NNN closed; STATUS: needs-pi-review with escalation_reason set.
 # Stop. The PI sees the escalation in `wkas status` (cycle outcome column).
 ```

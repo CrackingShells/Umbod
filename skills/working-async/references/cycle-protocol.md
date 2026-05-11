@@ -157,16 +157,9 @@ flowchart LR
 
 ## 7. Step 5 — Finish-cycle
 
-Run `wkas finish-cycle` with all required args:
-
-| Arg | Meaning |
-|-----|---------|
-| `--outcome` | One of `open` / `proposed-resolution` / `blocked-on-questions` / `escalated` |
-| `--handoff` | Path or inline content for `HANDOFF.md` |
-| `--worklog` | Path or inline content for `WORKLOG.md` |
-| `--artifacts` | Path or inline content for `ARTIFACTS.md` |
-| `--escalation-reason` | Required iff `--outcome escalated` |
-| `--roadmap-refs` | Optional roadmap leaf IDs to record |
+Run `wkas finish-cycle`. See `wkas-patterns.md` §4 for the runnable
+incantation per outcome (`open` / `proposed-resolution` /
+`blocked-on-questions` / `escalated`).
 
 The CLI then handles, in one atomic step: drift check (PI files
 content-hash vs. snapshot), immutable cycle file writes, STATUS update

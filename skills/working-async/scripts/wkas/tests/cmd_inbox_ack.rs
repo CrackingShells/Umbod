@@ -8,7 +8,9 @@
 //!   `append_inbox` while ack runs blocks on the flock and its entry
 //!   survives in the post-ack INBOX;
 //! - multi-pass ack within one cycle appends to the archive rather
-//!   than overwriting it.
+//!   than overwriting it;
+//! - argv parsing: `--items` accepts both space-separated and
+//!   comma-separated multi-value forms.
 //!
 //! The handler does no git work, so each test runs against a plain
 //! `tempfile::tempdir()` with a synthetic `__threads__/<slug>/` layout
@@ -20,8 +22,10 @@ use std::path::Path;
 use std::sync::{Arc, Barrier};
 use std::thread;
 
+use clap::Parser;
 use git2::Repository;
 use tempfile::tempdir;
+use wkas::cli::{Cli, Command};
 use wkas::commands::llm::inbox_ack::{entry_digest, run_inbox_ack, split_entries};
 use wkas::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
 use wkas::topics::{append_inbox, enumerate_topics};
@@ -408,5 +412,44 @@ fn cmd_inbox_ack_no_commit_when_no_items() {
     assert_eq!(
         head_before, head_after,
         "HEAD must NOT advance when acked == 0"
+    );
+}
+
+// --- argv parsing: --items accepts space-separated multi-value ---------------
+
+/// Regression test for the LLM-ergonomic flag shape:
+/// `wkas inbox-ack <topic> --items id1 id2 [id3 ...]` must parse with
+/// every id consumed into `items`, alongside the legacy
+/// comma-separated single-value form. Both must produce the same
+/// `Vec<String>`.
+#[test]
+fn inbox_ack_accepts_space_separated_items() {
+    let id1 = "a".repeat(64);
+    let id2 = "b".repeat(64);
+
+    // Space-separated form — the LLM-friendly shape.
+    let cli =
+        Cli::try_parse_from(["wkas", "inbox-ack", "alpha", "--items", &id1, &id2]).expect("parses");
+    let Command::InboxAck { topic, items } = cli.command else {
+        panic!("expected InboxAck variant, got {:?}", cli.command);
+    };
+    assert_eq!(topic, "alpha");
+    assert_eq!(
+        items,
+        vec![id1.clone(), id2.clone()],
+        "space-separated --items must yield 2 ids"
+    );
+
+    // Comma-separated form — back-compat.
+    let combined = format!("{id1},{id2}");
+    let cli =
+        Cli::try_parse_from(["wkas", "inbox-ack", "alpha", "--items", &combined]).expect("parses");
+    let Command::InboxAck { items, .. } = cli.command else {
+        panic!("expected InboxAck variant");
+    };
+    assert_eq!(
+        items,
+        vec![id1, id2],
+        "comma-separated --items must yield the same 2 ids"
     );
 }

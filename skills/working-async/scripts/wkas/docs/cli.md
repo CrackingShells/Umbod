@@ -781,7 +781,7 @@ into it) or `--abort-prior` (delete and start fresh) is passed.
       --next-decision "<text>" \
       --artifacts <path,path,...> \
       --roadmap-refs <ref,ref,...> \
-      --worklog-file <path> \
+      --worklog <path> \
       [--escalation-reason "<text>"] \
       [--no-tag]
 
@@ -802,7 +802,7 @@ before invoking this command.
 - `--next-decision <text>`: concise next-cycle decision pointer for HANDOFF.
 - `--artifacts <path,…>`: comma-separated artifact paths.
 - `--roadmap-refs <ref,…>`: comma-separated `__roadmap__/` references for `dirtree-rdm`.
-- `--worklog-file <path>`: path to the WORKLOG file authored during the cycle.
+- `--worklog <path>`: path to the WORKLOG file authored during the cycle.
 - `--escalation-reason <text>`: required when `--outcome escalated`; rejected otherwise.
 - `--no-tag`: skip the `cycle/<topic>/NNN` tag (rare; for crash recovery only).
 
@@ -826,7 +826,7 @@ before invoking this command.
         --next-decision "scan literature for canonical knot variants" \
         --artifacts __reports__/crp-structure-function/r03-knowledge.md \
         --roadmap-refs crp-survey/L02 \
-        --worklog-file /tmp/worklog-cycle-003.md
+        --worklog /tmp/worklog-cycle-003.md
     cycle-003 closed; tag cycle/crp-structure-function/003 pushed; STATUS → needs-pi-review
 
 **See also**: `../../../references/cycle-protocol.md` §7 (Step 5), `../../../references/honesty-contract.md`
@@ -938,7 +938,10 @@ soft vs hard).
 
 **Audience**: LLM
 
-**Synopsis**: `wkas inbox-ack <topic> --items <i1,i2,...>`
+**Synopsis**:
+
+    wkas inbox-ack <topic> --items <id> <id> [<id> ...]
+    wkas inbox-ack <topic> --items <id>,<id>[,<id>,...]
 
 **Behavior**: Two-phase atomic clear: the LLM names the items it
 consumed (and explains how it filed each in `WORKLOG.md`); the CLI
@@ -946,8 +949,16 @@ removes those items from `INBOX.md` in a single transaction. The PI sees
 in the next cycle's `WORKLOG.md` exactly which items were consumed and
 how, before they are cleared from the file.
 
+`--items` accepts either space-separated values (the LLM-friendly
+shape — agents naturally reach for `--items id1 id2 id3`) or a single
+comma-separated value (the legacy shape). Both produce the same id
+list. Keep all ids on one shell line; the multi-line backslash-newline
+shape breaks because the leading whitespace becomes part of the next
+argv slot.
+
 **Flags**:
-- `--items <i1,i2,…>`: comma-separated INBOX item IDs to clear.
+- `--items <id>...`: INBOX item IDs to clear. Accepts space-separated
+  values or a single comma-separated value.
 
 **Exit codes**:
 - 0: items cleared.
@@ -958,6 +969,7 @@ how, before they are cleared from the file.
 
 **Examples**:
 
+    $ wkas inbox-ack crp-structure-function --items i3 i4
     $ wkas inbox-ack crp-structure-function --items i3,i4
 
 **See also**: `../../../references/folder-spec.md` §7 (INBOX two-phase ack model),
