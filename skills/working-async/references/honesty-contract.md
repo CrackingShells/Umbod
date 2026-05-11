@@ -1,46 +1,58 @@
 # Honesty Contract
 
-Invariants the LLM imposes on itself when authoring cycle artifacts:
-claim-tagging, uncertainty disclosure, outcome discipline, escalation
-triggers. For the cycle script see `cycle-protocol.md`; for the verifier
-sub-agent see `verifier-mandate.md`; for the STATUS fields these rules
-write to (`escalation_reason`, `proposed_resolution`) see `folder-spec.md`.
+Traceability mandate. Every artifact has a commit hash; every claim has
+a `[source:]` or `[assumption:]` tag; every report closes with what is
+uncertain. This contract is a worker mandate — the main agent injects
+§4 into every sub-agent dispatch so the contract travels with delegation.
 
 ## Contents
 
-- 1. Why this contract exists
-- 2. Claim-tagging
-- 3. Uncertainty section
-- 4. Cycle outcome discipline
-- 5. Promote-to-Code triggers
-- 6. Anti-pattern: progress-shaped output
-- 7. The verifier's role
+- 1. Why traceability is the contract
+- 2. The traceability rule (commits + tags + uncertainty)
+- 3. What every worker owes the cycle
+- 4. Worker mandate (dispatch directive to inject into sub-agent prompts)
+- 5. How the main agent uses it
+- 6. Promote-to-Code triggers (when to escalate instead of commit-and-continue)
 - See also
 
-## 1. Why this contract exists
+## 1. Why traceability is the contract
 
 Asymmetric LLM↔PI cycles fail most when the agent confidently produces
-work that diverges from the brief. The PI reads a polished HANDOFF, finds
-nothing flagged, and assumes ground truth — meanwhile a key claim was
-fabricated, an open decision was silently resolved, or a deferred question
-was papered over with plausible prose.
+work the PI cannot retrace. The two shapes of that failure are the same
+failure mode at different scales:
 
-This contract is the agent's self-imposed discipline against that failure
-mode. It is not advisory. The verifier sub-agent (§7) checks compliance
-before every `wkas finish-cycle`.
+- **Write-without-commit ≡ fabrication.** A file produced inside a
+  sandbox or scratch dir and never committed is invisible to the
+  verifier, has no replay path, and leaves no `git blame` for the PI.
+  The HANDOFF reads as if work happened; the working tree disagrees.
+- **Claim-without-source ≡ hallucination.** A factual assertion in a
+  report or HANDOFF that carries no `[source: ...]` or
+  `[assumption: ...]` tag has no provenance the verifier can re-read.
+  The polish of the prose hides the absence of evidence.
 
-## 2. Claim-tagging
+The honesty contract makes both visible: artifacts must trace to commit
+hashes, claims must trace to tags, and uncertainty must be declared.
+The `wkas finish-cycle` L3 gate (§5) is the structural enforcer for
+the commit half; the claim-tagging rules below are the discipline for
+the assertion half.
 
-Every factual claim in any report or `HANDOFF.md` carries exactly one tag:
+## 2. The traceability rule
 
-| Tag | Meaning |
-|-----|---------|
-| `[source: <path-or-url>]` | Provenance from a file or URL the verifier can re-read. |
-| `[assumption: <reason>]` | The agent asserts it without external grounding; the reason explains why the assumption is reasonable. |
+**Every claim has a source; every artifact has a hash.**
 
-No untagged factual claims. Opinions, plans, and questions need no tag —
-factual assertions about the world, the codebase, the data, or prior PI
-input do.
+- **Files produced are committed** via the `committing-changes` skill —
+  one commit per logical change; never batch unrelated changes; never
+  leave untraced files in the working tree at `finish-cycle` time
+  (`wkas finish-cycle` will refuse — see §5).
+- **Claims in reports are tagged** `[source: <path>]` (verifiable file)
+  or `[assumption: <reason>]` (declared, unverifiable assumption). No
+  untagged factual claims. Opinions, plans, and questions need no tag —
+  factual assertions about the world, the codebase, the data, or prior
+  PI input do.
+- **Reports close with "What I am uncertain about"** — write "No
+  significant uncertainties this cycle." if empty, but never omit the
+  section. Surface gut-feel doubts, suspected gaps in the brief, and
+  alternative interpretations the agent considered and rejected.
 
 Examples:
 
@@ -54,36 +66,54 @@ Examples:
 If the agent cannot produce either tag for a claim, the claim is removed
 or rewritten as a question via `wkas ask`.
 
-## 3. Uncertainty section
+## 3. What every worker owes the cycle
 
-Every report and every `HANDOFF.md` ends with a section titled
-**"What I am uncertain about"**. The section being missing is a verifier
-failure. Empty content is permitted:
+A worker is any actor producing work during the cycle: the main thread,
+sub-agents dispatched by the main thread, and any sub-sub-agents those
+spawn. The contract applies symmetrically.
 
-> ### What I am uncertain about
->
-> No significant uncertainties this cycle.
+| Worker | Owes |
+|---|---|
+| Sub-agent that writes files | Commit them before returning. |
+| Sub-agent producing a structured result | Every factual claim tagged per §2. |
+| Main thread integrating sub-agent results | Verify tags survived integration; commit the integration. |
 
-Use this to surface anything the claim-tagging system did not catch:
-gut-feel doubts, suspected gaps in the brief, alternative interpretations
-the agent considered and rejected.
+If the work decomposes naturally into a roadmap (a multi-leaf graph,
+≥3 leaves or multi-cycle scope), use the `managing-roadmaps` skill —
+its BFS execution gives you 1-leaf-step ≡ 1-commit *for free*.
+Honesty-contract is the catch-net for non-roadmapped work (small
+one-shot tasks, team-leader integration steps, ad-hoc sub-agent calls).
 
-## 4. Cycle outcome discipline
+## 4. Worker mandate
 
-Four outcomes, chosen at `wkas finish-cycle --outcome <…>`:
+When dispatching a sub-agent (via Task / Agent tool), include this
+directive verbatim in the prompt:
 
-| Outcome | When | What it means |
-|---------|------|---------------|
-| `open` | Default. Routine cycle, more work next time. | No special signal to PI beyond per-cadence review. |
-| `proposed-resolution` | Topic is complete in the agent's judgement. | Sets `proposed_resolution: true` in STATUS; PI confirms with `wkas close`. Do not use speculatively. |
-| `blocked-on-questions` | An open hard Q in `QUESTIONS.md` cannot be answered from available context. | Question was recorded mid-cycle via `wkas ask --hard` (soft questions never gate the cycle — see §6). Cycle exits via `wkas finish-cycle --outcome blocked-on-questions`. |
-| `escalated` | A promote-to-Code trigger has been met (§5). | Agent does NOT continue producing work after escalating. Trigger is written into `--escalation-reason`. |
+> Operate under the working-async honesty contract: read
+> `working-async/references/honesty-contract.md` for the traceability
+> rules (commits, claim-tagging, uncertainty closure). Use the
+> `committing-changes` skill for commit messages. Commit every file you
+> produce before returning to the main thread; do not leave untraced
+> files in the working tree.
 
-Choosing the wrong outcome is itself a contract violation. In particular:
-labelling a cycle `proposed-resolution` while the uncertainty section
-contains substantive doubts is a verifier failure.
+This is a **dispatch directive**, not an inline copy of the rules. The
+sub-agent reads honesty-contract.md fresh on dispatch and the
+`committing-changes` skill via its own Skill tool — so any update to
+either propagates automatically to every future dispatch with no
+prompt-template churn.
 
-## 5. Promote-to-Code triggers
+## 5. How the main agent uses it
+
+- Read this file once per cycle (it's small; subsequent cycles read
+  from the cache).
+- Include the §4 dispatch directive in every sub-agent prompt.
+- Before `wkas finish-cycle`: run `git status`. If anything is
+  uncommitted and not gitignored, commit it (or remove if exploratory).
+  `wkas finish-cycle` will refuse on untraced working-tree state — see
+  the L3 gate semantics under `wkas-patterns.md` §4. The L3 gate is the
+  structural enforcer that makes this rule load-bearing in code.
+
+## 6. Promote-to-Code triggers
 
 Escalate (do not continue working in async mode) when any of these holds.
 Write the trigger verbatim into `--escalation-reason`:
@@ -99,19 +129,14 @@ Write the trigger verbatim into `--escalation-reason`:
 After escalating, the agent stops. Producing additional artifacts past
 the escalation point dilutes the signal the PI is being asked to act on.
 
-## 6. Anti-pattern: progress-shaped output
+Anti-pattern this guards against: if a cycle's bottleneck is a
+conceptual decision the PI has not made, do NOT produce more
+progress-shaped artifacts around it. Plausible work around an
+unresolved decision commits the PI to an answer they never gave, buries
+the open question under prose, and burns cycles the stall counter is
+meant to brake.
 
-If a cycle's bottleneck is a conceptual decision the PI has not made,
-the agent does NOT produce more progress-shaped artifacts. It escalates
-or asks.
-
-Producing 30 pages of plausible work around an unresolved decision is the
-central failure mode the protocol exists to prevent. Progress-shaped
-output looks like real progress in the diff and the report — it is not.
-It commits the PI to an answer they never gave, buries the open question
-under prose, and burns cycles the stall counter is meant to brake.
-
-Operational test: before starting substantive work, ask "is the next
+**Operational test** — before substantive work, ask: "is the next
 useful step a thing I can do, or a thing I need a decision on?" Then
 choose the right shape:
 
@@ -131,30 +156,13 @@ Picking the wrong shape is itself a failure mode: filing every
 question as `--hard` halts cycles unnecessarily and trains the PI to
 ignore the blocking signal; filing every question as soft and then
 proceeding to fabricate progress around it reproduces the anti-pattern
-this section names. The honest move is to spell out which shape the
-question is — and which work, if any, the agent intends to do
-meanwhile — when filing it.
-
-## 7. The verifier's role
-
-Before `wkas finish-cycle`, the agent dispatches the verifier sub-agent
-per `verifier-mandate.md`. The verifier re-reads the cycle's artifacts
-against `INTENT.md` and the wake-up manifest, and returns a verdict:
-
-| Verdict | Agent response |
-|---------|----------------|
-| `aligned` | Proceed with `finish-cycle` and the planned outcome. |
-| `minor-concern` | Fold the verdict verbatim into `HANDOFF.md`; typically downgrade `proposed-resolution` → `open` with a remediation note, or self-correct in this cycle and re-run the verifier. |
-| `drift-detected` | Self-correct (rewrite the offending claims, re-run the verifier) or escalate via `wkas finish-cycle --outcome escalated --escalation-reason "verifier drift: ..."`. Never silent-commit past a drift verdict. |
-
-A non-aligned verdict does not block the CLI — it is signal for the PI,
-not a gate. The contract is what makes the agent treat it as binding
-anyway.
+this section names.
 
 ## See also
 
-- `verifier-mandate.md` — verifier sub-agent prompt template + verdict format
-- `cycle-protocol.md` — outcome semantics and where in the 6-step script
-  this contract is enforced
-- `folder-spec.md` — `escalation_reason` and `proposed_resolution` fields
-  in the STATUS schema
+- `verifier-mandate.md` — same dispatch-directive pattern at §5
+- `cycle-protocol.md` §6 — when in the cycle this contract fires
+- `wkas-patterns.md` §4 — the finish-cycle L3 gate semantics
+- The `managing-roadmaps` skill — structural 1-step-1-commit enforcer
+  for decomposed work
+- The `committing-changes` skill — commit-message discipline
