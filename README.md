@@ -49,7 +49,30 @@ servers (`arxiv`, claude.ai PubMed, claude.ai bioRxiv) plus the built-in
 `WebFetch` / `WebSearch`. Without `--strict-mcp-config` the agent inherits
 all 21 servers from the parent's config (~105 tools); with it, the init
 event lists only 18 MCP tools. The MCP config file lives at
-`tests/_tools/wkas-mcp-config.json` (gitignored via the `tests/` rule).
+`tests/_tools/wkas-mcp-config.json` (gitignored via the `tests/` rule);
+reproduced here so it can be reconstructed from the repo alone:
+
+```json
+{
+  "mcpServers": {
+    "claude.ai PubMed": {
+      "type": "http",
+      "url": "https://pubmed.mcp.claude.com/mcp"
+    },
+    "claude.ai bioRxiv": {
+      "type": "http",
+      "url": "https://hcls.mcp.claude.com/biorxiv/mcp"
+    },
+    "arxiv": {
+      "command": "uv",
+      "args": ["tool", "run", "arxiv-mcp-server", "--storage-path", "/Users/hacker/Documents/papers/arxiv-mcp-server"]
+    }
+  }
+}
+```
+
+claude.ai's OAuth resolves through the parent binary's session, so the two
+HTTP-URL entries above need no secrets — auth flows through transparently.
 
 ```bash
 PROJECT_ROOT=/Users/hacker/Documents/explore/async_work_style
