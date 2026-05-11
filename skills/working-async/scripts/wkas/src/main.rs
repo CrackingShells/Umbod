@@ -188,7 +188,7 @@ fn dispatch(args: Cli) -> Result<()> {
             next_decision,
             artifacts,
             roadmap_refs,
-            worklog_file,
+            worklog,
             escalation_reason,
             no_tag,
         } => commands::llm::finish_cycle(
@@ -197,7 +197,7 @@ fn dispatch(args: Cli) -> Result<()> {
             &next_decision,
             &artifacts,
             &roadmap_refs,
-            &worklog_file,
+            &worklog,
             escalation_reason.as_deref(),
             no_tag,
             json,
