@@ -11,7 +11,10 @@ reversibility: easy (additive staging; mirrors the --artifacts fix pattern)
 evidence: verified
 spotted-during: PI review of walkthrough-fixes-cycle-0 — noted that the just-merged auto-commit of --artifacts paths has a matching gap for --roadmap-refs paths, traced via reading commit_close_cycle source
 date: 2026-05-08
-status: open
+status: implemented
+implemented: 2026-05-12
+implemented-in: task/honesty-contract-strict-l3-gate
+implementation-note: The strict-L3 honesty-contract model dropped --artifacts auto-staging (agent commits artifacts directly per the honesty mandate) but kept --roadmap-refs auto-staging — dirtree-rdm mutates roadmap files INSIDE finish-cycle (after the L3 gate fires), so the agent cannot have committed those exact mutations ahead of time. commit_close_cycle now stages the ref + every README.md from the ref's directory up to __roadmap__/<topic>/, exactly the Scope Delta this notice prescribed.
 ---
 
 ## TL;DR
