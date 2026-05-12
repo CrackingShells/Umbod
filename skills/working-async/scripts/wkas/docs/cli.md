@@ -786,22 +786,34 @@ into it) or `--abort-prior` (delete and start fresh) is passed.
       [--no-tag]
 
 **Behavior**: Step 5 of the cycle script. Performs, in one atomic
-transaction: drift check (content-hash of PI files against the snapshot
-captured at `begin-cycle`); writes `cycles/cycle-NNN/{HANDOFF, WORKLOG,
+transaction: **L3 honesty-contract gate** (refuses on any untraced,
+non-gitignored file in the working tree — see Exit codes below); drift
+check (content-hash of PI files against the snapshot captured at
+`begin-cycle`); writes `cycles/cycle-NNN/{HANDOFF, WORKLOG,
 ARTIFACTS}.md`; updates `STATUS.md` per the cadence policy
 (`per-cycle` → `needs-pi-review`, `on-milestones` → stay `active`);
 optionally updates `__roadmap__/` via the `dirtree-rdm` integration;
 emits the boundary commit `chore(<slug>): close cycle-NNN`; tags
-`cycle/<slug>/NNN`. The LLM does not stage, commit, or tag by hand. The
-agent must dispatch the verifier sub-agent (per `../../../references/verifier-mandate.md`)
-before invoking this command.
+`cycle/<slug>/NNN`. The LLM does not stage the boundary commit by
+hand — but it MUST commit its own intra-cycle work before invoking
+this command (the L3 gate refuses otherwise). The agent must also
+dispatch the verifier sub-agent (per
+`../../../references/verifier-mandate.md`) before invoking.
 
 **Flags**:
 - `--outcome <…>`: required; one of `open`, `proposed-resolution`,
   `blocked-on-questions`, `escalated`.
 - `--next-decision <text>`: concise next-cycle decision pointer for HANDOFF.
-- `--artifacts <path,…>`: comma-separated artifact paths.
-- `--roadmap-refs <ref,…>`: comma-separated `__roadmap__/` references for `dirtree-rdm`.
+- `--artifacts <path,…>`: comma-separated artifact paths. **Pointer-only.**
+  The paths are recorded in `ARTIFACTS.md` as the cycle's report-pointer
+  list; the close commit does NOT auto-stage them. The agent committed
+  them earlier (the L3 gate forced it).
+- `--roadmap-refs <ref,…>`: comma-separated `__roadmap__/` leaf paths
+  `dirtree-rdm` is asked to update. **Auto-staged.** `dirtree-rdm`
+  mutates these files inside finish-cycle (after the L3 gate fires),
+  so the close commit stages each ref plus every `README.md` from the
+  ref's directory up to `__roadmap__/<topic>/`. Refs outside
+  `__roadmap__/<slug>/` are recorded but not staged (stderr warning).
 - `--worklog <path>`: path to the WORKLOG file authored during the cycle.
 - `--escalation-reason <text>`: required when `--outcome escalated`; rejected otherwise.
 - `--no-tag`: skip the `cycle/<topic>/NNN` tag (rare; for crash recovery only).
@@ -816,7 +828,9 @@ before invoking this command.
   remediation note.
 - 7 (`E_REFUSED`): outcome inconsistent with state (e.g.
   `--outcome escalated` without `--escalation-reason`; pre-commit hook
-  refused; dirty worktree outside the cycle dir).
+  refused), OR the L3 honesty-contract gate refused on untraced
+  working-tree state. Diagnostic on stderr names up to 10 offending
+  paths; only gitignored paths are exempt.
 - 8 (`E_ARGUMENT`): unknown outcome value or malformed flag set.
 
 **Examples**:
