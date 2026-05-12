@@ -4,10 +4,11 @@
 //! "finish-cycle" sequence end-to-end as one atomic unit guarded by a
 //! per-topic flock at `<root>/__threads__/<slug>/.wkas/cycle.lock`:
 //!
-//! 0. **L3 honesty-contract gate.** Refuse on an untraced non-artifact
-//!    working tree (see [`assert_clean_non_artifact_tree`]). The gate
-//!    fires before any other side effect so the agent sees the refuse
-//!    even if the cycle would otherwise succeed.
+//! 0. **L3 honesty-contract gate.** Refuse on any untraced
+//!    (non-gitignored) file in the working tree (see
+//!    [`assert_clean_working_tree`]). The gate fires before any other
+//!    side effect so the agent sees the refuse even if the cycle would
+//!    otherwise succeed.
 //! 1. Acquire the per-topic exclusive flock.
 //! 2. Write the immutable HANDOFF / ARTIFACTS / WORKLOG triple via
 //!    [`write_cycle_files`] (which chmods them read-only).
@@ -27,11 +28,11 @@
 //! 6. Stamp the cycle's immutability hash via [`store_cycle_hash`] so a
 //!    later `wkas validate` can detect post-hoc edits to cycle files.
 //! 7. Final commit `chore(<slug>): close cycle-NNN` via libgit2 (which
-//!    does not run hooks; consistent with `commands::pi::init`). Also
-//!    stages any `--artifacts` path that lies under
-//!    `<project_root>/__reports__/<slug>/`; foreign-prefix or missing
-//!    paths emit a one-line stderr warning and are skipped without
-//!    aborting the cycle.
+//!    does not run hooks; consistent with `commands::pi::init`). The
+//!    scratch index contains only the immutable cycle-dir triple plus
+//!    `STATUS.md`; `--artifacts` paths are recorded into `ARTIFACTS.md`
+//!    as the cycle's pointer list but are NOT auto-staged — the L3
+//!    gate forced the agent to commit them earlier.
 //! 8. Lightweight tag `cycle/<slug>/NNN` via [`tag_cycle`] unless
 //!    `no_tag` is set.
 //! 9. Drop the flock guard.
@@ -132,17 +133,14 @@ pub struct FinishCycleOutput {
 /// Returns [`anyhow::Error`] when:
 /// - the topic is not present under `__threads__/`;
 /// - opening the git repository fails;
-/// - the L3 honesty-contract gate refuses on an untraced non-artifact
-///   working tree — surfaces as [`WkasError::Refused`] (`E_REFUSED`,
-///   exit 7); see [`assert_clean_non_artifact_tree`];
+/// - the L3 honesty-contract gate refuses on an untraced working tree
+///   — surfaces as [`WkasError::Refused`] (`E_REFUSED`, exit 7); see
+///   [`assert_clean_working_tree`];
 /// - acquiring the per-topic flock fails;
 /// - no cycle has been opened (begin-cycle was never run);
 /// - `outcome == Escalated` but `escalation_reason` is `None`;
 /// - any of the cycle-file writes, STATUS write, immutability-hash
-///   store, final commit, or tag-creation steps fails;
-/// - reading an `--artifacts` file from disk for staging fails. Note
-///   that an artifact path *outside* `__reports__/<slug>/` is NOT an
-///   error — it is warned-and-skipped so the cycle still closes.
+///   store, final commit, or tag-creation steps fails.
 #[allow(clippy::too_many_lines)]
 pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<FinishCycleOutput> {
     if matches!(args.outcome, CycleOutcome::Escalated) && args.escalation_reason.is_none() {
@@ -169,18 +167,17 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
         )
     })?;
 
-    // -- L3 gate: refuse on untraced non-artifact working-tree state -------
+    // -- L3 gate: refuse on any untraced (non-gitignored) working-tree state
     //
     // The honesty contract requires every artifact to trace to a commit
     // hash. Before doing any work, enumerate the working tree and refuse
-    // if any uncommitted, non-gitignored file lies outside the artifact
-    // exemption set (`__reports__/<slug>/`, `__roadmap__/<slug>/`).
-    // Reports under `__reports__/<slug>/` are auto-staged via
-    // `--artifacts` later in this function; roadmap files under
-    // `__roadmap__/<slug>/` are auto-staged by the roadmap-update step.
-    // Everything else must be committed (or removed) by the agent
-    // before finish-cycle.
-    assert_clean_non_artifact_tree(&repo, &topic.slug)?;
+    // if any uncommitted, non-gitignored file exists. Only gitignored
+    // paths are exempt (untracked exploratory state the PI deliberately
+    // ignored); every other path the agent (or its sub-agents) produced
+    // must be committed before finish-cycle. How to commit is the
+    // agent's concern — the CLI states the requirement, not the
+    // mechanism.
+    assert_clean_working_tree(&repo)?;
 
     // -- 1. Per-topic exclusive flock ---------------------------------------
     let _lock_guard = acquire_cycle_lock(topic)?;
@@ -261,7 +258,7 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
 
     // -- 7. Final commit `chore(<slug>): close cycle-NNN` -------------------
     let commit_oid =
-        commit_close_cycle(&repo, project_root, topic, cycle_n, args.artifacts.as_slice())
+        commit_close_cycle(&repo, project_root, topic, cycle_n, args.roadmap_refs.as_slice())
             .with_context(|| format!("failed to commit close of cycle {cycle_n:03}"))?;
 
     // -- 8. Lightweight tag `cycle/<slug>/NNN` ------------------------------
@@ -335,40 +332,32 @@ impl Drop for LockGuard {
     }
 }
 
-/// Refuse if the working tree has uncommitted, non-gitignored files
-/// outside the artifact exemption set.
+/// Refuse if the working tree has any uncommitted, non-gitignored files.
 ///
 /// This is the L3 honesty-contract gate: every artifact must trace to
 /// a commit hash, so finish-cycle refuses to close on a tree where the
-/// agent left work uncommitted. The exemption set is:
-///
-/// - `__reports__/<slug>/**` — auto-staged via `--artifacts` later in
-///   `commit_close_cycle` (these are *expected* to be uncommitted at
-///   gate-time; the close commit picks them up);
-/// - `__roadmap__/<slug>/**` — auto-staged by the roadmap-update step
-///   when present;
-/// - anything matching `.gitignore` — exempt by definition (untracked
-///   exploratory state the PI deliberately ignored).
+/// agent left work uncommitted. Gitignored paths are exempt by
+/// definition (untracked exploratory state the PI deliberately
+/// ignored); every other path is an offender.
 ///
 /// The check walks `git status` with `include_untracked(true)`,
-/// `recurse_untracked_dirs(true)`, `include_ignored(false)`, then
-/// filters paths against the two exemption prefixes. Submodules and
-/// `.git/`-internal noise are excluded so a project that nests other
-/// git repos still passes when its outer tree is clean.
+/// `recurse_untracked_dirs(true)`, `include_ignored(false)`.
+/// Submodules and `.git/`-internal noise are excluded so a project
+/// that nests other git repos still passes when its outer tree is
+/// clean.
 ///
 /// On refusal, the diagnostic lists up to `MAX_REFUSAL_PATHS` offending
-/// paths (truncated with `(... N more)` if longer), points at the
-/// `committing-changes` skill for next steps, and surfaces as
+/// paths (truncated with `(... N more)` if longer) and surfaces as
 /// [`WkasError::Refused`] (`E_REFUSED`, exit code 7) — same shape as
 /// the begin-cycle branch-precondition refuse.
 ///
 /// # Errors
 ///
 /// - [`WkasError::Refused`] wrapping the offending-path list when the
-///   tree has untraced non-artifact files;
+///   tree has any untraced (non-gitignored) files;
 /// - [`anyhow::Error`] from `Repository::statuses` for any libgit2
 ///   failure reading the working-tree status.
-fn assert_clean_non_artifact_tree(repo: &Repository, slug: &str) -> Result<()> {
+fn assert_clean_working_tree(repo: &Repository) -> Result<()> {
     let mut opts = git2::StatusOptions::new();
     opts.include_untracked(true)
         .recurse_untracked_dirs(true)
@@ -378,22 +367,16 @@ fn assert_clean_non_artifact_tree(repo: &Repository, slug: &str) -> Result<()> {
         .statuses(Some(&mut opts))
         .context("failed to read git status for the finish-cycle L3 gate")?;
 
-    let reports_prefix = format!("__reports__/{slug}/");
-    let roadmap_prefix = format!("__roadmap__/{slug}/");
     let mut offenders: Vec<String> = Vec::new();
     for entry in statuses.iter() {
         let Some(raw_path) = entry.path() else {
             continue;
         };
-        // Normalise to forward-slash form so prefix matching is
-        // portable across platforms. `git2` already returns POSIX-style
+        // Normalise to forward-slash form so the diagnostic is portable
+        // across platforms. `git2` already returns POSIX-style
         // separators, but normalising here is cheap and keeps the
         // contract explicit.
-        let path = raw_path.replace('\\', "/");
-        if path.starts_with(&reports_prefix) || path.starts_with(&roadmap_prefix) {
-            continue;
-        }
-        offenders.push(path);
+        offenders.push(raw_path.replace('\\', "/"));
     }
 
     if offenders.is_empty() {
@@ -410,19 +393,19 @@ const MAX_REFUSAL_PATHS: usize = 10;
 
 /// Render the L3-gate refusal message for an offending-paths list.
 ///
-/// Format mirrors the leaf spec: one-line header, indented bullet list
-/// of paths (up to [`MAX_REFUSAL_PATHS`]), trailing `(... N more)` if
-/// truncated, then a pointer at the `committing-changes` skill plus the
-/// exemption-set reminder.
+/// Format: one-line header, indented bullet list of paths (up to
+/// [`MAX_REFUSAL_PATHS`]), trailing `(... N more)` if truncated, then a
+/// short reminder that gitignored paths are exempt. The diagnostic
+/// deliberately names no commit mechanism and no skill: this CLI is
+/// self-contained and states the requirement (commit them), not how —
+/// smart agents will reach for whatever commit-message discipline is
+/// configured for the workspace.
 ///
-/// Separated from [`assert_clean_non_artifact_tree`] so tests can pin
-/// the wording without rebuilding a libgit2 repo.
+/// Separated from [`assert_clean_working_tree`] so tests can pin the
+/// wording without rebuilding a libgit2 repo.
 fn format_l3_refusal(offenders: &[String]) -> String {
     let mut out = String::new();
-    out.push_str(
-        "working tree has uncommitted, non-artifact files; commit or remove them before \
-         finish-cycle:\n",
-    );
+    out.push_str("working tree has untraced files; commit them before finish-cycle:\n");
     for path in offenders.iter().take(MAX_REFUSAL_PATHS) {
         out.push_str("    ");
         out.push_str(path);
@@ -432,11 +415,7 @@ fn format_l3_refusal(offenders: &[String]) -> String {
         let more = offenders.len() - MAX_REFUSAL_PATHS;
         out.push_str(&format!("    (... {more} more)\n"));
     }
-    out.push_str(
-        "  Use the `committing-changes` skill (or git add/commit by hand) for the commit \
-         messages. Files under __reports__/<slug>/ and __roadmap__/<topic>/ and gitignored \
-         paths are exempt from this check",
-    );
+    out.push_str("  Only gitignored paths are exempt.");
     out
 }
 
@@ -564,14 +543,26 @@ fn log_roadmap_warning(err: &RoadmapError, node: &str, status: &str) {
 
 /// Commit `chore(<slug>): close cycle-NNN` on the topic branch via libgit2.
 ///
-/// Stages every file under `__threads__/<slug>/cycles/cycle-NNN/` plus
-/// the topic's `STATUS.md` (the cadence/stall update) plus any
-/// `--artifacts` paths that lie under
-/// `<project_root>/__reports__/<slug>/`. Artifact paths outside that
-/// prefix produce a stderr warning and are skipped without aborting
-/// the cycle (preserves backward compat with agents that pass roadmap
-/// leaf paths or other non-report references). Missing artifact paths
-/// (file does not exist on disk) are also warned-and-skipped.
+/// Stages, in order:
+///
+/// 1. Every file under `__threads__/<slug>/cycles/cycle-NNN/` (the
+///    immutable cycle triple HANDOFF / ARTIFACTS / WORKLOG).
+/// 2. The topic's `STATUS.md` (the cadence / stall update from step 4).
+/// 3. For each `--roadmap-refs` entry: the ref file itself plus every
+///    `README.md` from the ref's directory up to (and including)
+///    `__roadmap__/<slug>/`. These are the files that `dirtree-rdm`
+///    mutated during step 5 — the agent could not have committed them
+///    before `finish-cycle` because they are mutated *inside*
+///    finish-cycle. Refs outside `__roadmap__/<slug>/` produce a
+///    one-line stderr warning and are skipped without aborting the
+///    cycle.
+///
+/// `--artifacts` paths are NOT staged here: the L3 honesty-contract
+/// gate forced the agent to commit them earlier in the cycle, and
+/// `ARTIFACTS.md` (in the cycle dir staged above) records them as
+/// pointers. The asymmetry vs `--roadmap-refs` is intentional: the
+/// agent owns artifact production (so the agent commits); `dirtree-rdm`
+/// owns roadmap mutation (so the CLI commits its post-gate output).
 ///
 /// libgit2 commits do not run hooks; this matches the bypass used by
 /// [`crate::commands::pi::init`] and tests in temp repos that have no
@@ -583,14 +574,13 @@ fn log_roadmap_warning(err: &RoadmapError, node: &str, status: &str) {
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] for any libgit2 failure (open, index,
-/// signature, tree, commit), I/O failure reading an artifact file
-/// from disk for staging, or path-arithmetic failure.
+/// signature, tree, commit).
 fn commit_close_cycle(
     _repo: &Repository,
     project_root: &Path,
     topic: &Topic,
     cycle_n: u32,
-    artifacts: &[String],
+    roadmap_refs: &[String],
 ) -> Result<git2::Oid> {
     // Stage paths relative to the project root. The repository may have
     // been opened against the main worktree's path, so we re-open at
@@ -623,30 +613,12 @@ fn commit_close_cycle(
         .add_path(&status_rel)
         .with_context(|| format!("failed to stage `{}`", status_rel.display()))?;
 
-    // Stage `--artifacts` paths under `__reports__/<slug>/`. Foreign
-    // paths warn-and-skip; we never abort the cycle for an artifact
-    // path issue, because the cycle's audit trail (HANDOFF + WORKLOG)
-    // is already on its way to disk.
-    let artifact_prefix = Path::new("__reports__").join(&topic.slug);
-    for raw in artifacts {
-        match resolve_artifact_path(project_root, &artifact_prefix, raw)? {
-            ArtifactResolution::Stage { rel, abs } => {
-                if !abs.exists() {
-                    eprintln!(
-                        "wkas finish-cycle: warning: artifact `{}` does not exist on disk; not staged",
-                        abs.display()
-                    );
-                    continue;
-                }
-                index
-                    .add_path(&rel)
-                    .with_context(|| format!("failed to stage artifact `{}`", rel.display()))?;
-            }
-            ArtifactResolution::Skip { reason } => {
-                eprintln!("wkas finish-cycle: warning: {reason}; not staged");
-            }
-        }
-    }
+    // Roadmap-refs: dirtree-rdm mutated these files inside step 5 (post
+    // L3 gate), so the agent could not have committed them ahead of
+    // time. Stage each ref + every README.md from the ref's dir up to
+    // (and including) `__roadmap__/<slug>/`. Foreign-prefix refs warn
+    // and skip.
+    stage_roadmap_ref_mutations(&mut index, project_root, &topic.slug, roadmap_refs)?;
 
     index.write().context("failed to write index")?;
     let tree_oid = index.write_tree().context("failed to write tree")?;
@@ -673,62 +645,86 @@ fn commit_close_cycle(
     Ok(oid)
 }
 
-/// Resolution outcome for one `--artifacts` path during close-cycle
-/// staging.
-enum ArtifactResolution {
-    /// Path is under `__reports__/<slug>/` and should be staged.
-    Stage {
-        /// Project-root-relative form (used by `Index::add_path`).
-        rel: PathBuf,
-        /// Absolute form (used for the on-disk existence probe).
-        abs: PathBuf,
-    },
-    /// Path is outside the artifact prefix; emit a stderr warning and
-    /// skip. Recovery is left to the agent who will see the close
-    /// commit succeed but the artifact unstaged.
-    Skip {
-        /// Human-readable diagnostic naming the offending path.
-        reason: String,
-    },
-}
-
-/// Classify an `--artifacts` path against the
-/// `<project_root>/__reports__/<slug>/` prefix.
+/// Stage the post-gate roadmap mutations produced by `dirtree-rdm`
+/// into `index`.
 ///
-/// Inputs may be absolute or project-root-relative. The relative form
-/// is preserved verbatim (it is what `Index::add_path` expects);
-/// absolute paths are stripped of the `project_root` prefix.
-fn resolve_artifact_path(
+/// `dirtree-rdm update` runs inside [`run_finish_cycle`] step 5, after
+/// the L3 gate fires. It rewrites the ref leaf's status section and
+/// every `README.md` from the ref's directory up to and including
+/// `__roadmap__/<slug>/`. The agent could not have committed those
+/// mutations ahead of the L3 gate because they had not happened yet;
+/// the close commit stages them.
+///
+/// For each ref:
+///
+/// - If the ref path is not prefixed with `__roadmap__/<slug>/`, emit
+///   a one-line stderr warning and skip (foreign-prefix refs are
+///   recorded in HANDOFF metadata but their files are not the close
+///   commit's responsibility).
+/// - Stage the ref file itself.
+/// - Walk from the ref's parent directory up to (and including)
+///   `__roadmap__/<slug>/`, staging every `README.md` encountered.
+///   This matches `dirtree-rdm`'s actual write pattern (the leaf plus
+///   each ancestor README between the leaf and the campaign root).
+/// - Missing files (ref or README does not exist on disk) are
+///   silently skipped — `index.add_path` would error and abort the
+///   cycle, but a missing roadmap file just means `dirtree-rdm` did
+///   not actually update that path.
+///
+/// # Errors
+///
+/// Returns [`anyhow::Error`] for any libgit2 `add_path` failure on a
+/// file that does exist on disk.
+fn stage_roadmap_ref_mutations(
+    index: &mut git2::Index,
     project_root: &Path,
-    artifact_prefix: &Path,
-    raw: &str,
-) -> Result<ArtifactResolution> {
-    let raw_path = Path::new(raw);
-    let (rel, abs) = if raw_path.is_absolute() {
-        let stripped = raw_path
-            .strip_prefix(project_root)
-            .map_err(|_| {
-                anyhow!(
-                    "artifact path `{raw}` is absolute but not under project root `{}`",
-                    project_root.display()
-                )
-            })?;
-        (stripped.to_path_buf(), raw_path.to_path_buf())
-    } else {
-        (raw_path.to_path_buf(), project_root.join(raw_path))
-    };
-
-    if rel.starts_with(artifact_prefix) {
-        Ok(ArtifactResolution::Stage { rel, abs })
-    } else {
-        Ok(ArtifactResolution::Skip {
-            reason: format!(
-                "artifact path `{}` is outside `{}/`; not committed in close-cycle",
-                rel.display(),
-                artifact_prefix.display()
-            ),
-        })
+    slug: &str,
+    roadmap_refs: &[String],
+) -> Result<()> {
+    if roadmap_refs.is_empty() {
+        return Ok(());
     }
+    let campaign_rel = Path::new("__roadmap__").join(slug);
+    let campaign_prefix = format!("__roadmap__/{slug}/");
+    for raw_ref in roadmap_refs {
+        let ref_norm = raw_ref.replace('\\', "/");
+        if !ref_norm.starts_with(&campaign_prefix) {
+            eprintln!(
+                "wkas: warning: roadmap-ref `{ref_norm}` is outside `{campaign_prefix}`; \
+                 recorded in HANDOFF but not staged by the close commit"
+            );
+            continue;
+        }
+        let ref_path = Path::new(&ref_norm);
+        let ref_abs = project_root.join(ref_path);
+        if ref_abs.is_file() {
+            index
+                .add_path(ref_path)
+                .with_context(|| format!("failed to stage roadmap ref `{ref_norm}`"))?;
+        }
+        // Walk up from the ref's parent directory to (and including)
+        // `__roadmap__/<slug>/`, staging every `README.md` along the
+        // way. `dirtree-rdm` rewrites these as part of its update
+        // pass.
+        let mut cursor = ref_path.parent();
+        while let Some(dir) = cursor {
+            if !dir.starts_with(&campaign_rel) && dir != campaign_rel.as_path() {
+                break;
+            }
+            let readme_rel = dir.join("README.md");
+            let readme_abs = project_root.join(&readme_rel);
+            if readme_abs.is_file() {
+                index
+                    .add_path(&readme_rel)
+                    .with_context(|| format!("failed to stage `{}`", readme_rel.display()))?;
+            }
+            if dir == campaign_rel.as_path() {
+                break;
+            }
+            cursor = dir.parent();
+        }
+    }
+    Ok(())
 }
 
 /// Handler called from [`crate::commands::llm::finish_cycle`] (the shim).
