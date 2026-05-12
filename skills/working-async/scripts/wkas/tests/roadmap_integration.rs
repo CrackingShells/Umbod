@@ -147,6 +147,26 @@ fn dirtree_add_leaf(script: &Path, project_root: &Path, leaf_name: &str) -> Stri
     leaf_rel
 }
 
+/// Stage every untracked + modified file under `project_root` and
+/// commit them. Used to satisfy the honesty-contract L3 gate on
+/// `wkas finish-cycle` — the test fixture must commit the roadmap
+/// leaves `dirtree_add_leaf` created before any further begin-cycle /
+/// finish-cycle calls, mirroring what the production agent must do.
+fn commit_workdir(project_root: &Path, summary: &str) {
+    let repo = git2::Repository::open(project_root).expect("open repo");
+    let mut idx = repo.index().expect("index");
+    idx.add_all(["."].iter(), git2::IndexAddOption::DEFAULT, None)
+        .expect("add_all");
+    idx.write().expect("write index");
+    let tree_oid = idx.write_tree().expect("write tree");
+    let tree = repo.find_tree(tree_oid).unwrap();
+    let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
+    let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+    let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+    repo.commit(Some("HEAD"), &sig, &sig, summary, &tree, &parents)
+        .expect("commit");
+}
+
 /// Read a node's current status via `dirtree-rdm.sh status`. The
 /// script's stdout shape is `<name> <status>` (whitespace-separated);
 /// we take the last whitespace-delimited token and lower-case it so the
@@ -256,6 +276,12 @@ fn finish_cycle_proposed_resolution_marks_leaf_done() {
     let leaf_ref = dirtree_add_leaf(&script, root, "leaf-a");
 
     checkout_topic_branch(root);
+    // Honesty-contract L3 gate: commit the roadmap leaf + ancestor
+    // READMEs `dirtree-rdm add` created ONTO topic/<TOPIC> (the
+    // cycle's branch). Production agents do this explicitly;
+    // finish-cycle's close commit will pick up any post-gate
+    // mutations dirtree-rdm makes during the update step.
+    commit_workdir(root, "test: commit roadmap leaf before cycle");
     run_begin_cycle(root, TOPIC, false, false, false).expect("begin-cycle");
     let args = finish_args(
         root,
@@ -288,6 +314,7 @@ fn finish_cycle_open_outcome_leaves_roadmap_unchanged() {
     let before = dirtree_status_of(&script, root, &leaf_ref);
 
     checkout_topic_branch(root);
+    commit_workdir(root, "test: commit roadmap leaf before cycle");
     run_begin_cycle(root, TOPIC, false, false, false).expect("begin-cycle");
     let args = finish_args(root, CycleOutcome::Open, vec![leaf_ref.clone()], None);
     run_finish_cycle(&args, root).expect("finish-cycle");
@@ -316,6 +343,7 @@ fn finish_cycle_blocked_on_questions_marks_leaf_blocked() {
     let leaf_ref = dirtree_add_leaf(&script, root, "leaf-c");
 
     checkout_topic_branch(root);
+    commit_workdir(root, "test: commit roadmap leaf before cycle");
     run_begin_cycle(root, TOPIC, false, false, false).expect("begin-cycle");
     let args = finish_args(
         root,
