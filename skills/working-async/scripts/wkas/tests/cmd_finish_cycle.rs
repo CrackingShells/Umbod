@@ -445,67 +445,51 @@ fn cmd_finish_cycle_no_tag_skips_cycle_tag() {
     );
 }
 
-// --- --artifacts staging in close commit ------------------------------------
+// --- --artifacts records in ARTIFACTS.md pointer file (no auto-staging) -----
 
 #[test]
-fn cmd_finish_cycle_commits_listed_artifacts() {
+fn cmd_finish_cycle_records_artifacts_in_pointer_file() {
     let dir = tempdir().unwrap();
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
 
-    // Write a real report under __reports__/<topic>/ so the artifact
-    // path resolves and exists on disk.
+    // Write a report under `__reports__/alpha/` AND a draft at the
+    // project root, then commit them — so the L3 gate is satisfied
+    // when we call finish-cycle. The agent is the one committing
+    // (honesty mandate); the close commit only records pointers.
     let reports_dir = dir.path().join("__reports__").join("alpha");
     fs::create_dir_all(&reports_dir).unwrap();
     let report_rel = "__reports__/alpha/cycle-000-result.md";
-    let report_abs = dir.path().join(report_rel);
-    let report_body = "# Cycle 0 result\n\nbody\n";
-    fs::write(&report_abs, report_body).unwrap();
+    fs::write(dir.path().join(report_rel), "# cycle report\n").unwrap();
+    let draft_rel = "outside/draft.md";
+    fs::create_dir(dir.path().join("outside")).unwrap();
+    fs::write(dir.path().join(draft_rel), "draft body\n").unwrap();
+    commit_workdir(dir.path(), "test: pre-commit artifacts before finish-cycle");
 
     let worklog = write_worklog(dir.path());
     let mut args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
-    args.artifacts = vec![report_rel.to_owned()];
+    args.artifacts = vec![report_rel.to_owned(), draft_rel.to_owned()];
     let _out = run_finish_cycle(&args, dir.path()).expect("finish-cycle must succeed");
 
-    // The HEAD commit must be the close-cycle commit; assert the
-    // report blob is reachable through its tree.
-    let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
-    let tree = head_commit.tree().unwrap();
-    let entry = tree
-        .get_path(Path::new(report_rel))
-        .expect("artifact must be in close commit tree");
-    let blob = entry.to_object(&repo).unwrap().peel_to_blob().unwrap();
-    let blob_text = std::str::from_utf8(blob.content()).unwrap();
-    assert_eq!(blob_text, report_body, "artifact blob content must match");
-}
-
-#[test]
-fn cmd_finish_cycle_ignores_artifacts_outside_reports_dir() {
-    let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
-    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
-    checkout_topic_branch(&repo, "alpha");
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
-
-    // Write a draft at the project root — outside __reports__/alpha/.
-    let draft_rel = "draft.md";
-    fs::write(dir.path().join(draft_rel), "draft body\n").unwrap();
-
-    let worklog = write_worklog(dir.path());
-    let mut args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
-    args.artifacts = vec![draft_rel.to_owned()];
-    let _out = run_finish_cycle(&args, dir.path())
-        .expect("finish-cycle must succeed even with foreign artifact");
-
-    // The close commit's tree must NOT contain `draft.md`.
-    let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
-    let tree = head_commit.tree().unwrap();
-    let entry = tree.get_path(Path::new(draft_rel));
+    // ARTIFACTS.md inside the cycle dir lists both paths regardless of
+    // whether they live under `__reports__/<slug>/` — `--artifacts` is
+    // purely a pointer-recording flag now.
+    let topic = enumerate_topics(dir.path())
+        .unwrap()
+        .into_iter()
+        .find(|t| t.slug == "alpha")
+        .unwrap();
+    let cycle_dir = cycle_dir_path(&topic, 0);
+    let artifacts_md = fs::read_to_string(cycle_dir.join("ARTIFACTS.md")).unwrap();
     assert!(
-        entry.is_err(),
-        "foreign artifact must NOT be staged in close commit"
+        artifacts_md.contains(report_rel),
+        "ARTIFACTS.md must list the report path; got: {artifacts_md}"
+    );
+    assert!(
+        artifacts_md.contains(draft_rel),
+        "ARTIFACTS.md must list the foreign-prefix path; got: {artifacts_md}"
     );
 }
 
@@ -547,24 +531,22 @@ fn cmd_finish_cycle_replay_from_git_via_tag() {
 
 // --- L3 honesty-contract gate ---------------------------------------------
 //
-// `wkas finish-cycle` refuses on a working tree with uncommitted,
-// non-gitignored files outside the artifact exemption set
-// (`__reports__/<slug>/`, `__roadmap__/<slug>/`). The gate fires before
-// any other side effect, so a tree that violates it never reaches the
-// snapshot-drift check or the cycle-file writes.
+// `wkas finish-cycle` refuses on a working tree with any uncommitted,
+// non-gitignored file. There is no prefix exemption set — the honesty
+// mandate requires the agent to commit every artifact, and the gate
+// enforces it. The only exempt class is gitignored paths (untracked
+// exploratory state the PI deliberately ignored).
 
 #[test]
-fn finish_cycle_refuses_with_uncommitted_non_artifact_files() {
+fn finish_cycle_refuses_with_uncommitted_files() {
     let dir = tempdir().unwrap();
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
 
-    // Untraced file outside the exemption set: the L3 gate must catch
-    // this. `data/` does not match either `__reports__/<slug>/` or
-    // `__roadmap__/<slug>/`, and it is not gitignored, so the gate
-    // refuses the cycle.
+    // Untraced file at the project root. Not gitignored → must trip
+    // the gate.
     let data_dir = dir.path().join("data");
     fs::create_dir(&data_dir).unwrap();
     fs::write(data_dir.join("foo.txt"), "scratch data the agent forgot to commit").unwrap();
@@ -574,7 +556,7 @@ fn finish_cycle_refuses_with_uncommitted_non_artifact_files() {
     let err = run_finish_cycle(&args, dir.path()).unwrap_err();
     let msg = err.to_string();
     assert!(
-        msg.contains("non-artifact"),
+        msg.contains("untraced files"),
         "expected L3-gate refusal diagnostic, got: {msg}"
     );
     assert!(
@@ -584,45 +566,54 @@ fn finish_cycle_refuses_with_uncommitted_non_artifact_files() {
 }
 
 #[test]
-fn finish_cycle_allows_uncommitted_under_reports_prefix() {
+fn finish_cycle_refuses_with_uncommitted_under_reports_prefix() {
     let dir = tempdir().unwrap();
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
 
-    // Untraced report under `__reports__/<slug>/`: the close commit
-    // auto-stages files passed via `--artifacts`, so leaving them
-    // uncommitted at gate-time is *expected* — the gate must exempt
-    // this prefix.
+    // Untraced report under `__reports__/<slug>/`. The prior exemption
+    // set carved this prefix out, but the honesty-strict model removes
+    // it: the agent commits everything, including reports.
     let reports_dir = dir.path().join("__reports__").join("alpha");
     fs::create_dir_all(&reports_dir).unwrap();
     fs::write(reports_dir.join("03-result.md"), "# cycle report\n").unwrap();
 
     let worklog = write_worklog(dir.path());
     let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
-    run_finish_cycle(&args, dir.path()).expect("L3 gate must exempt __reports__/<slug>/");
+    let err = run_finish_cycle(&args, dir.path()).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("untraced files") && msg.contains("__reports__/alpha/03-result.md"),
+        "expected L3-gate refusal naming the report path, got: {msg}"
+    );
 }
 
 #[test]
-fn finish_cycle_allows_uncommitted_under_roadmap_prefix() {
+fn finish_cycle_refuses_with_uncommitted_under_roadmap_prefix() {
     let dir = tempdir().unwrap();
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
 
-    // Untraced roadmap leaf under `__roadmap__/<slug>/`: the
-    // roadmap-update step (when present) auto-stages these, so the
-    // gate exempts the prefix forward-compat with Notice 01's
-    // accepted-but-not-yet-implemented work.
+    // Untraced roadmap leaf under `__roadmap__/<slug>/`. The prior
+    // exemption (carved out for the planned-but-now-superseded
+    // auto-staging of Notice 01) is gone: the agent commits roadmap
+    // changes too.
     let roadmap_dir = dir.path().join("__roadmap__").join("alpha");
     fs::create_dir_all(&roadmap_dir).unwrap();
     fs::write(roadmap_dir.join("leaf.md"), "# leaf task\n").unwrap();
 
     let worklog = write_worklog(dir.path());
     let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
-    run_finish_cycle(&args, dir.path()).expect("L3 gate must exempt __roadmap__/<slug>/");
+    let err = run_finish_cycle(&args, dir.path()).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("untraced files") && msg.contains("__roadmap__/alpha/leaf.md"),
+        "expected L3-gate refusal naming the roadmap path, got: {msg}"
+    );
 }
 
 #[test]

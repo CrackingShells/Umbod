@@ -112,14 +112,24 @@ ids you see are the ids the CLI accepts — no transformation needed.
 
 ## 4. I am done with the cycle
 
-Before invoking `finish-cycle`, the working tree must be clean of
-untraced files — `wkas finish-cycle` refuses (`E_REFUSED`, exit 7) if
-any uncommitted, non-gitignored file exists outside
-`__reports__/<slug>/` (auto-staged via `--artifacts`) or
-`__roadmap__/<topic>/` (auto-staged by roadmap updates). Commit
-substantive work via the `committing-changes` skill as you go; this L3
-gate is the last-line-of-defence catch for the honesty contract
-(`honesty-contract.md` §5).
+Before invoking `finish-cycle`, every file you (or your sub-agents)
+produced must be committed. `wkas finish-cycle` refuses (`E_REFUSED`,
+exit 7) on any uncommitted, non-gitignored file — there is no prefix
+exemption. Use the `committing-changes` skill for commit-message
+discipline as work proceeds; this L3 gate is the last-line-of-defence
+catch for the honesty contract (`honesty-contract.md` §5).
+
+`--artifacts` and `--roadmap-refs` play different roles:
+
+- `--artifacts <paths>` — pointer-only. Lists the cycle's report
+  artifacts in `ARTIFACTS.md`; the close commit does NOT auto-stage
+  them, because the agent committed them already.
+- `--roadmap-refs <leaf-paths>` — auto-staged. `dirtree-rdm` mutates
+  these files *inside* finish-cycle (after the L3 gate fires), so the
+  agent cannot pre-commit those mutations. The close commit stages
+  each ref plus every `README.md` from the ref's directory up to
+  `__roadmap__/<topic>/`. Refs outside `__roadmap__/<slug>/` are
+  recorded in HANDOFF metadata but not staged.
 
 One CLI call writes WORKLOG/HANDOFF/ARTIFACTS, updates STATUS, optionally
 updates roadmap nodes via `dirtree-rdm`, commits, and tags
