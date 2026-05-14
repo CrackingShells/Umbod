@@ -26,9 +26,11 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use anyhow::{Context as _, Result};
 use git2::{ObjectType, Oid, Repository};
 
 use crate::state::{SnapshotLoader, PI_FILES};
+use crate::ux::error::WkasError;
 
 // ===========================================================================
 // Step 1: Branch ops
@@ -119,6 +121,52 @@ pub fn create_topic_branch(repo: &Repository, slug: &str) -> GitOpsResult<()> {
     let head = repo.head()?.peel_to_commit()?;
     repo.branch(&branch_name, &head, false)?;
     Ok(())
+}
+
+/// Refuse if HEAD of `repo` is not on `refs/heads/main`.
+///
+/// PI mutating subcommands (`ack`, `inbox`, `pause`, `resume`,
+/// `reopen`, `close`, `priority`, `repair`) edit the four
+/// protocol-canonical PI files under `__threads__/<slug>/`, which
+/// live on `main` post-amendment-A1. Running any of them while HEAD
+/// points elsewhere (typically a runtime-spawned `topic/<slug>`
+/// worktree) would land the mutation on the wrong branch silently.
+///
+/// The check reads HEAD's shorthand and compares it against the
+/// literal `main`. Detached HEAD surfaces as `<detached>` in the
+/// diagnostic, with the same recovery hint — `git checkout main`
+/// from the project root realigns either case. Mirrors
+/// [`commands::llm::begin_cycle::assert_head_on_topic_branch`] in
+/// shape; refusal carries [`WkasError::Refused`] (`E_REFUSED`, exit
+/// code 7) so the CLI surface maps it onto the documented exit code
+/// without each handler re-stamping the error envelope.
+///
+/// # Errors
+///
+/// - [`anyhow::Error`] when HEAD cannot be resolved at all (the repo
+///   has no commits yet — pre-`wkas init` state);
+/// - [`WkasError::Refused`] (wrapped in `anyhow::Error`) when HEAD
+///   is detached or on any branch other than `main`. The diagnostic
+///   names both the expected branch (`main`) and the actual HEAD so
+///   the PI can choose between `git checkout main` and re-invocation
+///   from the project root.
+pub fn assert_head_on_main(repo: &Repository) -> Result<()> {
+    let head = repo
+        .head()
+        .context("could not read HEAD; expected branch `main`")?;
+    // BORROW: `shorthand` returns a borrowed view of the ref name
+    // owned by `head`; we copy into a String for the diagnostic.
+    let actual: String = head
+        .shorthand()
+        .map_or_else(|| "<detached>".to_owned(), str::to_owned);
+    if actual == "main" {
+        return Ok(());
+    }
+    Err(WkasError::Refused(format!(
+        "wkas subcommand must run on `main` (current: `{actual}`). \
+         Run `git checkout main` from the project root and retry."
+    ))
+    .into())
 }
 
 // ===========================================================================
