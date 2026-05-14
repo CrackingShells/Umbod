@@ -27,6 +27,19 @@
 //! as a precondition — the moment the agent declares intent to write
 //! cycle artifacts.
 //!
+//! The orphan-cycle check ([`check_orphan_cycles`]) was relocated the
+//! same way: it remains a useful predicate (consumed by
+//! [`crate::commands::llm::begin_cycle::run_begin_cycle`] for the
+//! refuse-on-orphan path and by [`crate::commands::llm::wake`] as a
+//! one-line advisory), but the *pre-commit hook* no longer fires it.
+//! The hook used to reject every mid-cycle commit on `topic/<slug>`
+//! because an in-progress `cycle-NNN/` directory is structurally
+//! untagged until `finish-cycle` stamps it — the hook treated the
+//! legitimate working state as a violation, forcing `--no-verify`.
+//! Detection still happens (via `wake`); recovery still happens (via
+//! `begin-cycle --resume` / `abort-cycle`); only the hook-level block
+//! was removed.
+//!
 //! The `--fix` design contract is **intentionally narrow** (R01 §"--fix
 //! is intentionally narrow"): only schema-level repairs that re-emit
 //! safe defaults or recreate empty files are auto-applied. Semantic
@@ -90,6 +103,22 @@ pub enum ViolationCode {
     /// INTENT.md is absent or empty. Never auto-fixed: the PI authors
     /// the brief, the LLM never invents one.
     IntentMissing,
+    /// A path under a *tagged* cycle directory
+    /// (`__threads__/<slug>/cycles/cycle-NNN/`) is present in the git
+    /// index at commit time. Tagged cycles are immutable by protocol;
+    /// any staged modification or addition under them must be rejected
+    /// before the commit lands, not detected as drift afterwards. The
+    /// post-hoc digest check ([`ViolationCode::CycleDirHashDrift`])
+    /// remains for tampering-between-commits coverage; this code
+    /// catches the staging-time path.
+    TaggedCycleStaged,
+    /// `__threads__/<slug>/INTENT.md` is staged on a `topic/*` branch.
+    /// INTENT is PI-write-only per the role asymmetry (`folder-spec.md`
+    /// §2): the LLM mutates intent only via `wkas ack` on `main` or by
+    /// escalating through `wkas ask`. Direct edits from a worker
+    /// branch would silently overwrite the brief and corrupt the
+    /// resolution-shaped signal trail.
+    IntentWriteOnTopic,
 }
 
 impl ViolationCode {
@@ -103,6 +132,8 @@ impl ViolationCode {
             Self::CycleDirHashDrift => "cycle-dir-hash-drift",
             Self::MissingPiFile => "missing-pi-file",
             Self::IntentMissing => "intent-missing",
+            Self::TaggedCycleStaged => "tagged-cycle-staged",
+            Self::IntentWriteOnTopic => "intent-write-on-topic",
         }
     }
 }
@@ -294,6 +325,219 @@ pub fn check_cycle_immutability(
     }
 }
 
+/// Collect workdir-relative paths whose index blob differs from HEAD
+/// — i.e. the set of paths a `git commit` would actually record.
+///
+/// Returns an empty vec when HEAD is unborn (no commits yet) or when
+/// either side cannot be diff-walked; this conservative degradation
+/// matches the rest of the hook surface (we never block on a probe
+/// failure, we just skip the check for the affected topic).
+///
+/// The output uses forward-slash paths — git's wire format — so
+/// callers can prefix-match against canonical
+/// `__threads__/<slug>/...` strings without per-platform separator
+/// handling.
+fn staged_paths_changed_from_head(repo: &Repository) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let head_tree = match repo.head().and_then(|h| h.peel_to_tree()) {
+        Ok(t) => t,
+        Err(_) => return out,
+    };
+    let diff = match repo.diff_tree_to_index(Some(&head_tree), None, None) {
+        Ok(d) => d,
+        Err(_) => return out,
+    };
+    diff.foreach(
+        &mut |delta, _progress| {
+            // For added / modified / typechange / renamed / copied
+            // entries we want the new_file side; for deleted we'd want
+            // old_file. INTENT/tagged-cycle protection cares about
+            // *writes* so we focus on new_file.path.
+            if let Some(p) = delta.new_file().path().and_then(|p| p.to_str()) {
+                out.push(p.to_owned());
+            }
+            true
+        },
+        None,
+        None,
+        None,
+    )
+    .ok();
+    out
+}
+
+/// Reject any staged path under a *tagged* cycle directory at commit time.
+///
+/// Iterates `cycle/<slug>/<NNN>` tags via
+/// [`crate::git_ops::list_cycle_tags`] for `topic`, derives the path
+/// prefix `__threads__/<slug>/cycles/cycle-NNN/`, and walks the git
+/// index *delta against HEAD* (paths that this commit would actually
+/// record) looking for entries beginning with any such prefix. Each
+/// match surfaces as a [`ViolationCode::TaggedCycleStaged`] violation
+/// naming the offending workdir path so the contributor can
+/// `git restore --staged <path>` and proceed.
+///
+/// The check is additive with respect to
+/// [`check_cycle_immutability`] — that one runs the post-hoc digest
+/// comparison and catches tampering between commits, but it cannot
+/// fire on a *staged but uncommitted* mutation (the cycle's stored
+/// hash still matches the on-disk file because the staged hunk lives
+/// only in the index). This function closes that gap by rejecting at
+/// the staging boundary, before the bad commit ever touches HEAD.
+///
+/// Cycle directories that are *not* tagged (mid-cycle working state)
+/// are intentionally **not** rejected here — staging into them is the
+/// legitimate per-commit shape between `begin-cycle` and
+/// `finish-cycle`. Paths already present in HEAD (the cycle dir was
+/// committed at finalize time) are skipped because they appear in the
+/// index but not in the delta.
+///
+/// # Errors
+///
+/// Returns a single violation pointing at `topic.cycles_dir` when the
+/// tag namespace cannot be enumerated (libgit2 failure). Otherwise
+/// returns one violation per matched index-delta entry.
+pub fn check_staged_paths_against_tagged_cycles(
+    topic: &Topic,
+    repo: &Repository,
+) -> Result<(), Vec<Violation>> {
+    let tags = match crate::git_ops::list_cycle_tags(repo, &topic.slug) {
+        Ok(t) => t,
+        Err(err) => {
+            return Err(vec![Violation::whole_file(
+                topic.cycles_dir.clone(),
+                ViolationCode::TaggedCycleStaged,
+                format!("could not enumerate cycle tags: {err}"),
+            )]);
+        }
+    };
+    if tags.is_empty() {
+        // No tagged cycles for this topic; nothing to reject.
+        return Ok(());
+    }
+
+    // Derive the canonical workdir-relative prefixes. The delta uses
+    // forward-slash paths regardless of host OS, so the prefix uses
+    // forward slashes literally.
+    let prefixes: Vec<String> = tags
+        .iter()
+        .map(|(n, _oid)| {
+            format!(
+                "__threads__/{slug}/cycles/cycle-{n:03}/",
+                slug = topic.slug,
+            )
+        })
+        .collect();
+
+    let staged_paths = staged_paths_changed_from_head(repo);
+    let workdir = repo.workdir();
+    let mut out: Vec<Violation> = Vec::new();
+    for path_str in &staged_paths {
+        if !prefixes.iter().any(|p| path_str.starts_with(p.as_str())) {
+            continue;
+        }
+        let file_path = workdir
+            .map(|w| w.join(path_str))
+            .unwrap_or_else(|| PathBuf::from(path_str));
+        out.push(Violation::whole_file(
+            file_path,
+            ViolationCode::TaggedCycleStaged,
+            format!(
+                "`{path_str}` is staged under a tagged (immutable) cycle dir; \
+                 unstage with `git restore --staged {path_str}` — finalized \
+                 cycles are append-only per protocol"
+            ),
+        ));
+    }
+    if out.is_empty() {
+        Ok(())
+    } else {
+        Err(out)
+    }
+}
+
+/// Reject staged modifications to `__threads__/<slug>/INTENT.md` when
+/// HEAD is on a `topic/*` branch.
+///
+/// INTENT.md is PI-write-only per `folder-spec.md` §2 role asymmetry:
+/// the brief is authored on `main` (via the PI's normal editor) and
+/// acknowledged by the LLM through `wkas ack` (also on `main`). A
+/// direct edit from a worker branch silently overwrites the
+/// resolution-shaped signal trail (the per-revision content hash is
+/// what triggers `IntentRevised`); the pre-commit hook closes that
+/// window by rejecting the staged path.
+///
+/// Behaviour:
+/// 1. Read the current branch's shorthand via `repo.head()`. If HEAD
+///    is detached or does not start with `topic/`, return `Ok(())`
+///    immediately — the rule is asymmetric, the PI's own
+///    `main`-anchored edits are legitimate.
+/// 2. Open the git index. Scan entries equal to
+///    `__threads__/<topic.slug>/INTENT.md` (the canonical
+///    workdir-relative path for this topic's brief).
+/// 3. Emit one [`ViolationCode::IntentWriteOnTopic`] violation per
+///    match.
+///
+/// The match is scoped per-topic rather than globally because
+/// [`validate_topic`] runs once per topic and a global scan would
+/// produce duplicate violations. A cross-topic edit
+/// (staging `__threads__/other-topic/INTENT.md` from
+/// `topic/test-topic`) surfaces when the aggregator visits
+/// `other-topic`.
+///
+/// # Errors
+///
+/// Returns a single violation pointing at `topic.intent_path` when the
+/// index cannot be opened (libgit2 failure). HEAD-read failures
+/// degrade to `Ok(())` — a repo without HEAD has no commits yet and
+/// the rule cannot apply.
+pub fn check_intent_write_protection(
+    topic: &Topic,
+    repo: &Repository,
+) -> Result<(), Vec<Violation>> {
+    // Step 1: branch gate. Detached HEAD or any non-`topic/*` shape is
+    // a no-op — the PI's `main` commits must not be rejected by this
+    // check.
+    let head = match repo.head() {
+        Ok(h) => h,
+        Err(_) => return Ok(()),
+    };
+    let shorthand = head.shorthand().unwrap_or("").to_owned();
+    if !shorthand.starts_with("topic/") {
+        return Ok(());
+    }
+    drop(head);
+
+    // Step 2: enumerate the staged delta against HEAD — paths this
+    // commit would actually record. An INTENT.md entry that has not
+    // changed since HEAD (the brief was authored on `main` and
+    // inherited onto the topic branch) MUST NOT trip the rule.
+    let staged_paths = staged_paths_changed_from_head(repo);
+
+    // Step 3: scope to this topic's INTENT path.
+    let expected = format!("__threads__/{slug}/INTENT.md", slug = topic.slug);
+    let mut out: Vec<Violation> = Vec::new();
+    for path_str in &staged_paths {
+        if path_str != expected.as_str() {
+            continue;
+        }
+        out.push(Violation::whole_file(
+            topic.intent_path.clone(),
+            ViolationCode::IntentWriteOnTopic,
+            format!(
+                "`{path_str}` staged from `{shorthand}`: INTENT.md is \
+                 PI-write-only; mutate via wkas ack on main, or escalate \
+                 via wkas ask"
+            ),
+        ));
+    }
+    if out.is_empty() {
+        Ok(())
+    } else {
+        Err(out)
+    }
+}
+
 /// Verify INTENT.md is present and non-empty.
 ///
 /// INTENT.md is the PI-authored brief. The protocol explicitly forbids
@@ -367,7 +611,7 @@ pub fn check_pi_files_present(topic: &Topic) -> Result<(), Vec<Violation>> {
 /// Aggregated check result for a single topic.
 ///
 /// `checks_run` counts how many primitive checks executed for this
-/// topic — useful for the human-readable summary line ("3 of 6 checks
+/// topic — useful for the human-readable summary line ("3 of 7 checks
 /// flagged a violation"). The count is incremented for every primitive
 /// the aggregator dispatches, regardless of whether it returned `Ok`
 /// or `Err`.
@@ -380,9 +624,11 @@ pub struct ValidationReport {
     /// Every violation the per-check primitives surfaced for this
     /// topic, in the order the checks ran.
     pub violations: Vec<Violation>,
-    /// Number of primitive checks executed (always 6 in the current
-    /// taxonomy: status, questions, intent, pi-files, orphan,
-    /// cycle-immutability).
+    /// Number of primitive checks executed (always 7 in the current
+    /// hook-side taxonomy: status, questions, intent, pi-files,
+    /// cycle-immutability, tagged-cycle-staged, intent-write-on-topic).
+    /// The orphan-cycle predicate was relocated to `wake` / `begin-cycle`;
+    /// it does not contribute to the count here.
     pub checks_run: u32,
 }
 
@@ -427,13 +673,26 @@ pub type ValidateResult<T> = std::result::Result<T, ValidateError>;
 /// 2. [`check_questions_format`]
 /// 3. [`check_intent_present`]
 /// 4. [`check_pi_files_present`]
-/// 5. [`check_orphan_cycles`]
-/// 6. [`check_cycle_immutability`]
+/// 5. [`check_cycle_immutability`]
+/// 6. [`check_staged_paths_against_tagged_cycles`]
+/// 7. [`check_intent_write_protection`]
 ///
 /// `project_root` is the path that contains `__threads__/`. The git
 /// repository handle `repo` is opened once by [`validate_project`] and
-/// reused across topics; the orphan-cycle and cycle-immutability
+/// reused across topics; the cycle-immutability and staged-paths
 /// primitives consult it.
+///
+/// [`check_orphan_cycles`] is intentionally **not** wired in here. The
+/// hook ran this in every commit and rejected the structural in-progress
+/// state of every open cycle (`cycle-NNN/` exists, tag not yet stamped),
+/// forcing `--no-verify`. Detection remains available — `begin-cycle`
+/// uses it to refuse the resume path, and `wake` surfaces a one-line
+/// advisory.
+///
+/// The staged-paths check is *additive* to the post-hoc immutability
+/// digest comparison: the digest catches direct-disk tampering between
+/// commits, the staged-paths check catches the bad commit at staging
+/// time. Both contribute to the hook's violation list.
 #[must_use]
 pub fn validate_topic(
     topic: &Topic,
@@ -454,8 +713,12 @@ pub fn validate_topic(
     run(check_questions_format(topic), &mut checks_run);
     run(check_intent_present(topic), &mut checks_run);
     run(check_pi_files_present(topic), &mut checks_run);
-    run(check_orphan_cycles(topic, repo), &mut checks_run);
     run(check_cycle_immutability(topic, repo), &mut checks_run);
+    run(
+        check_staged_paths_against_tagged_cycles(topic, repo),
+        &mut checks_run,
+    );
+    run(check_intent_write_protection(topic, repo), &mut checks_run);
 
     ValidationReport {
         topic: topic.slug.clone(),
@@ -890,6 +1153,23 @@ pub fn fix_violations(
                     reason:
                         "cycle-dir drift demands PI audit; auto-rewriting would mask \
                          tampering"
+                            .to_owned(),
+                }),
+                ViolationCode::TaggedCycleStaged => skipped.push(FixSkipped {
+                    file: v.file.clone(),
+                    code: v.code,
+                    reason:
+                        "staged path under a tagged cycle dir; unstage with \
+                         `git restore --staged <path>` — finalized cycles are \
+                         append-only"
+                            .to_owned(),
+                }),
+                ViolationCode::IntentWriteOnTopic => skipped.push(FixSkipped {
+                    file: v.file.clone(),
+                    code: v.code,
+                    reason:
+                        "INTENT.md is PI-write-only; unstage and mutate via \
+                         `wkas ack` on main, or escalate via `wkas ask`"
                             .to_owned(),
                 }),
             }

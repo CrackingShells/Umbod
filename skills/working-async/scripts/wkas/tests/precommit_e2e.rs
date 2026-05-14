@@ -23,7 +23,8 @@ use std::process::Command;
 use git2::Repository;
 use tempfile::{tempdir, TempDir};
 use wkas::commands::pi::init::run_init;
-use wkas::git_ops::HOOK_SENTINEL;
+use wkas::cycles::{compute_cycle_dir_hash, store_cycle_hash};
+use wkas::git_ops::{tag_cycle, HOOK_SENTINEL};
 
 // ---------------------------------------------------------------------------
 // Shared fixture helpers
@@ -155,19 +156,67 @@ fn setup_initialised(slug: &str) -> (TempDir, PathBuf, WkasShim) {
     let dir = tempdir().expect("tempdir for project");
     init_repo_with_main_commit(dir.path());
     run_init(slug, dir.path(), false).expect("wkas init must succeed");
-    // Switch `HEAD` onto `topic/<slug>` so subsequent `git commit`
-    // invocations land on the topic branch, matching what the runtime
-    // does in production before handing the worktree to a cycle agent.
-    let repo = Repository::open(dir.path()).expect("open project repo");
-    let branch_ref = format!("refs/heads/topic/{slug}");
-    repo.set_head(&branch_ref).expect("set HEAD to topic branch");
-    let mut co = git2::build::CheckoutBuilder::new();
-    co.force();
-    repo.checkout_head(Some(&mut co))
-        .expect("checkout topic branch");
-    drop(repo);
     let project_root = dir.path().to_path_buf();
     let shim = WkasShim::new();
+
+    // Author the INTENT brief ON `main` and commit it through the
+    // hook before switching to `topic/<slug>`. Post Step 3 the hook
+    // rejects INTENT edits from `topic/*`; tests that need a
+    // non-empty INTENT body (every test on the happy path does, to
+    // pass `check_intent_present`) must therefore land the brief on
+    // `main` first — which is exactly the production protocol (the
+    // PI authors INTENT on `main`, the LLM works on the topic
+    // branch).
+    let intent_rel = format!("__threads__/{slug}/INTENT.md");
+    let intent_abs = project_root.join(&intent_rel);
+    let mut body = fs::read_to_string(&intent_abs).unwrap();
+    body.push_str("Real PI brief: ship the test.\n");
+    fs::write(&intent_abs, body).unwrap();
+    let add = run_git(&project_root, &shim, &["add", &intent_rel]);
+    assert!(
+        add.status.success(),
+        "setup_initialised: main add failed: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    let commit = run_git(
+        &project_root,
+        &shim,
+        &["commit", "-m", "pi: author INTENT brief"],
+    );
+    assert!(
+        commit.status.success(),
+        "setup_initialised: main commit failed: {}",
+        String::from_utf8_lossy(&commit.stderr)
+    );
+
+    // Re-point the `topic/<slug>` branch at main (it was created off
+    // the scaffold commit, before the brief commit), then `git
+    // checkout` it through the shell so the index/working tree are
+    // both definitively reset to the new tree — using libgit2's
+    // `set_head` + `checkout_head(force)` leaves the index out of
+    // sync in our tempdirs in a way that occasionally surfaces stale
+    // staged paths.
+    let branch_name = format!("topic/{slug}");
+    let force_branch = run_git(
+        &project_root,
+        &shim,
+        &["branch", "-f", &branch_name, "main"],
+    );
+    assert!(
+        force_branch.status.success(),
+        "setup_initialised: branch -f failed: {}",
+        String::from_utf8_lossy(&force_branch.stderr)
+    );
+    let checkout = run_git(
+        &project_root,
+        &shim,
+        &["checkout", &branch_name],
+    );
+    assert!(
+        checkout.status.success(),
+        "setup_initialised: checkout failed: {}",
+        String::from_utf8_lossy(&checkout.stderr)
+    );
     (dir, project_root, shim)
 }
 
@@ -207,15 +256,18 @@ fn precommit_hook_exists_with_sentinel_and_executable_bit() {
 fn clean_commit_passes_through_hook() {
     let (_project_dir, wt, shim) = setup_initialised("test-topic");
 
-    // Append a body line to INTENT.md inside the worktree. INTENT.md
-    // already has the scaffold header from `wkas init`; we add a real
-    // brief line so the file is non-empty (which validate requires).
-    let intent = wt.join("__threads__").join("test-topic").join("INTENT.md");
-    let mut body = fs::read_to_string(&intent).unwrap();
-    body.push_str("Real PI brief: ship the test.\n");
-    fs::write(&intent, body).unwrap();
+    // INTENT.md was already authored on `main` by `setup_initialised`
+    // and inherited onto the topic branch. The clean-commit shape we
+    // exercise here is the LLM-legal one: append to INBOX.md (the
+    // PI-write file the LLM only reads/acks, but `git add` of an LLM
+    // edit there is not blocked by the hook — only INTENT is
+    // PI-write-only at the hook level).
+    let inbox = wt.join("__threads__").join("test-topic").join("INBOX.md");
+    let mut body = fs::read_to_string(&inbox).unwrap_or_default();
+    body.push_str("\nllm: clean-commit smoke marker\n");
+    fs::write(&inbox, body).unwrap();
 
-    let add = run_git(&wt, &shim, &["add", "__threads__/test-topic/INTENT.md"]);
+    let add = run_git(&wt, &shim, &["add", "__threads__/test-topic/INBOX.md"]);
     assert!(
         add.status.success(),
         "git add failed: {}",
@@ -275,11 +327,13 @@ fn bad_status_blocks_commit_then_restored_status_passes() {
     // a real diff git would otherwise refuse with "nothing to commit"
     // even though the hook itself would pass — we want the assertion to
     // exercise the hook's success path, not git's empty-commit guard.
+    // We mutate INBOX.md (not INTENT — INTENT.md is now PI-write-only
+    // at the hook level on `topic/*`).
     fs::write(&status_path, original).unwrap();
-    let intent = wt.join("__threads__").join("test-topic").join("INTENT.md");
-    let mut intent_body = fs::read_to_string(&intent).unwrap();
-    intent_body.push_str("Brief addendum after STATUS restore.\n");
-    fs::write(&intent, intent_body).unwrap();
+    let inbox = wt.join("__threads__").join("test-topic").join("INBOX.md");
+    let mut inbox_body = fs::read_to_string(&inbox).unwrap_or_default();
+    inbox_body.push_str("\nllm: smoke marker after STATUS restore\n");
+    fs::write(&inbox, inbox_body).unwrap();
     let add2 = run_git(&wt, &shim, &["add", "__threads__/test-topic/"]);
     assert!(add2.status.success());
     let commit2 = run_git(&wt, &shim, &["commit", "-m", "test: restore STATUS"]);
@@ -290,39 +344,58 @@ fn bad_status_blocks_commit_then_restored_status_passes() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// Policy change: the pre-commit hook no longer rejects mid-cycle commits
+// on a `topic/<slug>` branch. An *open* `cycles/cycle-NNN/` directory
+// (the working state of a cycle between `begin-cycle` and `finish-cycle`)
+// is structurally untagged until `finish-cycle` stamps `cycle/<slug>/N`,
+// so the old `check_orphan_cycles` invariant — "every on-disk cycle dir
+// must have its tag" — fired on every legitimate mid-cycle commit and
+// forced `--no-verify`. The check was relocated to `wkas wake` (one-line
+// advisory) and `wkas begin-cycle` (refuse-on-orphan-without-resume);
+// the hook itself no longer fights the legitimate working shape.
+//
+// The two tests below codify the inverted invariant: the hook MUST let
+// a mid-cycle commit through, and an untagged `cycle-NNN/` directory on
+// `topic/<slug>` MUST NOT cause the hook to reject the commit.
+// ---------------------------------------------------------------------------
+
 #[test]
-fn orphan_cycle_dir_blocks_commit() {
+fn orphan_cycle_dir_does_not_block_commit_on_topic() {
     let (_project_dir, wt, shim) = setup_initialised("test-topic");
 
-    // Create a hand-written `cycles/cycle-000/` directory with the
-    // minimal HANDOFF.md the orphan detector keys off (the detector
-    // looks at the `cycle-NNN` directory name; the file content is
-    // irrelevant beyond making `git add` track something).
+    // INTENT.md is already authored on `main` by `setup_initialised`
+    // (the brief inherits onto the topic branch). The orphan-cycle
+    // shape we exercise here is the legitimate mid-cycle working
+    // state — an untagged `cycle-000/` directory the LLM staged
+    // between `begin-cycle` and `finish-cycle`.
+
+    // Create a hand-written `cycles/cycle-000/` directory — the exact
+    // shape `begin-cycle` produces before `finish-cycle` stamps the tag.
+    // Pre-redesign this shape was rejected; post-redesign it is the
+    // legitimate working state and must pass the hook.
     let cycles_dir = wt.join("__threads__").join("test-topic").join("cycles");
     let cycle_000 = cycles_dir.join("cycle-000");
     fs::create_dir_all(&cycle_000).unwrap();
     fs::write(
         cycle_000.join("HANDOFF.md"),
-        "---\ncycle: 0\ntopic: test-topic\n---\n# orphan\n",
+        "---\ncycle: 0\ntopic: test-topic\n---\n# in-progress\n",
     )
     .unwrap();
     fs::write(cycle_000.join("ARTIFACTS.md"), "# Artifacts\n").unwrap();
     fs::write(cycle_000.join("WORKLOG.md"), "# Worklog\n").unwrap();
 
-    let add = run_git(
-        &wt,
-        &shim,
-        &["add", "__threads__/test-topic/cycles/cycle-000"],
-    );
+    let add = run_git(&wt, &shim, &["add", "__threads__/test-topic/"]);
     assert!(
         add.status.success(),
         "git add failed: {}",
         String::from_utf8_lossy(&add.stderr)
     );
-    let commit = run_git(&wt, &shim, &["commit", "-m", "should fail orphan"]);
+    let commit = run_git(&wt, &shim, &["commit", "-m", "test: mid-cycle commit shape"]);
     assert!(
-        !commit.status.success(),
-        "orphan-cycle commit should be rejected; stdout: {} stderr: {}",
+        commit.status.success(),
+        "untagged cycle-000 must NOT block the commit (policy reversed); \
+         stdout: {} stderr: {}",
         String::from_utf8_lossy(&commit.stdout),
         String::from_utf8_lossy(&commit.stderr),
     );
@@ -332,7 +405,467 @@ fn orphan_cycle_dir_blocks_commit() {
         String::from_utf8_lossy(&commit.stderr),
     );
     assert!(
-        combined.contains("orphan-cycle-dir") || combined.contains("cycle-000"),
-        "hook should flag orphan cycle; got: {combined}"
+        !combined.contains("orphan-cycle-dir"),
+        "hook must not flag orphan-cycle-dir anymore; got: {combined}"
+    );
+}
+
+#[test]
+fn mid_cycle_commit_on_topic_branch_passes_through_hook() {
+    // Companion to the test above: exercises the most common
+    // mid-cycle write shape — append to WORKLOG.md inside an open,
+    // untagged `cycle-NNN/`. Pre-redesign the hook rejected this with
+    // `orphan-cycle-dir` because the tag is not yet stamped; the
+    // failure forced contributors to `--no-verify`. Post-redesign the
+    // hook lets the commit through, and the orphan predicate fires
+    // only at `wake` (as an advisory) or at `begin-cycle` (as a
+    // resume-required refusal).
+    let (_project_dir, wt, shim) = setup_initialised("test-topic");
+
+    // INTENT.md is already authored on `main` and inherited onto the
+    // topic branch by `setup_initialised`. Nothing more to prep on the
+    // brief itself.
+
+    // Build an in-progress cycle-000 dir (untagged, by construction).
+    let cycle_000 = wt
+        .join("__threads__")
+        .join("test-topic")
+        .join("cycles")
+        .join("cycle-000");
+    fs::create_dir_all(&cycle_000).unwrap();
+    fs::write(
+        cycle_000.join("HANDOFF.md"),
+        "---\ncycle: 0\ntopic: test-topic\n---\n# in-progress\n",
+    )
+    .unwrap();
+    fs::write(cycle_000.join("ARTIFACTS.md"), "# Artifacts\n").unwrap();
+    fs::write(
+        cycle_000.join("WORKLOG.md"),
+        "# Worklog\n\n- 12:00 start\n",
+    )
+    .unwrap();
+
+    // Stage the in-progress cycle dir plus the INTENT brief.
+    let add = run_git(&wt, &shim, &["add", "__threads__/test-topic/"]);
+    assert!(
+        add.status.success(),
+        "git add failed: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+
+    // Drive the commit through the real installed hook.
+    let commit = run_git(
+        &wt,
+        &shim,
+        &["commit", "-m", "wkas: mid-cycle WORKLOG progress"],
+    );
+    assert!(
+        commit.status.success(),
+        "mid-cycle commit on topic branch must pass the hook; \
+         stdout: {} stderr: {}",
+        String::from_utf8_lossy(&commit.stdout),
+        String::from_utf8_lossy(&commit.stderr),
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Step 2: tagged-cycle staging guard.
+// The new `check_staged_paths_against_tagged_cycles` rejects any path
+// staged under a *tagged* cycle dir at commit time. Tagged cycles are
+// immutable per protocol (`folder-spec.md` §8 / §2 role asymmetry).
+// ---------------------------------------------------------------------------
+
+/// Build, commit, and tag a sealed cycle-NNN dir on the current branch.
+///
+/// Used by Step 2's tagged-cycle tests to fabricate the post-finalize
+/// shape (cycle dir + lightweight `cycle/<slug>/<NNN>` tag + stored hash
+/// at `refs/wkas/cycle-hashes/<slug>/<NNN>`) without driving
+/// `wkas finish-cycle` end-to-end (which would entail a real signal
+/// classification, INTENT snapshot, etc. — out of scope for hook tests).
+fn seal_cycle(wt: &Path, shim: &WkasShim, slug: &str, n: u32) {
+    let cycle_dir = wt
+        .join("__threads__")
+        .join(slug)
+        .join("cycles")
+        .join(format!("cycle-{n:03}"));
+    fs::create_dir_all(&cycle_dir).unwrap();
+    // Minimal trio of files — `compute_cycle_dir_hash` digests every
+    // file under the dir so any deterministic content suffices.
+    fs::write(
+        cycle_dir.join("HANDOFF.md"),
+        format!("---\ncycle: {n}\ntopic: {slug}\n---\n# sealed\n"),
+    )
+    .unwrap();
+    fs::write(cycle_dir.join("ARTIFACTS.md"), "# Artifacts\n").unwrap();
+    fs::write(cycle_dir.join("WORKLOG.md"), "# Worklog\n- 09:00 done\n").unwrap();
+
+    // INTENT.md is already authored on `main` by `setup_initialised`
+    // and inherited onto the topic branch; we do not touch it here
+    // (the hook would reject any staged INTENT mod on a topic
+    // branch per Step 3).
+
+    // Stage only the new cycle dir — explicitly NOT `__threads__/`
+    // wholesale, because that could sweep in unrelated PI files if
+    // the fixture ever leaves any dirty.
+    let cycle_rel = format!("__threads__/{slug}/cycles/cycle-{n:03}");
+    let add = run_git(wt, shim, &["add", &cycle_rel]);
+    assert!(
+        add.status.success(),
+        "seal_cycle: git add failed: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    let commit = run_git(
+        wt,
+        shim,
+        &["commit", "-m", &format!("test: seal cycle-{n:03}")],
+    );
+    assert!(
+        commit.status.success(),
+        "seal_cycle: commit must pass; stderr: {}",
+        String::from_utf8_lossy(&commit.stderr)
+    );
+
+    // Tag the cycle and store the digest so the post-hoc immutability
+    // check does NOT also fire on tests that only care about the
+    // staging-time check.
+    let repo = Repository::open(wt).expect("open repo for tag");
+    let head_oid = repo.head().unwrap().peel_to_commit().unwrap().id();
+    tag_cycle(&repo, slug, n, head_oid).expect("tag the sealed cycle");
+    let digest = compute_cycle_dir_hash(&cycle_dir).expect("hash cycle dir");
+    store_cycle_hash(&repo, slug, n, &digest).expect("store cycle hash");
+}
+
+#[test]
+fn staging_modification_to_tagged_cycle_rejects() {
+    let (_project_dir, wt, shim) = setup_initialised("test-topic");
+    seal_cycle(&wt, &shim, "test-topic", 0);
+
+    // Modify a file inside the (now tagged) cycle dir and stage it.
+    let worklog = wt
+        .join("__threads__")
+        .join("test-topic")
+        .join("cycles")
+        .join("cycle-000")
+        .join("WORKLOG.md");
+    let mut body = fs::read_to_string(&worklog).unwrap();
+    body.push_str("- 17:00 rewrite history\n");
+    fs::write(&worklog, body).unwrap();
+
+    let add = run_git(
+        &wt,
+        &shim,
+        &[
+            "add",
+            "__threads__/test-topic/cycles/cycle-000/WORKLOG.md",
+        ],
+    );
+    assert!(
+        add.status.success(),
+        "git add failed: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+
+    let commit = run_git(
+        &wt,
+        &shim,
+        &["commit", "-m", "test: should be rejected"],
+    );
+    assert!(
+        !commit.status.success(),
+        "staging a modification under a tagged cycle dir must be rejected; \
+         stdout: {} stderr: {}",
+        String::from_utf8_lossy(&commit.stdout),
+        String::from_utf8_lossy(&commit.stderr),
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&commit.stdout),
+        String::from_utf8_lossy(&commit.stderr),
+    );
+    assert!(
+        combined.contains("tagged-cycle-staged"),
+        "hook should surface `tagged-cycle-staged` code; got: {combined}"
+    );
+    assert!(
+        combined.contains("WORKLOG.md")
+            || combined.contains("cycle-000"),
+        "diagnostic should name the offending path; got: {combined}"
+    );
+}
+
+#[test]
+fn staging_new_file_under_tagged_cycle_rejects() {
+    let (_project_dir, wt, shim) = setup_initialised("test-topic");
+    seal_cycle(&wt, &shim, "test-topic", 0);
+
+    // Add a *new* file under the tagged cycle dir.
+    let new_path = wt
+        .join("__threads__")
+        .join("test-topic")
+        .join("cycles")
+        .join("cycle-000")
+        .join("NOTES.md");
+    fs::write(&new_path, "smuggled note\n").unwrap();
+
+    let add = run_git(
+        &wt,
+        &shim,
+        &[
+            "add",
+            "__threads__/test-topic/cycles/cycle-000/NOTES.md",
+        ],
+    );
+    assert!(
+        add.status.success(),
+        "git add failed: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+
+    let commit = run_git(
+        &wt,
+        &shim,
+        &["commit", "-m", "test: new file under tagged cycle"],
+    );
+    assert!(
+        !commit.status.success(),
+        "staging a new file under a tagged cycle dir must be rejected; \
+         stdout: {} stderr: {}",
+        String::from_utf8_lossy(&commit.stdout),
+        String::from_utf8_lossy(&commit.stderr),
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&commit.stdout),
+        String::from_utf8_lossy(&commit.stderr),
+    );
+    assert!(
+        combined.contains("tagged-cycle-staged"),
+        "hook should surface `tagged-cycle-staged` code; got: {combined}"
+    );
+    assert!(
+        combined.contains("NOTES.md") || combined.contains("cycle-000"),
+        "diagnostic should name the offending path; got: {combined}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Step 3: INTENT.md write protection on topic branches.
+// INTENT.md is PI-write-only (`folder-spec.md` §2). The hook rejects
+// any staged `__threads__/<slug>/INTENT.md` modification when HEAD is
+// on `topic/*`; the same edit from `main` (the PI's normal working
+// context) must pass through.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn staging_intent_modification_on_topic_branch_rejects() {
+    let (_project_dir, wt, shim) = setup_initialised("test-topic");
+
+    // Author a real INTENT body. `wkas init` leaves INTENT.md as a
+    // scaffold header; we add an LLM-driven append to simulate the
+    // forbidden write.
+    let intent = wt.join("__threads__").join("test-topic").join("INTENT.md");
+    let mut body = fs::read_to_string(&intent).unwrap();
+    body.push_str("LLM-side rewrite of the brief (forbidden).\n");
+    fs::write(&intent, body).unwrap();
+
+    let add = run_git(
+        &wt,
+        &shim,
+        &["add", "__threads__/test-topic/INTENT.md"],
+    );
+    assert!(
+        add.status.success(),
+        "git add failed: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+
+    let commit = run_git(
+        &wt,
+        &shim,
+        &["commit", "-m", "test: INTENT edit on topic"],
+    );
+    assert!(
+        !commit.status.success(),
+        "INTENT edit on topic/<slug> must be rejected; \
+         stdout: {} stderr: {}",
+        String::from_utf8_lossy(&commit.stdout),
+        String::from_utf8_lossy(&commit.stderr),
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&commit.stdout),
+        String::from_utf8_lossy(&commit.stderr),
+    );
+    assert!(
+        combined.contains("intent-write-on-topic"),
+        "hook should surface `intent-write-on-topic`; got: {combined}"
+    );
+    assert!(
+        combined.contains("PI-write-only"),
+        "diagnostic should name the rule; got: {combined}"
+    );
+}
+
+#[test]
+fn staging_intent_modification_on_main_passes() {
+    // Initialise the topic but stay on `main` (skip the topic-branch
+    // checkout `setup_initialised` does last). The same INTENT edit
+    // must pass — that is the PI's legitimate write path.
+    let dir = tempdir().expect("tempdir for project");
+    init_repo_with_main_commit(dir.path());
+    run_init("test-topic", dir.path(), false).expect("wkas init must succeed");
+    let wt = dir.path().to_path_buf();
+    let shim = WkasShim::new();
+
+    // Confirm we're still on `main` (init must not stomp HEAD).
+    let repo = Repository::open(&wt).expect("open repo for branch assert");
+    let head = repo.head().expect("HEAD");
+    assert_eq!(
+        head.shorthand(),
+        Some("main"),
+        "test precondition: must remain on main"
+    );
+    drop(head);
+    drop(repo);
+
+    // Author a real INTENT body. On `main`, this is the PI's brief.
+    let intent = wt.join("__threads__").join("test-topic").join("INTENT.md");
+    let mut body = fs::read_to_string(&intent).unwrap();
+    body.push_str("PI brief authored on main.\n");
+    fs::write(&intent, body).unwrap();
+
+    let add = run_git(
+        &wt,
+        &shim,
+        &["add", "__threads__/test-topic/INTENT.md"],
+    );
+    assert!(
+        add.status.success(),
+        "git add failed: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+
+    let commit = run_git(
+        &wt,
+        &shim,
+        &["commit", "-m", "pi: author brief on main"],
+    );
+    assert!(
+        commit.status.success(),
+        "INTENT edit on main must pass; stdout: {} stderr: {}",
+        String::from_utf8_lossy(&commit.stdout),
+        String::from_utf8_lossy(&commit.stderr),
+    );
+}
+
+#[test]
+fn staging_other_topic_intent_from_topic_branch_rejects() {
+    // Stand up two topics so the hook can be cornered: HEAD is on
+    // `topic/test-topic`, but we stage an edit to `other-topic`'s
+    // INTENT.md. The rule is asymmetric across topics — any
+    // `__threads__/<*>/INTENT.md` mutation from a `topic/*` branch is
+    // forbidden, not just the topic whose branch matches.
+    let (_project_dir, wt, shim) = setup_initialised("test-topic");
+
+    // Add a second topic. `wkas init` must run from `main`, so switch
+    // back via shell git (deterministic index reset), init
+    // `other-topic`, author its brief, commit, then return to the
+    // topic branch.
+    let checkout_main = run_git(&wt, &shim, &["checkout", "main"]);
+    assert!(
+        checkout_main.status.success(),
+        "checkout main failed: {}",
+        String::from_utf8_lossy(&checkout_main.stderr)
+    );
+
+    run_init("other-topic", &wt, false).expect("wkas init other-topic");
+
+    let other_intent = wt
+        .join("__threads__")
+        .join("other-topic")
+        .join("INTENT.md");
+    let mut other_body = fs::read_to_string(&other_intent).unwrap();
+    other_body.push_str("Real PI brief: ship the other test.\n");
+    fs::write(&other_intent, other_body).unwrap();
+    let add_main = run_git(
+        &wt,
+        &shim,
+        &["add", "__threads__/other-topic/INTENT.md"],
+    );
+    assert!(
+        add_main.status.success(),
+        "main add failed: {}",
+        String::from_utf8_lossy(&add_main.stderr)
+    );
+    let commit_main = run_git(
+        &wt,
+        &shim,
+        &["commit", "-m", "pi: author other-topic brief on main"],
+    );
+    assert!(
+        commit_main.status.success(),
+        "main commit must pass; stderr: {}",
+        String::from_utf8_lossy(&commit_main.stderr)
+    );
+
+    // Re-point `topic/test-topic` at main (so it sees the new brief
+    // for `other-topic` as well) and switch back to it via shell git.
+    let force_branch = run_git(
+        &wt,
+        &shim,
+        &["branch", "-f", "topic/test-topic", "main"],
+    );
+    assert!(
+        force_branch.status.success(),
+        "branch -f failed: {}",
+        String::from_utf8_lossy(&force_branch.stderr)
+    );
+    let checkout = run_git(&wt, &shim, &["checkout", "topic/test-topic"]);
+    assert!(
+        checkout.status.success(),
+        "checkout topic failed: {}",
+        String::from_utf8_lossy(&checkout.stderr)
+    );
+
+    // Now mutate `other-topic`'s INTENT from `topic/test-topic`. This
+    // is the forbidden cross-topic write.
+    let mut body = fs::read_to_string(&other_intent).unwrap();
+    body.push_str("Cross-topic rewrite from topic/test-topic.\n");
+    fs::write(&other_intent, body).unwrap();
+    let add = run_git(
+        &wt,
+        &shim,
+        &["add", "__threads__/other-topic/INTENT.md"],
+    );
+    assert!(
+        add.status.success(),
+        "cross-topic add failed: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+
+    let commit = run_git(
+        &wt,
+        &shim,
+        &["commit", "-m", "test: cross-topic INTENT edit"],
+    );
+    assert!(
+        !commit.status.success(),
+        "cross-topic INTENT edit must be rejected; \
+         stdout: {} stderr: {}",
+        String::from_utf8_lossy(&commit.stdout),
+        String::from_utf8_lossy(&commit.stderr),
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&commit.stdout),
+        String::from_utf8_lossy(&commit.stderr),
+    );
+    assert!(
+        combined.contains("intent-write-on-topic"),
+        "hook should surface `intent-write-on-topic`; got: {combined}"
+    );
+    assert!(
+        combined.contains("other-topic"),
+        "diagnostic should mention the cross-topic slug; got: {combined}"
     );
 }

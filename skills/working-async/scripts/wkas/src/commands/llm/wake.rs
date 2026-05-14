@@ -33,7 +33,7 @@ use git2::Repository;
 use serde::Serialize;
 
 use crate::commands::llm::inbox_ack::{build_inbox_entry_views, InboxEntryView};
-use crate::cycles::{cycle_dir_path, latest_cycle};
+use crate::cycles::{cycle_dir_path, detect_orphan_cycle, latest_cycle};
 use crate::git_ops::GitSnapshotLoader;
 use crate::state::{auto_flip, write_status, AutoFlipEvent};
 use crate::topics::{enumerate_topics, select_next_topic, CycleClock, Topic};
@@ -153,6 +153,12 @@ pub struct WakeOutput {
     /// Diagnostic for the empty-result case. Set to
     /// `"no_eligible_topic"` when `chosen` is `None`; empty otherwise.
     pub result: String,
+    /// One advisory line per topic whose latest on-disk cycle lacks its
+    /// `cycle/<slug>/<NNN>` tag (orphan cycle dir from an interrupted
+    /// `finish-cycle`). Empty when no topic has an orphan. Surfaced
+    /// here — rather than as a pre-commit hook rejection — because the
+    /// hook used to fight legitimate mid-cycle commits.
+    pub orphan_advisories: Vec<String>,
 }
 
 /// Run the `wkas wake` command end-to-end against `project_root`.
@@ -248,6 +254,14 @@ pub fn run_wake(project_root: &Path, dry_run: bool, json: bool) -> Result<()> {
         })?
     };
 
+    // Compute the orphan advisories before consuming `post_flip` into
+    // ranking. Each fired predicate produces one human-readable line
+    // pointing the LLM at the recovery path. This is the *relocation*
+    // of the pre-commit hook's old orphan-cycle rejection: detection
+    // still happens here on `wake`, but the hook no longer blocks the
+    // legitimate mid-cycle commit shape.
+    let orphan_advisories = wake_orphan_advisory(&post_flip, &repo);
+
     let chosen = select_next_topic(post_flip, &FsCycleClock);
 
     // Step 4: build manifest paths and INBOX views against the chosen
@@ -266,6 +280,7 @@ pub fn run_wake(project_root: &Path, dry_run: bool, json: bool) -> Result<()> {
                 auto_flips: all_events,
                 inbox,
                 result: String::new(),
+                orphan_advisories,
             }
         }
         None => WakeOutput {
@@ -275,6 +290,7 @@ pub fn run_wake(project_root: &Path, dry_run: bool, json: bool) -> Result<()> {
             auto_flips: all_events,
             inbox: Vec::new(),
             result: "no_eligible_topic".to_owned(),
+            orphan_advisories,
         },
     };
 
@@ -334,6 +350,37 @@ fn read_inbox_entry_views(topic: &Topic) -> Vec<InboxEntryView> {
     build_inbox_entry_views(&inbox_text)
 }
 
+/// Build the one-line orphan-cycle advisories for `wake`'s output.
+///
+/// For each topic, calls [`detect_orphan_cycle`]. When the predicate
+/// fires, emits a single line of the form
+/// `note: <slug> has an open cycle-NNN dir from a prior unsealed cycle;
+/// recover with begin-cycle --resume or --abort-prior`.
+///
+/// Best-effort: any libgit2 / I/O failure inside `detect_orphan_cycle`
+/// degrades to skipping that topic rather than failing `wake`. The
+/// orphan check is informational — `wake` must keep producing a usable
+/// manifest even if one topic's tag namespace cannot be enumerated.
+///
+/// The output is the relocated descendant of the pre-commit hook's old
+/// `check_orphan_cycles` rejection. The shape gate (the hook) no longer
+/// fights the structural mid-cycle state; recovery flow surfaces here.
+fn wake_orphan_advisory(topics: &[Topic], repo: &Repository) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in topics {
+        // BORROW: `detect_orphan_cycle` takes `&Topic` / `&Repository`;
+        // no clone needed. Failures degrade to skip — see fn doc.
+        if let Ok(Some(n)) = detect_orphan_cycle(t, repo) {
+            out.push(format!(
+                "note: {slug} has an open cycle-{n:03} dir from a prior unsealed cycle; \
+                 recover with begin-cycle --resume or --abort-prior",
+                slug = t.slug,
+            ));
+        }
+    }
+    out
+}
+
 /// Print the wake result in human-readable form.
 fn print_human(out: &WakeOutput) {
     if let Some(slug) = out.chosen.as_ref() {
@@ -373,6 +420,9 @@ fn print_human(out: &WakeOutput) {
                 Err(_) => println!("    - {ev:?}"),
             }
         }
+    }
+    for advisory in &out.orphan_advisories {
+        println!("{advisory}");
     }
 }
 
