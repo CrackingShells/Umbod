@@ -103,6 +103,15 @@ pub enum ViolationCode {
     /// INTENT.md is absent or empty. Never auto-fixed: the PI authors
     /// the brief, the LLM never invents one.
     IntentMissing,
+    /// A path under a *tagged* cycle directory
+    /// (`__threads__/<slug>/cycles/cycle-NNN/`) is present in the git
+    /// index at commit time. Tagged cycles are immutable by protocol;
+    /// any staged modification or addition under them must be rejected
+    /// before the commit lands, not detected as drift afterwards. The
+    /// post-hoc digest check ([`ViolationCode::CycleDirHashDrift`])
+    /// remains for tampering-between-commits coverage; this code
+    /// catches the staging-time path.
+    TaggedCycleStaged,
 }
 
 impl ViolationCode {
@@ -116,6 +125,7 @@ impl ViolationCode {
             Self::CycleDirHashDrift => "cycle-dir-hash-drift",
             Self::MissingPiFile => "missing-pi-file",
             Self::IntentMissing => "intent-missing",
+            Self::TaggedCycleStaged => "tagged-cycle-staged",
         }
     }
 }
@@ -307,6 +317,113 @@ pub fn check_cycle_immutability(
     }
 }
 
+/// Reject any staged path under a *tagged* cycle directory at commit time.
+///
+/// Iterates `cycle/<slug>/<NNN>` tags via
+/// [`crate::git_ops::list_cycle_tags`] for `topic`, derives the path
+/// prefix `__threads__/<slug>/cycles/cycle-NNN/`, and scans the git
+/// index for entries beginning with any such prefix. Each match
+/// surfaces as a [`ViolationCode::TaggedCycleStaged`] violation naming
+/// the offending workdir path so the contributor can `git restore
+/// --staged <path>` and proceed.
+///
+/// The check is additive with respect to
+/// [`check_cycle_immutability`] — that one runs the post-hoc digest
+/// comparison and catches tampering between commits, but it cannot
+/// fire on a *staged but uncommitted* mutation (the cycle's stored
+/// hash still matches the on-disk file because the staged hunk lives
+/// only in the index). This function closes that gap by rejecting at
+/// the staging boundary, before the bad commit ever touches HEAD.
+///
+/// Cycle directories that are *not* tagged (mid-cycle working state)
+/// are intentionally **not** rejected here — staging into them is the
+/// legitimate per-commit shape between `begin-cycle` and
+/// `finish-cycle`.
+///
+/// # Errors
+///
+/// Returns a single violation pointing at `topic.cycles_dir` when the
+/// tag namespace cannot be enumerated (libgit2 failure) or when the
+/// index cannot be opened. Otherwise returns one violation per
+/// matched index entry.
+pub fn check_staged_paths_against_tagged_cycles(
+    topic: &Topic,
+    repo: &Repository,
+) -> Result<(), Vec<Violation>> {
+    let tags = match crate::git_ops::list_cycle_tags(repo, &topic.slug) {
+        Ok(t) => t,
+        Err(err) => {
+            return Err(vec![Violation::whole_file(
+                topic.cycles_dir.clone(),
+                ViolationCode::TaggedCycleStaged,
+                format!("could not enumerate cycle tags: {err}"),
+            )]);
+        }
+    };
+    if tags.is_empty() {
+        // No tagged cycles for this topic; nothing to reject.
+        return Ok(());
+    }
+
+    // Derive the canonical workdir-relative prefixes. Index entries use
+    // forward-slash paths regardless of host OS, so the prefix uses
+    // forward slashes literally (no `Path::join` — that would yield a
+    // platform-dependent separator on Windows targets even though the
+    // hook runs only under unix today).
+    let prefixes: Vec<String> = tags
+        .iter()
+        .map(|(n, _oid)| {
+            format!(
+                "__threads__/{slug}/cycles/cycle-{n:03}/",
+                slug = topic.slug,
+            )
+        })
+        .collect();
+
+    let index = match repo.index() {
+        Ok(i) => i,
+        Err(err) => {
+            return Err(vec![Violation::whole_file(
+                topic.cycles_dir.clone(),
+                ViolationCode::TaggedCycleStaged,
+                format!("could not read git index: {err}"),
+            )]);
+        }
+    };
+
+    let workdir = repo.workdir();
+    let mut out: Vec<Violation> = Vec::new();
+    for entry in index.iter() {
+        // BORROW: `entry.path` is owned by the index iterator yielded
+        // value; we re-interpret as UTF-8 once here. Non-UTF-8 paths
+        // cannot match a UTF-8 prefix so are silently skipped — the
+        // protocol forbids non-UTF-8 names under `__threads__/`.
+        let Ok(path_str) = std::str::from_utf8(&entry.path) else {
+            continue;
+        };
+        if !prefixes.iter().any(|p| path_str.starts_with(p.as_str())) {
+            continue;
+        }
+        let file_path = workdir
+            .map(|w| w.join(path_str))
+            .unwrap_or_else(|| PathBuf::from(path_str));
+        out.push(Violation::whole_file(
+            file_path,
+            ViolationCode::TaggedCycleStaged,
+            format!(
+                "`{path_str}` is staged under a tagged (immutable) cycle dir; \
+                 unstage with `git restore --staged {path_str}` — finalized \
+                 cycles are append-only per protocol"
+            ),
+        ));
+    }
+    if out.is_empty() {
+        Ok(())
+    } else {
+        Err(out)
+    }
+}
+
 /// Verify INTENT.md is present and non-empty.
 ///
 /// INTENT.md is the PI-authored brief. The protocol explicitly forbids
@@ -442,10 +559,12 @@ pub type ValidateResult<T> = std::result::Result<T, ValidateError>;
 /// 3. [`check_intent_present`]
 /// 4. [`check_pi_files_present`]
 /// 5. [`check_cycle_immutability`]
+/// 6. [`check_staged_paths_against_tagged_cycles`]
 ///
 /// `project_root` is the path that contains `__threads__/`. The git
 /// repository handle `repo` is opened once by [`validate_project`] and
-/// reused across topics; the cycle-immutability primitive consults it.
+/// reused across topics; the cycle-immutability and staged-paths
+/// primitives consult it.
 ///
 /// [`check_orphan_cycles`] is intentionally **not** wired in here. The
 /// hook ran this in every commit and rejected the structural in-progress
@@ -453,6 +572,11 @@ pub type ValidateResult<T> = std::result::Result<T, ValidateError>;
 /// forcing `--no-verify`. Detection remains available — `begin-cycle`
 /// uses it to refuse the resume path, and `wake` surfaces a one-line
 /// advisory.
+///
+/// The staged-paths check is *additive* to the post-hoc immutability
+/// digest comparison: the digest catches direct-disk tampering between
+/// commits, the staged-paths check catches the bad commit at staging
+/// time. Both contribute to the hook's violation list.
 #[must_use]
 pub fn validate_topic(
     topic: &Topic,
@@ -474,6 +598,10 @@ pub fn validate_topic(
     run(check_intent_present(topic), &mut checks_run);
     run(check_pi_files_present(topic), &mut checks_run);
     run(check_cycle_immutability(topic, repo), &mut checks_run);
+    run(
+        check_staged_paths_against_tagged_cycles(topic, repo),
+        &mut checks_run,
+    );
 
     ValidationReport {
         topic: topic.slug.clone(),
@@ -908,6 +1036,15 @@ pub fn fix_violations(
                     reason:
                         "cycle-dir drift demands PI audit; auto-rewriting would mask \
                          tampering"
+                            .to_owned(),
+                }),
+                ViolationCode::TaggedCycleStaged => skipped.push(FixSkipped {
+                    file: v.file.clone(),
+                    code: v.code,
+                    reason:
+                        "staged path under a tagged cycle dir; unstage with \
+                         `git restore --staged <path>` — finalized cycles are \
+                         append-only"
                             .to_owned(),
                 }),
             }

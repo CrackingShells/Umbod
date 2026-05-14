@@ -23,7 +23,8 @@ use std::process::Command;
 use git2::Repository;
 use tempfile::{tempdir, TempDir};
 use wkas::commands::pi::init::run_init;
-use wkas::git_ops::HOOK_SENTINEL;
+use wkas::cycles::{compute_cycle_dir_hash, store_cycle_hash};
+use wkas::git_ops::{tag_cycle, HOOK_SENTINEL};
 
 // ---------------------------------------------------------------------------
 // Shared fixture helpers
@@ -415,5 +416,188 @@ fn mid_cycle_commit_on_topic_branch_passes_through_hook() {
          stdout: {} stderr: {}",
         String::from_utf8_lossy(&commit.stdout),
         String::from_utf8_lossy(&commit.stderr),
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Step 2: tagged-cycle staging guard.
+// The new `check_staged_paths_against_tagged_cycles` rejects any path
+// staged under a *tagged* cycle dir at commit time. Tagged cycles are
+// immutable per protocol (`folder-spec.md` §8 / §2 role asymmetry).
+// ---------------------------------------------------------------------------
+
+/// Build, commit, and tag a sealed cycle-NNN dir on the current branch.
+///
+/// Used by Step 2's tagged-cycle tests to fabricate the post-finalize
+/// shape (cycle dir + lightweight `cycle/<slug>/<NNN>` tag + stored hash
+/// at `refs/wkas/cycle-hashes/<slug>/<NNN>`) without driving
+/// `wkas finish-cycle` end-to-end (which would entail a real signal
+/// classification, INTENT snapshot, etc. — out of scope for hook tests).
+fn seal_cycle(wt: &Path, shim: &WkasShim, slug: &str, n: u32) {
+    let cycle_dir = wt
+        .join("__threads__")
+        .join(slug)
+        .join("cycles")
+        .join(format!("cycle-{n:03}"));
+    fs::create_dir_all(&cycle_dir).unwrap();
+    // Minimal trio of files — `compute_cycle_dir_hash` digests every
+    // file under the dir so any deterministic content suffices.
+    fs::write(
+        cycle_dir.join("HANDOFF.md"),
+        format!("---\ncycle: {n}\ntopic: {slug}\n---\n# sealed\n"),
+    )
+    .unwrap();
+    fs::write(cycle_dir.join("ARTIFACTS.md"), "# Artifacts\n").unwrap();
+    fs::write(cycle_dir.join("WORKLOG.md"), "# Worklog\n- 09:00 done\n").unwrap();
+
+    // Author INTENT body so the commit passes the hook's
+    // `check_intent_present`. This is also what `setup_initialised`
+    // implicitly leaves empty post-`wkas init`.
+    let intent = wt.join("__threads__").join(slug).join("INTENT.md");
+    let mut body = fs::read_to_string(&intent).unwrap();
+    if !body.contains("Real PI brief") {
+        body.push_str("Real PI brief: ship the test.\n");
+        fs::write(&intent, body).unwrap();
+    }
+
+    // Stage and commit through the hook so the cycle dir is a real
+    // committed tree on the topic branch.
+    let add = run_git(wt, shim, &["add", "__threads__/"]);
+    assert!(
+        add.status.success(),
+        "seal_cycle: git add failed: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    let commit = run_git(
+        wt,
+        shim,
+        &["commit", "-m", &format!("test: seal cycle-{n:03}")],
+    );
+    assert!(
+        commit.status.success(),
+        "seal_cycle: commit must pass; stderr: {}",
+        String::from_utf8_lossy(&commit.stderr)
+    );
+
+    // Tag the cycle and store the digest so the post-hoc immutability
+    // check does NOT also fire on tests that only care about the
+    // staging-time check.
+    let repo = Repository::open(wt).expect("open repo for tag");
+    let head_oid = repo.head().unwrap().peel_to_commit().unwrap().id();
+    tag_cycle(&repo, slug, n, head_oid).expect("tag the sealed cycle");
+    let digest = compute_cycle_dir_hash(&cycle_dir).expect("hash cycle dir");
+    store_cycle_hash(&repo, slug, n, &digest).expect("store cycle hash");
+}
+
+#[test]
+fn staging_modification_to_tagged_cycle_rejects() {
+    let (_project_dir, wt, shim) = setup_initialised("test-topic");
+    seal_cycle(&wt, &shim, "test-topic", 0);
+
+    // Modify a file inside the (now tagged) cycle dir and stage it.
+    let worklog = wt
+        .join("__threads__")
+        .join("test-topic")
+        .join("cycles")
+        .join("cycle-000")
+        .join("WORKLOG.md");
+    let mut body = fs::read_to_string(&worklog).unwrap();
+    body.push_str("- 17:00 rewrite history\n");
+    fs::write(&worklog, body).unwrap();
+
+    let add = run_git(
+        &wt,
+        &shim,
+        &[
+            "add",
+            "__threads__/test-topic/cycles/cycle-000/WORKLOG.md",
+        ],
+    );
+    assert!(
+        add.status.success(),
+        "git add failed: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+
+    let commit = run_git(
+        &wt,
+        &shim,
+        &["commit", "-m", "test: should be rejected"],
+    );
+    assert!(
+        !commit.status.success(),
+        "staging a modification under a tagged cycle dir must be rejected; \
+         stdout: {} stderr: {}",
+        String::from_utf8_lossy(&commit.stdout),
+        String::from_utf8_lossy(&commit.stderr),
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&commit.stdout),
+        String::from_utf8_lossy(&commit.stderr),
+    );
+    assert!(
+        combined.contains("tagged-cycle-staged"),
+        "hook should surface `tagged-cycle-staged` code; got: {combined}"
+    );
+    assert!(
+        combined.contains("WORKLOG.md")
+            || combined.contains("cycle-000"),
+        "diagnostic should name the offending path; got: {combined}"
+    );
+}
+
+#[test]
+fn staging_new_file_under_tagged_cycle_rejects() {
+    let (_project_dir, wt, shim) = setup_initialised("test-topic");
+    seal_cycle(&wt, &shim, "test-topic", 0);
+
+    // Add a *new* file under the tagged cycle dir.
+    let new_path = wt
+        .join("__threads__")
+        .join("test-topic")
+        .join("cycles")
+        .join("cycle-000")
+        .join("NOTES.md");
+    fs::write(&new_path, "smuggled note\n").unwrap();
+
+    let add = run_git(
+        &wt,
+        &shim,
+        &[
+            "add",
+            "__threads__/test-topic/cycles/cycle-000/NOTES.md",
+        ],
+    );
+    assert!(
+        add.status.success(),
+        "git add failed: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+
+    let commit = run_git(
+        &wt,
+        &shim,
+        &["commit", "-m", "test: new file under tagged cycle"],
+    );
+    assert!(
+        !commit.status.success(),
+        "staging a new file under a tagged cycle dir must be rejected; \
+         stdout: {} stderr: {}",
+        String::from_utf8_lossy(&commit.stdout),
+        String::from_utf8_lossy(&commit.stderr),
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&commit.stdout),
+        String::from_utf8_lossy(&commit.stderr),
+    );
+    assert!(
+        combined.contains("tagged-cycle-staged"),
+        "hook should surface `tagged-cycle-staged` code; got: {combined}"
+    );
+    assert!(
+        combined.contains("NOTES.md") || combined.contains("cycle-000"),
+        "diagnostic should name the offending path; got: {combined}"
     );
 }
