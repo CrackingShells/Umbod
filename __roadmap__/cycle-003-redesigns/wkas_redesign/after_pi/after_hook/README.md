@@ -18,7 +18,7 @@ Land the cycle-boundary synchronization once the hook is no longer fighting it.
 ## Status
 ```mermaid
 graph TD
-    cycle_merge_pair[Cycle merge pair (begin-cycle sync + finish-cycle merge-back)]:::planned
+    cycle_merge_pair[Cycle merge pair (begin-cycle sync + finish-cycle merge-back)]:::inprogress
     after_merge[Verification gate]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -30,7 +30,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `cycle_merge_pair.md` | 📄 Leaf Task | ⬜ Planned |
+| `cycle_merge_pair.md` | 📄 Leaf Task | 🔄 In Progress |
 | `after_merge/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
