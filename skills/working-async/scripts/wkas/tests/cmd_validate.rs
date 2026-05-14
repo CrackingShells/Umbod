@@ -16,7 +16,11 @@ fn git_cli_available() -> bool {
 }
 
 /// Initialise a fresh repo at `dir` with one `main` commit so
-/// `validate_project` can `Repository::discover()` it.
+/// `validate_project` can `Repository::discover()` it. The branch is
+/// renamed to `main` after the initial commit so `wkas repair`'s
+/// HEAD-on-`main` precondition (added by the `pi_branch_alignment`
+/// leaf) is satisfied regardless of the host git's
+/// `init.defaultBranch` setting.
 fn init_repo(dir: &Path) -> Repository {
     let repo = Repository::init(dir).expect("init");
     {
@@ -35,6 +39,17 @@ fn init_repo(dir: &Path) -> Repository {
         .unwrap();
     drop(tree);
     drop(idx);
+    let current_name: Option<String> = {
+        let head = repo.head().unwrap();
+        head.shorthand().map(str::to_owned)
+    };
+    if let Some(name) = current_name {
+        if name != "main" {
+            let mut branch = repo.find_branch(&name, git2::BranchType::Local).unwrap();
+            branch.rename("main", false).unwrap();
+            repo.set_head("refs/heads/main").unwrap();
+        }
+    }
     repo
 }
 

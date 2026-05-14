@@ -9,9 +9,11 @@
 //!   `flock` in [`wkas::topics::append_inbox`] holds);
 //! - unknown topic surfaces a clear diagnostic.
 //!
-//! The handler does no git work, so each test runs against a plain
-//! `tempfile::tempdir()` with a synthetic `__threads__/<slug>/` layout
-//! — no git CLI needed, and the suite stays hermetic.
+//! Each test scaffolds a synthetic `__threads__/<slug>/` layout inside
+//! a `tempfile::tempdir()` and `git init`s the directory with one
+//! commit on `main`. The git init exists solely to satisfy the
+//! HEAD-on-main precondition that `run_inbox_append` enforces — the
+//! handler still does no commit work of its own.
 
 use std::collections::HashMap;
 use std::fs;
@@ -19,6 +21,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::thread;
 
+use git2::Repository;
 use tempfile::tempdir;
 use wkas::commands::pi::inbox::run_inbox_append;
 use wkas::state::{
@@ -50,9 +53,48 @@ fn default_status(slug: &str, state: TopicState) -> StatusFrontmatter {
     }
 }
 
+/// Initialise a fresh git repository with one `main`-branch commit.
+///
+/// `run_inbox_append` enforces a HEAD-on-`main` precondition (see the
+/// `pi_branch_alignment` leaf), so each test needs a real repo. We
+/// commit a synthetic README so `repo.head()` resolves; the inbox
+/// handler itself does no git writes.
+fn init_repo_on_main(dir: &Path) {
+    let repo = Repository::init(dir).expect("init");
+    {
+        let mut cfg = repo.config().expect("config");
+        cfg.set_str("user.name", "wkas-test").unwrap();
+        cfg.set_str("user.email", "wkas-test@invalid.local").unwrap();
+    }
+    fs::write(dir.join("README.md"), "init\n").unwrap();
+    {
+        let mut idx = repo.index().expect("index");
+        idx.add_path(Path::new("README.md")).unwrap();
+        idx.write().unwrap();
+        let tree_oid = idx.write_tree().unwrap();
+        let tree = repo.find_tree(tree_oid).unwrap();
+        let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[]).unwrap();
+    }
+    let current_name: Option<String> = {
+        let head = repo.head().unwrap();
+        head.shorthand().map(str::to_owned)
+    };
+    if let Some(name) = current_name {
+        if name != "main" {
+            let mut branch = repo.find_branch(&name, git2::BranchType::Local).unwrap();
+            branch.rename("main", false).unwrap();
+            repo.set_head("refs/heads/main").unwrap();
+        }
+    }
+}
+
 /// Lay out a synthetic topic plus a `cycles/cycle-001/` directory so
-/// `classify_signal`'s `last_cycle_number` lookup resolves.
+/// `classify_signal`'s `last_cycle_number` lookup resolves. Also
+/// initialises a `main`-tracking git repo at `root` so the inbox
+/// handler's HEAD-on-main precondition holds.
 fn make_topic(root: &Path, slug: &str, fm: &StatusFrontmatter) {
+    init_repo_on_main(root);
     let topic_dir = root.join("__threads__").join(slug);
     fs::create_dir_all(topic_dir.join("cycles").join("cycle-001")).unwrap();
     let yaml = serde_yaml::to_string(fm).unwrap();

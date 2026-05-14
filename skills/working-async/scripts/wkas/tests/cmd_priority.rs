@@ -48,16 +48,15 @@ fn git_cli_available() -> bool {
     Command::new("git").arg("--version").output().is_ok()
 }
 
-/// Arrange a topic on `topic/<slug>` checked out in the project root.
+/// Arrange a topic with `HEAD` on `main` in the project root.
 ///
 /// Post-amendment-A1 `wkas init` scaffolds PI files at
 /// `<project_root>/__threads__/<slug>/` on `main` and creates the
 /// `topic/<slug>` branch from that scaffold commit, but does NOT
-/// switch HEAD. Lifecycle commands (priority/pause/resume/close)
-/// commit on the current branch, so the test fixture must explicitly
-/// check out `topic/<slug>` before driving any state-change command.
-/// The runtime owns this checkout step in production; the test
-/// emulates it by setting HEAD directly via libgit2.
+/// switch HEAD. The `pi_branch_alignment` leaf locked in the
+/// HEAD-on-`main` precondition for every PI mutating command
+/// (priority included), so the fixture stays on `main` — the
+/// priority-change commit lands there too.
 ///
 /// Returns `(tempdir, project_root)`. The project root is *also* the
 /// "worktree root" the lifecycle commands take as their second
@@ -71,29 +70,8 @@ fn arrange_topic(slug: &str) -> Option<(tempfile::TempDir, PathBuf)> {
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
     run_init(slug, dir.path(), false).expect("init");
-    // Check out `topic/<slug>` so subsequent state-change commits land
-    // on the topic branch, matching what the runtime would do before
-    // spawning a cycle agent.
-    checkout_topic_branch(dir.path(), slug);
     let project_root = dir.path().to_path_buf();
     Some((dir, project_root))
-}
-
-/// Set `HEAD` to `refs/heads/topic/<slug>` and refresh the on-disk
-/// index from that ref's tree. Mirrors `git checkout topic/<slug>`
-/// without shelling out.
-fn checkout_topic_branch(project_root: &Path, slug: &str) {
-    let repo = Repository::open(project_root).expect("open project repo");
-    let branch_ref = format!("refs/heads/topic/{slug}");
-    repo.set_head(&branch_ref).expect("set HEAD to topic branch");
-    // Ensure the working tree + on-disk index are aligned with the
-    // topic-branch tree (they already are, since `topic/<slug>` was
-    // branched off the same scaffold commit `main` currently points at,
-    // but a `force` checkout makes the post-condition explicit).
-    let mut co = git2::build::CheckoutBuilder::new();
-    co.force();
-    repo.checkout_head(Some(&mut co))
-        .expect("checkout topic branch HEAD");
 }
 
 fn force_state(worktree: &Path, slug: &str, target: TopicState) {
