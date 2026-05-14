@@ -63,7 +63,9 @@ use crate::cycles::{
     cycle_dir_path, compute_cycle_dir_hash, latest_cycle, store_cycle_hash, write_cycle_files,
     FinishCycleArgs as LibFinishCycleArgs,
 };
-use crate::git_ops::{tag_cycle, GitSnapshotLoader};
+use crate::git_ops::{
+    cycle_tag_name, merge_no_ff, tag_cycle, GitSnapshotLoader, MergeOptions, MergeOutcome,
+};
 use crate::integration::roadmap::{topic_has_roadmap, update_roadmap_node, RoadmapError};
 use crate::state::{
     classify_signal, increment_stall_counter, parse_status, reset_stall_counter, write_status,
@@ -167,6 +169,43 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
         )
     })?;
 
+    // Resolve the cycle number — must equal the latest on-disk cycle
+    // (begin-cycle created it; finish-cycle finalizes the same number).
+    let cycle_n = latest_cycle(topic)
+        .with_context(|| format!("failed to enumerate cycles for `{}`", args.topic))?
+        .ok_or_else(|| {
+            anyhow!(
+                "no cycle directory found for topic `{}`; run `wkas begin-cycle` first",
+                args.topic
+            )
+        })?;
+
+    // -- Re-run safety -----------------------------------------------------
+    //
+    // If a prior `wkas finish-cycle` invocation got as far as creating
+    // the close commit AND stamping the cycle tag (`cycle/<slug>/NNN`),
+    // but failed during the topic→main merge-back (typically a real
+    // conflict the PI must resolve on `main`), the cycle on topic is
+    // already final. Re-running this command after the PI resolves the
+    // conflict on `main` must complete the merge-back WITHOUT re-doing
+    // the L3 gate, the close commit, or the tag — those steps would
+    // either refuse on the now-clean tree (the gate sees nothing) or
+    // duplicate a tag the repo refuses to recreate.
+    //
+    // The detection predicate is exact:
+    //
+    //   close_commit_for_cycle_NNN_exists  AND  cycle_tag_NNN_exists
+    //
+    // Both conditions must hold. Tag without close commit is an
+    // impossible state (`tag_cycle` plants the tag at the close commit
+    // OID). Close commit without tag is the in-flight-but-not-yet-tagged
+    // state of a freshly interrupted prior run, NOT re-run mode — the
+    // proper recovery there is a retry of the tag step, which today
+    // requires deleting the partial on-disk state by hand.
+    if re_run_safety_engaged(&repo, &topic.slug, cycle_n)? {
+        return resume_merge_back_after_conflict(&repo, topic, cycle_n, args.outcome);
+    }
+
     // -- L3 gate: refuse on any untraced (non-gitignored) working-tree state
     //
     // The honesty contract requires every artifact to trace to a commit
@@ -181,17 +220,6 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
 
     // -- 1. Per-topic exclusive flock ---------------------------------------
     let _lock_guard = acquire_cycle_lock(topic)?;
-
-    // Resolve the cycle number — must equal the latest on-disk cycle
-    // (begin-cycle created it; finish-cycle finalizes the same number).
-    let cycle_n = latest_cycle(topic)
-        .with_context(|| format!("failed to enumerate cycles for `{}`", args.topic))?
-        .ok_or_else(|| {
-            anyhow!(
-                "no cycle directory found for topic `{}`; run `wkas begin-cycle` first",
-                args.topic
-            )
-        })?;
 
     // -- 2. Write HANDOFF / ARTIFACTS / WORKLOG -----------------------------
     //
@@ -268,7 +296,25 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
             .with_context(|| format!("failed to tag cycle {cycle_n:03}"))?;
     }
 
-    // -- 9. Drop flock guard (implicit at function exit) --------------------
+    // -- 9. Cycle-boundary merge-back: topic → main -------------------------
+    //
+    // Symmetric counterpart to `begin-cycle`'s `main → topic` sync.
+    // After the close commit + tag are on the topic branch, fold the
+    // cycle back into `main` so every closed cycle (Open,
+    // ProposedResolution, BlockedOnQuestions, Escalated) becomes visible
+    // there as one inspectable merge.
+    //
+    // `ff_when_possible: false` because we want a merge commit on `main`
+    // regardless of topology — the merge is the cycle-boundary signal
+    // the PI inspects in `main`'s log.
+    //
+    // Conflict → return `WkasError::Conflict`. The close commit + tag
+    // remain on topic; the merge is not retried until the PI resolves
+    // on `main` and re-runs `wkas finish-cycle`. Re-run safety is
+    // engaged at the top of this function.
+    merge_back_to_main_or_refuse(&repo, &topic.slug, cycle_n)?;
+
+    // -- 10. Drop flock guard (implicit at function exit) -------------------
     drop(_lock_guard);
 
     Ok(FinishCycleOutput {
@@ -280,6 +326,129 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
         stalled,
         tagged,
     })
+}
+
+/// Return `true` when both the close commit AND the cycle tag for
+/// `(slug, cycle)` already exist — the exact re-run-safety predicate.
+///
+/// The cycle tag is `cycle/<slug>/NNN` (lightweight, planted by
+/// [`tag_cycle`] at the close commit). When the tag exists it
+/// necessarily points at the close commit, so checking tag existence
+/// alone is sufficient — we read both signals here to keep the
+/// predicate self-documenting and to flag a future shape change loudly
+/// (if someone introduces an annotated tag step, the close-commit
+/// check has to land here too).
+fn re_run_safety_engaged(repo: &Repository, slug: &str, cycle: u32) -> Result<bool> {
+    let tag_name = cycle_tag_name(slug, cycle);
+    let tag_ref_path = format!("refs/tags/{tag_name}");
+    let tag_ref = match repo.find_reference(&tag_ref_path) {
+        Ok(r) => r,
+        Err(_) => return Ok(false),
+    };
+    // A tag without an underlying close-commit OID is a corrupted
+    // state we have never produced — but probe explicitly to keep the
+    // predicate honest.
+    let close_commit_oid = tag_ref.peel_to_commit().ok().map(|c| c.id());
+    Ok(close_commit_oid.is_some())
+}
+
+/// Re-run mode: skip L3 gate / close commit / tag and retry the
+/// `topic/<slug>` → `main` merge-back.
+///
+/// The cycle is already final on topic (close commit + tag stamped by
+/// the prior run); only the merge-back remained, and it bailed on a
+/// conflict the PI has since resolved on `main`. We rebuild
+/// `FinishCycleOutput` by reading the persisted STATUS frontmatter +
+/// stall counter so the return type stays intact across both the
+/// fresh and the resumed code path.
+fn resume_merge_back_after_conflict(
+    repo: &Repository,
+    topic: &Topic,
+    cycle: u32,
+    outcome: CycleOutcome,
+) -> Result<FinishCycleOutput> {
+    merge_back_to_main_or_refuse(repo, &topic.slug, cycle)?;
+    let (status, _) = parse_status(&topic.status_path)
+        .with_context(|| format!("failed to re-read STATUS.md at `{}`", topic.status_path.display()))?;
+    let stall_counter = crate::state::read_stall_counter(&topic.root).unwrap_or(0);
+    let stalled = matches!(status.state, TopicState::Stalled);
+    Ok(FinishCycleOutput {
+        topic: topic.slug.clone(),
+        cycle,
+        outcome,
+        state: status.state,
+        stall_counter,
+        stalled,
+        tagged: true,
+    })
+}
+
+/// Call [`merge_no_ff`] with `topic/<slug>` → `main` discipline and
+/// map outcomes to the finish-cycle UX.
+///
+/// Successful merges (FF — impossible here since `ff_when_possible`
+/// is false, MergeCommitMade, NoOp) emit a one-line stderr advisory
+/// then return `Ok(())`. Conflicts wrap a [`WkasError::Conflict`]
+/// diagnostic naming the offending paths and the recovery hint
+/// (resolve on `main`, re-run `wkas finish-cycle`).
+///
+/// # Errors
+///
+/// - [`WkasError::Conflict`] (`E_CONFLICT == 3`) when the merge
+///   conflicts;
+/// - [`anyhow::Error`] for any libgit2 failure walking the refs.
+fn merge_back_to_main_or_refuse(repo: &Repository, slug: &str, cycle: u32) -> Result<()> {
+    let topic_branch = format!("topic/{slug}");
+    let template = format!("Merge {topic_branch} into main (close cycle-{cycle:03})");
+    match merge_no_ff(
+        repo,
+        &topic_branch,
+        "main",
+        MergeOptions {
+            ff_when_possible: false,
+            commit_message_template: Some(template),
+        },
+    )
+    .with_context(|| format!("finish-cycle: failed to merge `{topic_branch}` into `main`"))?
+    {
+        Ok(MergeOutcome::FastForwarded) => {
+            // UNREACHABLE in practice: `ff_when_possible: false` forces
+            // a merge commit. We log defensively so a future relaxation
+            // surfaces in stderr rather than going unnoticed.
+            eprintln!(
+                "wkas: finish-cycle: fast-forwarded `main` to `{topic_branch}` \
+                 (unexpected — ff was not requested)"
+            );
+            Ok(())
+        }
+        Ok(MergeOutcome::MergeCommitMade { oid }) => {
+            eprintln!(
+                "wkas: finish-cycle: merged `{topic_branch}` into `main` ({oid})"
+            );
+            Ok(())
+        }
+        Ok(MergeOutcome::NoOp) => {
+            // `main` is already a descendant of topic — typical only
+            // when the close commit produced no new content (a rare
+            // shape with `--no-tag` retries). Silent continuation.
+            Ok(())
+        }
+        Err(conflict) => {
+            let paths_joined = conflict
+                .paths
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            Err(WkasError::Conflict(format!(
+                "finish-cycle: merge of `{topic_branch}` into `main` conflicts on \
+                 {paths_joined}; close commit + tag remain on `{topic_branch}`. \
+                 Resolve on `main` manually, then re-run `wkas finish-cycle` to \
+                 complete the merge"
+            ))
+            .into())
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
