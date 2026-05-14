@@ -23,7 +23,7 @@ Land all five wkas redesigns in a race-free order so cycle-4 can validate them e
 ## Status
 ```mermaid
 graph TD
-    pi_branch_alignment[PI branch-alignment enforcement]:::inprogress
+    pi_branch_alignment[PI branch-alignment enforcement]:::done
     after_pi[Hook redesign gate]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -35,7 +35,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `pi_branch_alignment.md` | 📄 Leaf Task | 🔄 In Progress |
+| `pi_branch_alignment.md` | 📄 Leaf Task | ✅ Done |
 | `after_pi/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
