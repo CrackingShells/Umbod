@@ -13,6 +13,7 @@ see `wkas-patterns.md`. For canonical per-command CLI detail beyond
 - 2. Worktrees — runtime-owned, not `wkas`-owned
 - 3. Commits within a cycle
 - 4. Cycle boundary marker
+- 4b. Cycle-boundary sync (`main ⇄ topic`)
 - 5. Hidden snapshot refs
 - 6. Compatibility with sibling skills
 - See also
@@ -159,6 +160,50 @@ mixed in.
 `wkas finish-cycle` writes both atomically: stage cycle files → commit →
 tag. The LLM never invokes `git commit` or `git tag` by hand for the
 boundary marker.
+
+## 4b. Cycle-boundary sync (`main ⇄ topic`)
+
+Cycles synchronize at their boundaries, symmetrically: `wkas
+begin-cycle` merges `main into topic/<slug>` before opening the cycle
+dir, and `wkas finish-cycle` merges `topic back to main` after the
+close commit + tag are stamped. Together these two steps guarantee
+every closed cycle propagates to `main` and every cycle the worker
+opens sees the freshest PI activity. Both call into the single shared
+`--no-ff` helper (`git_ops::merge_no_ff`), so the `--no-ff` discipline
+is one implementation, not two.
+
+| Boundary | Direction | Helper options | Outcome on `main`/`topic` |
+|----------|-----------|----------------|---------------------------|
+| `wkas begin-cycle` | `main → topic/<slug>` | `ff_when_possible: true` | fast-forward when topic was strictly behind; merge commit on `topic` when divergent; no-op when `main` unchanged |
+| `wkas finish-cycle` | `topic/<slug> → main` | `ff_when_possible: false` | always a 2-parent merge commit on `main` — never a fast-forward, so each cycle is one inspectable merge in `main`'s log |
+
+**Refuse-on-conflict, no auto-resolution.** Both steps surface true
+content conflicts as `WkasError::Conflict` (`E_CONFLICT == 3`) with a
+diagnostic naming the offending paths. `begin-cycle` instructs the
+worker to resolve manually on `topic/<slug>` then re-run. `finish-cycle`
+instructs the PI to resolve manually on `main` then re-run; the close
+commit and cycle tag remain on `topic` while the conflict is
+outstanding, so `main` is never left in a half-merged state.
+
+**Re-run safety for `finish-cycle`.** After a merge-back refusal, the
+cycle is final on `topic` (close commit stamped, tag attached). Re-running
+`wkas finish-cycle` after the PI resolves the conflict on `main` detects
+the close-commit-plus-tag pair already exists for `cycle-NNN` and skips
+the L3 honesty-contract gate, the close commit, and the tag step — going
+straight to the merge-back retry. The cycle tag pointer is never
+re-stamped. The detection predicate is exact: BOTH the close commit and
+its `cycle/<slug>/NNN` tag must be present.
+
+```mermaid
+sequenceDiagram
+    participant PI as PI on main
+    participant Worker as Worker on topic/<slug>
+    PI->>PI: edit PI files, commit on main
+    Worker->>Worker: wkas begin-cycle (merge main into topic)
+    Worker->>Worker: cycle work + commits
+    Worker->>Worker: wkas finish-cycle (close commit + tag, merge topic back to main)
+    PI->>PI: git checkout main; cycle visible as merge
+```
 
 ## 5. Hidden snapshot refs
 

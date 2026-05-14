@@ -633,3 +633,332 @@ fn finish_cycle_allows_gitignored_files() {
     let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
     run_finish_cycle(&args, dir.path()).expect("L3 gate must exempt gitignored files");
 }
+
+// --- cycle-boundary merge-back (topic → main) ------------------------------
+//
+// The Step 3 leaf wires `merge_no_ff(repo, topic, "main", ff=false)` after
+// the close commit + tag. These six tests pin: each of the four outcome
+// families merges to `main`; conflict refuses cleanly while leaving the
+// cycle final on topic; and re-running after the PI resolves the conflict
+// completes the merge-back without re-stamping the tag.
+
+/// Resolve `refs/heads/main` to its current tip OID.
+fn main_tip(repo: &Repository) -> git2::Oid {
+    repo.find_reference("refs/heads/main")
+        .unwrap()
+        .peel_to_commit()
+        .unwrap()
+        .id()
+}
+
+/// Walk `refs/heads/main` from its tip; collect commit summaries until
+/// a tagged commit is hit (mirror of "scan the post-cycle main log").
+fn main_log_summaries(repo: &Repository) -> Vec<String> {
+    let mut walker = repo.revwalk().unwrap();
+    walker.push_ref("refs/heads/main").unwrap();
+    walker
+        .filter_map(|oid| oid.ok())
+        .filter_map(|oid| repo.find_commit(oid).ok())
+        .map(|c| c.summary().unwrap_or("").to_owned())
+        .collect()
+}
+
+/// Plant a CONFLICTING commit on `main` against `topic/<slug>` by
+/// editing a file that the topic close commit will also touch.
+///
+/// Caller must be on the topic branch when invoked; this helper
+/// temporarily switches HEAD to `main`, commits, then switches HEAD
+/// back to the topic branch.
+fn plant_conflict_on_main(repo: &Repository, dir: &Path, slug: &str, rel: &str, body: &str) {
+    repo.set_head("refs/heads/main").unwrap();
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.force();
+    repo.checkout_head(Some(&mut co)).unwrap();
+    let p = dir.join(rel);
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(&p, body).unwrap();
+    let mut idx = repo.index().unwrap();
+    idx.add_path(Path::new(rel)).unwrap();
+    idx.write().unwrap();
+    let tree_oid = idx.write_tree().unwrap();
+    let tree = repo.find_tree(tree_oid).unwrap();
+    let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
+    let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+    let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+    repo.commit(Some("HEAD"), &sig, &sig, "main: conflict edit", &tree, &parents)
+        .unwrap();
+
+    let topic_ref = format!("refs/heads/topic/{slug}");
+    repo.set_head(&topic_ref).unwrap();
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.force();
+    repo.checkout_head(Some(&mut co)).unwrap();
+}
+
+#[test]
+fn finish_cycle_merges_open_outcome_to_main() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
+    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+
+    let main_before = main_tip(&repo);
+
+    let worklog = write_worklog(dir.path());
+    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    run_finish_cycle(&args, dir.path()).expect("finish-cycle must merge to main");
+
+    let main_after = main_tip(&repo);
+    assert_ne!(main_before, main_after, "main must have advanced via merge");
+    let merge_commit = repo.find_commit(main_after).unwrap();
+    assert_eq!(
+        merge_commit.parent_count(),
+        2,
+        "main tip must be a 2-parent merge commit"
+    );
+    let summaries = main_log_summaries(&repo);
+    assert!(
+        summaries
+            .iter()
+            .any(|s| s.contains("close cycle-000") || s.contains("Merge topic/alpha into main")),
+        "main log must contain the cycle close or its merge; got: {summaries:?}"
+    );
+}
+
+#[test]
+fn finish_cycle_merges_proposed_resolution_to_main() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
+    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+
+    let main_before = main_tip(&repo);
+    let worklog = write_worklog(dir.path());
+    let args = finish_args(
+        "alpha",
+        CycleOutcome::ProposedResolution,
+        &worklog,
+        None,
+        false,
+    );
+    run_finish_cycle(&args, dir.path()).expect("finish-cycle must merge to main");
+
+    let main_after = main_tip(&repo);
+    assert_ne!(main_before, main_after);
+    assert_eq!(
+        repo.find_commit(main_after).unwrap().parent_count(),
+        2,
+        "main tip must be a 2-parent merge commit"
+    );
+}
+
+#[test]
+fn finish_cycle_merges_escalated_to_main() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
+    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+
+    let main_before = main_tip(&repo);
+    let worklog = write_worklog(dir.path());
+    let args = finish_args(
+        "alpha",
+        CycleOutcome::Escalated,
+        &worklog,
+        Some("PI must decide direction"),
+        false,
+    );
+    run_finish_cycle(&args, dir.path()).expect("finish-cycle must merge to main");
+
+    let main_after = main_tip(&repo);
+    assert_ne!(main_before, main_after);
+    assert_eq!(repo.find_commit(main_after).unwrap().parent_count(), 2);
+}
+
+#[test]
+fn finish_cycle_merges_blocked_on_questions_to_main() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
+    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+
+    let main_before = main_tip(&repo);
+    let worklog = write_worklog(dir.path());
+    let args = finish_args(
+        "alpha",
+        CycleOutcome::BlockedOnQuestions,
+        &worklog,
+        None,
+        false,
+    );
+    run_finish_cycle(&args, dir.path()).expect("finish-cycle must merge to main");
+
+    let main_after = main_tip(&repo);
+    assert_ne!(main_before, main_after);
+    assert_eq!(repo.find_commit(main_after).unwrap().parent_count(), 2);
+}
+
+#[test]
+fn finish_cycle_refuses_on_merge_conflict_and_preserves_topic_state() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
+
+    // Seed a tracked file on topic that the close commit will rewrite
+    // (via a STATUS edit — but to force a true file-content conflict,
+    // we plant `data/shared.txt` on the topic branch and commit it).
+    fs::create_dir_all(dir.path().join("data")).unwrap();
+    fs::write(dir.path().join("data/shared.txt"), "topic baseline\n").unwrap();
+    commit_workdir(dir.path(), "test: topic baseline shared.txt");
+
+    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+
+    // Plant a CONFLICTING edit on `main` against the file the topic
+    // close commit will also touch. We rewrite `data/shared.txt`
+    // differently on each side.
+    plant_conflict_on_main(&repo, dir.path(), "alpha", "data/shared.txt", "main-side\n");
+
+    // On topic, rewrite the same file the OTHER way and commit so the
+    // close commit carries the divergence.
+    fs::write(dir.path().join("data/shared.txt"), "topic-side\n").unwrap();
+    commit_workdir(dir.path(), "test: topic-side edit");
+
+    let main_before = main_tip(&repo);
+    let worklog = write_worklog(dir.path());
+    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let err = run_finish_cycle(&args, dir.path()).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("finish-cycle") && msg.contains("conflicts"),
+        "expected conflict diagnostic; got: {msg}",
+    );
+    assert!(
+        msg.contains("data/shared.txt"),
+        "diagnostic must name conflicting path; got: {msg}",
+    );
+
+    // Close commit + tag remain on topic.
+    let tag = wkas::git_ops::cycle_tag_name("alpha", 0);
+    let tag_ref = format!("refs/tags/{tag}");
+    assert!(
+        repo.find_reference(&tag_ref).is_ok(),
+        "cycle tag must remain on topic after conflict refusal"
+    );
+
+    // main has NOT moved.
+    let main_after = main_tip(&repo);
+    assert_eq!(
+        main_before, main_after,
+        "main must be untouched when merge-back refuses on conflict"
+    );
+}
+
+#[test]
+fn finish_cycle_resumes_merge_after_pi_resolves_conflict() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
+
+    // Same conflict setup as the prior test.
+    fs::create_dir_all(dir.path().join("data")).unwrap();
+    fs::write(dir.path().join("data/shared.txt"), "topic baseline\n").unwrap();
+    commit_workdir(dir.path(), "test: topic baseline shared.txt");
+    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    plant_conflict_on_main(&repo, dir.path(), "alpha", "data/shared.txt", "main-side\n");
+    fs::write(dir.path().join("data/shared.txt"), "topic-side\n").unwrap();
+    commit_workdir(dir.path(), "test: topic-side edit");
+
+    let worklog = write_worklog(dir.path());
+    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let err = run_finish_cycle(&args, dir.path()).unwrap_err();
+    assert!(err.to_string().contains("conflicts"));
+
+    // PI resolves the conflict on `main` by merging topic with a
+    // manual conflict resolution — simulated here by switching HEAD
+    // to main, picking the "topic-side" content, and creating a
+    // 2-parent commit on main that points at both topic-tip and the
+    // current main-tip. After this, `topic/alpha` is fully reachable
+    // from `main`, so re-running finish-cycle's merge-back should
+    // detect a no-op (or fast-forward) and NOT re-stamp the tag.
+    let topic_tip = repo
+        .find_reference("refs/heads/topic/alpha")
+        .unwrap()
+        .peel_to_commit()
+        .unwrap()
+        .id();
+    let main_tip_before_pi = main_tip(&repo);
+    {
+        repo.set_head("refs/heads/main").unwrap();
+        let mut co = git2::build::CheckoutBuilder::new();
+        co.force();
+        repo.checkout_head(Some(&mut co)).unwrap();
+        // Manual resolution: write topic-side and commit a merge.
+        fs::write(dir.path().join("data/shared.txt"), "topic-side\n").unwrap();
+        let mut idx = repo.index().unwrap();
+        idx.add_path(Path::new("data/shared.txt")).unwrap();
+        idx.write().unwrap();
+        let tree_oid = idx.write_tree().unwrap();
+        let tree = repo.find_tree(tree_oid).unwrap();
+        let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
+        let p1 = repo.find_commit(main_tip_before_pi).unwrap();
+        let p2 = repo.find_commit(topic_tip).unwrap();
+        repo.commit(
+            Some("HEAD"),
+            &sig,
+            &sig,
+            "Manual PI conflict resolution merging topic/alpha",
+            &tree,
+            &[&p1, &p2],
+        )
+        .unwrap();
+        // Switch HEAD back to topic for finish-cycle re-run.
+        repo.set_head("refs/heads/topic/alpha").unwrap();
+        let mut co = git2::build::CheckoutBuilder::new();
+        co.force();
+        repo.checkout_head(Some(&mut co)).unwrap();
+    }
+
+    let tag = wkas::git_ops::cycle_tag_name("alpha", 0);
+    let tag_ref_path = format!("refs/tags/{tag}");
+    let tag_target_before = repo
+        .find_reference(&tag_ref_path)
+        .unwrap()
+        .peel_to_commit()
+        .unwrap()
+        .id();
+    let main_tip_after_resolution = main_tip(&repo);
+
+    // Re-run finish-cycle. Re-run safety detects the close commit + tag
+    // and jumps straight to the merge-back, which now sees topic as an
+    // ancestor of main → NoOp. Must succeed.
+    let out2 = run_finish_cycle(&args, dir.path())
+        .expect("re-run after PI conflict resolution must succeed");
+    assert_eq!(out2.cycle, 0);
+
+    // Tag pointer is UNCHANGED — re-run safety must not re-stamp.
+    let tag_target_after = repo
+        .find_reference(&tag_ref_path)
+        .unwrap()
+        .peel_to_commit()
+        .unwrap()
+        .id();
+    assert_eq!(
+        tag_target_before, tag_target_after,
+        "re-run must not re-stamp the cycle tag"
+    );
+
+    // `main` is unchanged by the re-run (PI already merged manually).
+    assert_eq!(
+        main_tip_after_resolution,
+        main_tip(&repo),
+        "merge-back must be a no-op when topic is already on main"
+    );
+}

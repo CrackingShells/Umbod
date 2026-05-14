@@ -778,9 +778,17 @@ content-hashed, not mtime-based).
 **Behavior**: Step 2 of the cycle script. Verifies HEAD is on
 `topic/<slug>` before any state mutation (precondition relocated from
 the former `wkas validate` branch-alignment check) and refuses with a
-clear diagnostic naming the actual and expected branch on mismatch;
-auto-checks the open-Q hard-block (refuses to start if any Q has an
-empty `*answer:*` block); captures the live PI files into
+clear diagnostic naming the actual and expected branch on mismatch.
+Then runs the cycle-boundary sync: merges `main into topic/<slug>` via
+the shared `--no-ff` helper (`git_ops::merge_no_ff`) with the
+fast-forward path enabled, so PI activity that landed on `main` since
+the last cycle is visible to the worker as soon as the cycle opens.
+Fast-forwards and merge commits emit a one-line stderr advisory; a
+no-op (main unchanged) continues silently; a true content conflict
+refuses with `E_CONFLICT` and a diagnostic naming the offending paths
+plus the recovery hint to resolve manually then re-run. Auto-checks
+the open-Q hard-block (refuses to start if any Q has an empty
+`*answer:*` block); captures the live PI files into
 `refs/wkas/snapshots/<topic>/<NNN>`; creates `cycles/cycle-NNN/`;
 records the cycle's start. If a prior cycle dir exists without a tag
 (orphan from a crash), refuses unless `--resume` (continue writing
@@ -792,6 +800,10 @@ into it) or `--abort-prior` (delete and start fresh) is passed.
 
 **Exit codes**:
 - 0: cycle opened.
+- 3 (`E_CONFLICT`): the cycle-boundary `main into topic` sync produced
+  a content conflict the helper could not auto-resolve. Diagnostic on
+  stderr names the offending paths; resolve manually on `topic/<slug>`
+  then re-run `wkas begin-cycle`.
 - 4 (`E_NOTFOUND`): topic not found.
 - 7 (`E_REFUSED`): hard-block fired (open Q exists), or HEAD is not on
   `topic/<slug>` (run `git checkout topic/<slug>` from the project
@@ -831,11 +843,25 @@ ARTIFACTS}.md`; updates `STATUS.md` per the cadence policy
 (`per-cycle` → `needs-pi-review`, `on-milestones` → stay `active`);
 optionally updates `__roadmap__/` via the `dirtree-rdm` integration;
 emits the boundary commit `chore(<slug>): close cycle-NNN`; tags
-`cycle/<slug>/NNN`. The LLM does not stage the boundary commit by
-hand — but it MUST commit its own intra-cycle work before invoking
-this command (the L3 gate refuses otherwise). The agent must also
-dispatch the verifier sub-agent (per
+`cycle/<slug>/NNN`; merges `topic back to main` via the shared
+`--no-ff` helper (`git_ops::merge_no_ff` with the fast-forward path
+disabled) so every closed cycle — regardless of outcome (`open`,
+`proposed-resolution`, `blocked-on-questions`, `escalated`) — folds
+into `main` as one inspectable merge commit. The LLM does not stage
+the boundary commit by hand — but it MUST commit its own intra-cycle
+work before invoking this command (the L3 gate refuses otherwise).
+The agent must also dispatch the verifier sub-agent (per
 `../../../references/verifier-mandate.md`) before invoking.
+
+**Re-run semantic** (conflict recovery). When the topic→main
+merge-back step refuses on a content conflict the helper cannot
+auto-resolve, the close commit + cycle tag remain on
+`topic/<slug>` but `main` is untouched. After the PI resolves the
+conflict on `main` (typically by a manual merge of `topic/<slug>` with
+hand-picked content), re-running `wkas finish-cycle` with the same
+arguments detects the prior close commit + tag and skips the L3 gate,
+the close commit, the tag — jumping straight to the merge-back retry.
+The cycle tag pointer is never re-stamped.
 
 **Flags**:
 - `--outcome <…>`: required; one of `open`, `proposed-resolution`,
@@ -856,8 +882,16 @@ dispatch the verifier sub-agent (per
 - `--no-tag`: skip the `cycle/<topic>/NNN` tag (rare; for crash recovery only).
 
 **Exit codes**:
-- 0: cycle finalized; tag pushed (unless `--no-tag`).
-- 3 (`E_CONFLICT`): the boundary commit raced another writer.
+- 0: cycle finalized; tag pushed (unless `--no-tag`); merge-back to
+  `main` committed (or was a no-op when `main` already saw the cycle).
+- 3 (`E_CONFLICT`): the boundary commit raced another writer, OR the
+  cycle-boundary `topic back to main` merge-back refused on a content
+  conflict. In the latter case the close commit + cycle tag remain on
+  `topic/<slug>` and `main` is untouched; the diagnostic names the
+  offending paths and instructs the PI to resolve on `main` manually
+  then re-run `wkas finish-cycle` to complete the merge — re-run
+  safety skips the L3 gate / close commit / tag steps when both the
+  close commit AND tag for cycle-NNN are already present.
 - 4 (`E_NOTFOUND`): topic / cycle / worklog file not found.
 - 5 (`E_CONCURRENT`): drift detected — a PI file's content hash changed
   versus the `begin-cycle` snapshot. The LLM should re-read the PI
