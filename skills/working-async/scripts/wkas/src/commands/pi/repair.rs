@@ -18,8 +18,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context as _, Result};
+use git2::Repository;
 use serde_json::json;
 
+use crate::git_ops::assert_head_on_main;
 use crate::validate::{validate_project, ValidationReport, ViolationCode};
 
 /// Outcome of one repair plan entry.
@@ -59,6 +61,12 @@ pub fn run_repair_to<W: std::io::Write>(
     json_mode: bool,
     out: &mut W,
 ) -> Result<()> {
+    // Branch-alignment gate: PI mutations land on `main`. Run before
+    // validation so a misplaced invocation never appears to be a
+    // "nothing to repair" no-op.
+    let repo = Repository::open(project_root)
+        .with_context(|| format!("failed to open git repo at `{}`", project_root.display()))?;
+    assert_head_on_main(&repo)?;
     let reports = validate_project(project_root)
         .with_context(|| format!("validation failed at `{}`", project_root.display()))?;
     let report = reports

@@ -58,14 +58,15 @@ fn git_cli_available() -> bool {
     Command::new("git").arg("--version").output().is_ok()
 }
 
-/// Arrange a topic on `topic/<slug>` checked out in the project root.
+/// Arrange a topic with `HEAD` on `main` in the project root.
 ///
 /// Post-amendment-A1 `wkas init` scaffolds PI files on `main` at
 /// `<project_root>/__threads__/<slug>/` and creates the
 /// `topic/<slug>` branch from that scaffold commit, but does NOT
-/// switch HEAD. State-change commands commit on the current branch,
-/// so the test fixture must explicitly check out `topic/<slug>` to
-/// emulate the runtime's pre-cycle checkout step.
+/// switch HEAD. The `pi_branch_alignment` leaf locked in the
+/// HEAD-on-`main` precondition for every PI state-change command, so
+/// the fixture stays on `main`; state-change commits land on `main`
+/// rather than `topic/<slug>`.
 ///
 /// Returns `(project_root_tempdir, project_root_path)`. The second
 /// value is also the "worktree root" lifecycle commands take as their
@@ -80,22 +81,8 @@ fn arrange_topic(slug: &str) -> Option<(tempfile::TempDir, PathBuf)> {
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
     run_init(slug, dir.path(), false).expect("init");
-    checkout_topic_branch(dir.path(), slug);
     let project_root = dir.path().to_path_buf();
     Some((dir, project_root))
-}
-
-/// Set `HEAD` to `refs/heads/topic/<slug>` and force-checkout that
-/// branch's tree. Mirrors `git checkout topic/<slug>` without
-/// shelling out — this is the runtime's responsibility in production.
-fn checkout_topic_branch(project_root: &Path, slug: &str) {
-    let repo = Repository::open(project_root).expect("open project repo");
-    let branch_ref = format!("refs/heads/topic/{slug}");
-    repo.set_head(&branch_ref).expect("set HEAD to topic branch");
-    let mut co = git2::build::CheckoutBuilder::new();
-    co.force();
-    repo.checkout_head(Some(&mut co))
-        .expect("checkout topic branch HEAD");
 }
 
 /// Force the topic's STATUS state to `target` without going through
@@ -281,21 +268,24 @@ fn cmd_state_transitions_reopen_refuses_when_active() {
 }
 
 // ---------------------------------------------------------------------------
-// commit metadata: state-change commit lives on topic/<slug>
+// commit metadata: state-change commit lives on `main`
 // ---------------------------------------------------------------------------
 
 #[test]
-fn cmd_state_transitions_commit_lands_on_topic_branch() {
+fn cmd_state_transitions_commit_lands_on_main_branch() {
     let Some((_dir, wt)) = arrange_topic(TOPIC) else { return };
 
     run_pause(TOPIC, &wt, false).expect("pause");
 
     let repo = Repository::open(&wt).unwrap();
     let head = repo.head().unwrap();
-    assert_eq!(head.shorthand(), Some("topic/demo"));
+    // Post pi_branch_alignment: state-change commits land on `main`
+    // (PI lifecycle is a main-branch concern; the runtime owns
+    // topic/<slug> for cycle work only).
+    assert_eq!(head.shorthand(), Some("main"));
 
     // The HEAD commit's parent is the scaffold commit, which means the
-    // pause commit is exactly the second commit on `topic/demo`.
+    // pause commit is exactly the second commit on `main`.
     let head_commit = head.peel_to_commit().unwrap();
     let parents: Vec<_> = head_commit.parents().collect();
     assert_eq!(parents.len(), 1, "pause must be a child of scaffold commit");

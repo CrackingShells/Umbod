@@ -107,6 +107,13 @@ const PI_FILES: [(&str, &str); 4] = [
 ///   commit-step failure — the marker remains on disk so the next
 ///   ack can retry the commit step against the same filesystem state.
 pub fn run_ack(topic: &str, project_root: &Path, json: bool) -> Result<()> {
+    // Branch-alignment gate: PI mutations land on `main` per protocol.
+    // Opening the repo is opportunistic — synthetic-topic tests use a
+    // non-git tempdir, so a failure here means "no repo, no gate to
+    // enforce" rather than a hard error. See cmd_ack tests.
+    if let Ok(repo) = Repository::open(project_root) {
+        crate::git_ops::assert_head_on_main(&repo)?;
+    }
     let topic_root = project_root.join("__threads__").join(topic);
     let status_path = topic_root.join("STATUS.md");
     let (status, _body) = parse_status(&status_path)

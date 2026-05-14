@@ -7,9 +7,11 @@
 
 use std::path::Path;
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context as _, Result};
+use git2::Repository;
 
 use crate::commands::pi::state_change::{apply_state_change, print_state_change_summary};
+use crate::git_ops::assert_head_on_main;
 use crate::state::Trigger;
 
 /// Run the `wkas reopen <topic> --confirm` command inside the topic's
@@ -23,6 +25,12 @@ use crate::state::Trigger;
 /// - the topic is not in state `closed` (FSM rejects the transition);
 /// - STATUS is missing/malformed or any libgit2 / I/O failure.
 pub fn run_reopen(topic: &str, worktree_root: &Path, confirm: bool, json: bool) -> Result<()> {
+    // Branch-alignment gate: PI lifecycle mutations land on `main`.
+    // Runs before the --confirm check so a misplaced invocation is
+    // diagnosed by `main`-vs-current branch, not by a missing flag.
+    let repo = Repository::open(worktree_root)
+        .with_context(|| format!("failed to open git repo at `{}`", worktree_root.display()))?;
+    assert_head_on_main(&repo)?;
     if !confirm {
         return Err(anyhow!("wkas reopen requires --confirm"));
     }

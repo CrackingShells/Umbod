@@ -200,14 +200,15 @@ a flag on the current `wkas init` command line.)
 
 **Behavior**: Sets `state: paused` in `STATUS.md`. The next `wkas wake`
 will skip the topic entirely. PI intent only — no cycle-time effects on
-the substrate.
+the substrate. Must run on `main` (the protocol-canonical PI files
+live there); invoking from a `topic/<slug>` worktree is refused.
 
 **Flags**: none.
 
 **Exit codes**:
 - 0: paused.
 - 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): topic is `closed` (use `wkas reopen --confirm` first).
+- 7 (`E_REFUSED`): topic is `closed` (use `wkas reopen --confirm` first), or invoked off `main`.
 
 **Examples**:
 
@@ -225,14 +226,15 @@ the substrate.
 **Behavior**: Flips `state: paused → active` or `state: stalled → active`.
 This is the *only* exit from `stalled` — there is no auto-flip out of
 stalled, by design (the deferred-decision brake; see `../../../references/folder-spec.md` §5).
-Resets the per-topic stall counter.
+Resets the per-topic stall counter. Must run on `main`; invoking from
+a `topic/<slug>` worktree is refused.
 
 **Flags**: none.
 
 **Exit codes**:
 - 0: resumed.
 - 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): topic is not in `paused` or `stalled` (would be a no-op).
+- 7 (`E_REFUSED`): topic is not in `paused` or `stalled` (would be a no-op), or invoked off `main`.
 
 **Examples**:
 
@@ -252,7 +254,8 @@ because reopening a closed topic crosses a deliberate boundary (the topic
 branch was already merged into `main` at close). If the topic branch was
 deleted at close, `wkas reopen` re-creates `topic/<slug>` off `main` so
 future cycle commits have a place to land. Worktree provisioning, as
-elsewhere, is the runtime's concern.
+elsewhere, is the runtime's concern. Must run on `main`; invoking
+from a `topic/<slug>` worktree is refused.
 
 **Flags**:
 - `--confirm`: required acknowledgement that reopen is intentional.
@@ -260,7 +263,7 @@ elsewhere, is the runtime's concern.
 **Exit codes**:
 - 0: reopened.
 - 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): `--confirm` missing, or topic is not `closed`.
+- 7 (`E_REFUSED`): `--confirm` missing, topic is not `closed`, or invoked off `main`.
 
 **Examples**:
 
@@ -280,7 +283,8 @@ elsewhere, is the runtime's concern.
 merge, deletes the topic branch. The runtime is responsible for
 cleaning up its own worktree of `topic/<slug>` if it created one;
 `wkas close` does not remove worktrees. Prompts (or refuses, in
-`--json` mode) if the topic was very recently active.
+`--json` mode) if the topic was very recently active. Must run on
+`main`; invoking from a `topic/<slug>` worktree is refused.
 
 **Flags**: none on the current surface.
 
@@ -288,7 +292,7 @@ cleaning up its own worktree of `topic/<slug>` if it created one;
 - 0: closed and merged.
 - 3 (`E_CONFLICT`): merge conflict on `--no-ff` into `main`.
 - 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): topic was already closed, or `main` is dirty.
+- 7 (`E_REFUSED`): topic was already closed, `main` is dirty, or invoked off `main`.
 
 **Examples**:
 
@@ -306,13 +310,15 @@ ownership: runtime, not `wkas`).
 
 **Behavior**: Updates `priority:` in `STATUS.md`. The new value drives
 topic-selection ranking on the next `wkas wake` — there is no in-flight
-rebalance of an active cycle.
+rebalance of an active cycle. Must run on `main`; invoking from a
+`topic/<slug>` worktree is refused.
 
 **Flags**: none. The level is a positional `value_enum`.
 
 **Exit codes**:
 - 0: priority updated.
 - 4 (`E_NOTFOUND`): topic not found.
+- 7 (`E_REFUSED`): invoked off `main`.
 - 8 (`E_ARGUMENT`): level not one of `high`/`normal`/`low`.
 
 **Examples**:
@@ -480,7 +486,8 @@ matters), so PI commits from `main` no longer trip the pre-commit hook.
 
 **Behavior**: Last-resort, per-topic schema repair. Runs the same narrow
 fixes as `validate --fix` but scoped to one topic. Dry-run by default —
-prints the planned changes. `--confirm` applies them.
+prints the planned changes. `--confirm` applies them. Must run on
+`main`; invoking from a `topic/<slug>` worktree is refused.
 
 **Flags**:
 - `--confirm`: apply the repair (without it, prints the plan and exits 0).
@@ -488,7 +495,7 @@ prints the planned changes. `--confirm` applies them.
 **Exit codes**:
 - 0: dry-run printed, or repair applied.
 - 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): nothing to repair, or violation outside repair scope.
+- 7 (`E_REFUSED`): nothing to repair, violation outside repair scope, or invoked off `main`.
 
 **Examples**:
 
@@ -577,7 +584,8 @@ runs of `wkas ack` without intervening edits create at most one commit.
 
 `pi-ack` commits are searchable with `git log --grep='^pi-ack' --oneline`
 (see the Commit conventions section above) so the PI's review trail is
-discoverable from git history alone.
+discoverable from git history alone. Must run on `main`; invoking from
+a `topic/<slug>` worktree is refused.
 
 **Flags**:
 - `--summary <text>`: override the auto-generated `pi-ack` commit
@@ -586,7 +594,7 @@ discoverable from git history alone.
 **Exit codes**:
 - 0: acked (and committed if PI files changed).
 - 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): topic is not in `needs-pi-review` (would be a no-op).
+- 7 (`E_REFUSED`): topic is not in `needs-pi-review` (would be a no-op), or invoked off `main`.
 
 **Examples**:
 
@@ -605,7 +613,8 @@ conventions (above) for the `pi-ack` type.
 **Behavior**: Atomic, race-safe append to `INBOX.md`. Equivalent to the
 PI editing the file by hand, but safe under concurrent writes. With
 `--re-cycle <N>`, the entry is prefixed `re: cycle-NNN` automatically
-(so the LLM's auto-flip parser counts it as resolution-shaped).
+(so the LLM's auto-flip parser counts it as resolution-shaped). Must
+run on `main`; invoking from a `topic/<slug>` worktree is refused.
 
 **Flags**:
 - `--append <text>`: text to append (required).
@@ -616,6 +625,7 @@ PI editing the file by hand, but safe under concurrent writes. With
 - 0: appended.
 - 3 (`E_CONFLICT`): two writers raced and the second was rejected.
 - 4 (`E_NOTFOUND`): topic not found.
+- 7 (`E_REFUSED`): invoked off `main`.
 
 **Examples**:
 

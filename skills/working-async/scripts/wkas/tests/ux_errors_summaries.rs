@@ -188,20 +188,10 @@ fn ux_summary_pause_prints_state_change() {
     let (code, _stdout, stderr) = run_wkas(dir.path(), &["init", "demo"]);
     assert_eq!(code, 0, "init failed: {stderr}");
 
-    // Post-amendment-A1: `wkas init` leaves HEAD on `main` and creates
-    // `topic/demo`. Switch onto the topic branch so the pause commit
-    // lands there (the runtime emulates this checkout in production
-    // before spawning a cycle agent), then drive `wkas pause` from the
-    // project root — there is no longer a separate worktree directory.
-    let repo = Repository::open(dir.path()).expect("open project repo");
-    repo.set_head("refs/heads/topic/demo")
-        .expect("set HEAD to topic branch");
-    let mut co = git2::build::CheckoutBuilder::new();
-    co.force();
-    repo.checkout_head(Some(&mut co))
-        .expect("checkout topic branch");
-    drop(repo);
-
+    // Post `pi_branch_alignment`: PI lifecycle commands enforce
+    // HEAD-on-`main`. `wkas init` already leaves HEAD on `main`, so
+    // `wkas pause` runs against the canonical PI files and commits
+    // the state-change on `main` (no per-topic worktree directory).
     let (code, stdout, stderr) = run_wkas(dir.path(), &["pause", "demo"]);
     assert_eq!(code, 0, "pause should exit 0; stderr={stderr}");
     let line = stdout.lines().last().expect("at least one line");

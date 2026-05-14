@@ -129,13 +129,10 @@ fn checkout_topic_branch(project_root: &Path) {
         .expect("checkout topic branch");
 }
 
-/// Switch back to `main` so commands that operate against the project
-/// root (begin-cycle / finish-cycle) see the canonical PI snapshot the
-/// scaffold commit landed on `main`.
-///
-/// Note: `wkas begin-cycle` now refuses unless HEAD is on
-/// `topic/<slug>`. This helper remains for completeness but is unused
-/// in the cycle commit-shape audit; the test stays on `topic/<TOPIC>`.
+/// Switch back to `main` so PI lifecycle commands (pause / resume /
+/// priority) — which now enforce HEAD-on-`main` per the
+/// `pi_branch_alignment` leaf — see the canonical PI scaffold and
+/// commit on `main`.
 #[allow(dead_code)]
 fn checkout_main(project_root: &Path) {
     let repo = Repository::open(project_root).expect("open project repo");
@@ -174,10 +171,10 @@ fn wkas_authored_commits_conform_to_conventional_commits_regex() {
     // 1. init → `feat(test-slug): scaffold topic`
     run_init(TOPIC, root, false).expect("wkas init");
 
-    // Switch onto `topic/test-slug` so the lifecycle commits land on
-    // the topic branch (the runtime emulates this checkout in
-    // production before spawning a cycle agent).
-    checkout_topic_branch(root);
+    // PI lifecycle commands (pause / resume / priority) run on `main`
+    // per the `pi_branch_alignment` leaf precondition; their
+    // commits land on `main`, not on `topic/<TOPIC>`. HEAD is already
+    // on `main` after init.
 
     // 2. pause → `chore(test-slug): state change active → paused`
     run_pause(TOPIC, root, false).expect("wkas pause");
@@ -187,6 +184,11 @@ fn wkas_authored_commits_conform_to_conventional_commits_regex() {
 
     // 4. priority high → `chore(test-slug): priority normal → high`
     run_priority(TOPIC, root, PriorityLevel::High, false).expect("wkas priority");
+
+    // Switch onto `topic/test-slug` so begin/finish-cycle satisfy
+    // their HEAD-on-`topic/<slug>` precondition. The runtime emulates
+    // this checkout in production before spawning a cycle agent.
+    checkout_topic_branch(root);
 
     // 5. begin/finish cycle on `topic/<TOPIC>`. The cycle handlers now
     //    refuse unless HEAD is on the topic branch (precondition

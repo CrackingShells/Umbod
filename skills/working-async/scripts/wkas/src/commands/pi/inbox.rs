@@ -43,8 +43,10 @@ use std::path::Path;
 
 use anyhow::{anyhow, Context as _, Result};
 use chrono::Utc;
+use git2::Repository;
 use serde_json::json;
 
+use crate::git_ops::assert_head_on_main;
 use crate::topics::{append_inbox, enumerate_topics, Topic};
 use crate::ux::json::render_summary;
 
@@ -72,6 +74,12 @@ pub fn run_inbox_append(
     worktree_root: &Path,
     json: bool,
 ) -> Result<()> {
+    // Branch-alignment gate: PI signaling lands on `main`. Run before
+    // any I/O so a misplaced invocation never partially mutates state.
+    let repo = Repository::open(worktree_root)
+        .with_context(|| format!("failed to open git repo at `{}`", worktree_root.display()))?;
+    assert_head_on_main(&repo)?;
+
     let topics = enumerate_topics(worktree_root).with_context(|| {
         format!(
             "failed to enumerate topics under `{}`",
