@@ -611,7 +611,7 @@ pub fn check_pi_files_present(topic: &Topic) -> Result<(), Vec<Violation>> {
 /// Aggregated check result for a single topic.
 ///
 /// `checks_run` counts how many primitive checks executed for this
-/// topic — useful for the human-readable summary line ("3 of 6 checks
+/// topic — useful for the human-readable summary line ("3 of 7 checks
 /// flagged a violation"). The count is incremented for every primitive
 /// the aggregator dispatches, regardless of whether it returned `Ok`
 /// or `Err`.
@@ -624,10 +624,11 @@ pub struct ValidationReport {
     /// Every violation the per-check primitives surfaced for this
     /// topic, in the order the checks ran.
     pub violations: Vec<Violation>,
-    /// Number of primitive checks executed (always 5 in the current
+    /// Number of primitive checks executed (always 7 in the current
     /// hook-side taxonomy: status, questions, intent, pi-files,
-    /// cycle-immutability). The orphan-cycle predicate was relocated to
-    /// `wake` / `begin-cycle`; it does not contribute to the count here.
+    /// cycle-immutability, tagged-cycle-staged, intent-write-on-topic).
+    /// The orphan-cycle predicate was relocated to `wake` / `begin-cycle`;
+    /// it does not contribute to the count here.
     pub checks_run: u32,
 }
 
