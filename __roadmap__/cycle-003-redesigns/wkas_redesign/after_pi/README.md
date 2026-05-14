@@ -18,7 +18,7 @@ Land the hook surgery cleanly before the merge architecture work begins.
 ## Status
 ```mermaid
 graph TD
-    hook_redesign[Hook redesign (orphan removal, immutability staging, INTENT protection)]:::planned
+    hook_redesign[Hook redesign (orphan removal, immutability staging, INTENT protection)]:::inprogress
     after_hook[Cycle merge architecture gate]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -30,7 +30,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `hook_redesign.md` | 📄 Leaf Task | ⬜ Planned |
+| `hook_redesign.md` | 📄 Leaf Task | 🔄 In Progress |
 | `after_hook/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
