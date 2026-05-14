@@ -511,6 +511,291 @@ pub fn list_cycle_tags(repo: &Repository, slug: &str) -> GitOpsResult<Vec<(u32, 
 }
 
 // ===========================================================================
+// Step 3b: Cycle-boundary merge helper (`--no-ff` discipline)
+// ===========================================================================
+
+/// Caller knobs for [`merge_no_ff`].
+///
+/// `ff_when_possible == true` mirrors the shell-side `git merge --ff`
+/// default: if the merge is a strict fast-forward (no divergence on the
+/// `into` branch since the merge base), advance the ref without creating
+/// a merge commit and return [`MergeOutcome::FastForwarded`]. When
+/// `false`, the helper always materialises a merge commit, even when a
+/// fast-forward would have sufficed — this mirrors `git merge --no-ff`
+/// and is the discipline `wkas` enforces for cycle merges back to
+/// `main` so each cycle is one inspectable merge in `main`'s log.
+///
+/// `commit_message_template` is the literal commit summary used when a
+/// merge commit is created. The helper applies it verbatim — no
+/// templating, no `format!` substitution — so callers compose the
+/// final string. `None` falls back to `Merge <from> into <into>` (the
+/// shape `git merge` would write by default).
+#[derive(Debug, Clone, Default)]
+pub struct MergeOptions {
+    /// When `true`, take the fast-forward path if the merge analysis
+    /// allows it; when `false`, force a merge commit (`--no-ff`).
+    pub ff_when_possible: bool,
+    /// Optional verbatim commit summary used when a merge commit is
+    /// created. `None` → `Merge <from> into <into>`.
+    pub commit_message_template: Option<String>,
+}
+
+/// Outcome of a successful [`merge_no_ff`] call.
+///
+/// A conflict is NOT one of these variants — conflicts surface as
+/// [`Err`] with a [`MergeConflict`] payload so the caller can decide
+/// the diagnostic shape (begin-cycle and finish-cycle map the path
+/// list into different prose) and the [`crate::ux::error::WkasError`]
+/// envelope (both use `Conflict`, exit code `E_CONFLICT == 3`).
+// EXHAUSTIVE: every success path the helper can take is one of these
+// three. A new variant means a new merge policy (e.g. "octopus merge"),
+// which is a protocol-visible change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeOutcome {
+    /// The merge analysis reported fast-forward and the helper took it
+    /// (only reachable when [`MergeOptions::ff_when_possible`] is `true`).
+    /// The `into` branch ref and `HEAD` were advanced to the `from`
+    /// commit; the working tree was checked out at the new tip.
+    FastForwarded,
+    /// A merge commit was created on the `into` branch with two parents
+    /// (`into`'s prior tip first, then `from`'s tip). `oid` is the new
+    /// commit. The working tree was checked out at the merge commit.
+    MergeCommitMade {
+        /// OID of the newly created merge commit.
+        oid: Oid,
+    },
+    /// The `from` ref is already an ancestor of `into` (or equal). No
+    /// ref movement, no commit, no working-tree change.
+    NoOp,
+}
+
+/// Conflict descriptor returned by [`merge_no_ff`] when the in-memory
+/// merge produces conflicting index entries.
+///
+/// `paths` is the list of file paths (POSIX-separator form) that
+/// libgit2's merge layer flagged as having index-side conflicts. The
+/// list is sorted and de-duplicated; callers can format it directly
+/// into a user-facing diagnostic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeConflict {
+    /// Conflict-marked paths, sorted, deduplicated, slash-normalised.
+    pub paths: Vec<PathBuf>,
+}
+
+impl std::fmt::Display for MergeConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.paths.is_empty() {
+            return write!(f, "merge conflict (no paths reported)");
+        }
+        let joined = self
+            .paths
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        write!(f, "merge conflict on: {joined}")
+    }
+}
+
+impl std::error::Error for MergeConflict {}
+
+/// Result of [`merge_no_ff`] — either an outcome variant or a typed
+/// [`MergeConflict`] the caller can map onto a `WkasError::Conflict`
+/// diagnostic.
+///
+/// Non-conflict libgit2 failures (a missing branch ref, an unborn
+/// `HEAD`, etc.) come back through the outer `Result`'s `Err` arm as
+/// [`anyhow::Error`] via the function signature.
+pub type MergeNoFfResult = std::result::Result<MergeOutcome, MergeConflict>;
+
+/// Merge `from_ref` into `into_branch` without auto-resolving conflicts.
+///
+/// `from_ref` is any commit-ish (typically a branch shorthand like
+/// `"main"`); `into_branch` is a local branch name like `"topic/foo"`.
+/// The helper:
+///
+/// 1. Resolves both endpoints to commits.
+/// 2. Runs `merge_analysis` to choose between fast-forward, real merge,
+///    or no-op (already up-to-date).
+/// 3. On fast-forward path AND `options.ff_when_possible == true`:
+///    advances `refs/heads/<into_branch>` and `HEAD` to the `from`
+///    commit, then checks out the new tree into the working directory.
+/// 4. Otherwise computes the in-memory merge of the two trees against
+///    their merge base. Conflicts → [`Err(MergeConflict { paths })`]
+///    with no ref/working-tree mutation. Clean merge → writes the merge
+///    tree, creates a 2-parent commit on `into_branch`, advances the
+///    ref + `HEAD`, and checks out the merge tree.
+/// 5. On `MergeAnalysis::ANALYSIS_UP_TO_DATE` returns
+///    [`MergeOutcome::NoOp`] without touching anything.
+///
+/// The helper is the single implementation of `--no-ff` merge for
+/// `wkas`; `begin-cycle` calls it with `ff_when_possible = true`
+/// (carrying PI activity onto the topic branch), `finish-cycle` calls
+/// it with `ff_when_possible = false` (forcing a merge commit on
+/// `main`).
+///
+/// # Errors
+///
+/// - [`anyhow::Error`] when a branch ref cannot be resolved, `HEAD`
+///   is unborn, or any libgit2 step (tree write, commit, checkout)
+///   fails. Conflicts are NOT routed here — they come back through the
+///   inner `Result`'s [`MergeConflict`] arm.
+pub fn merge_no_ff(
+    repo: &Repository,
+    from_ref: &str,
+    into_branch: &str,
+    options: MergeOptions,
+) -> Result<MergeNoFfResult> {
+    let from_commit = repo
+        .revparse_single(from_ref)
+        .with_context(|| format!("cannot resolve merge source `{from_ref}`"))?
+        .peel_to_commit()
+        .with_context(|| format!("`{from_ref}` does not peel to a commit"))?;
+
+    let into_ref_name = format!("refs/heads/{into_branch}");
+    let into_commit = repo
+        .find_reference(&into_ref_name)
+        .with_context(|| format!("cannot resolve merge target branch `{into_branch}`"))?
+        .peel_to_commit()
+        .with_context(|| {
+            format!("merge target ref `{into_ref_name}` does not peel to a commit")
+        })?;
+
+    // Fast-path the "already merged" case: `from` is an ancestor of
+    // `into` (or equal). `graph_descendant_of` returns true iff its
+    // first arg is a *strict* descendant of the second; equality and
+    // ancestry are detected together via `merge_base`.
+    if from_commit.id() == into_commit.id()
+        || repo.graph_descendant_of(into_commit.id(), from_commit.id())?
+    {
+        return Ok(Ok(MergeOutcome::NoOp));
+    }
+
+    // Fast-forward path: `into` is a strict ancestor of `from` AND the
+    // caller opted in. Otherwise we materialise a merge commit.
+    let into_is_ancestor =
+        repo.graph_descendant_of(from_commit.id(), into_commit.id())?;
+    if options.ff_when_possible && into_is_ancestor {
+        // Advance the into ref to `from`, then refresh HEAD + worktree.
+        let mut into_ref = repo.find_reference(&into_ref_name)?;
+        into_ref.set_target(
+            from_commit.id(),
+            &format!("wkas: fast-forward {into_branch} to {from_ref}"),
+        )?;
+        // Only update HEAD if we're currently on the into branch (the
+        // typical case for begin-cycle / finish-cycle). When HEAD is
+        // elsewhere the caller is responsible for re-aligning.
+        let head_on_into = repo
+            .head()
+            .ok()
+            .and_then(|h| h.shorthand().map(str::to_owned))
+            .as_deref()
+            == Some(into_branch);
+        if head_on_into {
+            // `force()` rather than `safe()`: callers (begin-cycle /
+            // finish-cycle) gate the working tree before invoking us
+            // (assert_head_on_topic_branch + L3 gate), so any
+            // unstaged-but-tracked content has already been refused.
+            // Untracked files are preserved by libgit2 regardless of
+            // strategy. `safe()` skips files that differ in the worktree
+            // from the prior HEAD, which silently drops the new tree
+            // entries we just promoted to.
+            let mut co = git2::build::CheckoutBuilder::new();
+            co.force();
+            repo.checkout_head(Some(&mut co))
+                .with_context(|| "checkout after fast-forward failed")?;
+        }
+        return Ok(Ok(MergeOutcome::FastForwarded));
+    }
+
+    // Merge-commit path: compute the in-memory merge against the merge
+    // base. If conflicted, surface paths and bail without mutation.
+    let mut merged_index = repo
+        .merge_commits(&into_commit, &from_commit, None)
+        .with_context(|| {
+            format!(
+                "in-memory merge of `{from_ref}` into `{into_branch}` failed"
+            )
+        })?;
+    if merged_index.has_conflicts() {
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for entry in merged_index.conflicts()?.flatten() {
+            // libgit2 surfaces conflicts as `(ancestor, our, their)`
+            // index-entry triples; any of the three may be `None`
+            // (added/deleted). We collect the path from whichever side
+            // populated it, preferring `our` then `their` then `ancestor`
+            // for a stable diagnostic shape.
+            let path_bytes = entry
+                .our
+                .as_ref()
+                .map(|e| e.path.clone())
+                .or_else(|| entry.their.as_ref().map(|e| e.path.clone()))
+                .or_else(|| entry.ancestor.as_ref().map(|e| e.path.clone()));
+            if let Some(bytes) = path_bytes {
+                // CAST: the bytes are a libgit2 path (POSIX-form); we
+                // decode as UTF-8 and fall back to lossy on malformed
+                // input. Path components in our repos are always UTF-8.
+                let s = String::from_utf8_lossy(&bytes).into_owned();
+                paths.push(PathBuf::from(s.replace('\\', "/")));
+            }
+        }
+        paths.sort();
+        paths.dedup();
+        return Ok(Err(MergeConflict { paths }));
+    }
+
+    // Clean merge: write the tree, create the 2-parent merge commit
+    // on `into_branch`, then realign HEAD + worktree if we are on it.
+    let tree_oid = merged_index
+        .write_tree_to(repo)
+        .with_context(|| "failed to write merged tree")?;
+    let tree = repo
+        .find_tree(tree_oid)
+        .with_context(|| "failed to look up merged tree")?;
+
+    let sig = git2::Signature::now("wkas", "wkas@invalid.local")
+        .context("failed to build merge commit signature")?;
+    let summary = options
+        .commit_message_template
+        .clone()
+        .unwrap_or_else(|| format!("Merge {from_ref} into {into_branch}"));
+    let commit_oid = repo
+        .commit(
+            None, // We update the ref explicitly below to bypass HEAD races.
+            &sig,
+            &sig,
+            &summary,
+            &tree,
+            &[&into_commit, &from_commit],
+        )
+        .with_context(|| "failed to create merge commit")?;
+
+    let mut into_ref = repo.find_reference(&into_ref_name)?;
+    into_ref.set_target(
+        commit_oid,
+        &format!("wkas: merge {from_ref} into {into_branch}"),
+    )?;
+
+    let head_on_into = repo
+        .head()
+        .ok()
+        .and_then(|h| h.shorthand().map(str::to_owned))
+        .as_deref()
+        == Some(into_branch);
+    if head_on_into {
+        // See rationale on the fast-forward branch: callers gate the
+        // working tree before we run, so `force()` is the right strategy
+        // for surfacing the new merged tree into the worktree.
+        let mut co = git2::build::CheckoutBuilder::new();
+        co.force();
+        repo.checkout_head(Some(&mut co))
+            .with_context(|| "checkout after merge commit failed")?;
+    }
+
+    Ok(Ok(MergeOutcome::MergeCommitMade { oid: commit_oid }))
+}
+
+// ===========================================================================
 // Step 4: Pre-commit hook installer
 // ===========================================================================
 

@@ -5,6 +5,20 @@
 //! and `Stalled`; closing an already-`Closed` topic is rejected by the
 //! FSM.
 //!
+//! ## `--no-ff` merge into `main`
+//!
+//! Earlier design sketches paired this handler with a `--no-ff` merge
+//! of `topic/<slug>` back into `main` at topic shutdown. That merge
+//! never landed: post-amendment-A1 the PI is already on `main` when
+//! invoking `wkas close` (see [`assert_head_on_main`]) and there is no
+//! per-topic branch to fold in here — the cycle-boundary merge pair
+//! (`begin-cycle` pulls main, `finish-cycle` merges back) handles all
+//! topic↔main propagation. The shared
+//! [`crate::git_ops::merge_no_ff`] helper exists as the single
+//! implementation of that discipline for the two cycle handlers and is
+//! ready to be wired here if a future leaf reintroduces a close-time
+//! merge.
+//!
 //! ## Confirm-on-recent-activity prompt
 //!
 //! The leaf design suggests "prompt for confirmation if the topic was
