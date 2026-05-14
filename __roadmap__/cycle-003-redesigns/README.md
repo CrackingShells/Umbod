@@ -31,7 +31,7 @@ Eliminate the L3-gate-vs-pre-commit-hook deadlock, wire `begin-cycle`/`finish-cy
 ```mermaid
 graph TD
     wkas_redesign[wkas redesign chain]:::planned
-    verifier_mandate_rewrite[Verifier-mandate rewrite]:::planned
+    verifier_mandate_rewrite[Verifier-mandate rewrite]:::inprogress
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -43,7 +43,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `wkas_redesign/` | 📁 Directory | ⬜ Planned |
-| `verifier_mandate_rewrite.md` | 📄 Leaf Task | ⬜ Planned |
+| `verifier_mandate_rewrite.md` | 📄 Leaf Task | 🔄 In Progress |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
