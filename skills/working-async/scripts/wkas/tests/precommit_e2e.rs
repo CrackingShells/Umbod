@@ -290,39 +290,60 @@ fn bad_status_blocks_commit_then_restored_status_passes() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// Policy change: the pre-commit hook no longer rejects mid-cycle commits
+// on a `topic/<slug>` branch. An *open* `cycles/cycle-NNN/` directory
+// (the working state of a cycle between `begin-cycle` and `finish-cycle`)
+// is structurally untagged until `finish-cycle` stamps `cycle/<slug>/N`,
+// so the old `check_orphan_cycles` invariant — "every on-disk cycle dir
+// must have its tag" — fired on every legitimate mid-cycle commit and
+// forced `--no-verify`. The check was relocated to `wkas wake` (one-line
+// advisory) and `wkas begin-cycle` (refuse-on-orphan-without-resume);
+// the hook itself no longer fights the legitimate working shape.
+//
+// The two tests below codify the inverted invariant: the hook MUST let
+// a mid-cycle commit through, and an untagged `cycle-NNN/` directory on
+// `topic/<slug>` MUST NOT cause the hook to reject the commit.
+// ---------------------------------------------------------------------------
+
 #[test]
-fn orphan_cycle_dir_blocks_commit() {
+fn orphan_cycle_dir_does_not_block_commit_on_topic() {
     let (_project_dir, wt, shim) = setup_initialised("test-topic");
 
-    // Create a hand-written `cycles/cycle-000/` directory with the
-    // minimal HANDOFF.md the orphan detector keys off (the detector
-    // looks at the `cycle-NNN` directory name; the file content is
-    // irrelevant beyond making `git add` track something).
+    // Author a real INTENT body so validate's `check_intent_present`
+    // passes (an empty INTENT.md is still a hard fail under the new
+    // hook surface; that invariant is unrelated to the orphan policy).
+    let intent = wt.join("__threads__").join("test-topic").join("INTENT.md");
+    let mut body = fs::read_to_string(&intent).unwrap();
+    body.push_str("Real PI brief: ship the test.\n");
+    fs::write(&intent, body).unwrap();
+
+    // Create a hand-written `cycles/cycle-000/` directory — the exact
+    // shape `begin-cycle` produces before `finish-cycle` stamps the tag.
+    // Pre-redesign this shape was rejected; post-redesign it is the
+    // legitimate working state and must pass the hook.
     let cycles_dir = wt.join("__threads__").join("test-topic").join("cycles");
     let cycle_000 = cycles_dir.join("cycle-000");
     fs::create_dir_all(&cycle_000).unwrap();
     fs::write(
         cycle_000.join("HANDOFF.md"),
-        "---\ncycle: 0\ntopic: test-topic\n---\n# orphan\n",
+        "---\ncycle: 0\ntopic: test-topic\n---\n# in-progress\n",
     )
     .unwrap();
     fs::write(cycle_000.join("ARTIFACTS.md"), "# Artifacts\n").unwrap();
     fs::write(cycle_000.join("WORKLOG.md"), "# Worklog\n").unwrap();
 
-    let add = run_git(
-        &wt,
-        &shim,
-        &["add", "__threads__/test-topic/cycles/cycle-000"],
-    );
+    let add = run_git(&wt, &shim, &["add", "__threads__/test-topic/"]);
     assert!(
         add.status.success(),
         "git add failed: {}",
         String::from_utf8_lossy(&add.stderr)
     );
-    let commit = run_git(&wt, &shim, &["commit", "-m", "should fail orphan"]);
+    let commit = run_git(&wt, &shim, &["commit", "-m", "test: mid-cycle commit shape"]);
     assert!(
-        !commit.status.success(),
-        "orphan-cycle commit should be rejected; stdout: {} stderr: {}",
+        commit.status.success(),
+        "untagged cycle-000 must NOT block the commit (policy reversed); \
+         stdout: {} stderr: {}",
         String::from_utf8_lossy(&commit.stdout),
         String::from_utf8_lossy(&commit.stderr),
     );
@@ -332,7 +353,67 @@ fn orphan_cycle_dir_blocks_commit() {
         String::from_utf8_lossy(&commit.stderr),
     );
     assert!(
-        combined.contains("orphan-cycle-dir") || combined.contains("cycle-000"),
-        "hook should flag orphan cycle; got: {combined}"
+        !combined.contains("orphan-cycle-dir"),
+        "hook must not flag orphan-cycle-dir anymore; got: {combined}"
+    );
+}
+
+#[test]
+fn mid_cycle_commit_on_topic_branch_passes_through_hook() {
+    // Companion to the test above: exercises the most common
+    // mid-cycle write shape — append to WORKLOG.md inside an open,
+    // untagged `cycle-NNN/`. Pre-redesign the hook rejected this with
+    // `orphan-cycle-dir` because the tag is not yet stamped; the
+    // failure forced contributors to `--no-verify`. Post-redesign the
+    // hook lets the commit through, and the orphan predicate fires
+    // only at `wake` (as an advisory) or at `begin-cycle` (as a
+    // resume-required refusal).
+    let (_project_dir, wt, shim) = setup_initialised("test-topic");
+
+    // Same INTENT prep as above so the run is comparable.
+    let intent = wt.join("__threads__").join("test-topic").join("INTENT.md");
+    let mut body = fs::read_to_string(&intent).unwrap();
+    body.push_str("Real PI brief: ship the test.\n");
+    fs::write(&intent, body).unwrap();
+
+    // Build an in-progress cycle-000 dir (untagged, by construction).
+    let cycle_000 = wt
+        .join("__threads__")
+        .join("test-topic")
+        .join("cycles")
+        .join("cycle-000");
+    fs::create_dir_all(&cycle_000).unwrap();
+    fs::write(
+        cycle_000.join("HANDOFF.md"),
+        "---\ncycle: 0\ntopic: test-topic\n---\n# in-progress\n",
+    )
+    .unwrap();
+    fs::write(cycle_000.join("ARTIFACTS.md"), "# Artifacts\n").unwrap();
+    fs::write(
+        cycle_000.join("WORKLOG.md"),
+        "# Worklog\n\n- 12:00 start\n",
+    )
+    .unwrap();
+
+    // Stage the in-progress cycle dir plus the INTENT brief.
+    let add = run_git(&wt, &shim, &["add", "__threads__/test-topic/"]);
+    assert!(
+        add.status.success(),
+        "git add failed: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+
+    // Drive the commit through the real installed hook.
+    let commit = run_git(
+        &wt,
+        &shim,
+        &["commit", "-m", "wkas: mid-cycle WORKLOG progress"],
+    );
+    assert!(
+        commit.status.success(),
+        "mid-cycle commit on topic branch must pass the hook; \
+         stdout: {} stderr: {}",
+        String::from_utf8_lossy(&commit.stdout),
+        String::from_utf8_lossy(&commit.stderr),
     );
 }

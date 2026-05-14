@@ -27,6 +27,19 @@
 //! as a precondition — the moment the agent declares intent to write
 //! cycle artifacts.
 //!
+//! The orphan-cycle check ([`check_orphan_cycles`]) was relocated the
+//! same way: it remains a useful predicate (consumed by
+//! [`crate::commands::llm::begin_cycle::run_begin_cycle`] for the
+//! refuse-on-orphan path and by [`crate::commands::llm::wake`] as a
+//! one-line advisory), but the *pre-commit hook* no longer fires it.
+//! The hook used to reject every mid-cycle commit on `topic/<slug>`
+//! because an in-progress `cycle-NNN/` directory is structurally
+//! untagged until `finish-cycle` stamps it — the hook treated the
+//! legitimate working state as a violation, forcing `--no-verify`.
+//! Detection still happens (via `wake`); recovery still happens (via
+//! `begin-cycle --resume` / `abort-cycle`); only the hook-level block
+//! was removed.
+//!
 //! The `--fix` design contract is **intentionally narrow** (R01 §"--fix
 //! is intentionally narrow"): only schema-level repairs that re-emit
 //! safe defaults or recreate empty files are auto-applied. Semantic
@@ -380,9 +393,10 @@ pub struct ValidationReport {
     /// Every violation the per-check primitives surfaced for this
     /// topic, in the order the checks ran.
     pub violations: Vec<Violation>,
-    /// Number of primitive checks executed (always 6 in the current
-    /// taxonomy: status, questions, intent, pi-files, orphan,
-    /// cycle-immutability).
+    /// Number of primitive checks executed (always 5 in the current
+    /// hook-side taxonomy: status, questions, intent, pi-files,
+    /// cycle-immutability). The orphan-cycle predicate was relocated to
+    /// `wake` / `begin-cycle`; it does not contribute to the count here.
     pub checks_run: u32,
 }
 
@@ -427,13 +441,18 @@ pub type ValidateResult<T> = std::result::Result<T, ValidateError>;
 /// 2. [`check_questions_format`]
 /// 3. [`check_intent_present`]
 /// 4. [`check_pi_files_present`]
-/// 5. [`check_orphan_cycles`]
-/// 6. [`check_cycle_immutability`]
+/// 5. [`check_cycle_immutability`]
 ///
 /// `project_root` is the path that contains `__threads__/`. The git
 /// repository handle `repo` is opened once by [`validate_project`] and
-/// reused across topics; the orphan-cycle and cycle-immutability
-/// primitives consult it.
+/// reused across topics; the cycle-immutability primitive consults it.
+///
+/// [`check_orphan_cycles`] is intentionally **not** wired in here. The
+/// hook ran this in every commit and rejected the structural in-progress
+/// state of every open cycle (`cycle-NNN/` exists, tag not yet stamped),
+/// forcing `--no-verify`. Detection remains available — `begin-cycle`
+/// uses it to refuse the resume path, and `wake` surfaces a one-line
+/// advisory.
 #[must_use]
 pub fn validate_topic(
     topic: &Topic,
@@ -454,7 +473,6 @@ pub fn validate_topic(
     run(check_questions_format(topic), &mut checks_run);
     run(check_intent_present(topic), &mut checks_run);
     run(check_pi_files_present(topic), &mut checks_run);
-    run(check_orphan_cycles(topic, repo), &mut checks_run);
     run(check_cycle_immutability(topic, repo), &mut checks_run);
 
     ValidationReport {
