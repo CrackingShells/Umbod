@@ -301,3 +301,206 @@ fn cmd_begin_cycle_succeeds_on_topic_branch() {
     run_begin_cycle(dir.path(), "alpha", false, false, false)
         .expect("begin-cycle must succeed when HEAD is on topic/<slug>");
 }
+
+// --- cycle-boundary sync (main → topic) -------------------------------------
+//
+// The Step 2 leaf wires `merge_no_ff(repo, "main", topic, ff=true)` between
+// the branch precondition and the orphan probe. These three tests pin the
+// three legs of that contract: propagation, no-op, and refuse-on-conflict.
+
+/// Stage every untracked + modified file and commit on the current HEAD.
+/// Mirrors what `wkas init` does in production for fixture setup.
+fn commit_workdir_for_sync(main_root: &Path, summary: &str) {
+    let repo = git2::Repository::open(main_root).expect("open repo");
+    let mut idx = repo.index().expect("index");
+    idx.add_all(["."].iter(), git2::IndexAddOption::DEFAULT, None)
+        .expect("add_all");
+    idx.write().expect("write index");
+    let tree_oid = idx.write_tree().expect("write tree");
+    let tree = repo.find_tree(tree_oid).unwrap();
+    let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
+    let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+    let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+    repo.commit(Some("HEAD"), &sig, &sig, summary, &tree, &parents)
+        .expect("commit");
+}
+
+/// Commit a single file `rel` with `bytes` on the currently-checked-out
+/// branch — narrower than `commit_workdir_for_sync` for fixtures that
+/// only want one new path each step.
+fn commit_one_file(main_root: &Path, rel: &str, bytes: &str, summary: &str) {
+    let p = main_root.join(rel);
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(&p, bytes).unwrap();
+    let repo = git2::Repository::open(main_root).expect("open repo");
+    let mut idx = repo.index().expect("index");
+    idx.add_path(Path::new(rel)).unwrap();
+    idx.write().unwrap();
+    let tree_oid = idx.write_tree().unwrap();
+    let tree = repo.find_tree(tree_oid).unwrap();
+    let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
+    let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+    let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+    repo.commit(Some("HEAD"), &sig, &sig, summary, &tree, &parents)
+        .unwrap();
+}
+
+#[test]
+fn begin_cycle_propagates_main_pi_activity_to_topic() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+    // Commit the scaffold on main so the topic branch can later be
+    // created from a known main tip.
+    commit_workdir_for_sync(dir.path(), "test: scaffold topic alpha");
+
+    // Branch topic/alpha at the post-scaffold main tip BEFORE the new
+    // PI activity. This is the realistic "topic was created last cycle,
+    // PI committed afterwards" setup.
+    checkout_topic_branch(&repo, "alpha");
+
+    // Move back to main and commit a fresh PI artefact.
+    repo.set_head("refs/heads/main").unwrap();
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.force();
+    repo.checkout_head(Some(&mut co)).unwrap();
+    commit_one_file(
+        dir.path(),
+        "__threads__/alpha/INBOX.md",
+        "PI activity since last cycle\n",
+        "test: PI activity on main",
+    );
+    let main_tip = repo
+        .find_reference("refs/heads/main")
+        .unwrap()
+        .peel_to_commit()
+        .unwrap()
+        .id();
+
+    // Switch back to topic/alpha and run begin-cycle. The sync step
+    // should fast-forward topic/alpha to main's tip.
+    repo.set_head("refs/heads/topic/alpha").unwrap();
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.force();
+    repo.checkout_head(Some(&mut co)).unwrap();
+
+    run_begin_cycle(dir.path(), "alpha", false, false, false)
+        .expect("begin-cycle must succeed when main is strictly ahead of topic");
+
+    // The PI artefact on main is now reachable from topic/alpha.
+    let topic_tip = repo
+        .find_reference("refs/heads/topic/alpha")
+        .unwrap()
+        .peel_to_commit()
+        .unwrap()
+        .id();
+    // Either fast-forward (topic == main pre cycle-zero dir commit) or
+    // merge-commit shape. Either way, main_tip must be an ancestor.
+    let topic_descends = topic_tip == main_tip
+        || repo
+            .graph_descendant_of(topic_tip, main_tip)
+            .unwrap_or(false);
+    assert!(
+        topic_descends,
+        "topic/alpha tip {topic_tip} must reach main tip {main_tip}",
+    );
+
+    // Inbox.md content (PI activity) is visible in the topic worktree.
+    let inbox_after = fs::read_to_string(dir.path().join("__threads__/alpha/INBOX.md"))
+        .expect("inbox must exist after begin-cycle sync");
+    assert!(
+        inbox_after.contains("PI activity since last cycle"),
+        "expected PI activity to land on topic worktree; got: {inbox_after}",
+    );
+}
+
+#[test]
+fn begin_cycle_is_noop_when_main_unchanged() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+    commit_workdir_for_sync(dir.path(), "test: scaffold topic alpha");
+    checkout_topic_branch(&repo, "alpha");
+
+    // Capture main tip BEFORE the call.
+    let main_tip_before = repo
+        .find_reference("refs/heads/main")
+        .unwrap()
+        .peel_to_commit()
+        .unwrap()
+        .id();
+    let topic_tip_before = repo
+        .find_reference("refs/heads/topic/alpha")
+        .unwrap()
+        .peel_to_commit()
+        .unwrap()
+        .id();
+    assert_eq!(main_tip_before, topic_tip_before);
+
+    run_begin_cycle(dir.path(), "alpha", false, false, false)
+        .expect("begin-cycle must succeed when main is unchanged");
+
+    // The sync step must have been a no-op: no new merge commit was
+    // synthesised on topic/alpha (topic's tip is the same OID as
+    // before — or it advanced solely due to side effects of begin-cycle
+    // outside the sync, which currently are none on disk before the
+    // cycle dir is written).
+    let topic_tip_after = repo
+        .find_reference("refs/heads/topic/alpha")
+        .unwrap()
+        .peel_to_commit()
+        .unwrap()
+        .id();
+    assert_eq!(
+        topic_tip_after, topic_tip_before,
+        "begin-cycle must not move topic when main is unchanged",
+    );
+}
+
+#[test]
+fn begin_cycle_refuses_on_merge_conflict() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+    commit_workdir_for_sync(dir.path(), "test: scaffold topic alpha");
+
+    // Branch topic/alpha and edit INBOX.md one way.
+    checkout_topic_branch(&repo, "alpha");
+    commit_one_file(
+        dir.path(),
+        "__threads__/alpha/INBOX.md",
+        "topic-side edit\n",
+        "test: topic edit",
+    );
+
+    // Switch to main and edit INBOX.md a different way.
+    repo.set_head("refs/heads/main").unwrap();
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.force();
+    repo.checkout_head(Some(&mut co)).unwrap();
+    commit_one_file(
+        dir.path(),
+        "__threads__/alpha/INBOX.md",
+        "main-side edit\n",
+        "test: main edit",
+    );
+
+    // Switch back to topic/alpha and run begin-cycle — sync must refuse.
+    repo.set_head("refs/heads/topic/alpha").unwrap();
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.force();
+    repo.checkout_head(Some(&mut co)).unwrap();
+
+    let err = run_begin_cycle(dir.path(), "alpha", false, false, false).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("begin-cycle") && msg.contains("conflicting"),
+        "expected conflict diagnostic; got: {msg}",
+    );
+    assert!(
+        msg.contains("INBOX.md"),
+        "diagnostic must name conflicting path; got: {msg}",
+    );
+}

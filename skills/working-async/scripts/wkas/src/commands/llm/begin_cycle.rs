@@ -41,9 +41,10 @@ use serde::Serialize;
 use crate::cycles::{
     create_cycle_dir, cycle_dir_path, detect_orphan_cycle, latest_cycle, next_cycle_number,
 };
-use crate::git_ops::write_pi_snapshot;
+use crate::git_ops::{merge_no_ff, write_pi_snapshot, MergeOptions, MergeOutcome};
 use crate::state::PI_FILES;
 use crate::topics::{enumerate_topics, Topic};
+use crate::ux::error::WkasError;
 
 /// JSON output schema for `begin-cycle`.
 ///
@@ -122,6 +123,65 @@ pub fn run_begin_cycle(
     // HEAD names. The check was relocated here from `wkas validate`,
     // where it misfired on every legitimate PI commit from `main`.
     assert_head_on_topic_branch(&repo, &resolved.slug)?;
+
+    // ---- Cycle-boundary sync: pull main into topic ------------------------
+    //
+    // Symmetric counterpart to the merge-back step in `finish-cycle`:
+    // before any cycle-dir mutation, fast-forward (or merge-commit)
+    // any PI activity that landed on `main` since the last cycle into
+    // the topic branch. The worker sees its current cycle on top of
+    // the freshest PI state.
+    //
+    // `ff_when_possible: true` because the typical shape is "PI
+    // committed once on main, topic has done nothing yet" — strictly
+    // ff-able. On real divergence the helper materialises a merge
+    // commit. Conflicts surface as a typed `MergeConflict { paths }`
+    // which we render into a `WkasError::Conflict` diagnostic that
+    // names the offending paths so the PI can resolve and re-run.
+    let topic_branch = format!("topic/{slug}", slug = resolved.slug);
+    match merge_no_ff(
+        &repo,
+        "main",
+        &topic_branch,
+        MergeOptions {
+            ff_when_possible: true,
+            commit_message_template: Some(format!(
+                "Merge main into {topic_branch} (begin-cycle sync)"
+            )),
+        },
+    )
+    .with_context(|| format!("begin-cycle: failed to sync main into `{topic_branch}`"))?
+    {
+        Ok(MergeOutcome::FastForwarded) => {
+            eprintln!(
+                "wkas: begin-cycle: fast-forwarded `{topic_branch}` with new \
+                 PI activity from `main`"
+            );
+        }
+        Ok(MergeOutcome::MergeCommitMade { oid }) => {
+            eprintln!(
+                "wkas: begin-cycle: merged `main` into `{topic_branch}` ({oid})"
+            );
+        }
+        Ok(MergeOutcome::NoOp) => {
+            // EXPLICIT: silent continuation — `main` hasn't moved since
+            // the last cycle synced it; nothing to advertise.
+        }
+        Err(conflict) => {
+            let paths_joined = conflict
+                .paths
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(WkasError::Conflict(format!(
+                "begin-cycle: `main` has diverged from `{topic_branch}` in \
+                 conflicting ways on {paths_joined} — resolve manually, \
+                 then re-run `wkas begin-cycle`"
+            ))
+            .into());
+        }
+    }
 
     // ---- Orphan handling --------------------------------------------------
     let orphan = detect_orphan_cycle(resolved, &repo)
