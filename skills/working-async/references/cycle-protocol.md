@@ -149,9 +149,12 @@ Bounded cycle. Three non-negotiable rules:
    `references/honesty-contract.md` on your first cycle if you have
    not.
 
-**Verifier dispatch.** Before calling `finish-cycle`, dispatch the
-verifier sub-agent per `verifier-mandate.md`. Its verdict (`aligned` /
-`minor-concern` / `drift-detected` plus rationale) goes into `HANDOFF.md`
+**Verifier dispatch.** Before calling `finish-cycle`, paste the canonical
+dispatch directive from `verifier-mandate.md` §5 into the sub-agent
+prompt verbatim, filling only `<topic>` and `<N>`. The verifier derives
+its own input set — including the bounded enumeration of the cycle's
+touched files — per the mandate; the orchestrator does not name artifact
+paths in the prompt. The returned verdict block goes into `HANDOFF.md`
 verbatim. A non-aligned verdict does not block `finish-cycle` — it is
 signal for the PI, not a gate — but it should change the outcome
 (typically `open` plus a remediation note rather than
