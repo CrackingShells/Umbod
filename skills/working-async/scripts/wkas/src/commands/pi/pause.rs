@@ -7,9 +7,11 @@
 
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
+use git2::Repository;
 
 use crate::commands::pi::state_change::{apply_state_change, print_state_change_summary};
+use crate::git_ops::assert_head_on_main;
 use crate::state::Trigger;
 
 /// Run the `wkas pause <topic>` command inside the topic's worktree.
@@ -28,6 +30,10 @@ use crate::state::Trigger;
 /// [`crate::commands::pi::state_change::apply_state_change`] for the
 /// full error taxonomy.
 pub fn run_pause(topic: &str, worktree_root: &Path, json: bool) -> Result<()> {
+    // Branch-alignment gate: PI lifecycle mutations land on `main`.
+    let repo = Repository::open(worktree_root)
+        .with_context(|| format!("failed to open git repo at `{}`", worktree_root.display()))?;
+    assert_head_on_main(&repo)?;
     let (from, to) = apply_state_change(worktree_root, topic, Trigger::WkasPause)?;
     print_state_change_summary("pause", topic, from, to, json);
     Ok(())
