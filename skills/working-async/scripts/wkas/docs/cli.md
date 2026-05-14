@@ -449,13 +449,33 @@ rationale.
 
 **Synopsis**: `wkas validate [--fix --confirm]`
 
-**Behavior**: Walks every `__threads__/<topic>/` and runs the six pure
-content/filesystem invariants: STATUS frontmatter schema, QUESTIONS
-format, INTENT presence, required PI files present, orphan cycle dir,
-and cycle-dir immutability. Read-only by default. With `--fix
---confirm` performs *narrow* schema-level repairs: missing `*answer:*`
-line, drifted `topic` field, malformed YAML key order. Refuses anything
-that requires judgement. Branch alignment is *not* checked here — that
+**Behavior**: Walks every `__threads__/<topic>/` and runs the
+hook-side invariants — schema, INTENT-write protection, tagged-cycle
+staging guard, and the post-hoc cycle immutability digest:
+
+- STATUS frontmatter schema (`status-frontmatter-schema`)
+- QUESTIONS format (`questions-malformed`)
+- INTENT presence (`intent-missing`)
+- required PI files present (`missing-pi-file`)
+- cycle-dir immutability digest, post-hoc (`cycle-dir-hash-drift`)
+- **NEW**: staged paths under a *tagged* cycle dir at commit time
+  (`tagged-cycle-staged`) — finalized cycles are append-only
+- **NEW**: INTENT.md staged on a `topic/*` branch
+  (`intent-write-on-topic`) — INTENT.md is PI-write-only; mutate via
+  `wkas ack` on `main`, or escalate via `wkas ask`
+
+Read-only by default. With `--fix --confirm` performs *narrow*
+schema-level repairs: missing `*answer:*` line, drifted `topic` field,
+malformed YAML key order. Refuses anything that requires judgement.
+
+The orphan-cycle predicate (`cycle-NNN/` on disk with no
+`cycle/<slug>/<NNN>` tag) is **no longer enforced by the hook** — the
+hook used to reject every legitimate mid-cycle commit because an open
+cycle dir is structurally untagged between `begin-cycle` and
+`finish-cycle`. Detection happens at `wkas wake` (one-line advisory)
+and at `wkas begin-cycle` (refuse-to-overwrite path); recovery from an
+interrupted finalize uses `wkas begin-cycle --resume` or `wkas
+abort-cycle`. Branch alignment is also *not* checked here — that
 precondition lives in `wkas begin-cycle` (the moment misalignment
 matters), so PI commits from `main` no longer trip the pre-commit hook.
 
@@ -692,6 +712,13 @@ auto-flips applied. `wake` does **not** change cwd and does not check
 out `topic/<slug>` — the runtime that fires the cycle agent is what
 provisions a worktree on that branch (see `../../../references/git-discipline.md` §2). With
 `--dry-run`, prints the selection without recording state.
+
+`wake` also prints a one-line **orphan-cycle advisory** for every
+topic whose latest on-disk `cycle-NNN/` has no `cycle/<slug>/<NNN>`
+tag (an interrupted `finish-cycle`); recover with `wkas begin-cycle
+--resume` or `wkas abort-cycle`. This advisory replaces the
+pre-commit hook's old orphan-cycle rejection, which used to block
+every legitimate mid-cycle commit.
 
 **Flags**:
 - `--dry-run`: print the selection without committing to it.

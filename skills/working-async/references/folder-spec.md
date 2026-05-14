@@ -85,6 +85,14 @@ see the same `__threads__/<slug>/` files because they are committed on
 PI commentary on a finalized cycle goes through `INBOX.md` with a
 `re: cycle-NNN` prefix (see §7, §8) — never by editing the cycle dir.
 
+INTENT.md is PI-write-only and the pre-commit hook enforces it on
+topic branches: any staged modification to
+`__threads__/<slug>/INTENT.md` from a `topic/*` HEAD is rejected with
+the `intent-write-on-topic` code. The LLM mutates intent only via
+`wkas ack` (signal classification on `main`) or escalates via `wkas
+ask`; direct LLM edits would silently overwrite the resolution-shaped
+signal trail that `IntentRevised` keys off.
+
 ## 3. STATUS.md schema
 
 `STATUS.md` carries PI **intent** (what state the topic should be in) and
