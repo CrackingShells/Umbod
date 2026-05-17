@@ -28,8 +28,8 @@ Wire the pre-commit hook installer into `wkas init` and add cross-skill integrat
 ## Status
 ```mermaid
 graph TD
-    precommit_hook[Pre-commit hook installer]:::planned
-    existing_skill_xrefs[Cross-skill integration with dirtree-rdm and committing-changes]:::planned
+    precommit_hook[Pre-commit hook installer]:::done
+    existing_skill_xrefs[Cross-skill integration with dirtree-rdm and committing-changes]:::done
     verification[End-to-end verification]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -41,8 +41,8 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `precommit_hook.md` | 📄 Leaf Task | ⬜ Planned |
-| `existing_skill_xrefs.md` | 📄 Leaf Task | ⬜ Planned |
+| `precommit_hook.md` | 📄 Leaf Task | ✅ Done |
+| `existing_skill_xrefs.md` | 📄 Leaf Task | ✅ Done |
 | `verification/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log

@@ -1,0 +1,259 @@
+# Git Discipline
+
+The branching, worktree, commit, and tag conventions that make every cycle
+replayable from `git` alone. This document covers what `wkas` does to the
+repo. For the substrate (STATUS, FSM, file roles) see `folder-spec.md`. For
+the per-cycle script see `cycle-protocol.md`. For LLM-side use-case clusters
+see `wkas-patterns.md`. For canonical per-command CLI detail beyond
+`wkas <cmd> --help`, see `../scripts/wkas/docs/cli.md`.
+
+## Contents
+
+- 1. Branch hierarchy
+- 2. Worktrees — runtime-owned, not `wkas`-owned
+- 3. Commits within a cycle
+- 4. Cycle boundary marker
+- 4b. Cycle-boundary sync (`main ⇄ topic`)
+- 5. Hidden snapshot refs
+- 6. Compatibility with sibling skills
+- See also
+
+## 1. Branch hierarchy
+
+Three layers, narrowest scope wins. `main` is never modified by an LLM
+cycle directly; cycle work flows up via `--no-ff` merge so the
+research-narrative history is preserved.
+
+```mermaid
+gitGraph
+    commit id: "main baseline"
+    branch topic/crp-structure-function
+    commit id: "cycle-001 work"
+    commit id: "close cycle-001" tag: "cycle/crp-structure-function/001"
+    commit id: "cycle-002 work"
+    commit id: "close cycle-002" tag: "cycle/crp-structure-function/002"
+    checkout main
+    merge topic/crp-structure-function
+```
+
+| Branch | Lifetime | Created by | Merged how |
+|--------|----------|------------|------------|
+| `main` | permanent | repo init | receives `--no-ff` merges from `topic/<slug>` on `wkas close` |
+| `topic/<slug>` | per topic | `wkas init <slug>` (off `main`) at first `begin-cycle` | merged `--no-ff` into `main` on `wkas close <slug>` |
+| `topic/<slug>/roadmap/<roadmap-slug>` | optional, per roadmap | manual or `wkas roadmap branch` when a roadmap warrants isolation (e.g., parallel leaf execution) | merged `--no-ff` back into `topic/<slug>` |
+
+**`--no-ff` is non-negotiable.** A fast-forward erases the cycle topology;
+a `--no-ff` merge keeps the cycle tags discoverable as ancestors of a
+single merge commit on `main`. `wkas close` always passes `--no-ff`.
+
+## 2. Worktrees — runtime-owned, not `wkas`-owned
+
+**Worktrees are runtime-owned, not `wkas`-owned.** The runtime that fires
+the LLM cycle agent — Cowork scheduled task, `claude --print`
+orchestrator, cron-driven harness, or any equivalent — creates a worktree
+of `topic/<slug>` at a path of its choosing, invokes the agent inside it,
+and may remove the worktree afterward. `wkas init` does not create a
+worktree; `wkas close` does not remove one. The PI's main checkout
+carries `__threads__/<slug>/` directly — `wkas` does not maintain any
+worktree path under the project root.
+
+The topic branch's purpose is to isolate cycle commits in git history;
+`wkas close` merges `--no-ff` to main to fold the cycle history back into
+the project narrative. Branch lifecycle is the only thing `wkas` owns
+about topology; tree provisioning is delegated to the runtime.
+
+```mermaid
+gitGraph
+    commit id: "main: scaffold topic"
+    branch topic/crp-structure-function
+    commit id: "cycle-001 (in runtime worktree)"
+    commit id: "close cycle-001" tag: "cycle/crp-structure-function/001"
+    checkout main
+    merge topic/crp-structure-function
+```
+
+The runtime's worktree is intentionally not drawn — it is out of `wkas`
+scope and may be ephemeral. `wkas` reasons about branches and tags; the
+runtime reasons about checkouts and CWDs.
+
+Responsibility split:
+
+| Concern | Owner |
+|---------|-------|
+| Create `topic/<slug>` branch off `main` | `wkas init` |
+| Scaffold `__threads__/<slug>/` on `main` and commit it | `wkas init` |
+| Create a worktree of `topic/<slug>` and `cd` the agent into it | runtime (Cowork / `claude --print` / cron) |
+| Tear down the runtime's worktree after the cycle | runtime |
+| Merge `topic/<slug>` `--no-ff` into `main` at close | `wkas close` |
+| Delete the topic branch when fully merged | `wkas close` |
+
+If a future tool wants to manage worktrees on top of this, it can — but
+that is its concern, not `wkas`'s. The PI never enters a topic worktree;
+they edit on `main` and the runtime sees those edits because the four
+files were committed on `main` and inherited by `topic/<slug>`.
+
+## 3. Commits within a cycle
+
+Multiple commits per cycle is the norm, not the exception. A cycle that
+drafts a report, adds a roadmap leaf, and updates a script will produce
+three or more commits — each a self-contained, conventional-commit-shaped
+unit. Every commit follows the rules of the `committing-changes` skill:
+
+- **Format**: Conventional Commits (`<type>(<scope>): <subject>`)
+- **Scope**: the topic slug, or a narrower sub-component when the change
+  is genuinely scoped tighter (e.g., `crp-structure-function/active-site`)
+- **Subject + body**: WHY-focused — what motivated the change, not a
+  restatement of the diff
+
+Concrete mid-cycle examples:
+
+```
+docs(crp-structure-function): add intermediate-result report v0
+
+First-pass survey of disulfide patterns. Filing under reports/
+so PI can scan before next cycle without opening WORKLOG.
+
+---
+
+feat(crp-structure-function): add roadmap leaf for active-site survey
+
+Survey scope ballooned mid-cycle; promoting to its own leaf so
+finish-cycle can record the right roadmap_ref.
+
+---
+
+fix(crp-structure-function/parser): tolerate trailing whitespace in fasta
+
+Collaborator B's fasta exports have trailing tabs that broke the
+length check. Strip on read; round-trip preserves bytes otherwise.
+```
+
+The LLM does NOT batch a cycle into one giant commit — that destroys
+bisectability and obscures the narrative.
+
+## 4. Cycle boundary marker
+
+Every cycle ends with a single, distinguishable commit-plus-tag pair.
+This is the load-bearing guarantee: `git checkout cycle/<slug>/<NNN>`
+reproduces the cycle's end state byte-for-byte.
+
+| Artifact | Form | Touches |
+|----------|------|---------|
+| Final commit | `chore(<slug>): close cycle-NNN` | only `__threads__/<slug>/cycles/cycle-NNN/{HANDOFF,WORKLOG,ARTIFACTS}.md` and the corresponding STATUS update |
+| Lightweight tag | `cycle/<slug>/<NNN>` | points at the final commit |
+
+```mermaid
+flowchart LR
+    M1[mid-cycle commit] --> M2[mid-cycle commit]
+    M2 --> M3[...]
+    M3 --> CB["chore(slug): close cycle-NNN"]
+    CB --> TAG["tag: cycle/slug/NNN"]
+```
+
+Both are required. The commit alone is not enough — without the tag, the
+cycle boundary is not discoverable by `git tag --list 'cycle/*'` or by
+the auto-flip / replay machinery. The tag alone is not enough either —
+the dedicated `chore` commit is what guarantees the cycle dir is
+self-contained at that exact tree state, with no other unrelated changes
+mixed in.
+
+`wkas finish-cycle` writes both atomically: stage cycle files → commit →
+tag. The LLM never invokes `git commit` or `git tag` by hand for the
+boundary marker.
+
+## 4b. Cycle-boundary sync (`main ⇄ topic`)
+
+Cycles synchronize at their boundaries, symmetrically: `wkas
+begin-cycle` merges `main into topic/<slug>` before opening the cycle
+dir, and `wkas finish-cycle` merges `topic back to main` after the
+close commit + tag are stamped. Together these two steps guarantee
+every closed cycle propagates to `main` and every cycle the worker
+opens sees the freshest PI activity. Both call into the single shared
+`--no-ff` helper (`git_ops::merge_no_ff`), so the `--no-ff` discipline
+is one implementation, not two.
+
+| Boundary | Direction | Helper options | Outcome on `main`/`topic` |
+|----------|-----------|----------------|---------------------------|
+| `wkas begin-cycle` | `main → topic/<slug>` | `ff_when_possible: true` | fast-forward when topic was strictly behind; merge commit on `topic` when divergent; no-op when `main` unchanged |
+| `wkas finish-cycle` | `topic/<slug> → main` | `ff_when_possible: false` | always a 2-parent merge commit on `main` — never a fast-forward, so each cycle is one inspectable merge in `main`'s log |
+
+**Refuse-on-conflict, no auto-resolution.** Both steps surface true
+content conflicts as `WkasError::Conflict` (`E_CONFLICT == 3`) with a
+diagnostic naming the offending paths. `begin-cycle` instructs the
+worker to resolve manually on `topic/<slug>` then re-run. `finish-cycle`
+instructs the PI to resolve manually on `main` then re-run; the close
+commit and cycle tag remain on `topic` while the conflict is
+outstanding, so `main` is never left in a half-merged state.
+
+**Re-run safety for `finish-cycle`.** After a merge-back refusal, the
+cycle is final on `topic` (close commit stamped, tag attached). Re-running
+`wkas finish-cycle` after the PI resolves the conflict on `main` detects
+the close-commit-plus-tag pair already exists for `cycle-NNN` and skips
+the L3 honesty-contract gate, the close commit, and the tag step — going
+straight to the merge-back retry. The cycle tag pointer is never
+re-stamped. The detection predicate is exact: BOTH the close commit and
+its `cycle/<slug>/NNN` tag must be present.
+
+```mermaid
+sequenceDiagram
+    participant PI as PI on main
+    participant Worker as Worker on topic/<slug>
+    PI->>PI: edit PI files, commit on main
+    Worker->>Worker: wkas begin-cycle (merge main into topic)
+    Worker->>Worker: cycle work + commits
+    Worker->>Worker: wkas finish-cycle (close commit + tag, merge topic back to main)
+    PI->>PI: git checkout main; cycle visible as merge
+```
+
+## 5. Hidden snapshot refs
+
+`wkas begin-cycle` captures the live PI files — `INTENT.md`, `INBOX.md`,
+`QUESTIONS.md`, `STATUS.md` — into a tree-only commit at the ref
+`refs/wkas/snapshots/<slug>/<NNN>`. The next cycle's `wkas wake`
+content-hashes the live files against this snapshot to detect
+resolution-shaped signals (per `folder-spec.md` §5).
+
+Why a separate ref namespace:
+
+| Property | Mechanism | Why it matters |
+|----------|-----------|----------------|
+| Out of `git log` | refs live under `refs/wkas/`, not `refs/heads/` or `refs/tags/` | snapshots don't pollute the narrative history a stakeholder reads |
+| Reachable for `wkas diff` | `git diff <snap-N> <snap-N+1>` reads both refs, produces PI-edit diff for the wake-up manifest | precise diffs supersede mtime guesses on sync-mounted drives |
+| Persistent across runtime worktree teardown | refs live in the bare `.git/`, not in any worktree | survives the runtime removing its ephemeral worktree, and survives `wkas close` of a topic that may be `wkas reopen`'d later |
+
+**`git gc` warning.** Snapshot commits are reachable only via the
+`refs/wkas/` namespace. Default `git gc` keeps them, but an aggressive
+`git gc --prune=now --expire-unreachable=now` invoked outside normal flow
+could prune unreachable parents during reflog rotation. Pin the namespace:
+
+```bash
+git config gc.reflogExpireUnreachable.refs/wkas/snapshots never
+```
+
+`wkas init` sets this automatically. If a future tooling decision
+diverges, recovery is via `git for-each-ref refs/wkas/snapshots` against
+a pre-prune backup; treat the config as the durable contract.
+
+## 6. Compatibility with sibling skills
+
+`working-async` adds branching, worktree, and tag conventions on top of
+the existing skill stack. It does NOT modify any sibling skill.
+
+| Skill | Overlap | Resolution |
+|-------|---------|------------|
+| `managing-roadmaps` | silent on branching — owns `__roadmap__/` content, not git topology | no conflict; `topic/<slug>/roadmap/<r>` is a `working-async` invention layered above it |
+| `committing-changes` | governs commit message *content* (Conventional Commits, scope, WHY-focus, sensitive-file rules) | `wkas` only generates messages compatible with that discipline; the commit-message skill is authoritative for content shape |
+| `writing-reports` | governs `__reports__/<topic>/` artifacts | unchanged; `wkas finish-cycle` records report paths in `ARTIFACTS.md` but never edits report content |
+
+**Sensitive-file and secret-scan rules from `committing-changes` apply
+unchanged.** `wkas finish-cycle` does not bypass them — if a pre-commit
+hook from `committing-changes` rejects a stage, the cycle exits with a
+remediation note and the LLM addresses the finding next cycle. There is
+no `--force`, no `--no-verify` path through the cycle boundary.
+
+## See also
+
+- `folder-spec.md` — file roles, STATUS schema, the six-state FSM
+- `cycle-protocol.md` — the per-cycle 6-step script
+- `wkas-cli.md` — `init`, `wake`, `begin-cycle`, `finish-cycle`, `close`,
+  `diff` command details

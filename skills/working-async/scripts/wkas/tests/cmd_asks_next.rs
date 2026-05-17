@@ -1,0 +1,205 @@
+//! Integration tests for `wkas asks` and `wkas next [--explain]`
+//! (Step 2 of cmd-pi-read).
+
+use std::fs;
+use std::path::Path;
+
+use serde_json::Value;
+use tempfile::tempdir;
+use wkas::commands::pi::asks::run_asks_to;
+use wkas::commands::pi::next::run_next_to;
+use wkas::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
+
+/// Lay out a synthetic topic at `<root>/__threads__/<slug>/`.
+fn make_topic(root: &Path, slug: &str, fm: &StatusFrontmatter) {
+    let topic_dir = root.join("__threads__").join(slug);
+    fs::create_dir_all(&topic_dir).unwrap();
+    let yaml = serde_yaml::to_string(fm).unwrap();
+    fs::write(
+        topic_dir.join("STATUS.md"),
+        format!("---\n{yaml}---\n{slug}: synthetic.\n"),
+    )
+    .unwrap();
+    fs::write(topic_dir.join("INTENT.md"), format!("brief for {slug}\n")).unwrap();
+    fs::write(topic_dir.join("INBOX.md"), "# Inbox\n").unwrap();
+    fs::write(topic_dir.join("QUESTIONS.md"), "# Questions\n").unwrap();
+}
+
+fn make_handoff(
+    root: &Path,
+    slug: &str,
+    cycle: u32,
+    outcome: &str,
+    next_decision: &str,
+) {
+    let dir = root
+        .join("__threads__")
+        .join(slug)
+        .join("cycles")
+        .join(format!("cycle-{cycle:03}"));
+    fs::create_dir_all(&dir).unwrap();
+    let handoff = format!(
+        "---\n\
+         cycle: {cycle}\n\
+         topic: {slug}\n\
+         artifacts: []\n\
+         roadmap_refs: []\n\
+         next_decision: {next_decision:?}\n\
+         outcome: {outcome}\n\
+         ---\n\
+         body\n",
+    );
+    fs::write(dir.join("HANDOFF.md"), handoff).unwrap();
+    fs::write(dir.join("WORKLOG.md"), "wlog\n").unwrap();
+    fs::write(dir.join("ARTIFACTS.md"), "art\n").unwrap();
+}
+
+fn default_status(slug: &str, state: TopicState) -> StatusFrontmatter {
+    StatusFrontmatter {
+        topic: slug.to_owned(),
+        state,
+        priority: Priority::Normal,
+        review_cadence: ReviewCadence::PerCycle,
+        stall_threshold: 3,
+        escalation_reason: None,
+        proposed_resolution: false,
+    }
+}
+
+fn run_asks_str(root: &Path, json: bool) -> String {
+    let mut buf: Vec<u8> = Vec::new();
+    run_asks_to(root, json, true, &mut buf).expect("asks must succeed");
+    String::from_utf8(buf).unwrap()
+}
+
+fn run_next_str(root: &Path, explain: bool, json: bool) -> String {
+    let mut buf: Vec<u8> = Vec::new();
+    run_next_to(root, explain, json, true, &mut buf).expect("next must succeed");
+    String::from_utf8(buf).unwrap()
+}
+
+// ---------------------------------------------------------------------------
+// asks
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cmd_asks_aggregates_open_questions_and_next_decision() {
+    let dir = tempdir().unwrap();
+    make_topic(dir.path(), "alpha", &default_status("alpha", TopicState::Active));
+    fs::write(
+        dir.path().join("__threads__").join("alpha").join("QUESTIONS.md"),
+        "# Questions\n\n## Q-001 What dataset?\n*answer:*\n\n",
+    )
+    .unwrap();
+    make_handoff(dir.path(), "alpha", 1, "open", "answer Q-001 about dataset");
+
+    let raw = run_asks_str(dir.path(), true);
+    let parsed: Value = serde_json::from_str(&raw).expect("asks --json must parse");
+    let arr = parsed.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["topic"], "alpha");
+    assert_eq!(arr[0]["state"], "active");
+    assert_eq!(arr[0]["next_decision"], "answer Q-001 about dataset");
+    assert_eq!(arr[0]["latest_cycle"], 1);
+    assert_eq!(arr[0]["open_questions"].as_array().unwrap().len(), 1);
+    assert_eq!(arr[0]["open_questions"][0]["id"], "Q-001");
+    assert!(arr[0]["stall_message"].is_null());
+}
+
+#[test]
+fn cmd_asks_surfaces_stalled_reminder() {
+    let dir = tempdir().unwrap();
+    make_topic(
+        dir.path(),
+        "stuck",
+        &default_status("stuck", TopicState::Stalled),
+    );
+
+    let raw = run_asks_str(dir.path(), true);
+    let parsed: Value = serde_json::from_str(&raw).unwrap();
+    let row = &parsed.as_array().unwrap()[0];
+    assert_eq!(row["state"], "stalled");
+    let msg = row["stall_message"].as_str().unwrap();
+    assert!(msg.contains("STALLED"));
+    assert!(msg.contains("wkas resume stuck"));
+}
+
+#[test]
+fn cmd_asks_human_lists_topic_headers() {
+    let dir = tempdir().unwrap();
+    make_topic(dir.path(), "alpha", &default_status("alpha", TopicState::Active));
+    make_topic(dir.path(), "beta", &default_status("beta", TopicState::Blocked));
+
+    let buf = run_asks_str(dir.path(), false);
+    assert!(buf.contains("# alpha"));
+    assert!(buf.contains("# beta"));
+    assert!(buf.contains("[active]"));
+    assert!(buf.contains("[blocked]"));
+}
+
+// ---------------------------------------------------------------------------
+// next
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cmd_next_picks_high_priority_over_normal() {
+    let dir = tempdir().unwrap();
+    make_topic(dir.path(), "low-prio", &default_status("low-prio", TopicState::Active));
+    let mut high = default_status("urgent", TopicState::Active);
+    high.priority = Priority::High;
+    make_topic(dir.path(), "urgent", &high);
+
+    let raw = run_next_str(dir.path(), false, true);
+    let parsed: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(parsed["winner"], "urgent");
+}
+
+#[test]
+fn cmd_next_returns_null_winner_when_no_active_topics() {
+    let dir = tempdir().unwrap();
+    make_topic(dir.path(), "paused", &default_status("paused", TopicState::Paused));
+    make_topic(dir.path(), "stalled", &default_status("stalled", TopicState::Stalled));
+
+    let raw = run_next_str(dir.path(), false, true);
+    let parsed: Value = serde_json::from_str(&raw).unwrap();
+    assert!(parsed["winner"].is_null());
+}
+
+#[test]
+fn cmd_next_explain_mode_includes_trace() {
+    let dir = tempdir().unwrap();
+    make_topic(dir.path(), "alpha", &default_status("alpha", TopicState::Active));
+    make_topic(dir.path(), "beta", &default_status("beta", TopicState::Paused));
+
+    let raw = run_next_str(dir.path(), true, true);
+    let parsed: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(parsed["winner"], "alpha");
+    let trace = parsed["trace"].as_array().expect("trace array");
+    assert_eq!(trace.len(), 2);
+    let beta = trace.iter().find(|t| t["topic"] == "beta").unwrap();
+    assert_eq!(beta["state_before"], "paused");
+    assert!(beta["excluded_reason"].as_str().unwrap().contains("paused"));
+}
+
+#[test]
+fn cmd_next_does_not_mutate_state() {
+    let dir = tempdir().unwrap();
+    make_topic(dir.path(), "alpha", &default_status("alpha", TopicState::Active));
+
+    // Snapshot STATUS bytes before...
+    let status_path = dir.path().join("__threads__").join("alpha").join("STATUS.md");
+    let before = fs::read(&status_path).unwrap();
+    let _ = run_next_str(dir.path(), true, false);
+    let after = fs::read(&status_path).unwrap();
+    assert_eq!(before, after, "wkas next must not mutate STATUS");
+}
+
+#[test]
+fn cmd_next_explain_human_mode_renders_trace_section() {
+    let dir = tempdir().unwrap();
+    make_topic(dir.path(), "alpha", &default_status("alpha", TopicState::Active));
+    let buf = run_next_str(dir.path(), true, false);
+    assert!(buf.contains("ranking trace"));
+    assert!(buf.contains("- alpha"));
+    assert!(buf.contains("priority=normal"));
+}

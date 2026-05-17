@@ -1,0 +1,1076 @@
+# wkas CLI
+
+Full command reference for the `wkas` binary — the working-async runtime that
+algorithmically enforces the topic FSM, folder protocol, and cycle invariants
+so the LLM does not have to internalize them. For the substrate schema see
+`../../../references/folder-spec.md`; for the per-cycle script see `../../../references/cycle-protocol.md`; for the
+branching/tag conventions see `../../../references/git-discipline.md`; for the outcome discipline
+that drives `finish-cycle` see `../../../references/honesty-contract.md`; for the verifier
+sub-agent referenced under `finish-cycle` see `../../../references/verifier-mandate.md`.
+
+The surface is grouped into five audience buckets, visible in `wkas --help`
+via clap `next_help_heading`:
+
+- **PI lifecycle** — topic creation, pause/resume, close/reopen, priority
+- **PI read** — dashboards and inspection commands
+- **PI signaling** — review acknowledgement and inbox append
+- **LLM cycle** — wake → diff → begin-cycle → finish-cycle → abort-cycle
+- **LLM signaling** — ask, inbox-ack
+
+**Shared** is a tag, not a sixth bucket. Several commands are intended to be
+useful from either side (`validate`, `log`, `search-reports`, `questions`,
+`status`, `show`, `asks`); each is listed under its primary clap heading and
+marked `Shared` in the quick-reference table below.
+
+## Contents
+
+- 1. Quick reference
+- 2. Global flags
+- 3. Exit codes
+- 4. PI lifecycle (`init`, `pause`, `resume`, `reopen`, `close`, `priority`)
+- 5. PI read (`status`, `show`, `asks`, `next`, `validate`, `repair`, `log`, `search-reports`)
+- 6. PI signaling (`ack`, `inbox`, `questions`)
+- 7. LLM cycle (`wake`, `diff`, `begin-cycle`, `finish-cycle`, `abort-cycle`)
+- 8. LLM signaling (`ask`, `inbox-ack`)
+
+## 1. Quick reference
+
+Twenty-four commands. The audience tag is the *primary* caller; commands
+tagged Shared are intended to be useful to both.
+
+| Command | Audience | Purpose |
+|---|---|---|
+| `init` | PI | Scaffold a new topic dir on `main` and cut `topic/<slug>`. |
+| `pause` | PI | Park an active topic so it is skipped on `wake`. |
+| `resume` | PI | Re-enter from `paused` or `stalled`. |
+| `reopen` | PI | Re-enter a `closed` topic (requires `--confirm`). |
+| `close` | PI | Mark a topic done; merge `topic/<slug>` into `main`. |
+| `priority` | PI | Set `priority: high|normal|low` in STATUS. |
+| `status` | PI | Per-topic dashboard ("morning-coffee command"). |
+| `show` | PI | Full STATUS, latest cycle outcome, open Qs, recent commits. |
+| `asks` | PI | Cross-topic open-Qs + each topic's latest `next_decision`. |
+| `next` | PI | Predict which topic the LLM will pick on the next `wake`. |
+| `validate` | Shared | Validate every topic; with `--fix --confirm` repair. |
+| `repair` | PI | Last-resort schema repair for a single topic. |
+| `log` | Shared | Render a cycle's WORKLOG/HANDOFF without filesystem dives. |
+| `search-reports` | Shared | Free-text search over `__reports__/`, with filters. |
+| `ack` | PI | "Reviewed, looks good" — auto-flips `needs-pi-review → active`. |
+| `inbox` | PI | Atomic append to a topic's `INBOX.md`. |
+| `questions` | Shared | Cross-topic question dashboard, filterable. |
+| `wake` | LLM | Topic-selection pipeline; returns chosen topic, branch, and manifest paths (does not change cwd). |
+| `diff` | LLM | Diff PI edits to INTENT/INBOX/QUESTIONS/STATUS across cycles. |
+| `begin-cycle` | LLM | Open a new cycle (folds hard-block check + dir creation). |
+| `finish-cycle` | LLM | Atomic end-of-turn artifact write + STATUS update + tag. |
+| `abort-cycle` | LLM | Discard a partially-written cycle dir before tagging. |
+| `ask` | LLM | Atomic append to `QUESTIONS.md` with auto-incremented Q-NNN. |
+| `inbox-ack` | LLM | Acknowledge consumed INBOX items; CLI clears them atomically. |
+
+## 2. Global flags
+
+The top-level `Cli` parser carries two global flags that apply to every
+subcommand:
+
+- `--no-color` — disable ANSI color even when the terminal supports it.
+  Applies to read commands; mutating commands always print a one-line
+  summary regardless.
+- `--json` — switch the read commands' formatted summaries to
+  machine-readable JSON. Mutating commands also emit a JSON envelope when
+  this is set, but the success/failure shape is the same regardless.
+- `--version` — print the binary version and exit (clap built-in,
+  propagated to subcommands).
+- `--help` / `-h` — print the audience-grouped help.
+
+> **`--force-hook` is not a global CLI flag.** It is a library-API
+> parameter on the in-process handlers (used to override the pre-commit
+> hook check during tests and bootstrap). The current binary does not
+> surface it on the command line; if you need it you call into the
+> library or set the documented environment escape hatch from the test
+> harness. Treat it as future work for the CLI surface.
+
+## 3. Exit codes
+
+The taxonomy lives in `src/ux/error.rs` (`WkasError`). Every error variant
+carries a stable string code (e.g. `E_SCHEMA`) and an exit code in
+`1..=15`. Scripts may branch on either; the codes are part of the public
+contract and will not be silently renamed.
+
+| Exit | Stable code | Variant | Typical cause |
+|------|-------------|---------|---------------|
+| 0 | — | — | Success. |
+| 1 | `E_VALIDATION` | `ValidationFailed` | `wkas validate` surfaced unrepaired violations (no `--fix`). |
+| 2 | `E_SCHEMA` | `SchemaInvalid` | STATUS / INTENT / HANDOFF frontmatter failed schema validation. |
+| 3 | `E_CONFLICT` | `Conflict` | Two writers raced on INBOX/QUESTIONS, or a libgit2 ref-update raced. |
+| 4 | `E_NOTFOUND` | `NotFound` | Topic / cycle / file the caller named does not exist. |
+| 5 | `E_CONCURRENT` | `ConcurrentEdit` | PI edited a file under the LLM's lock window (or vice versa). |
+| 6 | `E_IO` | `IoError` | Underlying I/O failure (read, write, fsync, lock acquire). |
+| 7 | `E_REFUSED` | `Refused` | Handler refused on policy grounds (FSM-illegal transition, missing `--confirm`, dirty worktree, …). |
+| 8 | `E_ARGUMENT` | `InvalidArgument` | Slug failed regex, numeric flag out of range, mutually-exclusive flags both set. |
+| 15 | `E_INTERNAL` | `Internal` | Catch-all for unexpected failures. |
+
+The format on stderr is always `wkas: error[<code>]: <message>`. With
+`--json`, the same information is emitted as the
+`crate::ux::json::ErrEnvelope` shape.
+
+### Commit conventions
+
+`wkas` writes commits on the PI's behalf in three places: `init`
+(scaffold), `ack` (PI acknowledgement of cycle review), and
+`finish-cycle` (cycle boundary). Every message follows Conventional
+Commits and the `committing-changes` skill's WHY-focused-body rule. The
+legal commit-type list `wkas` itself emits is:
+
+| Type | Emitted by | Shape |
+|------|------------|-------|
+| `feat` | `wkas init` | `feat(<slug>): scaffold topic` (the four files appear on `main`) |
+| `pi-ack` | `wkas ack` | `pi-ack(<slug>): <summary>` when STATUS/INTENT/INBOX/QUESTIONS differ from HEAD; otherwise no commit |
+| `chore` | `wkas finish-cycle` | `chore(<slug>): close cycle-NNN` (the boundary commit; paired with the `cycle/<slug>/NNN` tag — see `../../../references/git-discipline.md` §4) |
+
+PI acknowledgements are searchable by their type prefix:
+
+```bash
+git log --grep='^pi-ack' --oneline
+```
+
+Mid-cycle commits emitted by the LLM agent (multiple per cycle, per
+`../../../references/git-discipline.md` §3) are governed by the `committing-changes` skill
+directly and use whatever Conventional Commits type fits the change
+(`feat` / `fix` / `docs` / `refactor` / …).
+
+> **Note on the design plan's older mapping.** Earlier drafts of the plan
+> reserved exit 2 for "no eligible topic" (`wake`) and exit 3/4 for
+> specific `finish-cycle` / `begin-cycle` failures. The implementation
+> consolidated those into the categorical taxonomy above:
+> `wake` returning no eligible topic exits 0 with an explicit
+> `no_eligible_topic` payload (it is not a failure); `finish-cycle`
+> drift fires `E_CONCURRENT` (5); `begin-cycle` orphan-without-resume
+> fires `E_REFUSED` (7). Branch on the stable code, not the exact
+> integer, to insulate against future re-numbering inside the reserved
+> band.
+
+---
+
+## 4. PI lifecycle
+
+### `wkas init` — scaffold a new topic
+
+**Audience**: PI
+
+**Synopsis**: `wkas init <topic-slug>`
+
+**Behavior**: Scaffolds the four PI files (`STATUS.md`, `INTENT.md`,
+`INBOX.md`, `QUESTIONS.md`) into `<project>/__threads__/<slug>/` on
+`main`, alongside an empty `cycles/` directory; commits them on `main`
+with `feat(<slug>): scaffold topic`; creates `topic/<slug>` from `main`
+HEAD; on first project use installs the pre-commit hook and pins the
+snapshot ref namespace via
+`gc.reflogExpireUnreachable.refs/wkas/snapshots = never`. The slug must
+be kebab-case and unique under `__threads__/`.
+
+`wkas init` does **not** provision a worktree of `topic/<slug>`. The
+runtime that fires the cycle agent (Cowork / `claude --print` / cron)
+provisions its own worktree at a path of its choosing when it
+dispatches the agent (see `../../../references/git-discipline.md` §2). On `main`, the four files are
+visible to the PI directly; on `topic/<slug>` (and any worktree of it
+the runtime spawns), the same files are inherited from the scaffold
+commit.
+
+**Flags**: none on the CLI surface. (`force_hook` exists as a library-API
+parameter on the in-process handler for test/bootstrap callers; it is not
+a flag on the current `wkas init` command line.)
+
+**Exit codes**:
+- 0: topic created.
+- 4 (`E_NOTFOUND`): repo root not located.
+- 7 (`E_REFUSED`): slug already exists, or slug is reserved.
+- 8 (`E_ARGUMENT`): slug failed the kebab-case regex.
+
+**Examples**:
+
+    $ wkas init crp-structure-function
+    initialized __threads__/crp-structure-function/ on main; topic/crp-structure-function created
+
+**See also**: `../../../references/folder-spec.md` §1 (layout), `../../../references/git-discipline.md` §1
+(branch creation) and §2 (worktree ownership).
+
+### `wkas pause` — park an active topic
+
+**Audience**: PI
+
+**Synopsis**: `wkas pause <topic>`
+
+**Behavior**: Sets `state: paused` in `STATUS.md`. The next `wkas wake`
+will skip the topic entirely. PI intent only — no cycle-time effects on
+the substrate. Must run on `main` (the protocol-canonical PI files
+live there); invoking from a `topic/<slug>` worktree is refused.
+
+**Flags**: none.
+
+**Exit codes**:
+- 0: paused.
+- 4 (`E_NOTFOUND`): topic not found.
+- 7 (`E_REFUSED`): topic is `closed` (use `wkas reopen --confirm` first), or invoked off `main`.
+
+**Examples**:
+
+    $ wkas pause crp-structure-function
+    state: active → paused
+
+**See also**: `../../../references/folder-spec.md` §4 (FSM).
+
+### `wkas resume` — re-enter from paused or stalled
+
+**Audience**: PI
+
+**Synopsis**: `wkas resume <topic>`
+
+**Behavior**: Flips `state: paused → active` or `state: stalled → active`.
+This is the *only* exit from `stalled` — there is no auto-flip out of
+stalled, by design (the deferred-decision brake; see `../../../references/folder-spec.md` §5).
+Resets the per-topic stall counter. Must run on `main`; invoking from
+a `topic/<slug>` worktree is refused.
+
+**Flags**: none.
+
+**Exit codes**:
+- 0: resumed.
+- 4 (`E_NOTFOUND`): topic not found.
+- 7 (`E_REFUSED`): topic is not in `paused` or `stalled` (would be a no-op), or invoked off `main`.
+
+**Examples**:
+
+    $ wkas resume crp-structure-function
+    state: stalled → active (stall counter reset)
+
+**See also**: `../../../references/folder-spec.md` §4 (FSM), §5 (stall counter mechanics).
+
+### `wkas reopen` — re-enter a closed topic
+
+**Audience**: PI
+
+**Synopsis**: `wkas reopen <topic> --confirm`
+
+**Behavior**: Flips `state: closed → active`. `--confirm` is required
+because reopening a closed topic crosses a deliberate boundary (the topic
+branch was already merged into `main` at close). If the topic branch was
+deleted at close, `wkas reopen` re-creates `topic/<slug>` off `main` so
+future cycle commits have a place to land. Worktree provisioning, as
+elsewhere, is the runtime's concern. Must run on `main`; invoking
+from a `topic/<slug>` worktree is refused.
+
+**Flags**:
+- `--confirm`: required acknowledgement that reopen is intentional.
+
+**Exit codes**:
+- 0: reopened.
+- 4 (`E_NOTFOUND`): topic not found.
+- 7 (`E_REFUSED`): `--confirm` missing, topic is not `closed`, or invoked off `main`.
+
+**Examples**:
+
+    $ wkas reopen crp-structure-function --confirm
+    state: closed → active (topic/crp-structure-function re-created off main)
+
+**See also**: `../../../references/folder-spec.md` §4, `../../../references/git-discipline.md` §2.
+
+### `wkas close` — mark a topic done
+
+**Audience**: PI
+
+**Synopsis**: `wkas close <topic>`
+
+**Behavior**: Sets `state: closed`; runs a `--no-ff` merge of
+`topic/<slug>` into `main` (preserving the cycle topology); on a clean
+merge, deletes the topic branch. The runtime is responsible for
+cleaning up its own worktree of `topic/<slug>` if it created one;
+`wkas close` does not remove worktrees. Prompts (or refuses, in
+`--json` mode) if the topic was very recently active. Must run on
+`main`; invoking from a `topic/<slug>` worktree is refused.
+
+**Flags**: none on the current surface.
+
+**Exit codes**:
+- 0: closed and merged.
+- 3 (`E_CONFLICT`): merge conflict on `--no-ff` into `main`.
+- 4 (`E_NOTFOUND`): topic not found.
+- 7 (`E_REFUSED`): topic was already closed, `main` is dirty, or invoked off `main`.
+
+**Examples**:
+
+    $ wkas close crp-structure-function
+    merged topic/crp-structure-function into main (--no-ff); state → closed
+
+**See also**: `../../../references/git-discipline.md` §1 (`--no-ff` rationale), §2 (worktree
+ownership: runtime, not `wkas`).
+
+### `wkas priority` — set topic priority
+
+**Audience**: PI
+
+**Synopsis**: `wkas priority <topic> <high|normal|low>`
+
+**Behavior**: Updates `priority:` in `STATUS.md`. The new value drives
+topic-selection ranking on the next `wkas wake` — there is no in-flight
+rebalance of an active cycle. Must run on `main`; invoking from a
+`topic/<slug>` worktree is refused.
+
+**Flags**: none. The level is a positional `value_enum`.
+
+**Exit codes**:
+- 0: priority updated.
+- 4 (`E_NOTFOUND`): topic not found.
+- 7 (`E_REFUSED`): invoked off `main`.
+- 8 (`E_ARGUMENT`): level not one of `high`/`normal`/`low`.
+
+**Examples**:
+
+    $ wkas priority grant-2026-jst high
+    priority: normal → high
+
+**See also**: `../../../references/folder-spec.md` §3 (STATUS schema).
+
+---
+
+## 5. PI read
+
+### `wkas status` — per-topic dashboard
+
+**Audience**: PI
+
+**Synopsis**: `wkas status [--detailed]`
+
+**Behavior**: Lists every topic with its state, priority, last-cycle
+number, mtime of last PI signal, and the stall counter. The
+"morning-coffee command" — the one a PI runs to plan the day. Computed
+live from filesystem ground truth; no caches.
+
+**Flags**:
+- `--detailed`: include the full STATUS frontmatter for each topic.
+
+**Exit codes**:
+- 0: success.
+- 6 (`E_IO`): underlying I/O failure walking `__threads__/`.
+
+**Examples**:
+
+    $ wkas status
+    topic                       state            pri    last  stall
+    crp-structure-function      active           high   003   1/3
+    grant-2026-jst              needs-pi-review  normal 002   0/3
+    _errands                    active           low    011   0/3
+
+**See also**: `../../../references/folder-spec.md` §3 (computed-live fields), §5 (stall
+counter), `../../../references/cycle-protocol.md` §1.
+
+### `wkas show` — full topic detail
+
+**Audience**: PI
+
+**Synopsis**: `wkas show <topic>`
+
+**Behavior**: Renders the full `STATUS.md` frontmatter, the latest
+cycle's outcome and `next_decision`, the list of open questions, and the
+last few commits on `topic/<slug>`. Single page; no follow-on commands
+needed.
+
+**Flags**: none.
+
+**Exit codes**:
+- 0: rendered.
+- 4 (`E_NOTFOUND`): topic not found.
+
+**Examples**:
+
+    $ wkas show crp-structure-function
+
+**See also**: `../../../references/folder-spec.md` §3, `../../../references/cycle-protocol.md` §3 (manifest order).
+
+### `wkas asks` — cross-topic "what does the LLM want?"
+
+**Audience**: PI
+
+**Synopsis**: `wkas asks`
+
+**Behavior**: Lists every open question across every topic, plus each
+topic's latest `next_decision` from the most recent `HANDOFF.md`. The PI
+sees in one screen what is waiting on them.
+
+Soft questions (those filed without `--hard`) are tagged `[soft]` in
+the human render and carry `"priority": "soft"` in the JSON output;
+hard questions are unmarked. Hard questions are the ones currently
+blocking a topic; soft questions are recorded for steering and do not
+gate the topic FSM.
+
+**Flags**: none.
+
+**Exit codes**:
+- 0: rendered (empty list is still 0).
+
+**Examples**:
+
+    $ wkas asks
+    crp-structure-function  Q-004  Concentration range for the binding assay?
+    crp-structure-function  Q-005  Should we widen scope to mutants? [soft]
+    grant-2026-jst          Q-001  Section 4 budget cap for travel?
+
+**See also**: `../../../references/folder-spec.md` §6 (QUESTIONS format), `wkas questions`
+(richer filtering), `wkas ask --hard` for the soft/hard distinction.
+
+### `wkas next` — predict next wake target
+
+**Audience**: PI
+
+**Synopsis**: `wkas next [--explain]`
+
+**Behavior**: Runs the topic-selection ranking *without* switching
+worktree or recording state. Prints the topic the LLM would pick on the
+next `wake`. With `--explain`, prints the full ranking inputs (priority,
+last-cycle age, auto-flip status) and the per-candidate selection
+rationale.
+
+**Flags**:
+- `--explain`: print ranking inputs and per-candidate rationale.
+
+**Exit codes**:
+- 0: success (or `no_eligible_topic`, which is *not* an error here —
+  prints the same envelope `wake` would).
+
+**Examples**:
+
+    $ wkas next --explain
+    chosen: crp-structure-function
+    rationale: priority=high, last_cycle_age=18h, auto_flips_applied=[IntentRevised]
+
+**See also**: `../../../references/cycle-protocol.md` §2 (Step 0), `../../../references/folder-spec.md` §5
+(auto-flip rules).
+
+### `wkas validate` — validate or repair every topic
+
+**Audience**: Shared
+
+**Synopsis**: `wkas validate [--fix --confirm]`
+
+**Behavior**: Walks every `__threads__/<topic>/` and runs the
+hook-side invariants — schema, INTENT-write protection, tagged-cycle
+staging guard, and the post-hoc cycle immutability digest:
+
+- STATUS frontmatter schema (`status-frontmatter-schema`)
+- QUESTIONS format (`questions-malformed`)
+- INTENT presence (`intent-missing`)
+- required PI files present (`missing-pi-file`)
+- cycle-dir immutability digest, post-hoc (`cycle-dir-hash-drift`)
+- **NEW**: staged paths under a *tagged* cycle dir at commit time
+  (`tagged-cycle-staged`) — finalized cycles are append-only
+- **NEW**: INTENT.md staged on a `topic/*` branch
+  (`intent-write-on-topic`) — INTENT.md is PI-write-only; mutate via
+  `wkas ack` on `main`, or escalate via `wkas ask`
+
+Read-only by default. With `--fix --confirm` performs *narrow*
+schema-level repairs: missing `*answer:*` line, drifted `topic` field,
+malformed YAML key order. Refuses anything that requires judgement.
+
+The orphan-cycle predicate (`cycle-NNN/` on disk with no
+`cycle/<slug>/<NNN>` tag) is **no longer enforced by the hook** — the
+hook used to reject every legitimate mid-cycle commit because an open
+cycle dir is structurally untagged between `begin-cycle` and
+`finish-cycle`. Detection happens at `wkas wake` (one-line advisory)
+and at `wkas begin-cycle` (refuse-to-overwrite path); recovery from an
+interrupted finalize uses `wkas begin-cycle --resume` or `wkas
+abort-cycle`. Branch alignment is also *not* checked here — that
+precondition lives in `wkas begin-cycle` (the moment misalignment
+matters), so PI commits from `main` no longer trip the pre-commit hook.
+
+**Flags**:
+- `--fix`: apply schema-level repairs (requires `--confirm`).
+- `--confirm`: acknowledgement gate paired with `--fix`.
+
+**Exit codes**:
+- 0: clean (or all repairs applied).
+- 1 (`E_VALIDATION`): unrepaired violations remain (no `--fix`, or
+  violations outside the repair scope).
+- 7 (`E_REFUSED`): `--fix` without `--confirm`.
+
+**Examples**:
+
+    $ wkas validate
+    crp-structure-function  OK
+    grant-2026-jst          ERR  STATUS.md: 'topic' (grant-2026) does not match folder name
+    1 topic with violations; rerun with `wkas repair grant-2026-jst --confirm`
+
+**See also**: `wkas repair` (per-topic), `../../../references/folder-spec.md` §3 (schema).
+
+### `wkas repair` — repair a single topic
+
+**Audience**: PI
+
+**Synopsis**: `wkas repair <topic> [--confirm]`
+
+**Behavior**: Last-resort, per-topic schema repair. Runs the same narrow
+fixes as `validate --fix` but scoped to one topic. Dry-run by default —
+prints the planned changes. `--confirm` applies them. Must run on
+`main`; invoking from a `topic/<slug>` worktree is refused.
+
+**Flags**:
+- `--confirm`: apply the repair (without it, prints the plan and exits 0).
+
+**Exit codes**:
+- 0: dry-run printed, or repair applied.
+- 4 (`E_NOTFOUND`): topic not found.
+- 7 (`E_REFUSED`): nothing to repair, violation outside repair scope, or invoked off `main`.
+
+**Examples**:
+
+    $ wkas repair grant-2026-jst
+    plan: rewrite STATUS.md 'topic' field grant-2026 → grant-2026-jst
+    (re-run with --confirm to apply)
+
+**See also**: `wkas validate`, `../../../references/folder-spec.md` §3.
+
+### `wkas log` — render a cycle's WORKLOG/HANDOFF
+
+**Audience**: Shared
+
+**Synopsis**: `wkas log <topic> [--cycle <N>]`
+
+**Behavior**: Concatenates `cycles/cycle-NNN/HANDOFF.md` and
+`cycles/cycle-NNN/WORKLOG.md` for the named cycle (or the latest if
+omitted) and renders them inline. Saves the PI from `cd`-ing into the
+worktree and the LLM from re-deriving the path.
+
+**Flags**:
+- `--cycle <N>`: specific cycle number; default is the latest cycle.
+
+**Exit codes**:
+- 0: rendered.
+- 4 (`E_NOTFOUND`): topic not found, or cycle number does not exist.
+
+**Examples**:
+
+    $ wkas log crp-structure-function --cycle 2
+
+**See also**: `../../../references/folder-spec.md` §1 (cycle dir layout), `../../../references/cycle-protocol.md`
+§3 (manifest order).
+
+### `wkas search-reports` — search `__reports__/`
+
+**Audience**: Shared
+
+**Synopsis**: `wkas search-reports <query> [--topic <slug>] [--type <kind>]`
+
+**Behavior**: Free-text search over `__reports__/<topic>/*.md`. Optional
+filters by topic and report type. Prints matching path + line excerpts.
+Useful for the PI's "where did we see this before?" query and for the
+LLM's wake-up context-gathering.
+
+**Flags**:
+- `--topic <slug>`: restrict to a single topic's reports.
+- `--type <analysis|issue|test|knowledge>`: restrict by writing-reports
+  taxonomy. (The set is a scaffold-time placeholder; the writing-reports
+  extension owns the canonical taxonomy.)
+
+**Exit codes**:
+- 0: search completed (zero matches still exits 0).
+- 4 (`E_NOTFOUND`): named topic does not exist (only when `--topic` given).
+
+**Examples**:
+
+    $ wkas search-reports "disulfide pattern" --topic crp-structure-function
+    __reports__/crp-structure-function/r02-architecture.md:14: ...inhibitor-cystine-knot...
+
+**See also**: the `writing-reports` skill, `../../../references/folder-spec.md` §10.
+
+---
+
+## 6. PI signaling
+
+### `wkas ack` — acknowledge a cycle
+
+**Audience**: PI
+
+**Synopsis**: `wkas ack <topic> [--summary "<text>"]`
+
+**Behavior**: The minimum-friction "I reviewed, looks good, continue"
+signal. Counts as a resolution-shaped signal and auto-flips
+`needs-pi-review → active` immediately so the topic becomes eligible on
+the next `wake`. Writes a marker file recording PI acknowledgement.
+
+If any of `STATUS.md` / `INTENT.md` / `INBOX.md` / `QUESTIONS.md` differs
+from `HEAD` (because the PI revised intent or appended to the inbox in
+the same edit pass that produced the ack), `wkas ack` also commits those
+four files on `main` with a `pi-ack(<slug>): <summary>` Conventional
+Commits message. The summary is taken from `--summary` if provided, else
+auto-generated from which files changed (e.g. `pi-ack(crp): revise intent
++ inbox note`). The commit step is idempotent: multiple back-to-back
+runs of `wkas ack` without intervening edits create at most one commit.
+
+`pi-ack` commits are searchable with `git log --grep='^pi-ack' --oneline`
+(see the Commit conventions section above) so the PI's review trail is
+discoverable from git history alone. Must run on `main`; invoking from
+a `topic/<slug>` worktree is refused.
+
+**Flags**:
+- `--summary <text>`: override the auto-generated `pi-ack` commit
+  subject. Ignored if no PI files differ from HEAD.
+
+**Exit codes**:
+- 0: acked (and committed if PI files changed).
+- 4 (`E_NOTFOUND`): topic not found.
+- 7 (`E_REFUSED`): topic is not in `needs-pi-review` (would be a no-op), or invoked off `main`.
+
+**Examples**:
+
+    $ wkas ack crp-structure-function
+    state: needs-pi-review → active; pi-ack(crp-structure-function): clarified intent committed on main
+
+**See also**: `../../../references/folder-spec.md` §5 (`WkasAck` signal class), Commit
+conventions (above) for the `pi-ack` type.
+
+### `wkas inbox` — append to INBOX
+
+**Audience**: PI
+
+**Synopsis**: `wkas inbox <topic> --append "<text>" [--re-cycle <N>]`
+
+**Behavior**: Atomic, race-safe append to `INBOX.md`. Equivalent to the
+PI editing the file by hand, but safe under concurrent writes. With
+`--re-cycle <N>`, the entry is prefixed `re: cycle-NNN` automatically
+(so the LLM's auto-flip parser counts it as resolution-shaped). Must
+run on `main`; invoking from a `topic/<slug>` worktree is refused.
+
+**Flags**:
+- `--append <text>`: text to append (required).
+- `--re-cycle <N>`: reference an earlier cycle when adding context
+  retroactively.
+
+**Exit codes**:
+- 0: appended.
+- 3 (`E_CONFLICT`): two writers raced and the second was rejected.
+- 4 (`E_NOTFOUND`): topic not found.
+- 7 (`E_REFUSED`): invoked off `main`.
+
+**Examples**:
+
+    $ wkas inbox crp-structure-function --append "next cycle: also check oxidation state" --re-cycle 2
+
+**See also**: `../../../references/folder-spec.md` §5, §7 (INBOX format and `re:` tag).
+
+### `wkas questions` — cross-topic question dashboard
+
+**Audience**: Shared
+
+**Synopsis**: `wkas questions [--all] [--topic <slug>] [--open] [--answered]`
+
+**Behavior**: Lists questions across topics. Default shows open
+questions for currently-active topics. `--all` includes every topic
+regardless of state; `--topic <slug>` restricts to one. `--open` and
+`--answered` are mutually exclusive filters; if neither is set, only
+open questions are shown.
+
+The render surfaces per-question priority: soft questions are
+prefixed `[soft]` in the human prompt column; the JSON output carries
+a `"priority": "soft"|"hard"` field on every row. Legacy questions
+without a recorded priority parse as hard and render unmarked. See
+`wkas ask --hard` for the soft/hard semantics.
+
+**Flags**:
+- `--all`: show questions for every topic (mutually exclusive with `--topic`).
+- `--topic <slug>`: restrict to a single topic.
+- `--open`: only open questions (mutually exclusive with `--answered`).
+- `--answered`: only answered questions.
+
+**Exit codes**:
+- 0: rendered.
+- 4 (`E_NOTFOUND`): named topic does not exist.
+- 8 (`E_ARGUMENT`): mutually-exclusive flags both set (`--all` + `--topic`,
+  or `--open` + `--answered`).
+
+**Examples**:
+
+    $ wkas questions --topic crp-structure-function --answered
+    Q-001  Does the disulfide pattern in CRP-X match the canonical knot?
+           answer: yes — matches inhibitor-cystine-knot. — PI, 2026-05-03
+
+**See also**: `../../../references/folder-spec.md` §6 (QUESTIONS format), `wkas ask --hard`
+for the soft/hard priority distinction.
+
+---
+
+## 7. LLM cycle
+
+### `wkas wake` — pick next topic + manifest
+
+**Audience**: LLM
+
+**Synopsis**: `wkas wake [--dry-run]`
+
+**Behavior**: Step 0 of the per-cycle script. Enumerates
+`__threads__/<topic>/`, evaluates auto-flip rules against the snapshot
+captured at the prior cycle's `begin-cycle`, ranks eligible topics by
+priority and last-cycle age, and returns the wake-up manifest: chosen
+topic, `topic/<slug>` branch name, resolved absolute paths to read in
+the documented order (see `../../../references/cycle-protocol.md` §3), and the list of
+auto-flips applied. `wake` does **not** change cwd and does not check
+out `topic/<slug>` — the runtime that fires the cycle agent is what
+provisions a worktree on that branch (see `../../../references/git-discipline.md` §2). With
+`--dry-run`, prints the selection without recording state.
+
+`wake` also prints a one-line **orphan-cycle advisory** for every
+topic whose latest on-disk `cycle-NNN/` has no `cycle/<slug>/<NNN>`
+tag (an interrupted `finish-cycle`); recover with `wkas begin-cycle
+--resume` or `wkas abort-cycle`. This advisory replaces the
+pre-commit hook's old orphan-cycle rejection, which used to block
+every legitimate mid-cycle commit.
+
+**Flags**:
+- `--dry-run`: print the selection without committing to it.
+
+**Exit codes**:
+- 0: a topic was chosen (output payload includes the manifest), OR no
+  topic was eligible (output payload is `no_eligible_topic`). Both are
+  legal terminal states — the LLM exits cleanly on the latter.
+- 6 (`E_IO`): underlying I/O failure walking `__threads__/` or reading
+  snapshot refs.
+
+**Examples**:
+
+    $ wkas wake
+    topic: crp-structure-function
+    branch: topic/crp-structure-function
+    auto_flips_applied: [IntentRevised]
+    manifest_paths: ...
+
+**See also**: `../../../references/cycle-protocol.md` §2 (Step 0), `../../../references/folder-spec.md` §5
+(auto-flip rules), `../../../references/git-discipline.md` §5 (snapshot refs).
+
+### `wkas diff` — diff PI edits across cycles
+
+**Audience**: LLM
+
+**Synopsis**: `wkas diff <topic> [--from <N>] [--to <N>]`
+
+**Behavior**: Diffs `INTENT.md`, `INBOX.md`, `QUESTIONS.md`, `STATUS.md`
+between two cycle snapshots. Default range is `cycle-(N-1)` to current
+working tree. The LLM uses this in step 1 of the cycle script to
+distinguish PI revisions from sync-driven mtime churn (snapshot refs are
+content-hashed, not mtime-based).
+
+**Flags**:
+- `--from <N>`: lower-bound cycle number (inclusive).
+- `--to <N>`: upper-bound cycle number (inclusive).
+
+**Exit codes**:
+- 0: diff rendered (empty diff still exits 0).
+- 4 (`E_NOTFOUND`): topic not found, or cycle range names a snapshot
+  that does not exist.
+
+**Examples**:
+
+    $ wkas diff crp-structure-function --from 2
+
+**See also**: `../../../references/cycle-protocol.md` §3 (manifest item 9), `../../../references/git-discipline.md`
+§5 (snapshot ref namespace).
+
+### `wkas begin-cycle` — open a new cycle
+
+**Audience**: LLM
+
+**Synopsis**: `wkas begin-cycle <topic> [--resume] [--abort-prior]`
+
+**Behavior**: Step 2 of the cycle script. Verifies HEAD is on
+`topic/<slug>` before any state mutation (precondition relocated from
+the former `wkas validate` branch-alignment check) and refuses with a
+clear diagnostic naming the actual and expected branch on mismatch.
+Then runs the cycle-boundary sync: merges `main into topic/<slug>` via
+the shared `--no-ff` helper (`git_ops::merge_no_ff`) with the
+fast-forward path enabled, so PI activity that landed on `main` since
+the last cycle is visible to the worker as soon as the cycle opens.
+Fast-forwards and merge commits emit a one-line stderr advisory; a
+no-op (main unchanged) continues silently; a true content conflict
+refuses with `E_CONFLICT` and a diagnostic naming the offending paths
+plus the recovery hint to resolve manually then re-run. Auto-checks
+the open-Q hard-block (refuses to start if any Q has an empty
+`*answer:*` block); captures the live PI files into
+`refs/wkas/snapshots/<topic>/<NNN>`; creates `cycles/cycle-NNN/`;
+records the cycle's start. If a prior cycle dir exists without a tag
+(orphan from a crash), refuses unless `--resume` (continue writing
+into it) or `--abort-prior` (delete and start fresh) is passed.
+
+**Flags**:
+- `--resume`: resume a partially-written prior cycle instead of starting fresh.
+- `--abort-prior`: discard the prior cycle dir before starting (crash recovery).
+
+**Exit codes**:
+- 0: cycle opened.
+- 3 (`E_CONFLICT`): the cycle-boundary `main into topic` sync produced
+  a content conflict the helper could not auto-resolve. Diagnostic on
+  stderr names the offending paths; resolve manually on `topic/<slug>`
+  then re-run `wkas begin-cycle`.
+- 4 (`E_NOTFOUND`): topic not found.
+- 7 (`E_REFUSED`): hard-block fired (open Q exists), or HEAD is not on
+  `topic/<slug>` (run `git checkout topic/<slug>` from the project
+  root, or invoke from inside the runtime-spawned worktree of
+  `topic/<slug>`), or orphan cycle detected without
+  `--resume`/`--abort-prior`, or topic state is ineligible.
+
+**Examples**:
+
+    $ wkas begin-cycle crp-structure-function
+    cycle-003 opened (snapshot: refs/wkas/snapshots/crp-structure-function/003)
+
+**See also**: `../../../references/cycle-protocol.md` §4 (Step 2), `../../../references/folder-spec.md` §6
+(open-Q hard-block), `../../../references/git-discipline.md` §5 (snapshot ref).
+
+### `wkas finish-cycle` — finish a cycle atomically
+
+**Audience**: LLM
+
+**Synopsis**:
+
+    wkas finish-cycle <topic> \
+      --outcome <open|proposed-resolution|blocked-on-questions|escalated> \
+      --next-decision "<text>" \
+      --artifacts <path,path,...> \
+      --roadmap-refs <ref,ref,...> \
+      --worklog <path> \
+      [--escalation-reason "<text>"] \
+      [--no-tag]
+
+**Behavior**: Step 5 of the cycle script. Performs, in one atomic
+transaction: **L3 honesty-contract gate** (refuses on any untraced,
+non-gitignored file in the working tree — see Exit codes below); drift
+check (content-hash of PI files against the snapshot captured at
+`begin-cycle`); writes `cycles/cycle-NNN/{HANDOFF, WORKLOG,
+ARTIFACTS}.md`; updates `STATUS.md` per the cadence policy
+(`per-cycle` → `needs-pi-review`, `on-milestones` → stay `active`);
+optionally updates `__roadmap__/` via the `dirtree-rdm` integration;
+emits the boundary commit `chore(<slug>): close cycle-NNN`; tags
+`cycle/<slug>/NNN`; merges `topic back to main` via the shared
+`--no-ff` helper (`git_ops::merge_no_ff` with the fast-forward path
+disabled) so every closed cycle — regardless of outcome (`open`,
+`proposed-resolution`, `blocked-on-questions`, `escalated`) — folds
+into `main` as one inspectable merge commit. The LLM does not stage
+the boundary commit by hand — but it MUST commit its own intra-cycle
+work before invoking this command (the L3 gate refuses otherwise).
+The agent must also dispatch the verifier sub-agent (per
+`../../../references/verifier-mandate.md`) before invoking.
+
+**Re-run semantic** (conflict recovery). When the topic→main
+merge-back step refuses on a content conflict the helper cannot
+auto-resolve, the close commit + cycle tag remain on
+`topic/<slug>` but `main` is untouched. After the PI resolves the
+conflict on `main` (typically by a manual merge of `topic/<slug>` with
+hand-picked content), re-running `wkas finish-cycle` with the same
+arguments detects the prior close commit + tag and skips the L3 gate,
+the close commit, the tag — jumping straight to the merge-back retry.
+The cycle tag pointer is never re-stamped.
+
+**Flags**:
+- `--outcome <…>`: required; one of `open`, `proposed-resolution`,
+  `blocked-on-questions`, `escalated`.
+- `--next-decision <text>`: concise next-cycle decision pointer for HANDOFF.
+- `--artifacts <path,…>`: comma-separated artifact paths. **Pointer-only.**
+  The paths are recorded in `ARTIFACTS.md` as the cycle's report-pointer
+  list; the close commit does NOT auto-stage them. The agent committed
+  them earlier (the L3 gate forced it).
+- `--roadmap-refs <ref,…>`: comma-separated `__roadmap__/` leaf paths
+  `dirtree-rdm` is asked to update. **Auto-staged.** `dirtree-rdm`
+  mutates these files inside finish-cycle (after the L3 gate fires),
+  so the close commit stages each ref plus every `README.md` from the
+  ref's directory up to `__roadmap__/<topic>/`. Refs outside
+  `__roadmap__/<slug>/` are recorded but not staged (stderr warning).
+- `--worklog <path>`: path to the WORKLOG file authored during the cycle.
+- `--escalation-reason <text>`: required when `--outcome escalated`; rejected otherwise.
+- `--no-tag`: skip the `cycle/<topic>/NNN` tag (rare; for crash recovery only).
+
+**Exit codes**:
+- 0: cycle finalized; tag pushed (unless `--no-tag`); merge-back to
+  `main` committed (or was a no-op when `main` already saw the cycle).
+- 3 (`E_CONFLICT`): the boundary commit raced another writer, OR the
+  cycle-boundary `topic back to main` merge-back refused on a content
+  conflict. In the latter case the close commit + cycle tag remain on
+  `topic/<slug>` and `main` is untouched; the diagnostic names the
+  offending paths and instructs the PI to resolve on `main` manually
+  then re-run `wkas finish-cycle` to complete the merge — re-run
+  safety skips the L3 gate / close commit / tag steps when both the
+  close commit AND tag for cycle-NNN are already present.
+- 4 (`E_NOTFOUND`): topic / cycle / worklog file not found.
+- 5 (`E_CONCURRENT`): drift detected — a PI file's content hash changed
+  versus the `begin-cycle` snapshot. The LLM should re-read the PI
+  channel (`wkas diff`) and either fold the change in or exit with a
+  remediation note.
+- 7 (`E_REFUSED`): outcome inconsistent with state (e.g.
+  `--outcome escalated` without `--escalation-reason`; pre-commit hook
+  refused), OR the L3 honesty-contract gate refused on untraced
+  working-tree state. Diagnostic on stderr names up to 10 offending
+  paths; only gitignored paths are exempt.
+- 8 (`E_ARGUMENT`): unknown outcome value or malformed flag set.
+
+**Examples**:
+
+    $ wkas finish-cycle crp-structure-function \
+        --outcome open \
+        --next-decision "scan literature for canonical knot variants" \
+        --artifacts __reports__/crp-structure-function/r03-knowledge.md \
+        --roadmap-refs crp-survey/L02 \
+        --worklog /tmp/worklog-cycle-003.md
+    cycle-003 closed; tag cycle/crp-structure-function/003 pushed; STATUS → needs-pi-review
+
+**See also**: `../../../references/cycle-protocol.md` §7 (Step 5), `../../../references/honesty-contract.md`
+§4 (outcome discipline) and §5 (escalation triggers),
+`../../../references/verifier-mandate.md` (verifier dispatched before this call),
+`../../../references/git-discipline.md` §4 (boundary commit + tag).
+
+### `wkas abort-cycle` — discard a partially-written cycle
+
+**Audience**: LLM
+
+**Synopsis**: `wkas abort-cycle <topic>`
+
+**Behavior**: Crash-recovery escape hatch. Removes
+`cycles/cycle-NNN/` and the snapshot ref
+`refs/wkas/snapshots/<topic>/<NNN>` for the most recent unsealed cycle.
+Refuses if the cycle is already tagged (immutability is preserved). The
+next `begin-cycle` will reuse the same NNN.
+
+**Flags**: none.
+
+**Exit codes**:
+- 0: aborted.
+- 4 (`E_NOTFOUND`): topic not found, or no unsealed cycle exists.
+- 7 (`E_REFUSED`): the cycle is already tagged
+  (`cycle/<topic>/NNN` exists) — refuse rather than violate immutability.
+
+**Examples**:
+
+    $ wkas abort-cycle crp-structure-function
+    aborted cycle-003 (snapshot ref deleted; next begin-cycle will reuse 003)
+
+**See also**: `../../../references/git-discipline.md` §4 (immutability), `../../../references/cycle-protocol.md` §4.
+
+---
+
+## 8. LLM signaling
+
+### `wkas ask` — ask a question
+
+**Audience**: LLM
+
+**Synopsis**: `wkas ask <topic> "<question>" [--hard]`
+
+**Behavior**: Atomic append to `QUESTIONS.md` with an auto-incremented
+`Q-NNN` ID. Writes the `*asked: cycle-NNN*` line, a
+`*priority: <soft|hard>*` line, and an empty `*answer:*` block per the
+schema. The LLM never hand-edits `QUESTIONS.md` — that makes the
+auto-increment race-prone and breaks the open-iff-empty detector.
+
+**Default is soft**. Without flags, `wkas ask` records the question
+with `*priority: soft*`: the question is logged for PI review without
+halting the cycle. The topic stays `active`, surfacing the open
+question in `wkas asks` / `wkas questions` while the LLM continues
+producing the work it can complete without the answer. Use this shape
+when the question is steering — "I'd like guidance, but I have
+non-blocking work to do meanwhile."
+
+**`--hard` opts back into the legacy blocking semantic**. With
+`--hard` the question is recorded with `*priority: hard*` and the next
+`wkas wake` observes the topic as `blocked` (`active → blocked`
+auto-flip). Use this when the cycle genuinely cannot proceed without
+the answer — the same situation `--outcome blocked-on-questions`
+covers at end-of-cycle.
+
+The state mutation is **deliberately lazy**, not an oversight. Both
+edges of `active ⇄ blocked` are derivation-based (computed at wake from
+`count_open_hard_questions`), so the FSM stays symmetric: there is no
+PI verb that says "unblock" — `blocked → active` falls out of every
+hard Q being answered — and forcing the forward edge to be eager would
+make the model harder to reason about. `wkas ask` writes content;
+`wkas wake` observes it. STATUS.md's `state` field is a cached
+projection of `QUESTIONS.md` ground truth, refreshed on every wake.
+
+The wake-time auto-flip predicate counts only **hard** open questions:
+soft open questions never gate `active → blocked` and never gate the
+`blocked → active` unblock. A topic with one hard + one soft open Q
+flips back to `active` the moment the hard one is answered, leaving
+the soft Q open for continued discussion.
+
+**Backward compatibility**. A `QUESTIONS.md` authored before the
+priority field existed is parsed as all-hard, so the original blocking
+semantic is preserved verbatim on upgrade. Unknown `*priority:*`
+labels fall back to `hard` so a typo cannot silently demote a blocking
+question.
+
+**Flags**:
+- `--hard`: mark the question cycle-blocking (`*priority: hard*`).
+  Without this flag the question is recorded as soft.
+
+**Exit codes**:
+- 0: question recorded.
+- 3 (`E_CONFLICT`): two writers raced and the second was rejected.
+- 4 (`E_NOTFOUND`): topic not found.
+
+**Examples**:
+
+    $ wkas ask crp-structure-function "Concentration range for the binding assay?"
+    ✓ ask: Q-004 (soft) appended to topic `crp-structure-function`.
+
+    $ wkas ask crp-structure-function "Is the disulfide pattern even correct?" --hard
+    ✓ ask: Q-005 (hard) appended to topic `crp-structure-function`.
+
+**See also**: `../../../references/folder-spec.md` §6 (QUESTIONS format), `../../../references/cycle-protocol.md`
+§5 (decide-step usage), `../../../references/honesty-contract.md` §6 (operational test for
+soft vs hard).
+
+### `wkas inbox-ack` — acknowledge consumed INBOX items
+
+**Audience**: LLM
+
+**Synopsis**:
+
+    wkas inbox-ack <topic> --items <id> <id> [<id> ...]
+    wkas inbox-ack <topic> --items <id>,<id>[,<id>,...]
+
+**Behavior**: Two-phase atomic clear: the LLM names the items it
+consumed (and explains how it filed each in `WORKLOG.md`); the CLI
+removes those items from `INBOX.md` in a single transaction. The PI sees
+in the next cycle's `WORKLOG.md` exactly which items were consumed and
+how, before they are cleared from the file.
+
+`--items` accepts either space-separated values (the LLM-friendly
+shape — agents naturally reach for `--items id1 id2 id3`) or a single
+comma-separated value (the legacy shape). Both produce the same id
+list. Keep all ids on one shell line; the multi-line backslash-newline
+shape breaks because the leading whitespace becomes part of the next
+argv slot.
+
+**Flags**:
+- `--items <id>...`: INBOX item IDs to clear. Accepts space-separated
+  values or a single comma-separated value.
+
+**Exit codes**:
+- 0: items cleared.
+- 3 (`E_CONFLICT`): an item ID matched an entry that was modified after
+  the cycle began.
+- 4 (`E_NOTFOUND`): topic not found, or one of the named item IDs does
+  not exist in `INBOX.md`.
+
+**Examples**:
+
+    $ wkas inbox-ack crp-structure-function --items i3 i4
+    $ wkas inbox-ack crp-structure-function --items i3,i4
+
+**See also**: `../../../references/folder-spec.md` §7 (INBOX two-phase ack model),
+`../../../references/cycle-protocol.md` §5 (decide step).
+
+---
+
+## See also
+
+- `../../../references/folder-spec.md` — the substrate schema this CLI enforces (STATUS,
+  FSM, file roles, auto-flip rules, QUESTIONS / INBOX formats)
+- `../../../references/cycle-protocol.md` — the per-cycle 6-step script that wraps `wake`,
+  `diff`, `begin-cycle`, `finish-cycle`
+- `../../../references/git-discipline.md` — branch/worktree/tag mechanics behind `init`,
+  `close`, `finish-cycle`, `begin-cycle` (snapshot refs)
+- `../../../references/honesty-contract.md` — outcome discipline driving `--outcome` and
+  `--escalation-reason` on `finish-cycle`
+- `../../../references/verifier-mandate.md` — the verifier sub-agent the LLM dispatches
+  before `finish-cycle`

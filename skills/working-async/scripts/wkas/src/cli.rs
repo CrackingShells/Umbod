@@ -16,6 +16,7 @@
 //! later leaf tasks.
 
 use clap::{Parser, Subcommand, ValueEnum};
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 /// Top-level `wkas` argument parser.
@@ -51,8 +52,11 @@ pub struct Cli {
 /// `wkas status`.
 ///
 /// Mirrors the four legal `--outcome` values from the design plan's
-/// `wkas finish-cycle` invocation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+/// `wkas finish-cycle` invocation. Doubles as the YAML enum serialised
+/// into `HANDOFF.md` frontmatter — `serde(rename_all = "kebab-case")`
+/// guarantees `proposed-resolution` / `blocked-on-questions` on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 // EXHAUSTIVE: closed set fixed by the design plan's `finish-cycle` contract;
 // adding a new outcome is a deliberate FSM change, not a forward-compat
 // extension point.
@@ -169,9 +173,14 @@ pub enum Command {
         confirm: bool,
     },
 
-    /// Last-resort STATUS frontmatter rewrite for a single topic.
-    #[command(next_help_heading = "PI read", about = "[PI] Repair corrupt STATUS")]
-    Repair { topic: String },
+    /// Last-resort schema repair for a single topic. Dry-run unless `--confirm`.
+    #[command(next_help_heading = "PI read", about = "[PI] Repair a single topic")]
+    Repair {
+        topic: String,
+        /// Acknowledgement gate; without it `repair` only prints the plan.
+        #[arg(long)]
+        confirm: bool,
+    },
 
     /// Render WORKLOG/HANDOFF for a cycle without filesystem navigation.
     #[command(next_help_heading = "PI read", about = "[Shared] Render cycle WORKLOG/HANDOFF")]
@@ -213,10 +222,13 @@ pub enum Command {
     #[command(next_help_heading = "PI signaling", about = "[Shared] Question dashboard")]
     Questions {
         /// Show questions for every topic (default: current/active topics).
-        #[arg(long)]
+        #[arg(long, conflicts_with = "topic")]
         all: bool,
-        /// Restrict to open questions.
+        /// Restrict the listing to a single topic by slug.
         #[arg(long)]
+        topic: Option<String>,
+        /// Restrict to open questions (default when neither flag is set).
+        #[arg(long, conflicts_with = "answered")]
         open: bool,
         /// Restrict to answered questions.
         #[arg(long)]
@@ -273,8 +285,17 @@ pub enum Command {
         #[arg(long, value_delimiter = ',')]
         roadmap_refs: Vec<String>,
         /// Path to a worklog file authored during the cycle.
+        ///
+        /// Takes a filesystem PATH (not inline content). Write your
+        /// reasoning trail to a temp file first, then point this flag
+        /// at it; the CLI copies the file's bytes verbatim into
+        /// `cycles/cycle-NNN/WORKLOG.md`. The flag is named `--worklog`
+        /// (not `--worklog-file`) for homogeneity with the other
+        /// finish-cycle flags (`--artifacts`, `--next-decision`,
+        /// `--escalation-reason`, …), none of which carry a `-file`
+        /// suffix.
         #[arg(long)]
-        worklog_file: PathBuf,
+        worklog: PathBuf,
         /// Required when `--outcome escalated`; free-text rationale.
         #[arg(long)]
         escalation_reason: Option<String>,
@@ -289,19 +310,87 @@ pub enum Command {
 
     // ----- LLM signaling -----
     /// Atomically append a question to QUESTIONS.md with a stable ID.
-    #[command(next_help_heading = "LLM signaling", about = "[LLM] Ask a question")]
+    ///
+    /// Default behaviour records the question with `*priority: soft*` —
+    /// the cycle keeps running and the LLM can still produce useful
+    /// work around the open question. `--hard` writes
+    /// `*priority: hard*` instead, which causes the next `wkas wake` to
+    /// observe the topic as `blocked` until the PI answers.
+    ///
+    /// Use `--hard` when the cycle genuinely cannot proceed without the
+    /// answer. Use the default when the question is steering-shaped:
+    /// "I would like guidance, but I have non-blocking work to do
+    /// while you think about it."
+    #[command(
+        next_help_heading = "LLM signaling",
+        about = "[LLM] Ask a question (soft by default; --hard to block)",
+        long_about = "Atomically append a question to QUESTIONS.md with a stable ID.\n\
+                      \n\
+                      Default behaviour records the question as soft (`*priority: soft*`): \
+                      the cycle keeps running and the LLM can still produce useful work \
+                      around the open question. Pass --hard to write `*priority: hard*`, \
+                      which causes the next `wkas wake` to observe the topic as `blocked` \
+                      until the PI answers.\n\
+                      \n\
+                      Use --hard when the cycle genuinely cannot proceed without the \
+                      answer. Use the default when the question is steering-shaped: \
+                      \"I would like guidance, but I have non-blocking work to do while \
+                      you think about it.\"\n\
+                      \n\
+                      Legacy QUESTIONS.md files authored before the priority field \
+                      existed parse as all-hard so the original blocking semantic is \
+                      preserved on upgrade."
+    )]
     Ask {
         topic: String,
         /// The question text (atomic append; do not hand-edit QUESTIONS.md).
         question: String,
+        /// Mark the question as cycle-blocking (`*priority: hard*`).
+        /// Without this flag the question is recorded as soft and the
+        /// topic stays `active`.
+        #[arg(long)]
+        hard: bool,
     },
 
     /// Acknowledge consumed INBOX items so the CLI can clear them atomically.
-    #[command(next_help_heading = "LLM signaling", about = "[LLM] Acknowledge INBOX items")]
+    ///
+    /// Each `--items` value is the lowercase 64-char SHA-256 hex digest
+    /// of an INBOX entry's normalized text. ids come from `wkas wake` /
+    /// `wkas show` output (the `inbox[].id` field in `--json` mode, or
+    /// the `[ID <hex>…]` prefix in human mode).
+    ///
+    /// `--items` accepts either space-separated values (the
+    /// LLM-friendly shape) or a single comma-separated value (the
+    /// legacy shape); both forms produce the same `Vec<String>`.
+    ///
+    /// Examples:
+    ///   wkas inbox-ack alpha --items <sha256> <sha256>
+    ///   wkas inbox-ack alpha --items <sha256>,<sha256>
+    #[command(
+        next_help_heading = "LLM signaling",
+        about = "[LLM] Acknowledge INBOX items",
+        long_about = "Acknowledge consumed INBOX items so the CLI can clear them atomically.\n\
+                      \n\
+                      Each --items value is the lowercase 64-char SHA-256 hex digest of an \
+                      INBOX entry's normalized text. ids come from `wkas wake` / `wkas show` \
+                      output (the `inbox[].id` field in --json mode, or the `[ID <hex>…]` \
+                      prefix in human mode).\n\
+                      \n\
+                      --items accepts either space-separated values (the LLM-friendly shape) \
+                      or a single comma-separated value (the legacy shape); both produce the \
+                      same id list.\n\
+                      \n\
+                      Examples:\n  \
+                      wkas inbox-ack alpha --items <sha256> <sha256>\n  \
+                      wkas inbox-ack alpha --items <sha256>,<sha256>"
+    )]
     InboxAck {
         topic: String,
-        /// Comma-separated INBOX item IDs to clear.
-        #[arg(long, value_delimiter = ',')]
+        /// INBOX item ids (lowercase 64-char SHA-256 hex). ids come
+        /// from `wkas wake` / `wkas show` output. Accepts either
+        /// space-separated values (`--items id1 id2 id3`) or a
+        /// single comma-separated value (`--items id1,id2,id3`).
+        #[arg(long, num_args = 1.., value_delimiter = ',')]
         items: Vec<String>,
     },
 }

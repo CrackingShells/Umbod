@@ -9,3 +9,49 @@
 
 #[path = "state.rs"]
 pub mod state;
+
+#[path = "topics.rs"]
+pub mod topics;
+
+#[path = "questions.rs"]
+pub mod questions;
+
+#[path = "git_ops.rs"]
+pub mod git_ops;
+
+/// `.gitignore` helper that writes the wkas-managed `.wkas/` rule
+/// inside a sentinel-bracketed block. See `src/gitignore.rs`.
+#[path = "gitignore.rs"]
+pub mod gitignore;
+
+#[path = "cycles.rs"]
+pub mod cycles;
+
+#[path = "cli.rs"]
+pub mod cli;
+
+#[path = "validate.rs"]
+pub mod validate;
+
+/// Subcommand handlers, re-exposed at the library level so integration
+/// tests under `tests/` can invoke them directly without spawning the
+/// binary. See `src/commands/mod.rs` for the audience-grouped layout.
+#[path = "commands/mod.rs"]
+pub mod commands;
+
+/// Cross-cutting UX helpers (colour, JSON envelopes, error taxonomy,
+/// glyph constants). Re-exposed at the library level so integration
+/// tests in `tests/ux_*.rs` can call the public surface directly.
+#[path = "ux/mod.rs"]
+pub mod ux;
+
+/// Cross-skill integration glue (subprocess adapters for sibling
+/// skills like `managing-roadmaps`). See `src/integration/mod.rs`.
+#[path = "integration/mod.rs"]
+pub mod integration;
+
+/// Centralised Conventional Commits message formatting for
+/// `wkas`-authored commits. Every commit produced by `wkas` flows
+/// through [`commits::format_message`].
+#[path = "commits.rs"]
+pub mod commits;

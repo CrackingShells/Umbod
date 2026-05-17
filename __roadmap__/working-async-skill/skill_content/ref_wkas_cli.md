@@ -5,11 +5,11 @@
 - [ ] Branch `task/ref-wkas-cli` from `milestone/working-async-skill`
 - [ ] `skill_md` leaf scaffolded references directory
 **Success Gates**:
-- ✅ `references/wkas-cli.md` exists, ~300–500 lines
-- ✅ All 16 commands documented with: synopsis, flags, behavior, exit codes, role tag (PI / LLM / Shared), one or two short examples
-- ✅ Top of doc has a quick-reference table grouped by audience
+- ✅ `references/wkas-cli.md` exists, ~300–500 lines (overshoot OK; 24 commands fit better near 800)
+- ✅ All 24 commands documented with: synopsis, flags, behavior, exit codes, role tag (PI / LLM / Shared), one or two short examples. *"Shared" is a tag, not a sixth audience bucket — clap's `next_help_heading` groups by the five primary audience buckets; commands that are also LLM-callable (e.g. `validate`, `log`, `search-reports`, `questions`) carry the Shared tag in the quick-reference table.*
+- ✅ Top of doc has a quick-reference table grouped by audience, with a Shared column tag for commands intended for both
 - ✅ Cross-links to `cycle-protocol.md`, `folder-spec.md`, `git-discipline.md` where commands invoke those concepts
-- ✅ Documents global flags (`--no-color`, `--json`, `--force-hook`)
+- ✅ Documents global flags (`--no-color`, `--json`)
 **References**: [R01 §wkas CLI / §PI-facing commands / §LLM-facing commands](../../../../.claude/plans/yeah-but-i-told-sequential-whale.md)
 
 ---

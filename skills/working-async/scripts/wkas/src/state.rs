@@ -628,10 +628,11 @@ impl SignalClass {
 }
 
 /// Outcome of a single auto-flip rule firing.
-// EXHAUSTIVE: each variant corresponds to one of the three deterministic
+// EXHAUSTIVE: each variant corresponds to one of the deterministic
 // rules in R01 §"Auto-flip rules" plus the stall-flip rule from
-// §"Stall detection". Any new auto-flip rule is a protocol-visible
-// addition.
+// §"Stall detection" and the active → blocked rule introduced by the
+// R01-amendment "wkas-ask softening". Any new auto-flip rule is a
+// protocol-visible addition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AutoFlipEvent {
     /// `needs-pi-review → active` because a resolution-shaped signal
@@ -640,8 +641,18 @@ pub enum AutoFlipEvent {
         /// The resolution-shaped signal that triggered the flip.
         signal: SignalClass,
     },
-    /// `blocked → active` because every question has an answer block.
+    /// `blocked → active` because every *hard* open question has been
+    /// answered. Soft open questions never gate the unblock and may
+    /// remain open after this flip fires.
     BlockedToActive,
+    /// `active → blocked` because at least one hard open question
+    /// exists in `QUESTIONS.md`. Introduced with the soft/hard split:
+    /// soft open questions are explicitly excluded from this predicate
+    /// so they no longer halt the cycle.
+    ActiveToBlocked {
+        /// Number of hard open questions observed at flip time.
+        hard_open: u32,
+    },
     /// Stall counter reached `stall_threshold` — flip to `stalled`.
     FlippedToStalled {
         /// Stall counter value at the moment of the flip (>= threshold).
@@ -885,107 +896,108 @@ fn detect_inbox_re_cycle(snapshot: Option<&Vec<u8>>, live: Option<&Vec<u8>>) -> 
 /// non-empty `*answer:*` block in the live file but did not in the
 /// snapshot, return the question's ID.
 ///
-/// Question format (per design):
-/// ```text
-/// ## Q-001
-/// *question:* what should we do?
-/// *answer:*
-/// ```
-/// (empty `*answer:*` block = open; non-empty = answered.)
+/// Defers to [`crate::questions::parse_questions_from_str`] for the
+/// canonical parse. Malformed inputs are treated as "no signal" — the
+/// `validate` module surfaces malformation as a separate user-facing
+/// warning, so silently best-effort'ing the auto-flip path keeps the
+/// FSM monotone.
 fn detect_question_answered(
     snapshot: Option<&Vec<u8>>,
     live: Option<&Vec<u8>>,
 ) -> Option<String> {
+    use crate::questions::parse_questions_from_str;
     let live_str = std::str::from_utf8(live?.as_slice()).ok()?;
     let snap_str = snapshot
         .and_then(|b| std::str::from_utf8(b.as_slice()).ok())
         .unwrap_or("");
-    let live_answers = parse_answer_blocks(live_str);
-    let snap_answers = parse_answer_blocks(snap_str);
-    for (id, live_body) in live_answers {
-        if live_body.trim().is_empty() {
+    let live_qs = parse_questions_from_str(Path::new("<live>"), live_str).ok()?;
+    let snap_qs = parse_questions_from_str(Path::new("<snapshot>"), snap_str).unwrap_or_default();
+    let snap_open: HashMap<&str, bool> = snap_qs
+        .iter()
+        .map(|q| (q.id.as_str(), q.is_open()))
+        .collect();
+    for q in live_qs {
+        if q.is_open() {
             continue;
         }
-        let snap_body = snap_answers.get(&id).map(String::as_str).unwrap_or("");
-        if snap_body.trim().is_empty() {
-            return Some(id);
+        // Live answer is non-empty. Open in snapshot (or absent) → fresh
+        // answer → resolution-shaped signal.
+        if snap_open.get(q.id.as_str()).copied().unwrap_or(true) {
+            return Some(q.id);
         }
     }
     None
 }
 
-/// Parse a QUESTIONS.md-shaped string into `{question_id: answer_body}`.
-fn parse_answer_blocks(text: &str) -> HashMap<String, String> {
-    let mut out: HashMap<String, String> = HashMap::new();
-    let mut current_id: Option<String> = None;
-    let mut in_answer = false;
-    let mut answer_buf = String::new();
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("## ") {
-            // Flush previous block before starting a new one.
-            if let Some(id) = current_id.take() {
-                if in_answer {
-                    out.insert(id, std::mem::take(&mut answer_buf));
-                }
-            }
-            current_id = Some(rest.trim().to_owned());
-            in_answer = false;
-            answer_buf.clear();
-        } else if line.trim_start().starts_with("*answer:*") {
-            in_answer = true;
-            answer_buf.clear();
-            // Capture any inline content after `*answer:*` on the same line.
-            if let Some((_, tail)) = line.split_once("*answer:*") {
-                answer_buf.push_str(tail.trim());
-            }
-        } else if in_answer {
-            // `*question:*` on a subsequent line ends the answer block.
-            if line.trim_start().starts_with("*question:*") {
-                in_answer = false;
-            } else {
-                if !answer_buf.is_empty() {
-                    answer_buf.push('\n');
-                }
-                answer_buf.push_str(line);
-            }
-        }
-    }
-    if let Some(id) = current_id {
-        if in_answer {
-            out.insert(id, answer_buf);
-        }
-    }
-    out
-}
-
-/// Count open questions in a `QUESTIONS.md`-shaped file. A question is
-/// open iff its `*answer:*` block is empty (whitespace-only).
+/// Count open questions in a `QUESTIONS.md`-shaped file under `topic_root`,
+/// regardless of priority.
+///
+/// A question is open iff its `*answer:*` block is empty (whitespace-only)
+/// per [`crate::questions::Question::is_open`]. Missing file → zero.
+///
+/// This function is a thin shim that delegates to
+/// [`crate::questions::count_open_at`]; the strict parser lives in the
+/// `questions` module per the module split done in the leaf task. Kept
+/// here only to preserve the existing `state::count_open_questions`
+/// public API consumed by the auto-flip integration tests.
+///
+/// FSM-driving callers should prefer [`count_open_hard_questions`]
+/// instead — only hard open questions gate the topic state, so the
+/// unrestricted count over-counts soft steering questions and would
+/// keep a topic blocked indefinitely.
 ///
 /// # Errors
 ///
-/// Returns [`std::io::Error`] for any non-`NotFound` read failure.
-/// Missing file is treated as zero open questions.
+/// Returns [`std::io::Error`] for any non-`NotFound` read failure or
+/// any strict-parse failure (mapped to `InvalidData`).
 pub fn count_open_questions(topic_root: &Path) -> std::io::Result<usize> {
     let path = topic_root.join("QUESTIONS.md");
-    let raw = match fs::read_to_string(&path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(e) => return Err(e),
-    };
-    let mut total: usize = 0;
-    let mut open: usize = 0;
-    for (_id, body) in parse_answer_blocks(&raw) {
-        total += 1;
-        if body.trim().is_empty() {
-            open += 1;
-        }
+    match crate::questions::count_open_at(&path) {
+        Ok(n) => Ok(n),
+        Err(crate::questions::QuestionsError::Io { source, .. }) => Err(source),
+        Err(other) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("invalid QUESTIONS.md at {}: {other}", path.display()),
+        )),
     }
-    let _ = total;
-    Ok(open)
 }
 
-/// Apply the three auto-flip rules from R01 §"Auto-flip rules" plus
-/// the stall-counter rule from §"Stall detection".
+/// Count *hard* open questions in `QUESTIONS.md` under `topic_root`.
+///
+/// This is the predicate the wake-time auto-flip rules use to decide
+/// whether a topic should be observed as `blocked`:
+///
+/// - `Active → Blocked` fires when this count is `>= 1`.
+/// - `Blocked → Active` fires when this count is `0`.
+///
+/// Soft open questions surface in `wkas asks` / `wkas questions` but
+/// are deliberately excluded from this count: a soft question records
+/// a steering question without halting the cycle. Legacy questions
+/// authored before the priority field existed parse as
+/// [`crate::questions::QuestionPriority::Hard`] (the `Default` impl) so
+/// they continue to gate the FSM.
+///
+/// Missing file → zero.
+///
+/// # Errors
+///
+/// Returns [`std::io::Error`] for any non-`NotFound` read failure or
+/// any strict-parse failure (mapped to `InvalidData`).
+pub fn count_open_hard_questions(topic_root: &Path) -> std::io::Result<usize> {
+    let path = topic_root.join("QUESTIONS.md");
+    match crate::questions::count_open_hard_at(&path) {
+        Ok(n) => Ok(n),
+        Err(crate::questions::QuestionsError::Io { source, .. }) => Err(source),
+        Err(other) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("invalid QUESTIONS.md at {}: {other}", path.display()),
+        )),
+    }
+}
+
+/// Apply the auto-flip rules from R01 §"Auto-flip rules" plus the
+/// stall-counter rule from §"Stall detection" and the active → blocked
+/// rule introduced by the R01-amendment "wkas-ask softening".
 ///
 /// Mutates `status.state` in place when a rule fires; returns the list
 /// of fired events (possibly empty). Does NOT persist the mutated
@@ -995,9 +1007,19 @@ pub fn count_open_questions(topic_root: &Path) -> std::io::Result<usize> {
 /// Rules (evaluated in order):
 /// 1. `NeedsPiReview → Active` iff
 ///    [`classify_signal`]`(...).is_resolution_shaped()`.
-/// 2. `Blocked → Active` iff [`count_open_questions`]` == 0`.
-/// 3. `Active → Stalled` iff the stall counter reached
-///    `status.stall_threshold`.
+/// 2. `Blocked → Active` iff [`count_open_hard_questions`]` == 0`.
+///    Soft open questions do not gate this transition: they record a
+///    steering question without halting the cycle, so the topic
+///    unblocks as soon as the last *hard* question is answered.
+/// 3. `Active → Blocked` iff [`count_open_hard_questions`]` >= 1`.
+///    This replaces the previous "ask synchronously flips state"
+///    behaviour: `wkas ask` no longer mutates STATUS itself, so the
+///    blocked state is derived at wake-time from the file content.
+///    Soft questions are deliberately excluded so they never produce
+///    a spurious flip.
+/// 4. `Active → Stalled` iff the stall counter reached
+///    `status.stall_threshold` (only evaluated when rule 3 did not
+///    already flip the topic to blocked).
 ///
 /// `Stalled` itself is never auto-flipped out of — only `wkas resume`
 /// exits, per the design.
@@ -1022,16 +1044,39 @@ pub fn auto_flip(
             }
         }
         TopicState::Blocked => {
-            if count_open_questions(topic_root)? == 0 {
+            // EXPLICIT: only *hard* open questions gate the unblock.
+            // A blocked topic with one hard + one soft Q unblocks as
+            // soon as the hard one is answered; the soft Q is
+            // surfaced in dashboards but does not pin the topic in
+            // `blocked`.
+            if count_open_hard_questions(topic_root)? == 0 {
                 status.state = TopicState::Active;
                 events.push(AutoFlipEvent::BlockedToActive);
             }
         }
         TopicState::Active => {
-            let counter = read_stall_counter(topic_root)?;
-            if counter >= status.stall_threshold {
-                status.state = TopicState::Stalled;
-                events.push(AutoFlipEvent::FlippedToStalled { counter });
+            // Rule 3: active → blocked when any hard open Q exists.
+            // CAST: `count_open_hard_questions` returns `usize` but
+            // the event payload pins the count as `u32` because the
+            // FSM never deals with > u32::MAX questions per topic;
+            // the saturating cast keeps the public schema stable.
+            let hard_open = count_open_hard_questions(topic_root)?;
+            if hard_open >= 1 {
+                status.state = TopicState::Blocked;
+                let hard_open_u32 = u32::try_from(hard_open).unwrap_or(u32::MAX);
+                events.push(AutoFlipEvent::ActiveToBlocked {
+                    hard_open: hard_open_u32,
+                });
+            } else {
+                // Rule 4: stall flip only when not already flipped to
+                // blocked this wake (a topic with hard open Qs is
+                // demonstrably *not* idle — counting it as stalled
+                // would double-flag the brake).
+                let counter = read_stall_counter(topic_root)?;
+                if counter >= status.stall_threshold {
+                    status.state = TopicState::Stalled;
+                    events.push(AutoFlipEvent::FlippedToStalled { counter });
+                }
             }
         }
         // Stalled, Paused, Closed: no auto-flip per design.

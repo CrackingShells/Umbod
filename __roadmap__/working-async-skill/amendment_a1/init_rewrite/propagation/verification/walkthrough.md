@@ -3,17 +3,18 @@
 **Goal**: Drive the full asymmetric-async loop end-to-end on a real but low-stakes topic. Mirrors the design plan's verification walkthrough section.
 **Pre-conditions**:
 - [ ] Branch `task/walkthrough-verification` from `milestone/working-async-skill`
-- [ ] All CLI commands implemented (`cmd_*` leaves done)
-- [ ] Pre-commit hook installer verified (`precommit_hook` leaf done)
-- [ ] Cross-skill integration verified (`existing_skill_xrefs` leaf done)
-- [ ] Skill content (SKILL.md + 6 references) drafted (parallel chain done)
+- [ ] All P1+P2+P3 amendment-A1 leaves done (impl + docs + tests reflect post-A1 design)
+- [ ] All original campaign leaves done (cli/* + skill_content/* + integration/precommit_hook + integration/existing_skill_xrefs)
+- [ ] Pre-flight: `cargo build --release` clean; `wkas` on PATH
+- [ ] Fresh sandbox at `tests/test_2/` (the prior `tests/test_1/` reproduced the pre-A1 drift; do not reuse)
 **Success Gates**:
 - ✅ All 12 verification steps from the design plan pass on the chosen topic
+- ✅ `wkas init <slug>` makes `__threads__/<slug>/INTENT.md` accessible at the project-root path on main; PI edits the file in place at that path; subsequent `wkas ack` commits with `pi-ack(<slug>):`
 - ✅ `git checkout cycle/<topic>/<NNN>` reproduces any cycle exactly
 - ✅ Cycle dirs are byte-for-byte unchanged after later cycles execute
 - ✅ State transitions match the FSM exactly (no illegal transitions observed)
 - ✅ A KT-style report capturing wins, surprises, and follow-ups is produced under `__reports__/`
-**References**: [R01 §Verification walkthrough (12 steps)](../../../../../../.claude/plans/yeah-but-i-told-sequential-whale.md)
+**References**: [R01 §Verification walkthrough (12 steps)](../../../../../../.claude/plans/yeah-but-i-told-sequential-whale.md), [R02 gap analysis](../../../../../__reports__/A1/working_async_pi_workflow_drift/00-gap_analysis_v0.md), [R03 architecture](../../../../../__reports__/A1/working_async_pi_workflow_drift/01-architecture_v0.md)
 
 ---
 

@@ -1,0 +1,442 @@
+//! Integration tests for `wkas init` (post-amendment-A1 semantics).
+//!
+//! Each test creates an isolated temp git repo, calls
+//! [`wkas::commands::pi::init::run_init`] directly (no binary spawn),
+//! and asserts on the on-disk + git outcome. The post-A1 contract:
+//! files land under `<project_root>/__threads__/<slug>/` on `main`,
+//! `topic/<slug>` is created from that scaffold commit, and no
+//! worktree directory is created under `<project_root>/.wkas/`.
+//!
+//! `wkas init` does write a wkas-managed `.wkas/` rule into
+//! `<project_root>/.gitignore` so machine-local runtime state under
+//! `<topic_root>/.wkas/` (ack marker, stall counter, `cycle.lock`)
+//! does not surface as untracked clutter in `git status`. The block
+//! is sentinel-bracketed and idempotent across topics; user-authored
+//! rules outside the block are preserved verbatim. See the dedicated
+//! tests below.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use git2::{BranchType, Repository};
+use tempfile::tempdir;
+use wkas::commands::pi::init::run_init;
+use wkas::git_ops::HOOK_SENTINEL;
+
+/// Initialise a fresh repo at `dir` with one `main` commit.
+fn init_repo_with_main_commit(dir: &Path) -> Repository {
+    let repo = Repository::init(dir).expect("init");
+    {
+        let mut cfg = repo.config().expect("config");
+        cfg.set_str("user.name", "wkas-test").unwrap();
+        cfg.set_str("user.email", "wkas-test@invalid.local").unwrap();
+    }
+    fs::write(dir.join("README.md"), "init\n").unwrap();
+    {
+        let mut idx = repo.index().expect("index");
+        idx.add_path(Path::new("README.md")).unwrap();
+        idx.write().unwrap();
+        let tree_oid = idx.write_tree().unwrap();
+        let tree = repo.find_tree(tree_oid).unwrap();
+        let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[]).unwrap();
+    }
+    let current_name: Option<String> = {
+        let head = repo.head().unwrap();
+        head.shorthand().map(str::to_owned)
+    };
+    if let Some(name) = current_name {
+        if name != "main" {
+            let mut branch = repo.find_branch(&name, BranchType::Local).unwrap();
+            branch.rename("main", false).unwrap();
+            repo.set_head("refs/heads/main").unwrap();
+        }
+    }
+    repo
+}
+
+fn git_cli_available() -> bool {
+    Command::new("git").arg("--version").output().is_ok()
+}
+
+#[test]
+fn cmd_init_happy_path_writes_templates_and_commits_on_main() {
+    if !git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+
+    let gitignore_path = dir.path().join(".gitignore");
+
+    run_init("my-topic", dir.path(), false).expect("init must succeed");
+
+    // Four template files exist under the project root's __threads__/<slug>/.
+    let topic_root = dir.path().join("__threads__").join("my-topic");
+    for name in ["STATUS.md", "INTENT.md", "INBOX.md", "QUESTIONS.md"] {
+        assert!(
+            topic_root.join(name).is_file(),
+            "missing template `{name}` under {}",
+            topic_root.display()
+        );
+    }
+
+    // STATUS.md has the expected frontmatter defaults.
+    let status_body = fs::read_to_string(topic_root.join("STATUS.md")).unwrap();
+    assert!(status_body.contains("topic: my-topic"));
+    assert!(status_body.contains("state: active"));
+    assert!(status_body.contains("priority: normal"));
+    assert!(status_body.contains("review_cadence: per-cycle"));
+    assert!(status_body.contains("stall_threshold: 3"));
+
+    // HEAD is on `main` and the scaffold commit's tree contains the
+    // four PI files at the expected path.
+    let head_ref = repo.head().unwrap();
+    assert_eq!(head_ref.shorthand(), Some("main"));
+    let head_commit = head_ref.peel_to_commit().unwrap();
+    let head_tree = head_commit.tree().unwrap();
+    let threads_entry = head_tree
+        .get_name("__threads__")
+        .expect("`__threads__` tree must exist on main");
+    let threads_tree = threads_entry
+        .to_object(&repo)
+        .unwrap()
+        .into_tree()
+        .expect("`__threads__` must be a tree");
+    let topic_entry = threads_tree
+        .get_name("my-topic")
+        .expect("`my-topic` tree must exist under `__threads__`");
+    let topic_tree = topic_entry
+        .to_object(&repo)
+        .unwrap()
+        .into_tree()
+        .expect("`my-topic` must be a tree");
+    for name in ["STATUS.md", "INTENT.md", "INBOX.md", "QUESTIONS.md"] {
+        assert!(
+            topic_tree.get_name(name).is_some(),
+            "scaffold commit's tree must contain `{name}` under __threads__/my-topic/"
+        );
+    }
+
+    // The scaffold commit's message is exactly the conventional form.
+    let msg = head_commit.message().unwrap_or("");
+    assert_eq!(msg.trim(), "feat(my-topic): scaffold topic");
+
+    // `topic/my-topic` exists and points at the same commit as `main`.
+    let topic_branch = repo
+        .find_branch("topic/my-topic", BranchType::Local)
+        .expect("topic/my-topic branch must exist");
+    let topic_commit = topic_branch.get().peel_to_commit().unwrap();
+    assert_eq!(
+        topic_commit.id(),
+        head_commit.id(),
+        "topic/my-topic must point at the same commit as main HEAD",
+    );
+
+    // Pre-commit hook is installed in the main repo's hooks dir with the sentinel.
+    let hook = dir.path().join(".git").join("hooks").join("pre-commit");
+    let hook_body = fs::read_to_string(&hook).unwrap();
+    assert!(hook_body.contains(HOOK_SENTINEL));
+    assert!(hook_body.contains("wkas validate"));
+
+    // .gitignore exists, carries the wkas-managed `.wkas/` rule
+    // inside the sentinel-bracketed block.
+    let gitignore_after = fs::read_to_string(&gitignore_path).expect(".gitignore must exist");
+    assert!(
+        gitignore_after.contains("\n.wkas/\n") || gitignore_after.starts_with(".wkas/\n"),
+        "`.wkas/` rule missing in .gitignore: {gitignore_after}",
+    );
+    assert!(
+        gitignore_after.contains("# >>> wkas-managed (do not edit between these markers) >>>"),
+        "opening sentinel missing: {gitignore_after}",
+    );
+    assert!(
+        gitignore_after.contains("# <<< wkas-managed <<<"),
+        "closing sentinel missing: {gitignore_after}",
+    );
+}
+
+#[test]
+fn cmd_init_writes_wkas_gitignore_rule() {
+    if !git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+
+    let gitignore_path = dir.path().join(".gitignore");
+    assert!(
+        !gitignore_path.exists(),
+        "fixture precondition: .gitignore must not exist before init",
+    );
+
+    run_init("alpha", dir.path(), false).expect("init must succeed");
+
+    let body = fs::read_to_string(&gitignore_path).expect(".gitignore must exist after init");
+    let lines: Vec<&str> = body.lines().collect();
+    let begin_idx = lines
+        .iter()
+        .position(|l| l.trim_end() == "# >>> wkas-managed (do not edit between these markers) >>>")
+        .expect("opening sentinel must be present");
+    let end_idx = lines
+        .iter()
+        .position(|l| l.trim_end() == "# <<< wkas-managed <<<")
+        .expect("closing sentinel must be present");
+    assert!(
+        end_idx > begin_idx,
+        "closing sentinel must follow opening sentinel",
+    );
+    let inside: Vec<&&str> = lines[(begin_idx + 1)..end_idx].iter().collect();
+    assert!(
+        inside.iter().any(|l| l.trim_end() == ".wkas/"),
+        "`.wkas/` rule must be inside the sentinel block: {body}",
+    );
+}
+
+#[test]
+fn cmd_init_gitignore_idempotent() {
+    if !git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+
+    run_init("alpha", dir.path(), false).expect("first init must succeed");
+    run_init("bravo", dir.path(), false).expect("second init must succeed");
+
+    let body = fs::read_to_string(dir.path().join(".gitignore"))
+        .expect(".gitignore must exist after init");
+    let wkas_count = body.lines().filter(|l| l.trim_end() == ".wkas/").count();
+    assert_eq!(
+        wkas_count, 1,
+        "`.wkas/` rule must appear exactly once across topics: {body}",
+    );
+    let begin_count = body
+        .lines()
+        .filter(|l| l.trim_end() == "# >>> wkas-managed (do not edit between these markers) >>>")
+        .count();
+    let end_count = body
+        .lines()
+        .filter(|l| l.trim_end() == "# <<< wkas-managed <<<")
+        .count();
+    assert_eq!(begin_count, 1, "opening sentinel must appear once: {body}");
+    assert_eq!(end_count, 1, "closing sentinel must appear once: {body}");
+}
+
+#[test]
+fn cmd_init_gitignore_preserves_user_rules() {
+    if !git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+
+    // Pre-populate .gitignore with user rules and commit so the dirty
+    // check inside run_init does not refuse.
+    let gitignore_path = dir.path().join(".gitignore");
+    fs::write(&gitignore_path, "target/\nnode_modules/\n").unwrap();
+    {
+        let mut idx = repo.index().unwrap();
+        idx.add_path(Path::new(".gitignore")).unwrap();
+        idx.write().unwrap();
+        let tree_oid = idx.write_tree().unwrap();
+        let tree = repo.find_tree(tree_oid).unwrap();
+        let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
+        let parent = repo.head().unwrap().peel_to_commit().unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "add user gitignore", &tree, &[&parent])
+            .unwrap();
+    }
+
+    run_init("alpha", dir.path(), false).expect("init must succeed");
+
+    let body = fs::read_to_string(&gitignore_path).expect(".gitignore must exist after init");
+    assert!(
+        body.contains("target/\n"),
+        "user rule `target/` must be preserved verbatim: {body}",
+    );
+    assert!(
+        body.contains("node_modules/\n"),
+        "user rule `node_modules/` must be preserved verbatim: {body}",
+    );
+    assert!(
+        body.contains(".wkas/"),
+        "wkas-managed `.wkas/` rule must be appended: {body}",
+    );
+    // User rules must come before the sentinel block (we append).
+    let target_pos = body.find("target/").unwrap();
+    let sentinel_pos = body
+        .find("# >>> wkas-managed")
+        .expect("sentinel must be present");
+    assert!(
+        target_pos < sentinel_pos,
+        "wkas block must be appended after user rules, not prepended: {body}",
+    );
+}
+
+#[test]
+fn cmd_init_no_worktree_dir_created() {
+    if !git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+
+    run_init("my-topic", dir.path(), false).expect("init must succeed");
+
+    let worktrees_dir = dir.path().join(".wkas").join("worktrees");
+    assert!(
+        !worktrees_dir.exists(),
+        "`.wkas/worktrees/` must not exist after init (post-A1 worktree creation \
+         is the LLM runtime's responsibility); found at {}",
+        worktrees_dir.display(),
+    );
+}
+
+/// Architectural-invariant guard: `wkas init` must never create
+/// `<project_root>/.wkas/worktrees/`. The amendment-A1 contract puts
+/// worktree creation entirely in the LLM runtime's lane; if a future
+/// regression silently re-introduces a `git worktree add` call inside
+/// `run_init`, this test fails loudly the next time the suite runs.
+///
+/// The sibling [`cmd_init_no_worktree_dir_created`] covers the same
+/// invariant, but is co-located with the broader happy-path checks.
+/// This dedicated guard is named after the invariant so a future
+/// breakage shows up in test output as a one-line failure message that
+/// pinpoints the architectural rule, not a side effect.
+#[test]
+fn cmd_init_never_creates_wkas_worktrees_dir() {
+    if !git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+
+    let worktrees_dir = dir.path().join(".wkas").join("worktrees");
+    assert!(
+        !Path::new(&worktrees_dir).exists(),
+        "fixture precondition: `.wkas/worktrees/` must not exist before init",
+    );
+
+    run_init("guard-topic", dir.path(), false).expect("init must succeed");
+
+    assert!(
+        !Path::new(&worktrees_dir).exists(),
+        "regression: `wkas init` must never create `{}`; the LLM runtime owns \
+         worktree creation per amendment A1 (R02 architecture report)",
+        worktrees_dir.display(),
+    );
+}
+
+#[test]
+fn cmd_init_rejects_invalid_slug_uppercase() {
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    let err = run_init("BadSlug", dir.path(), false).unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("invalid topic slug"), "unexpected msg: {msg}");
+}
+
+#[test]
+fn cmd_init_rejects_invalid_slug_leading_digit() {
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    let err = run_init("9topic", dir.path(), false).unwrap_err();
+    assert!(err.to_string().contains("invalid topic slug"));
+}
+
+#[test]
+fn cmd_init_rejects_invalid_slug_empty() {
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    let err = run_init("", dir.path(), false).unwrap_err();
+    assert!(err.to_string().contains("invalid topic slug"));
+}
+
+#[test]
+fn cmd_init_rejects_invalid_slug_with_spaces() {
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    let err = run_init("bad slug", dir.path(), false).unwrap_err();
+    assert!(err.to_string().contains("invalid topic slug"));
+}
+
+#[test]
+fn cmd_init_rejects_collision_with_existing_topic() {
+    if !git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+
+    // Pre-create the topic dir under __threads__ in the main working tree.
+    let main_topic_dir = dir.path().join("__threads__").join("dup");
+    fs::create_dir_all(&main_topic_dir).unwrap();
+
+    let err = run_init("dup", dir.path(), false).unwrap_err();
+    assert!(
+        err.to_string().contains("already exists"),
+        "unexpected msg: {err}"
+    );
+}
+
+#[test]
+fn cmd_init_rejects_dirty_main_working_tree() {
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+
+    // Dirty the tracked README in the main working tree.
+    fs::write(dir.path().join("README.md"), "modified\n").unwrap();
+
+    let err = run_init("topic-x", dir.path(), false).unwrap_err();
+    let s = err.to_string();
+    assert!(
+        s.contains("uncommitted") || s.contains("dirty") || s.contains("commit or stash"),
+        "expected dirty-tree error, got: {s}"
+    );
+}
+
+#[test]
+fn cmd_init_rejects_existing_topic_branch() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+
+    // Manually create the branch first.
+    let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
+    repo.branch("topic/existing", &head_commit, false).unwrap();
+
+    let err = run_init("existing", dir.path(), false).unwrap_err();
+    assert!(
+        err.to_string().contains("already exists"),
+        "unexpected msg: {err}"
+    );
+}
+
+#[test]
+fn cmd_init_is_idempotent_for_hook_across_topics() {
+    if !git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+
+    run_init("topic-a", dir.path(), false).expect("first init");
+
+    // Hook installed once.
+    let hook = dir.path().join(".git").join("hooks").join("pre-commit");
+    let body_a = fs::read_to_string(&hook).unwrap();
+    assert!(body_a.contains(HOOK_SENTINEL));
+
+    run_init("topic-b", dir.path(), false).expect("second init");
+
+    let body_b = fs::read_to_string(&hook).unwrap();
+    assert_eq!(body_a, body_b, "hook must not be rewritten on second init");
+}

@@ -28,12 +28,12 @@ Implement all 16 `wkas` commands (init, status, show, asks, next, validate, paus
 ## Status
 ```mermaid
 graph TD
-    cmd_pi_lifecycle[cmd_pi_lifecycle]:::planned
-    cmd_pi_read[cmd_pi_read]:::planned
-    cmd_pi_signaling[cmd_pi_signaling]:::planned
-    cmd_llm_cycle[cmd_llm_cycle]:::planned
-    cmd_llm_signaling[cmd_llm_signaling]:::planned
-    cmd_ux_polish[cmd_ux_polish]:::planned
+    cmd_pi_lifecycle[cmd_pi_lifecycle]:::done
+    cmd_pi_read[cmd_pi_read]:::done
+    cmd_pi_signaling[cmd_pi_signaling]:::done
+    cmd_llm_cycle[cmd_llm_cycle]:::done
+    cmd_llm_signaling[cmd_llm_signaling]:::done
+    cmd_ux_polish[cmd_ux_polish]:::done
     integration[Pre-commit hook and cross-skill integration]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -45,12 +45,12 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `cmd_pi_lifecycle.md` | 📄 Leaf Task | ⬜ Planned |
-| `cmd_pi_read.md` | 📄 Leaf Task | ⬜ Planned |
-| `cmd_pi_signaling.md` | 📄 Leaf Task | ⬜ Planned |
-| `cmd_llm_cycle.md` | 📄 Leaf Task | ⬜ Planned |
-| `cmd_llm_signaling.md` | 📄 Leaf Task | ⬜ Planned |
-| `cmd_ux_polish.md` | 📄 Leaf Task | ⬜ Planned |
+| `cmd_pi_lifecycle.md` | 📄 Leaf Task | ✅ Done |
+| `cmd_pi_read.md` | 📄 Leaf Task | ✅ Done |
+| `cmd_pi_signaling.md` | 📄 Leaf Task | ✅ Done |
+| `cmd_llm_cycle.md` | 📄 Leaf Task | ✅ Done |
+| `cmd_llm_signaling.md` | 📄 Leaf Task | ✅ Done |
+| `cmd_ux_polish.md` | 📄 Leaf Task | ✅ Done |
 | `integration/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
