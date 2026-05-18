@@ -112,12 +112,13 @@ ids you see are the ids the CLI accepts — no transformation needed.
 
 ## 4. I am done with the cycle
 
-Before invoking `finish-cycle`, every file you (or your sub-agents)
-produced must be committed. `wkas finish-cycle` refuses (`E_REFUSED`,
-exit 7) on any uncommitted, non-gitignored file — there is no prefix
-exemption. Use the `committing-changes` skill for commit-message
-discipline as work proceeds; this L3 gate is the last-line-of-defence
-catch for the honesty contract (`honesty-contract.md` §5).
+**Commit every file you (or your sub-agents) produced.** Use the
+`committing-changes` skill for commit-message discipline as work
+proceeds — one commit per logical change, not a single end-of-cycle
+dump. `wkas finish-cycle` refuses (`E_REFUSED`, exit 7) on any
+uncommitted, non-gitignored file: there is no prefix exemption. This
+L3 gate is the last-line-of-defence catch for the honesty contract
+(`honesty-contract.md` §5).
 
 `--artifacts` and `--roadmap-refs` play different roles:
 

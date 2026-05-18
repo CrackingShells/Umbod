@@ -131,13 +131,13 @@ Bounded cycle. Three non-negotiable rules:
 1. **Delegate substantive work to sub-agent threads.** The orchestrator
    thread stays small: it dispatches, integrates results, and writes the
    handoff. Sub-agents own implementation, search, and analysis.
-2. **Always produce at least one stakeholder-reviewable report** under
-   `__reports__/<topic>/`. Before writing, consult the `writing-reports`
-   skill — invoke it via the Skill tool, or read its `SKILL.md`
-   navigation table directly. That taxonomy evolves and is the single
-   source of truth for which report types exist and when each fits;
-   pick the type from there based on the cycle's situation rather than
-   from memory.
+2. **Follow instructions in skill `/writing-reports`** to produce at
+   least one stakeholder-reviewable report under `__reports__/<topic>/`.
+   That skill is the single source of truth for which report types
+   exist, when each fits, and what each one owes (frontmatter, sections,
+   the model-first / no-code-dump contract). Pick the type from there
+   based on the cycle's situation; do not pick from memory or invent a
+   shape.
 3. **Operate under the honesty contract.** Every artifact you write
    is committed before `finish-cycle` (use the `committing-changes`
    skill; `managing-roadmaps`' 1-step-1-commit handles decomposed
@@ -149,13 +149,15 @@ Bounded cycle. Three non-negotiable rules:
    `references/honesty-contract.md` on your first cycle if you have
    not.
 
-**Verifier dispatch.** Before calling `finish-cycle`, paste the canonical
-dispatch directive from `verifier-mandate.md` §5 into the sub-agent
-prompt verbatim, filling only `<topic>` and `<N>`. The verifier derives
-its own input set — including the bounded enumeration of the cycle's
-touched files — per the mandate; the orchestrator does not name artifact
-paths in the prompt. The returned verdict block goes into `HANDOFF.md`
-verbatim. A non-aligned verdict does not block `finish-cycle` — it is
+**Verifier dispatch.** **Dispatch the verifier sub-agent using the
+canonical directive in `verifier-mandate.md` §5** — paste it verbatim
+into the sub-agent prompt, fill only `<topic>` and `<N>`. The verifier
+derives its own input set (including the bounded enumeration of the
+cycle's touched files) per the mandate; the orchestrator does not name
+artifact paths in the prompt. **Paste the returned verdict block into
+`HANDOFF.md` verbatim** — frontmatter on top, the four lanes
+(`inbox-coverage`, `intent-tracking`, `work-depth`, `recommended-action`)
+land in the body. This step runs before `finish-cycle`. A non-aligned verdict does not block `finish-cycle` — it is
 signal for the PI, not a gate — but it should change the outcome
 (typically `open` plus a remediation note rather than
 `proposed-resolution`, or `escalated` on `drift-detected`).

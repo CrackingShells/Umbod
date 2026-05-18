@@ -107,11 +107,10 @@ prompt-template churn.
 - Read this file once per cycle (it's small; subsequent cycles read
   from the cache).
 - Include the §4 dispatch directive in every sub-agent prompt.
-- Before `wkas finish-cycle`: run `git status`. If anything is
-  uncommitted and not gitignored, commit it (or remove if exploratory).
-  `wkas finish-cycle` will refuse on untraced working-tree state — see
-  the L3 gate semantics under `wkas-patterns.md` §4. The L3 gate is the
-  structural enforcer that makes this rule load-bearing in code.
+- **Run `git status` and commit every non-gitignored uncommitted file**
+  (or remove if exploratory) before `finish-cycle`. The L3 gate refuses
+  on untraced working-tree state — see `wkas-patterns.md` §4. The gate
+  is the structural enforcer that makes this rule load-bearing in code.
 
 ## 6. Promote-to-Code triggers
 
