@@ -351,14 +351,8 @@ pub fn run_questions_to<W: std::io::Write>(
         })?;
 
         // Determine AnswerMode from flags + question state.
-        // Parse questions first to learn whether the target Q is open.
-        // Map parse errors (malformed file) through the stable taxonomy so
-        // callers see E_SCHEMA / E_IO rather than the raw parser message.
-        let _qs = parse_questions(&resolved.questions_path)
-            .map_err(|e| anyhow!(map_questions_error(topic_slug, e)))?;
-
-        // If the file is empty/absent (qs is empty) and the id doesn't
-        // exist, QuestionNotFound is surfaced by set_answer; fall through.
+        // If the file is empty/absent and the id doesn't exist,
+        // QuestionNotFound is surfaced by set_answer; fall through.
         let mode = if overwrite {
             AnswerMode::Overwrite
         } else if append {
