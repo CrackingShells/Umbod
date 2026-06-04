@@ -788,11 +788,11 @@ pub fn set_answer(
                 // *answer:* line itself).
                 body_start_idx = Some(i + 1);
                 body_end_idx = Some(i + 1); // default: no continuation lines
-                for j in (i + 1)..lines.len() {
-                    if lines[j].starts_with("## ") {
+                for (k, continuation) in lines.iter().enumerate().skip(i + 1) {
+                    if continuation.starts_with("## ") {
                         break;
                     }
-                    body_end_idx = Some(j + 1);
+                    body_end_idx = Some(k + 1);
                 }
                 break;
             }

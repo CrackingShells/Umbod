@@ -315,7 +315,7 @@ pub fn run_questions_to<W: std::io::Write>(
         let q_id = id.expect("--id required with --answer (clap enforces)");
 
         // Validate --id shape: must match Q-NNN (Q- prefix + digits).
-        let id_valid = q_id.strip_prefix("Q-").map_or(false, |rest| {
+        let id_valid = q_id.strip_prefix("Q-").is_some_and(|rest| {
             !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())
         });
         if !id_valid {

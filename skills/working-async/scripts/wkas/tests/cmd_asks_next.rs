@@ -73,7 +73,7 @@ fn default_status(slug: &str, state: TopicState) -> StatusFrontmatter {
 /// Drive the digest path: no filters set → digest mode.
 fn run_digest_str(root: &Path, json: bool) -> String {
     let mut buf: Vec<u8> = Vec::new();
-    run_questions_to(root, false, None, false, false, json, true, &mut buf)
+    run_questions_to(root, false, None, false, false, None, None, false, false, json, true, &mut buf)
         .expect("questions digest must succeed");
     String::from_utf8(buf).unwrap()
 }

@@ -79,7 +79,7 @@ see the same `__threads__/<slug>/` files because they are committed on
 | `STATUS.md` | explicit overrides → `paused` / `closed` / `active`; priority; `stall_threshold`; `review_cadence` | auto-updates after every cycle: `state` (→ `needs-pi-review` / `blocked` / `active`), `escalation_reason`, `proposed_resolution` |
 | `INTENT.md` | initial brief + revisions (each revision is a resolution-shaped signal) | reads only |
 | `INBOX.md` | append unstructured notes (or `wkas inbox --append`) | reads, acks via `wkas inbox-ack`, never edits in place |
-| `QUESTIONS.md` | answers in place under `*answer:*` blocks | asks via `wkas ask` (auto-incremented Q-NNN); never hand-edits |
+| `QUESTIONS.md` | answers via `wkas questions --topic <t> --id <Q-NNN> --answer "..."` (auto-signs with PI + date); hand-editing is the documented fallback | asks via `wkas ask` (auto-incremented Q-NNN); never hand-edits |
 | `cycles/cycle-NNN/*` | reads only | writes once at `wkas finish-cycle`; immutable thereafter |
 
 PI commentary on a finalized cycle goes through `INBOX.md` with a
@@ -240,9 +240,9 @@ Parsing rules:
 |------|--------|
 | Question ID | `## Q-NNN` (zero-padded, three digits). Auto-incremented by `wkas ask`. |
 | `*asked:*` line | `cycle-NNN` of the cycle that asked. Single line. |
-| `*answer:*` line | The PI writes their answer after the colon, in place. |
+| `*answer:*` line | The PI answers via `wkas questions --topic <t> --id <Q-NNN> --answer "..."`. The CLI writes `<text> — PI, <UTC date>` atomically. Hand-editing the file directly is allowed as a fallback (e.g. for multi-paragraph answers) but the `wkas` path is preferred because it validates the whole file first and signs automatically. |
 | Open ↔ answered | A Q is **open iff** the `*answer:*` block is empty/whitespace. **Answered iff** any non-blank content follows. No `[open]/[answered]` tag — content presence IS the state. |
-| Authoring discipline | LLM asks via `wkas ask`. PI answers in place by editing the file. LLM never edits an existing question. |
+| Authoring discipline | LLM asks via `wkas ask`. PI answers via `wkas questions --answer` (or hand-edits as a fallback). LLM never edits an existing question. Pass `--overwrite` to replace an existing answer; `--append` to add a follow-up line below. |
 | Validation | `wkas validate` flags missing Q-ID, duplicate ID, missing `*asked:*` or `*answer:*` lines. |
 
 Open questions hard-block the topic: `wkas begin-cycle` refuses to start

@@ -231,7 +231,7 @@ documentation. For canonical detail see `../scripts/wkas/docs/cli.md`.
 | `wkas inbox <slug> --append "..."` | PI | Atomic append to INBOX.md. |
 | `wkas status` | PI | Per-topic dashboard ("morning-coffee command"). |
 | `wkas show <slug>` | Shared | Full topic detail (state, last cycle, open Qs, branch, recent commits). The agent reads this at wake; the PI reads it during review. |
-| `wkas questions` | Shared | Cross-topic question dashboard. Bare invocation shows the digest (per-topic open Qs + next_decision). Any flag switches to a filtered flat table. |
+| `wkas questions` | Shared | Cross-topic question dashboard and in-place answer writer. Bare invocation shows the digest (per-topic open Qs + next_decision). Any read flag switches to a filtered flat table. Write mode: `--topic <t> --id <Q-NNN> --answer "..."` writes the answer atomically (auto-signs `— PI, <date>`); `--overwrite` replaces; `--append` adds a line below. |
 | `wkas next [--explain]` | PI | Predicts which topic the LLM will pick next wake. |
 | `wkas validate [--fix]` | PI | Sanity-check or repair every topic. |
 | `wkas repair <slug>` | PI | Repair one topic's STATUS frontmatter. |

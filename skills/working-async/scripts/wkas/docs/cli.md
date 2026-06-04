@@ -621,14 +621,20 @@ run on `main`; invoking from a `topic/<slug>` worktree is refused.
 
 **See also**: `../../../references/folder-spec.md` §5, §7 (INBOX format and `re:` tag).
 
-### `wkas questions` — cross-topic question dashboard
+### `wkas questions` — cross-topic question dashboard and in-place answer writer
 
 **Audience**: Shared
 
-**Synopsis**: `wkas questions [--all] [--topic <slug>] [--open] [--answered]`
+**Synopsis**:
 
-**Behavior**: Two render modes, selected by whether any read filter is
-set.
+    # read mode
+    wkas questions
+    wkas questions --topic <slug>
+    wkas questions --all --answered
+    # write mode
+    wkas questions --topic <slug> --id <Q-NNN> --answer "<text>" [--overwrite | --append]
+
+**Behavior**: Three modes, selected by flags.
 
 **Digest mode (no flags — the morning-coffee view)**: bare `wkas
 questions` renders a per-topic digest. For each topic it shows the
@@ -638,29 +644,57 @@ when arriving at the terminal to see what the LLM left for you. Hard
 questions are rendered unmarked (they gate the cycle); soft questions
 carry a `[soft]` tag and do not block.
 
-**Table / filtered mode (any flag set)**: `--all`, `--topic`, `--open`,
-or `--answered` switches to a flat one-row-per-question table.
-`--all` includes every topic regardless of state; `--topic <slug>`
-restricts to one. `--open` and `--answered` are mutually exclusive
-status filters; if neither is set (but another filter is active),
-only open questions are shown.
+**Table / filtered mode (any read flag set)**: `--all`, `--topic`,
+`--open`, or `--answered` switches to a flat one-row-per-question
+table. `--all` includes every topic regardless of state; `--topic
+<slug>` restricts to one. `--open` and `--answered` are mutually
+exclusive status filters; if neither is set (but another filter is
+active), only open questions are shown.
 
-Per-question priority is surfaced in both modes: `[soft]` prefix in
-the human render, `"priority": "soft"|"hard"` field in JSON. Legacy
-questions without a recorded priority parse as hard. See `wkas ask
---hard` for the soft/hard semantics.
+Per-question priority is surfaced in both read modes: `[soft]` prefix
+in the human render, `"priority": "soft"|"hard"` field in JSON.
+Legacy questions without a recorded priority parse as hard. See `wkas
+ask --hard` for the soft/hard semantics.
+
+**Write mode (--answer present)**: `--topic` and `--id` are both
+required when `--answer` is passed. The text `"<answer> — PI,
+<UTC-date>"` is written atomically into the `*answer:*` block of the
+named question. Requires HEAD to be on `main` (PI-signaling gate).
+By default refuses if the question is already answered; use
+`--overwrite` to replace or `--append` to add a follow-up line below
+the existing answer. The handler does **not** commit — like `wkas
+inbox`, it writes the working-tree file and lets `wkas wake` detect
+the filled answer via content-hash.
 
 **Flags**:
+
+Read mode:
 - `--all`: show questions for every topic (mutually exclusive with `--topic`).
 - `--topic <slug>`: restrict to a single topic.
 - `--open`: only open questions (mutually exclusive with `--answered`).
 - `--answered`: only answered questions.
 
+Write mode:
+- `--topic <slug>`: topic whose QUESTIONS.md to update (required with `--answer`).
+- `--id <Q-NNN>`: question ID to answer, e.g. `Q-001` (required with `--answer`).
+- `--answer "<text>"`: answer text (auto-signed `— PI, <date>`). Requires `--topic` + `--id`.
+- `--overwrite`: replace an existing answer (mutually exclusive with `--append`).
+- `--append`: add a signed line below the existing answer (mutually exclusive with `--overwrite`).
+
 **Exit codes**:
+
+Read mode:
 - 0: rendered (empty result is still 0).
 - 4 (`E_NOTFOUND`): named topic does not exist.
-- 8 (`E_ARGUMENT`): mutually-exclusive flags both set (`--all` + `--topic`,
-  or `--open` + `--answered`).
+- 8 (`E_ARGUMENT`): mutually-exclusive flags both set (`--all` + `--topic`, or `--open` + `--answered`).
+
+Write mode:
+- 0: answer written successfully.
+- 2 (`E_SCHEMA`): QUESTIONS.md is malformed (missing answer line, duplicate ID, …). Run `wkas validate <t>` then `wkas repair <t>`.
+- 4 (`E_NOTFOUND`): topic or question ID not found.
+- 6 (`E_IO`): I/O failure writing QUESTIONS.md.
+- 7 (`E_REFUSED`): question already answered (pass `--overwrite` or `--append`), or HEAD is not on `main`.
+- 8 (`E_ARGUMENT`): `--id` not shaped as Q-NNN; empty `--answer` text; `--overwrite` + `--append` both set.
 
 **Examples**:
 
@@ -678,6 +712,14 @@ questions without a recorded priority parse as hard. See `wkas ask
     $ wkas questions --topic crp-structure-function --answered
     topic                   id     prompt                                             asked  answer
     crp-structure-function  Q-001  Does the disulfide pattern in CRP-X match…         1     yes — matches inhibitor-cystine-knot.
+
+    $ wkas questions --topic crp-structure-function --id Q-004 \
+        --answer "1 nM to 10 µM, log-spaced"
+    ✓ questions topic crp-structure-function Q-004: Q-004 answered (open → answered)
+
+    $ wkas questions --topic crp-structure-function --id Q-004 \
+        --answer "correction: 0.1 nM lower bound" --append
+    ✓ questions topic crp-structure-function Q-004: Q-004 answered (open → answered)
 
 **See also**: `../../../references/folder-spec.md` §6 (QUESTIONS format), `wkas ask --hard`
 for the soft/hard priority distinction.

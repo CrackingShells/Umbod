@@ -147,7 +147,7 @@ fn ux_json_asks_returns_array() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), "alpha", TopicState::Active);
     let mut buf: Vec<u8> = Vec::new();
-    run_questions_to(dir.path(), false, None, false, false, true, true, &mut buf)
+    run_questions_to(dir.path(), false, None, false, false, None, None, false, false, true, true, &mut buf)
         .expect("questions digest succeeds");
     let v = json_from_bytes(&buf);
     assert!(
@@ -223,7 +223,7 @@ fn ux_json_questions_emits_valid_json() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), "alpha", TopicState::Active);
     let mut buf: Vec<u8> = Vec::new();
-    run_questions_to(dir.path(), false, None, false, false, true, true, &mut buf)
+    run_questions_to(dir.path(), false, None, false, false, None, None, false, false, true, true, &mut buf)
         .expect("questions succeeds");
     let v = json_from_bytes(&buf);
     assert!(
