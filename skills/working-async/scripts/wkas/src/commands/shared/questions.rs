@@ -1,10 +1,20 @@
 //! `wkas questions [--all | --topic X] [--open | --answered]` —
 //! cross-topic question dashboard.
 //!
-//! Renders a flat listing across topics, one row per question, with
-//! columns `topic | Q-ID | prompt | asked-cycle | answer-snippet`.
+//! Renders either the **digest** view (bare invocation, no read filter
+//! set) or a flat **table** view (any read filter set). The digest
+//! is the relocated logic from the former `wkas asks` command.
 //!
-//! ## Filter resolution
+//! ## Render dispatch
+//!
+//! - **No read filter** (`--all`, `--topic`, `--open`, `--answered` all
+//!   unset) → **digest** — per-topic grouping, latest `next_decision`
+//!   from `HANDOFF.md`, stall reminder, open-only questions. Replaces
+//!   the former `wkas asks` command.
+//! - **Any read filter set** → **flat table** — one row per question
+//!   with `topic | Q-ID | prompt | asked-cycle | answer-snippet`.
+//!
+//! ## Filter resolution (table mode)
 //!
 //! - **Topic filter**: `--topic X` restricts to a single topic;
 //!   `--all` lists every topic (the default in this implementation
@@ -18,11 +28,13 @@
 //!
 //! ## Rendering modes
 //!
-//! - **Human (default)**: a fixed-width table with state-tier coloring
-//!   on the topic column. Empty result yields a one-line "(no
-//!   questions match)" banner.
-//! - **JSON (`--json`)**: a top-level array of `{topic, id, prompt,
-//!   asked_cycle, answer, status}` objects, pretty-printed.
+//! - **Human (default)**: coloured topic headers (digest) or a
+//!   fixed-width table (filtered). Empty result yields a one-line
+//!   banner.
+//! - **JSON (`--json`)**: digest → top-level array of per-topic objects
+//!   `{topic, state, next_decision, latest_cycle, open_questions,
+//!   stall_message}`; table → array of `{topic, id, prompt,
+//!   asked_cycle, answer, status}` objects. Both pretty-printed.
 
 use std::path::Path;
 
@@ -30,9 +42,166 @@ use anyhow::{Context as _, Result};
 use serde_json::json;
 
 use crate::commands::pi::style::{Styler, Tier};
+use crate::cycles::{cycle_dir_path, latest_cycle, validate_handoff, HandoffFrontmatter};
 use crate::questions::{parse_questions, Question, QuestionPriority};
 use crate::state::TopicState;
 use crate::topics::{enumerate_topics, Topic};
+
+// ---------------------------------------------------------------------------
+// Digest view (replaces the former `wkas asks` command)
+// ---------------------------------------------------------------------------
+
+/// Per-topic aggregate rendered by the digest (bare `wkas questions`).
+///
+/// Relocated from `commands/pi/asks.rs` — field semantics are unchanged.
+#[derive(Debug, Clone)]
+struct DigestRow {
+    /// Topic slug.
+    slug: String,
+    /// Current FSM state.
+    state: TopicState,
+    /// Latest HANDOFF.next_decision text, or `None` when the topic
+    /// has not finished a cycle.
+    next_decision: Option<String>,
+    /// Latest cycle number for the HANDOFF / WORKLOG pointer.
+    latest_cycle: Option<u32>,
+    /// Open questions for the topic, in parser order.
+    open_questions: Vec<Question>,
+    /// Stalled-topic reminder text (only populated when
+    /// `state == Stalled`).
+    stall_message: Option<String>,
+}
+
+/// Build one [`DigestRow`] for `topic`.
+///
+/// Reuses `cycles::{latest_cycle, cycle_dir_path, validate_handoff}`
+/// and `questions::parse_questions` exactly as the former `asks.rs` did.
+fn build_digest_row(topic: &Topic) -> Result<DigestRow> {
+    let questions = parse_questions(&topic.questions_path).with_context(|| {
+        format!(
+            "failed to parse QUESTIONS.md for topic `{}`",
+            topic.slug,
+        )
+    })?;
+    let open_questions: Vec<Question> = questions.into_iter().filter(Question::is_open).collect();
+
+    let last_cycle_n = latest_cycle(topic).ok().flatten();
+    let next_decision = last_cycle_n
+        .and_then(|n| {
+            let handoff = cycle_dir_path(topic, n).join("HANDOFF.md");
+            validate_handoff(&handoff).ok()
+        })
+        .map(|fm: HandoffFrontmatter| fm.next_decision);
+
+    let stall_message = if topic.status.state == TopicState::Stalled {
+        let cycle_label = last_cycle_n.map_or("(no cycles)".to_owned(), |n| format!("cycle-{n:03}"));
+        Some(format!(
+            "STALLED — run `wkas resume {slug}` to acknowledge and reactivate. \
+             Review open questions in QUESTIONS.md and the latest HANDOFF at {cycle_label}.",
+            slug = topic.slug,
+        ))
+    } else {
+        None
+    };
+
+    Ok(DigestRow {
+        slug: topic.slug.clone(),
+        state: topic.status.state,
+        next_decision,
+        latest_cycle: last_cycle_n,
+        open_questions,
+        stall_message,
+    })
+}
+
+fn render_digest_human(rows: &[DigestRow], styler: &Styler) -> String {
+    let mut out = String::new();
+    if rows.is_empty() {
+        out.push_str("(no topics under __threads__/)\n");
+        return out;
+    }
+    for row in rows {
+        let header = format!("# {slug} [{state}]\n", slug = row.slug, state = row.state);
+        let tier = match row.state {
+            TopicState::Active => Tier::Active,
+            TopicState::NeedsPiReview => Tier::Warn,
+            TopicState::Blocked | TopicState::Stalled => Tier::Bad,
+            TopicState::Paused | TopicState::Closed => Tier::Muted,
+        };
+        out.push_str(&styler.paint(tier, &header));
+        if let Some(msg) = &row.stall_message {
+            out.push_str(&styler.paint(Tier::Bad, &format!("  {msg}\n")));
+        }
+        match &row.next_decision {
+            Some(nd) => out.push_str(&format!("  next: {nd}\n")),
+            None => out.push_str("  next: (no cycle yet)\n"),
+        }
+        if row.open_questions.is_empty() {
+            out.push_str("  open questions: (none)\n");
+        } else {
+            out.push_str(&format!(
+                "  open questions ({n}):\n",
+                n = row.open_questions.len(),
+            ));
+            for q in &row.open_questions {
+                // Soft questions get a `[soft]` marker so the PI can
+                // tell at a glance which questions actually gate the
+                // cycle (hard, unmarked) and which are steering-only.
+                let tag = match q.priority {
+                    QuestionPriority::Hard => "",
+                    QuestionPriority::Soft => " [soft]",
+                };
+                out.push_str(&format!("    - {} {}{tag}\n", q.id, q.prompt));
+            }
+        }
+        if let Some(n) = row.latest_cycle {
+            out.push_str(&format!("  latest cycle: cycle-{n:03}\n"));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn render_digest_json(rows: &[DigestRow]) -> String {
+    let entries: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|row| {
+            let qs: Vec<serde_json::Value> = row
+                .open_questions
+                .iter()
+                .map(|q| {
+                    // EXHAUSTIVE: priority label covers all variants —
+                    // hard (unmarked, blocking) and soft (steering,
+                    // non-blocking). Adding a third variant is a
+                    // deliberate protocol change, not a hook.
+                    let priority_label = match q.priority {
+                        QuestionPriority::Hard => "hard",
+                        QuestionPriority::Soft => "soft",
+                    };
+                    json!({
+                        "id": q.id,
+                        "prompt": q.prompt,
+                        "asked_cycle": q.asked_cycle,
+                        "priority": priority_label,
+                    })
+                })
+                .collect();
+            json!({
+                "topic": row.slug,
+                "state": format!("{}", row.state),
+                "next_decision": row.next_decision,
+                "latest_cycle": row.latest_cycle,
+                "open_questions": qs,
+                "stall_message": row.stall_message,
+            })
+        })
+        .collect();
+    serde_json::to_string_pretty(&entries).unwrap_or_else(|_| "[]".to_owned())
+}
+
+// ---------------------------------------------------------------------------
+// Table view (filtered `wkas questions`)
+// ---------------------------------------------------------------------------
 
 /// One row of the rendered dashboard.
 #[derive(Debug, Clone)]
@@ -87,13 +256,21 @@ pub fn run_questions(
 
 /// Same as [`run_questions`] but writes into the supplied writer.
 ///
+/// ## Read-mode dispatch
+///
+/// When no read filter is active (`!all && topic_filter.is_none() &&
+/// !open && !answered`) the function renders the **digest** (the former
+/// `wkas asks` view: per-topic grouping, `next_decision`, stall
+/// reminder, open-only questions). Otherwise it renders the flat
+/// **table** with the supplied filters applied.
+///
 /// # Errors
 ///
 /// See [`run_questions`]. Additionally returns I/O errors from `out`.
 #[allow(clippy::too_many_arguments)]
 pub fn run_questions_to<W: std::io::Write>(
     project_root: &Path,
-    _all: bool,
+    all: bool,
     topic_filter: Option<&str>,
     open: bool,
     answered: bool,
@@ -101,6 +278,34 @@ pub fn run_questions_to<W: std::io::Write>(
     no_color: bool,
     out: &mut W,
 ) -> Result<()> {
+    // EXPLICIT: when no read filter is set we render the digest view
+    // (per-topic grouping + next_decision). Any filter → flat table.
+    // This matches the "digest is the default" decision locked in the
+    // approved plan (Part A, §Behavior).
+    let digest_mode = !all && topic_filter.is_none() && !open && !answered;
+
+    if digest_mode {
+        let topics = enumerate_topics(project_root).with_context(|| {
+            format!(
+                "failed to enumerate topics under `{}`",
+                project_root.display()
+            )
+        })?;
+        let mut digest_rows: Vec<DigestRow> = Vec::with_capacity(topics.len());
+        for topic in &topics {
+            digest_rows.push(build_digest_row(topic)?);
+        }
+        if json_mode {
+            writeln!(out, "{}", render_digest_json(&digest_rows))?;
+        } else {
+            let styler = Styler::new(no_color);
+            let rendered = render_digest_human(&digest_rows, &styler);
+            write!(out, "{rendered}")?;
+        }
+        return Ok(());
+    }
+
+    // Table / filtered mode.
     let topics = enumerate_topics(project_root).with_context(|| {
         format!(
             "failed to enumerate topics under `{}`",
