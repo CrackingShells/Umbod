@@ -515,3 +515,37 @@ fn cmd_questions_answer_malformed_file_schema_invalid() {
         "repair hint missing in: {msg}",
     );
 }
+
+#[test]
+fn cmd_questions_overwrite_append_conflict() {
+    // `--overwrite` and `--append` are declared mutually exclusive at the
+    // clap layer, so the binary exits 2 (clap's standard usage-error code)
+    // and prints a message mentioning both flags — no handler logic runs.
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_wkas"))
+        .args([
+            "questions",
+            "--topic", "x",
+            "--id", "Q-001",
+            "--answer", "t",
+            "--overwrite",
+            "--append",
+        ])
+        .output()
+        .expect("failed to spawn wkas binary");
+
+    assert!(
+        !status.status.success(),
+        "expected non-zero exit for --overwrite + --append conflict, got 0",
+    );
+    assert_eq!(
+        status.status.code(),
+        Some(2),
+        "expected clap usage-error exit code 2, got: {:?}",
+        status.status.code(),
+    );
+    let stderr = String::from_utf8_lossy(&status.stderr);
+    assert!(
+        stderr.contains("--overwrite") && stderr.contains("--append"),
+        "stderr must mention both conflicting flags: {stderr}",
+    );
+}
