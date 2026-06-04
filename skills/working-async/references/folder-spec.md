@@ -214,7 +214,7 @@ around a deferred decision just because the PI dropped an unrelated note.
 - At `stall_threshold` (default 3): `state → stalled`, `wake` skips the
   topic until `wkas resume`.
 
-`wkas status` and `wkas asks` surface the counter so the PI sees the
+`wkas status` and `wkas questions` surface the counter so the PI sees the
 yellow warning *before* the stall fires.
 
 ## 6. QUESTIONS.md format

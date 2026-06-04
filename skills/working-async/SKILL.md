@@ -38,7 +38,7 @@ the verdict into `HANDOFF.md` verbatim. See
 `references/verifier-mandate.md`.
 
 **3. Surface steering decisions via `wkas ask`.** Soft by default — records
-to `QUESTIONS.md` and the `wkas asks` / `wkas questions` dashboards without
+to `QUESTIONS.md` and the `wkas questions` dashboard without
 halting the cycle. Use `wkas ask --hard` only when the cycle truly cannot
 proceed. **Never bury steering questions in report bodies.** See
 `references/honesty-contract.md` §6.

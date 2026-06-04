@@ -472,8 +472,8 @@ pub fn count_open_at(path: &Path) -> QuestionsResult<usize> {
 /// auto-flip rules use to decide whether a topic should be observed as
 /// `blocked`.
 ///
-/// Soft open questions are surfaced in `wkas asks` / `wkas questions`
-/// dashboards but do not contribute to this count: they record a
+/// Soft open questions are surfaced in `wkas questions`
+/// but do not contribute to this count: they record a
 /// steering question without halting the cycle. Legacy questions
 /// authored before the priority field existed parse as `Hard` per
 /// [`QuestionPriority::default`] and therefore still gate the FSM.

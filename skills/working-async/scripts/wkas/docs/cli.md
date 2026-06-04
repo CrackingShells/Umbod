@@ -384,37 +384,6 @@ needed.
 
 **See also**: `../../../references/folder-spec.md` §3, `../../../references/cycle-protocol.md` §3 (manifest order).
 
-### `wkas asks` — cross-topic "what does the LLM want?"
-
-**Audience**: PI
-
-**Synopsis**: `wkas asks`
-
-**Behavior**: Lists every open question across every topic, plus each
-topic's latest `next_decision` from the most recent `HANDOFF.md`. The PI
-sees in one screen what is waiting on them.
-
-Soft questions (those filed without `--hard`) are tagged `[soft]` in
-the human render and carry `"priority": "soft"` in the JSON output;
-hard questions are unmarked. Hard questions are the ones currently
-blocking a topic; soft questions are recorded for steering and do not
-gate the topic FSM.
-
-**Flags**: none.
-
-**Exit codes**:
-- 0: rendered (empty list is still 0).
-
-**Examples**:
-
-    $ wkas asks
-    crp-structure-function  Q-004  Concentration range for the binding assay?
-    crp-structure-function  Q-005  Should we widen scope to mutants? [soft]
-    grant-2026-jst          Q-001  Section 4 budget cap for travel?
-
-**See also**: `../../../references/folder-spec.md` §6 (QUESTIONS format), `wkas questions`
-(richer filtering), `wkas ask --hard` for the soft/hard distinction.
-
 ### `wkas next` — predict next wake target
 
 **Audience**: PI
@@ -659,17 +628,28 @@ run on `main`; invoking from a `topic/<slug>` worktree is refused.
 
 **Synopsis**: `wkas questions [--all] [--topic <slug>] [--open] [--answered]`
 
-**Behavior**: Lists questions across topics. Default shows open
-questions for currently-active topics. `--all` includes every topic
-regardless of state; `--topic <slug>` restricts to one. `--open` and
-`--answered` are mutually exclusive filters; if neither is set, only
-open questions are shown.
+**Behavior**: Two render modes, selected by whether any read filter is
+set.
 
-The render surfaces per-question priority: soft questions are
-prefixed `[soft]` in the human prompt column; the JSON output carries
-a `"priority": "soft"|"hard"` field on every row. Legacy questions
-without a recorded priority parse as hard and render unmarked. See
-`wkas ask --hard` for the soft/hard semantics.
+**Digest mode (no flags — the morning-coffee view)**: bare `wkas
+questions` renders a per-topic digest. For each topic it shows the
+current state, the latest `next_decision` from the most recent
+`HANDOFF.md`, and every open question. This is the command to run
+when arriving at the terminal to see what the LLM left for you. Hard
+questions are rendered unmarked (they gate the cycle); soft questions
+carry a `[soft]` tag and do not block.
+
+**Table / filtered mode (any flag set)**: `--all`, `--topic`, `--open`,
+or `--answered` switches to a flat one-row-per-question table.
+`--all` includes every topic regardless of state; `--topic <slug>`
+restricts to one. `--open` and `--answered` are mutually exclusive
+status filters; if neither is set (but another filter is active),
+only open questions are shown.
+
+Per-question priority is surfaced in both modes: `[soft]` prefix in
+the human render, `"priority": "soft"|"hard"` field in JSON. Legacy
+questions without a recorded priority parse as hard. See `wkas ask
+--hard` for the soft/hard semantics.
 
 **Flags**:
 - `--all`: show questions for every topic (mutually exclusive with `--topic`).
@@ -678,16 +658,27 @@ without a recorded priority parse as hard and render unmarked. See
 - `--answered`: only answered questions.
 
 **Exit codes**:
-- 0: rendered.
+- 0: rendered (empty result is still 0).
 - 4 (`E_NOTFOUND`): named topic does not exist.
 - 8 (`E_ARGUMENT`): mutually-exclusive flags both set (`--all` + `--topic`,
   or `--open` + `--answered`).
 
 **Examples**:
 
+    $ wkas questions
+    # crp-structure-function [active]
+      next: re-run the binding assay with the corrected buffer
+      open questions (2):
+        - Q-004 Concentration range for the binding assay?
+        - Q-005 Should we widen scope to mutants? [soft]
+    # grant-2026-jst [blocked]
+      next: wait for PI answer on Q-001
+      open questions (1):
+        - Q-001 Section 4 budget cap for travel?
+
     $ wkas questions --topic crp-structure-function --answered
-    Q-001  Does the disulfide pattern in CRP-X match the canonical knot?
-           answer: yes — matches inhibitor-cystine-knot. — PI, 2026-05-03
+    topic                   id     prompt                                             asked  answer
+    crp-structure-function  Q-001  Does the disulfide pattern in CRP-X match…         1     yes — matches inhibitor-cystine-knot.
 
 **See also**: `../../../references/folder-spec.md` §6 (QUESTIONS format), `wkas ask --hard`
 for the soft/hard priority distinction.
@@ -965,7 +956,7 @@ auto-increment race-prone and breaks the open-iff-empty detector.
 **Default is soft**. Without flags, `wkas ask` records the question
 with `*priority: soft*`: the question is logged for PI review without
 halting the cycle. The topic stays `active`, surfacing the open
-question in `wkas asks` / `wkas questions` while the LLM continues
+question in `wkas questions` while the LLM continues
 producing the work it can complete without the answer. Use this shape
 when the question is steering — "I'd like guidance, but I have
 non-blocking work to do meanwhile."

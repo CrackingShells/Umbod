@@ -2,15 +2,13 @@
 //! cross-topic question dashboard.
 //!
 //! Renders either the **digest** view (bare invocation, no read filter
-//! set) or a flat **table** view (any read filter set). The digest
-//! is the relocated logic from the former `wkas asks` command.
+//! set) or a flat **table** view (any read filter set).
 //!
 //! ## Render dispatch
 //!
 //! - **No read filter** (`--all`, `--topic`, `--open`, `--answered` all
 //!   unset) → **digest** — per-topic grouping, latest `next_decision`
-//!   from `HANDOFF.md`, stall reminder, open-only questions. Replaces
-//!   the former `wkas asks` command.
+//!   from `HANDOFF.md`, stall reminder, open-only questions.
 //! - **Any read filter set** → **flat table** — one row per question
 //!   with `topic | Q-ID | prompt | asked-cycle | answer-snippet`.
 //!
@@ -48,12 +46,10 @@ use crate::state::TopicState;
 use crate::topics::{enumerate_topics, Topic};
 
 // ---------------------------------------------------------------------------
-// Digest view (replaces the former `wkas asks` command)
+// Digest view (bare `wkas questions`)
 // ---------------------------------------------------------------------------
 
 /// Per-topic aggregate rendered by the digest (bare `wkas questions`).
-///
-/// Relocated from `commands/pi/asks.rs` — field semantics are unchanged.
 #[derive(Debug, Clone)]
 struct DigestRow {
     /// Topic slug.
@@ -259,9 +255,9 @@ pub fn run_questions(
 /// ## Read-mode dispatch
 ///
 /// When no read filter is active (`!all && topic_filter.is_none() &&
-/// !open && !answered`) the function renders the **digest** (the former
-/// `wkas asks` view: per-topic grouping, `next_decision`, stall
-/// reminder, open-only questions). Otherwise it renders the flat
+/// !open && !answered`) the function renders the **digest**
+/// (per-topic grouping, `next_decision`, stall reminder, open-only
+/// questions). Otherwise it renders the flat
 /// **table** with the supplied filters applied.
 ///
 /// # Errors

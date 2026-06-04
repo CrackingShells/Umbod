@@ -357,7 +357,7 @@ pub struct HandoffFrontmatter {
     /// `__roadmap__/` references for `dirtree-rdm`.
     #[serde(default)]
     pub roadmap_refs: Vec<String>,
-    /// Concise next-cycle decision pointer surfaced in `wkas asks`.
+    /// Concise next-cycle decision pointer surfaced in `wkas questions`.
     pub next_decision: String,
     /// Cycle outcome (drives the topic FSM transition).
     pub outcome: Outcome,

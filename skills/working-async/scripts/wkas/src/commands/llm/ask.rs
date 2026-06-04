@@ -28,7 +28,7 @@
 //! Soft `wkas ask` records a steering question without halting the
 //! cycle: the topic stays `active`, the agent keeps producing the work
 //! it can do without the answer, and the open question surfaces in
-//! `wkas asks` / `wkas questions` so the PI sees it. Hard `wkas ask`
+//! `wkas questions` so the PI sees it. Hard `wkas ask`
 //! preserves the legacy "cycle cannot proceed" semantic: the next
 //! `wkas wake` observes the topic as `blocked` and the agent stops
 //! until the PI fills the `*answer:*` block.

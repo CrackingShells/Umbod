@@ -970,7 +970,7 @@ pub fn count_open_questions(topic_root: &Path) -> std::io::Result<usize> {
 /// - `Active → Blocked` fires when this count is `>= 1`.
 /// - `Blocked → Active` fires when this count is `0`.
 ///
-/// Soft open questions surface in `wkas asks` / `wkas questions` but
+/// Soft open questions surface in `wkas questions` but
 /// are deliberately excluded from this count: a soft question records
 /// a steering question without halting the cycle. Legacy questions
 /// authored before the priority field existed parse as
