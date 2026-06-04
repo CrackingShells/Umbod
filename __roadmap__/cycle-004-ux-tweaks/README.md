@@ -19,7 +19,7 @@ Make `wkas questions` the single command that both shows questions (per-topic di
 ## Status
 ```mermaid
 graph TD
-    questions_answer_ux[Questions view + answer UX]:::planned
+    questions_answer_ux[Questions view + answer UX]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -30,7 +30,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `questions_answer_ux/` | 📁 Directory | ⬜ Planned |
+| `questions_answer_ux/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
@@ -39,3 +39,4 @@ graph TD
 ## Progress
 | Node | Branch | Commits | Notes |
 |:-----|:-------|:--------|:------|
+| `questions_answer_ux/` | claude/romantic-ardinghelli-935150 | 14 | Milestone 1 complete: both leaves done and independently verified. `wkas asks` removed (digest folded into `wkas questions`); `wkas questions --answer` in-place answering added. Suite green, clippy clean. |

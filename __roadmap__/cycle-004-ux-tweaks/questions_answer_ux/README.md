@@ -19,7 +19,7 @@ Deliver a single `wkas questions` command that shows questions (digest by defaul
 ```mermaid
 graph TD
     consolidate_questions_dashboard[Consolidate questions dashboard]:::done
-    answer_in_place[Answer in place]:::inprogress
+    answer_in_place[Answer in place]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -31,7 +31,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `consolidate_questions_dashboard.md` | 📄 Leaf Task | ✅ Done |
-| `answer_in_place/` | 📁 Directory | 🔄 In Progress |
+| `answer_in_place/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
@@ -41,3 +41,4 @@ graph TD
 | Node | Branch | Commits | Notes |
 |:-----|:-------|:--------|:------|
 | `consolidate_questions_dashboard.md` | claude/romantic-ardinghelli-935150 | 6 | ab98bc2 S1 digest fold; 38ba962 S2 remove asks; 75be073 S3 tests; 1b1b0fb S4 docs; 89cef62 S5 regression; 874741c verifier fix (stale cli.md asks refs). Suite green, clippy clean. |
+| `answer_in_place/` | claude/romantic-ardinghelli-935150 | 8 | wkas questions --answer write path; verified end-to-end (fill/refuse/overwrite/append, signature, full error matrix). See subdir Progress for commit list. |

@@ -17,7 +17,7 @@ Let the PI answer a question via `wkas questions --topic <t> --id <Q-NNN> --answ
 ## Status
 ```mermaid
 graph TD
-    answer_questions_in_place[Answer questions in place]:::inprogress
+    answer_questions_in_place[Answer questions in place]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -28,7 +28,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `answer_questions_in_place.md` | 📄 Leaf Task | 🔄 In Progress |
+| `answer_questions_in_place.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
@@ -37,3 +37,4 @@ graph TD
 ## Progress
 | Node | Branch | Commits | Notes |
 |:-----|:-------|:--------|:------|
+| `answer_questions_in_place.md` | claude/romantic-ardinghelli-935150 | 8 | 7a97b15 S1 tests (red); 06ba67c S2 set_answer; ed747de S3 CLI; 8313706 S4 handler+matrix; ad2f523 S5 docs; verifier fixes 729f07a (drop double-parse), 0d2d783 (conflict test), 94dd6f1 (exit-code docs). Suite green, clippy clean; full error matrix exercised on a live fixture. |
