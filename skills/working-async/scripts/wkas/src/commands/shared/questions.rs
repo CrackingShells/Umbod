@@ -1,10 +1,18 @@
 //! `wkas questions [--all | --topic X] [--open | --answered]` —
 //! cross-topic question dashboard.
 //!
-//! Renders a flat listing across topics, one row per question, with
-//! columns `topic | Q-ID | prompt | asked-cycle | answer-snippet`.
+//! Renders either the **digest** view (bare invocation, no read filter
+//! set) or a flat **table** view (any read filter set).
 //!
-//! ## Filter resolution
+//! ## Render dispatch
+//!
+//! - **No read filter** (`--all`, `--topic`, `--open`, `--answered` all
+//!   unset) → **digest** — per-topic grouping, latest `next_decision`
+//!   from `HANDOFF.md`, stall reminder, open-only questions.
+//! - **Any read filter set** → **flat table** — one row per question
+//!   with `topic | Q-ID | prompt | asked-cycle | answer-snippet`.
+//!
+//! ## Filter resolution (table mode)
 //!
 //! - **Topic filter**: `--topic X` restricts to a single topic;
 //!   `--all` lists every topic (the default in this implementation
@@ -18,21 +26,184 @@
 //!
 //! ## Rendering modes
 //!
-//! - **Human (default)**: a fixed-width table with state-tier coloring
-//!   on the topic column. Empty result yields a one-line "(no
-//!   questions match)" banner.
-//! - **JSON (`--json`)**: a top-level array of `{topic, id, prompt,
-//!   asked_cycle, answer, status}` objects, pretty-printed.
+//! - **Human (default)**: coloured topic headers (digest) or a
+//!   fixed-width table (filtered). Empty result yields a one-line
+//!   banner.
+//! - **JSON (`--json`)**: digest → top-level array of per-topic objects
+//!   `{topic, state, next_decision, latest_cycle, open_questions,
+//!   stall_message}`; table → array of `{topic, id, prompt,
+//!   asked_cycle, answer, status}` objects. Both pretty-printed.
 
 use std::path::Path;
 
-use anyhow::{Context as _, Result};
+use anyhow::{anyhow, Context as _, Result};
+use chrono::Utc;
+use git2::Repository;
 use serde_json::json;
 
 use crate::commands::pi::style::{Styler, Tier};
-use crate::questions::{parse_questions, Question, QuestionPriority};
+use crate::commands::shared::map_questions_error;
+use crate::cycles::{cycle_dir_path, latest_cycle, validate_handoff, HandoffFrontmatter};
+use crate::git_ops::assert_head_on_main;
+use crate::questions::{parse_questions, set_answer, AnswerMode, Question, QuestionPriority};
 use crate::state::TopicState;
 use crate::topics::{enumerate_topics, Topic};
+use crate::ux::error::WkasError;
+use crate::ux::json::render_summary;
+
+// ---------------------------------------------------------------------------
+// Digest view (bare `wkas questions`)
+// ---------------------------------------------------------------------------
+
+/// Per-topic aggregate rendered by the digest (bare `wkas questions`).
+#[derive(Debug, Clone)]
+struct DigestRow {
+    /// Topic slug.
+    slug: String,
+    /// Current FSM state.
+    state: TopicState,
+    /// Latest HANDOFF.next_decision text, or `None` when the topic
+    /// has not finished a cycle.
+    next_decision: Option<String>,
+    /// Latest cycle number for the HANDOFF / WORKLOG pointer.
+    latest_cycle: Option<u32>,
+    /// Open questions for the topic, in parser order.
+    open_questions: Vec<Question>,
+    /// Stalled-topic reminder text (only populated when
+    /// `state == Stalled`).
+    stall_message: Option<String>,
+}
+
+/// Build one [`DigestRow`] for `topic`.
+///
+/// Reuses `cycles::{latest_cycle, cycle_dir_path, validate_handoff}`
+/// and `questions::parse_questions` exactly as the former `asks.rs` did.
+fn build_digest_row(topic: &Topic) -> Result<DigestRow> {
+    let questions = parse_questions(&topic.questions_path).with_context(|| {
+        format!(
+            "failed to parse QUESTIONS.md for topic `{}`",
+            topic.slug,
+        )
+    })?;
+    let open_questions: Vec<Question> = questions.into_iter().filter(Question::is_open).collect();
+
+    let last_cycle_n = latest_cycle(topic).ok().flatten();
+    let next_decision = last_cycle_n
+        .and_then(|n| {
+            let handoff = cycle_dir_path(topic, n).join("HANDOFF.md");
+            validate_handoff(&handoff).ok()
+        })
+        .map(|fm: HandoffFrontmatter| fm.next_decision);
+
+    let stall_message = if topic.status.state == TopicState::Stalled {
+        let cycle_label = last_cycle_n.map_or("(no cycles)".to_owned(), |n| format!("cycle-{n:03}"));
+        Some(format!(
+            "STALLED — run `wkas resume {slug}` to acknowledge and reactivate. \
+             Review open questions in QUESTIONS.md and the latest HANDOFF at {cycle_label}.",
+            slug = topic.slug,
+        ))
+    } else {
+        None
+    };
+
+    Ok(DigestRow {
+        slug: topic.slug.clone(),
+        state: topic.status.state,
+        next_decision,
+        latest_cycle: last_cycle_n,
+        open_questions,
+        stall_message,
+    })
+}
+
+fn render_digest_human(rows: &[DigestRow], styler: &Styler) -> String {
+    let mut out = String::new();
+    if rows.is_empty() {
+        out.push_str("(no topics under __threads__/)\n");
+        return out;
+    }
+    for row in rows {
+        let header = format!("# {slug} [{state}]\n", slug = row.slug, state = row.state);
+        let tier = match row.state {
+            TopicState::Active => Tier::Active,
+            TopicState::NeedsPiReview => Tier::Warn,
+            TopicState::Blocked | TopicState::Stalled => Tier::Bad,
+            TopicState::Paused | TopicState::Closed => Tier::Muted,
+        };
+        out.push_str(&styler.paint(tier, &header));
+        if let Some(msg) = &row.stall_message {
+            out.push_str(&styler.paint(Tier::Bad, &format!("  {msg}\n")));
+        }
+        match &row.next_decision {
+            Some(nd) => out.push_str(&format!("  next: {nd}\n")),
+            None => out.push_str("  next: (no cycle yet)\n"),
+        }
+        if row.open_questions.is_empty() {
+            out.push_str("  open questions: (none)\n");
+        } else {
+            out.push_str(&format!(
+                "  open questions ({n}):\n",
+                n = row.open_questions.len(),
+            ));
+            for q in &row.open_questions {
+                // Soft questions get a `[soft]` marker so the PI can
+                // tell at a glance which questions actually gate the
+                // cycle (hard, unmarked) and which are steering-only.
+                let tag = match q.priority {
+                    QuestionPriority::Hard => "",
+                    QuestionPriority::Soft => " [soft]",
+                };
+                out.push_str(&format!("    - {} {}{tag}\n", q.id, q.prompt));
+            }
+        }
+        if let Some(n) = row.latest_cycle {
+            out.push_str(&format!("  latest cycle: cycle-{n:03}\n"));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn render_digest_json(rows: &[DigestRow]) -> String {
+    let entries: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|row| {
+            let qs: Vec<serde_json::Value> = row
+                .open_questions
+                .iter()
+                .map(|q| {
+                    // EXHAUSTIVE: priority label covers all variants —
+                    // hard (unmarked, blocking) and soft (steering,
+                    // non-blocking). Adding a third variant is a
+                    // deliberate protocol change, not a hook.
+                    let priority_label = match q.priority {
+                        QuestionPriority::Hard => "hard",
+                        QuestionPriority::Soft => "soft",
+                    };
+                    json!({
+                        "id": q.id,
+                        "prompt": q.prompt,
+                        "asked_cycle": q.asked_cycle,
+                        "priority": priority_label,
+                    })
+                })
+                .collect();
+            json!({
+                "topic": row.slug,
+                "state": format!("{}", row.state),
+                "next_decision": row.next_decision,
+                "latest_cycle": row.latest_cycle,
+                "open_questions": qs,
+                "stall_message": row.stall_message,
+            })
+        })
+        .collect();
+    serde_json::to_string_pretty(&entries).unwrap_or_else(|_| "[]".to_owned())
+}
+
+// ---------------------------------------------------------------------------
+// Table view (filtered `wkas questions`)
+// ---------------------------------------------------------------------------
 
 /// One row of the rendered dashboard.
 #[derive(Debug, Clone)]
@@ -59,16 +230,24 @@ impl Row {
 /// passed. `open` and `answered` are the raw flag values; the filter
 /// is normalised inside per the rules in the module header.
 ///
+/// When `answer.is_some()` the write branch is taken (see
+/// [`run_questions_to`] for details).
+///
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] when topic enumeration fails or any
 /// `QUESTIONS.md` fails strict parsing.
+#[allow(clippy::too_many_arguments)]
 pub fn run_questions(
     project_root: &Path,
     all: bool,
     topic_filter: Option<&str>,
     open: bool,
     answered: bool,
+    id: Option<&str>,
+    answer: Option<&str>,
+    overwrite: bool,
+    append: bool,
     json_mode: bool,
     no_color: bool,
 ) -> Result<()> {
@@ -79,6 +258,10 @@ pub fn run_questions(
         topic_filter,
         open,
         answered,
+        id,
+        answer,
+        overwrite,
+        append,
         json_mode,
         no_color,
         &mut stdout,
@@ -87,20 +270,153 @@ pub fn run_questions(
 
 /// Same as [`run_questions`] but writes into the supplied writer.
 ///
+/// ## Write-mode dispatch
+///
+/// When `answer.is_some()` the write branch is taken first (before
+/// any read rendering): validates the id shape, checks the main-branch
+/// gate, resolves the topic, maps `(overwrite, append)` to an
+/// [`crate::questions::AnswerMode`], calls
+/// [`crate::questions::set_answer`], and emits a success summary.
+///
+/// ## Read-mode dispatch
+///
+/// When no read filter is active (`!all && topic_filter.is_none() &&
+/// !open && !answered`) the function renders the **digest**
+/// (per-topic grouping, `next_decision`, stall reminder, open-only
+/// questions). Otherwise it renders the flat
+/// **table** with the supplied filters applied.
+///
 /// # Errors
 ///
 /// See [`run_questions`]. Additionally returns I/O errors from `out`.
 #[allow(clippy::too_many_arguments)]
 pub fn run_questions_to<W: std::io::Write>(
     project_root: &Path,
-    _all: bool,
+    all: bool,
     topic_filter: Option<&str>,
     open: bool,
     answered: bool,
+    id: Option<&str>,
+    answer: Option<&str>,
+    overwrite: bool,
+    append: bool,
     json_mode: bool,
     no_color: bool,
     out: &mut W,
 ) -> Result<()> {
+    // -----------------------------------------------------------------------
+    // Write mode: --answer present → answer the question in place BEFORE
+    // any read rendering.
+    // -----------------------------------------------------------------------
+    if let Some(answer_text) = answer {
+        // Both --topic and --id are required by clap when --answer is
+        // set, so these unwraps are guaranteed by the CLI layer.
+        let topic_slug = topic_filter.expect("--topic required with --answer (clap enforces)");
+        let q_id = id.expect("--id required with --answer (clap enforces)");
+
+        // Validate --id shape: must match Q-NNN (Q- prefix + digits).
+        let id_valid = q_id.strip_prefix("Q-").is_some_and(|rest| {
+            !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())
+        });
+        if !id_valid {
+            return Err(anyhow!(WkasError::InvalidArgument(format!(
+                "invalid question id '{q_id}': expected Q-NNN"
+            ))));
+        }
+
+        // Reject empty --answer text.
+        if answer_text.trim().is_empty() {
+            return Err(anyhow!(WkasError::InvalidArgument(
+                "--answer text must not be empty".to_owned()
+            )));
+        }
+
+        // Branch-alignment gate: PI signaling lands on main.
+        let repo = Repository::open(project_root).with_context(|| {
+            format!("failed to open git repo at `{}`", project_root.display())
+        })?;
+        assert_head_on_main(&repo)?;
+
+        // Resolve the topic via enumerate_topics.
+        let topics = enumerate_topics(project_root).with_context(|| {
+            format!(
+                "failed to enumerate topics under `{}`",
+                project_root.display()
+            )
+        })?;
+        let resolved = topics.iter().find(|t| t.slug == topic_slug).ok_or_else(|| {
+            anyhow!(WkasError::NotFound(format!(
+                "topic '{topic_slug}' not found under __threads__/"
+            )))
+        })?;
+
+        // Determine AnswerMode from flags + question state.
+        // If the file is empty/absent and the id doesn't exist,
+        // QuestionNotFound is surfaced by set_answer; fall through.
+        let mode = if overwrite {
+            AnswerMode::Overwrite
+        } else if append {
+            AnswerMode::Append
+        } else {
+            // FillOpen: set_answer will refuse if already answered.
+            AnswerMode::FillOpen
+        };
+
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+
+        set_answer(
+            &resolved.questions_path,
+            q_id,
+            answer_text,
+            mode,
+            &today,
+        )
+        .map_err(|e| anyhow!(map_questions_error(topic_slug, e)))?;
+
+        let verb_object = format!("questions topic {topic_slug} {q_id}");
+        let details_human = format!("{q_id} answered (open → answered)");
+        let details_json = json!({
+            "topic": topic_slug,
+            "id": q_id,
+            "transition": "open → answered",
+            "path": resolved.questions_path.display().to_string(),
+        });
+        writeln!(
+            out,
+            "{}",
+            render_summary("questions", Some(topic_slug), &verb_object, &details_human, details_json, json_mode),
+        )?;
+        return Ok(());
+    }
+
+    // EXPLICIT: when no read filter is set we render the digest view
+    // (per-topic grouping + next_decision). Any filter → flat table.
+    // This matches the "digest is the default" decision locked in the
+    // approved plan (Part A, §Behavior).
+    let digest_mode = !all && topic_filter.is_none() && !open && !answered;
+
+    if digest_mode {
+        let topics = enumerate_topics(project_root).with_context(|| {
+            format!(
+                "failed to enumerate topics under `{}`",
+                project_root.display()
+            )
+        })?;
+        let mut digest_rows: Vec<DigestRow> = Vec::with_capacity(topics.len());
+        for topic in &topics {
+            digest_rows.push(build_digest_row(topic)?);
+        }
+        if json_mode {
+            writeln!(out, "{}", render_digest_json(&digest_rows))?;
+        } else {
+            let styler = Styler::new(no_color);
+            let rendered = render_digest_human(&digest_rows, &styler);
+            write!(out, "{rendered}")?;
+        }
+        return Ok(());
+    }
+
+    // Table / filtered mode.
     let topics = enumerate_topics(project_root).with_context(|| {
         format!(
             "failed to enumerate topics under `{}`",

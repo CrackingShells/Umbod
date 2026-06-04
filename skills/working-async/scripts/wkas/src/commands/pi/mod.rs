@@ -16,7 +16,6 @@ use anyhow::{Context as _, Result};
 use std::path::PathBuf;
 
 pub mod ack;
-pub mod asks;
 pub mod close;
 pub mod inbox;
 pub mod init;
@@ -127,16 +126,6 @@ pub fn status(detailed: bool, json: bool, no_color: bool) -> Result<()> {
 pub fn show(topic: &str, json: bool) -> Result<()> {
     let root = cwd_project_root()?;
     show::run_show(&root, topic, json)
-}
-
-/// `wkas asks` shim — see [`asks::run_asks`].
-///
-/// # Errors
-///
-/// Propagates any error from [`asks::run_asks`].
-pub fn asks(json: bool, no_color: bool) -> Result<()> {
-    let root = cwd_project_root()?;
-    asks::run_asks(&root, json, no_color)
 }
 
 /// `wkas next [--explain]` shim — see [`next::run_next`].

@@ -117,7 +117,7 @@ mutually exclusive — handle each that applies, in this order:
 | First cycle (no `cycle-(N-1)`) | Optionally produce an analysis-style report scoping the work; see `writing-reports`. |
 | PI revised `INTENT.md` (visible in `wkas diff`) | Integrate the scope change before doing new substantive work. |
 | `INBOX.md` has new entries | File each: next-cycle work / new question (promote a PI question via `wkas ask`; soft default — see `wkas-patterns.md` §2) / acknowledged-no-action. Then `wkas inbox-ack --items <sha256>,...` to record consumption (atomic). Ids surfaced in `wake --json` `inbox` array. |
-| You identified a steering decision the PI must make | `wkas ask <topic> "..."` (soft default) records it to QUESTIONS.md and the `wkas asks` dashboard without halting the cycle. Use `--hard` only if the cycle truly cannot proceed. **Never bury steering questions in report bodies** — see `honesty-contract.md` §6. |
+| You identified a steering decision the PI must make | `wkas ask <topic> "..."` (soft default) records it to QUESTIONS.md and the `wkas questions` dashboard without halting the cycle. Use `--hard` only if the cycle truly cannot proceed. **Never bury steering questions in report bodies** — see `honesty-contract.md` §6. |
 | Promote-to-Code trigger met | `wkas finish-cycle --outcome escalated --escalation-reason "..."` and exit. |
 
 The decide step produces a one-paragraph plan recorded in `WORKLOG.md`

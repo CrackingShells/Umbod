@@ -21,7 +21,6 @@ use std::path::Path;
 use git2::Repository;
 use serde_json::Value;
 use tempfile::tempdir;
-use wkas::commands::pi::asks::run_asks_to;
 use wkas::commands::pi::next::run_next_to;
 use wkas::commands::pi::show::run_show_to;
 use wkas::commands::pi::status::run_status_to;
@@ -143,14 +142,17 @@ fn ux_json_show_returns_object_for_known_topic() {
 
 #[test]
 fn ux_json_asks_returns_array() {
+    // `wkas asks` is retired; the digest path now lives in `wkas questions`
+    // (bare invocation, no filter flags). Drive it the same way.
     let dir = tempdir().unwrap();
     make_topic(dir.path(), "alpha", TopicState::Active);
     let mut buf: Vec<u8> = Vec::new();
-    run_asks_to(dir.path(), true, true, &mut buf).expect("asks succeeds");
+    run_questions_to(dir.path(), false, None, false, false, None, None, false, false, true, true, &mut buf)
+        .expect("questions digest succeeds");
     let v = json_from_bytes(&buf);
     assert!(
         v.is_array() || v.is_object(),
-        "asks --json must be valid JSON (array or object): {v}"
+        "questions digest --json must be valid JSON (array or object): {v}"
     );
 }
 
@@ -221,7 +223,7 @@ fn ux_json_questions_emits_valid_json() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), "alpha", TopicState::Active);
     let mut buf: Vec<u8> = Vec::new();
-    run_questions_to(dir.path(), false, None, false, false, true, true, &mut buf)
+    run_questions_to(dir.path(), false, None, false, false, None, None, false, false, true, true, &mut buf)
         .expect("questions succeeds");
     let v = json_from_bytes(&buf);
     assert!(

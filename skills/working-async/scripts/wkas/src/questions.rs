@@ -149,6 +149,26 @@ impl Question {
     }
 }
 
+/// Write mode for [`set_answer`]: controls how an existing answer is
+/// handled.
+///
+/// `FillOpen` is used when the question has no answer yet (the answer
+/// block is empty/whitespace). `Overwrite` and `Append` apply when the
+/// question already has an answer; `FillOpen` is refused on answered
+/// questions (returns [`QuestionsError::AlreadyAnswered`]).
+// EXHAUSTIVE: the three-way refuse/replace/extend policy is closed by
+// the design plan's §"Re-answer policy". Adding a fourth mode would be
+// a deliberate UX change visible in the CLI contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnswerMode {
+    /// Question is open; fill the empty block. Refused on answered Qs.
+    FillOpen,
+    /// Replace the existing answer body entirely.
+    Overwrite,
+    /// Add the new text below the existing body on a new line.
+    Append,
+}
+
 /// Failure modes for question parsing and writing.
 // EXHAUSTIVE: these are every external failure path in the parser; new
 // kinds of malformation must extend this enum (and `validate` surfaces
@@ -196,6 +216,25 @@ pub enum QuestionsError {
         path: String,
         /// The raw H2 fragment that failed validation.
         raw: String,
+    },
+    /// [`set_answer`] was called with [`AnswerMode::FillOpen`] on a
+    /// question that already has an answer. The caller must pass
+    /// [`AnswerMode::Overwrite`] or [`AnswerMode::Append`] explicitly.
+    #[error("{id} already has an answer in {path}; pass --overwrite to replace or --append to add to it")]
+    AlreadyAnswered {
+        /// Path to the `QUESTIONS.md` file.
+        path: String,
+        /// The Q-ID that is already answered.
+        id: String,
+    },
+    /// [`set_answer`] was called with a Q-ID that does not appear in the
+    /// file.
+    #[error("question {id} not found in {path}")]
+    QuestionNotFound {
+        /// Path to the `QUESTIONS.md` file.
+        path: String,
+        /// The Q-ID that was requested but absent.
+        id: String,
     },
 }
 
@@ -472,8 +511,8 @@ pub fn count_open_at(path: &Path) -> QuestionsResult<usize> {
 /// auto-flip rules use to decide whether a topic should be observed as
 /// `blocked`.
 ///
-/// Soft open questions are surfaced in `wkas asks` / `wkas questions`
-/// dashboards but do not contribute to this count: they record a
+/// Soft open questions are surfaced in `wkas questions`
+/// but do not contribute to this count: they record a
 /// steering question without halting the cycle. Legacy questions
 /// authored before the priority field existed parse as `Hard` per
 /// [`QuestionPriority::default`] and therefore still gate the FSM.
@@ -622,4 +661,208 @@ pub fn append_question(
     }
     fs::rename(&tmp_path, path).map_err(|source| io_err(path, source))?;
     Ok(new_id)
+}
+
+/// Compose the full answer body with the standard PI signature.
+///
+/// The signature is an em-dash (`—`, U+2014) followed by ` PI, <today>`.
+fn signed_body(text: &str, today: &str) -> String {
+    format!("{text} \u{2014} PI, {today}")
+}
+
+/// Atomically rewrite the `*answer:*` block for question `q_id` in
+/// `QUESTIONS.md` at `path`.
+///
+/// # Algorithm
+///
+/// 1. **Parse-first gate**: call [`parse_questions`] to validate the
+///    whole file and learn the target question's current state.
+///    - [`QuestionsError::QuestionNotFound`] if `q_id` is absent.
+///    - [`QuestionsError::AlreadyAnswered`] when the question is already
+///      answered and `mode` is [`AnswerMode::FillOpen`].
+///    - Any other [`QuestionsError`] for malformed sections (propagated
+///      as-is — the file must be repaired before answering).
+/// 2. **Raw-line re-scan**: locate `## Q-NNN` header and its `*answer:*`
+///    line. A miss here would be an internal invariant break (parse
+///    guarantees the block exists), so the scanner `debug_assert!`s
+///    rather than returning a user-facing error.
+/// 3. **Compose body**: `"<text> — PI, <today>"`.
+///    - [`AnswerMode::FillOpen`] / [`AnswerMode::Overwrite`]: replace the
+///      existing answer block with `*answer:* <body>`.
+///    - [`AnswerMode::Append`]: keep existing body, add a new line with
+///      `<body>` below (the parser concatenates follow-on lines so
+///      multi-line answers round-trip correctly).
+/// 4. **Atomic write**: temp `.QUESTIONS.md.tmp` + [`std::fs::rename`],
+///    mirroring [`append_question`].
+///
+/// # Errors
+///
+/// - [`QuestionsError::QuestionNotFound`] — `q_id` not in file.
+/// - [`QuestionsError::AlreadyAnswered`] — already answered + `FillOpen`.
+/// - Any [`QuestionsError`] variant from the strict parser (malformed
+///   file, I/O failure, …).
+pub fn set_answer(
+    path: &Path,
+    q_id: &str,
+    text: &str,
+    mode: AnswerMode,
+    today: &str,
+) -> QuestionsResult<()> {
+    // Step 1: parse-first gate — validates the whole file and establishes
+    // whether the target Q exists and is open or answered.
+    let questions = parse_questions(path)?;
+
+    // Normalise the requested id via the same zero-pad logic the parser
+    // uses so `Q-1` finds the section stored as `Q-001`.
+    let canonical_id: String = q_id
+        .strip_prefix("Q-")
+        .and_then(|s| s.parse::<u32>().ok())
+        .map(format_q_id)
+        .unwrap_or_else(|| q_id.to_owned());
+
+    let target_q = questions.iter().find(|q| q.id == canonical_id);
+    let target_q = match target_q {
+        Some(q) => q,
+        None => {
+            return Err(QuestionsError::QuestionNotFound {
+                path: path.display().to_string(),
+                id: canonical_id,
+            });
+        }
+    };
+
+    if !target_q.is_open() && mode == AnswerMode::FillOpen {
+        return Err(QuestionsError::AlreadyAnswered {
+            path: path.display().to_string(),
+            id: canonical_id.clone(),
+        });
+    }
+
+    // Step 2: raw-line re-scan to locate the `## Q-NNN` header and its
+    // `*answer:*` line. The parse above guarantees these exist, so a miss
+    // is an internal invariant break.
+    let raw = fs::read_to_string(path).map_err(|source| io_err(path, source))?;
+
+    // Build a regex that matches the exact canonical header line.
+    // BORROW: `canonical_id` is a local `String`; we borrow it into the
+    // format here and then own the Regex via `expect`.
+    let header_pattern =
+        format!(r"^##\s+{}\s", regex::escape(&canonical_id));
+    let header_re =
+        Regex::new(&header_pattern).expect("set_answer header regex compiles");
+
+    let answer_line_re =
+        Regex::new(r"^\*answer:\*").expect("set_answer answer-line regex compiles");
+
+    let new_body = signed_body(text, today);
+
+    let mut lines: Vec<String> = raw.lines().map(str::to_owned).collect();
+    // Preserve trailing newline: `str::lines()` drops a final `\n`, so
+    // we note whether the original ended with one and restore it.
+    let had_trailing_nl = raw.ends_with('\n');
+
+    let mut in_target_section = false;
+    let mut answer_line_idx: Option<usize> = None;
+    // First non-answer body line after *answer:* and its inline tail:
+    // the range of "body continuation lines" to remove on Overwrite.
+    let mut body_start_idx: Option<usize> = None;
+    let mut body_end_idx: Option<usize> = None; // exclusive
+
+    for (i, line) in lines.iter().enumerate() {
+        if header_re.is_match(line) {
+            in_target_section = true;
+        } else if in_target_section {
+            if line.starts_with("## ") {
+                // Reached the next section without finding *answer:* —
+                // the parse-first gate should have caught this.
+                debug_assert!(
+                    answer_line_idx.is_some(),
+                    "set_answer: parse guaranteed *answer:* exists for {canonical_id} but re-scan missed it"
+                );
+                break;
+            }
+            if answer_line_re.is_match(line) {
+                answer_line_idx = Some(i);
+                // Scan forward for continuation body lines (lines between
+                // *answer:* and the next `## ` or EOF that are NOT the
+                // *answer:* line itself).
+                body_start_idx = Some(i + 1);
+                body_end_idx = Some(i + 1); // default: no continuation lines
+                for (k, continuation) in lines.iter().enumerate().skip(i + 1) {
+                    if continuation.starts_with("## ") {
+                        break;
+                    }
+                    body_end_idx = Some(k + 1);
+                }
+                break;
+            }
+        }
+    }
+
+    debug_assert!(
+        answer_line_idx.is_some(),
+        "set_answer: parse guaranteed *answer:* exists for {canonical_id} but raw re-scan failed"
+    );
+
+    let ans_idx = answer_line_idx.expect("answer_line_idx set above");
+    let body_start = body_start_idx.expect("body_start_idx set above");
+    let body_end = body_end_idx.expect("body_end_idx set above");
+
+    // EXHAUSTIVE: the three AnswerMode variants cover all write paths.
+    match mode {
+        AnswerMode::FillOpen | AnswerMode::Overwrite => {
+            // Replace *answer:* line with signed body; remove any
+            // continuation lines.
+            lines[ans_idx] = format!("*answer:* {new_body}");
+            // Remove continuation lines (body_start..body_end), iterating
+            // in reverse so indices remain stable after each removal.
+            for j in (body_start..body_end).rev() {
+                lines.remove(j);
+            }
+        }
+        AnswerMode::Append => {
+            // Keep existing *answer:* line and all continuation lines;
+            // insert the new signed body right after the last body line.
+            // INDEX: body_end is the index just past the last body line
+            // (or == body_start when there are no continuation lines).
+            // Inserting at body_end places the new line after all existing
+            // body content and before the next section or EOF.
+            lines.insert(body_end, new_body.clone());
+        }
+    }
+
+    // Rebuild file text.
+    let mut buf = lines.join("\n");
+    if had_trailing_nl || buf.is_empty() {
+        buf.push('\n');
+    }
+
+    // Step 4: atomic write via temp file + rename, mirroring
+    // `append_question`.
+    let parent = path.parent().ok_or_else(|| QuestionsError::Io {
+        path: path.display().to_string(),
+        source: std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "QUESTIONS.md path has no parent directory",
+        ),
+    })?;
+    let file_name = path.file_name().ok_or_else(|| QuestionsError::Io {
+        path: path.display().to_string(),
+        source: std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "QUESTIONS.md path has no file name",
+        ),
+    })?;
+    let mut tmp_name = std::ffi::OsString::from(".");
+    tmp_name.push(file_name);
+    tmp_name.push(".tmp");
+    let tmp_path = parent.join(tmp_name);
+    {
+        let mut f = fs::File::create(&tmp_path).map_err(|source| io_err(&tmp_path, source))?;
+        f.write_all(buf.as_bytes())
+            .map_err(|source| io_err(&tmp_path, source))?;
+        f.sync_all().map_err(|source| io_err(&tmp_path, source))?;
+    }
+    fs::rename(&tmp_path, path).map_err(|source| io_err(path, source))?;
+    Ok(())
 }

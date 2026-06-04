@@ -149,7 +149,6 @@ fn dispatch(args: Cli) -> Result<()> {
         // PI read
         Command::Status { detailed } => commands::pi::status(detailed, json, no_color),
         Command::Show { topic } => commands::pi::show(&topic, json),
-        Command::Asks => commands::pi::asks(json, no_color),
         Command::Next { explain } => commands::pi::next(explain, json, no_color),
         Command::Validate { fix, confirm } => commands::pi::validate(fix, confirm, json),
         Command::Repair { topic, confirm } => commands::pi::repair(&topic, confirm, json),
@@ -172,7 +171,22 @@ fn dispatch(args: Cli) -> Result<()> {
             topic,
             open,
             answered,
-        } => commands::shared::questions(all, topic.as_deref(), open, answered, json, no_color),
+            id,
+            answer,
+            overwrite,
+            append,
+        } => commands::shared::questions(
+            all,
+            topic.as_deref(),
+            open,
+            answered,
+            id.as_deref(),
+            answer.as_deref(),
+            overwrite,
+            append,
+            json,
+            no_color,
+        ),
 
         // LLM cycle
         Command::Wake { dry_run } => commands::llm::wake(dry_run, json),

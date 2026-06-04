@@ -64,8 +64,8 @@ the PI has to hunt the report to find what needs review. See
 
 ```bash
 # Soft default: record a steering question without halting the cycle.
-# The topic stays `active`; the question shows in `wkas asks` /
-# `wkas questions` dashboards. Use this when you can keep producing
+# The topic stays `active`; the question shows in `wkas questions`
+# dashboard. Use this when you can keep producing
 # useful work meanwhile.
 wkas ask <slug> "Concentration range for the binding assay?"
 # → ✓ ask: Q-004 (soft) appended to topic `<slug>`.
@@ -231,8 +231,7 @@ documentation. For canonical detail see `../scripts/wkas/docs/cli.md`.
 | `wkas inbox <slug> --append "..."` | PI | Atomic append to INBOX.md. |
 | `wkas status` | PI | Per-topic dashboard ("morning-coffee command"). |
 | `wkas show <slug>` | Shared | Full topic detail (state, last cycle, open Qs, branch, recent commits). The agent reads this at wake; the PI reads it during review. |
-| `wkas asks` | PI | Cross-topic "what does the LLM want from me?" |
-| `wkas questions` | Shared | Cross-topic question dashboard. |
+| `wkas questions` | Shared | Cross-topic question dashboard and in-place answer writer. Bare invocation shows the digest (per-topic open Qs + next_decision). Any read flag switches to a filtered flat table. Write mode: `--topic <t> --id <Q-NNN> --answer "..."` writes the answer atomically (auto-signs `— PI, <date>`); `--overwrite` replaces; `--append` adds a line below. |
 | `wkas next [--explain]` | PI | Predicts which topic the LLM will pick next wake. |
 | `wkas validate [--fix]` | PI | Sanity-check or repair every topic. |
 | `wkas repair <slug>` | PI | Repair one topic's STATUS frontmatter. |

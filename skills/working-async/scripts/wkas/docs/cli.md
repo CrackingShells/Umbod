@@ -19,7 +19,7 @@ via clap `next_help_heading`:
 
 **Shared** is a tag, not a sixth bucket. Several commands are intended to be
 useful from either side (`validate`, `log`, `search-reports`, `questions`,
-`status`, `show`, `asks`); each is listed under its primary clap heading and
+`status`, `show`); each is listed under its primary clap heading and
 marked `Shared` in the quick-reference table below.
 
 ## Contents
@@ -28,14 +28,14 @@ marked `Shared` in the quick-reference table below.
 - 2. Global flags
 - 3. Exit codes
 - 4. PI lifecycle (`init`, `pause`, `resume`, `reopen`, `close`, `priority`)
-- 5. PI read (`status`, `show`, `asks`, `next`, `validate`, `repair`, `log`, `search-reports`)
+- 5. PI read (`status`, `show`, `next`, `validate`, `repair`, `log`, `search-reports`)
 - 6. PI signaling (`ack`, `inbox`, `questions`)
 - 7. LLM cycle (`wake`, `diff`, `begin-cycle`, `finish-cycle`, `abort-cycle`)
 - 8. LLM signaling (`ask`, `inbox-ack`)
 
 ## 1. Quick reference
 
-Twenty-four commands. The audience tag is the *primary* caller; commands
+Twenty-three commands. The audience tag is the *primary* caller; commands
 tagged Shared are intended to be useful to both.
 
 | Command | Audience | Purpose |
@@ -48,7 +48,6 @@ tagged Shared are intended to be useful to both.
 | `priority` | PI | Set `priority: high|normal|low` in STATUS. |
 | `status` | PI | Per-topic dashboard ("morning-coffee command"). |
 | `show` | PI | Full STATUS, latest cycle outcome, open Qs, recent commits. |
-| `asks` | PI | Cross-topic open-Qs + each topic's latest `next_decision`. |
 | `next` | PI | Predict which topic the LLM will pick on the next `wake`. |
 | `validate` | Shared | Validate every topic; with `--fix --confirm` repair. |
 | `repair` | PI | Last-resort schema repair for a single topic. |
@@ -384,37 +383,6 @@ needed.
 
 **See also**: `../../../references/folder-spec.md` §3, `../../../references/cycle-protocol.md` §3 (manifest order).
 
-### `wkas asks` — cross-topic "what does the LLM want?"
-
-**Audience**: PI
-
-**Synopsis**: `wkas asks`
-
-**Behavior**: Lists every open question across every topic, plus each
-topic's latest `next_decision` from the most recent `HANDOFF.md`. The PI
-sees in one screen what is waiting on them.
-
-Soft questions (those filed without `--hard`) are tagged `[soft]` in
-the human render and carry `"priority": "soft"` in the JSON output;
-hard questions are unmarked. Hard questions are the ones currently
-blocking a topic; soft questions are recorded for steering and do not
-gate the topic FSM.
-
-**Flags**: none.
-
-**Exit codes**:
-- 0: rendered (empty list is still 0).
-
-**Examples**:
-
-    $ wkas asks
-    crp-structure-function  Q-004  Concentration range for the binding assay?
-    crp-structure-function  Q-005  Should we widen scope to mutants? [soft]
-    grant-2026-jst          Q-001  Section 4 budget cap for travel?
-
-**See also**: `../../../references/folder-spec.md` §6 (QUESTIONS format), `wkas questions`
-(richer filtering), `wkas ask --hard` for the soft/hard distinction.
-
 ### `wkas next` — predict next wake target
 
 **Audience**: PI
@@ -653,41 +621,106 @@ run on `main`; invoking from a `topic/<slug>` worktree is refused.
 
 **See also**: `../../../references/folder-spec.md` §5, §7 (INBOX format and `re:` tag).
 
-### `wkas questions` — cross-topic question dashboard
+### `wkas questions` — cross-topic question dashboard and in-place answer writer
 
 **Audience**: Shared
 
-**Synopsis**: `wkas questions [--all] [--topic <slug>] [--open] [--answered]`
+**Synopsis**:
 
-**Behavior**: Lists questions across topics. Default shows open
-questions for currently-active topics. `--all` includes every topic
-regardless of state; `--topic <slug>` restricts to one. `--open` and
-`--answered` are mutually exclusive filters; if neither is set, only
-open questions are shown.
+    # read mode
+    wkas questions
+    wkas questions --topic <slug>
+    wkas questions --all --answered
+    # write mode
+    wkas questions --topic <slug> --id <Q-NNN> --answer "<text>" [--overwrite | --append]
 
-The render surfaces per-question priority: soft questions are
-prefixed `[soft]` in the human prompt column; the JSON output carries
-a `"priority": "soft"|"hard"` field on every row. Legacy questions
-without a recorded priority parse as hard and render unmarked. See
-`wkas ask --hard` for the soft/hard semantics.
+**Behavior**: Three modes, selected by flags.
+
+**Digest mode (no flags — the morning-coffee view)**: bare `wkas
+questions` renders a per-topic digest. For each topic it shows the
+current state, the latest `next_decision` from the most recent
+`HANDOFF.md`, and every open question. This is the command to run
+when arriving at the terminal to see what the LLM left for you. Hard
+questions are rendered unmarked (they gate the cycle); soft questions
+carry a `[soft]` tag and do not block.
+
+**Table / filtered mode (any read flag set)**: `--all`, `--topic`,
+`--open`, or `--answered` switches to a flat one-row-per-question
+table. `--all` includes every topic regardless of state; `--topic
+<slug>` restricts to one. `--open` and `--answered` are mutually
+exclusive status filters; if neither is set (but another filter is
+active), only open questions are shown.
+
+Per-question priority is surfaced in both read modes: `[soft]` prefix
+in the human render, `"priority": "soft"|"hard"` field in JSON.
+Legacy questions without a recorded priority parse as hard. See `wkas
+ask --hard` for the soft/hard semantics.
+
+**Write mode (--answer present)**: `--topic` and `--id` are both
+required when `--answer` is passed. The text `"<answer> — PI,
+<UTC-date>"` is written atomically into the `*answer:*` block of the
+named question. Requires HEAD to be on `main` (PI-signaling gate).
+By default refuses if the question is already answered; use
+`--overwrite` to replace or `--append` to add a follow-up line below
+the existing answer. The handler does **not** commit — like `wkas
+inbox`, it writes the working-tree file and lets `wkas wake` detect
+the filled answer via content-hash.
 
 **Flags**:
+
+Read mode:
 - `--all`: show questions for every topic (mutually exclusive with `--topic`).
 - `--topic <slug>`: restrict to a single topic.
 - `--open`: only open questions (mutually exclusive with `--answered`).
 - `--answered`: only answered questions.
 
+Write mode:
+- `--topic <slug>`: topic whose QUESTIONS.md to update (required with `--answer`).
+- `--id <Q-NNN>`: question ID to answer, e.g. `Q-001` (required with `--answer`).
+- `--answer "<text>"`: answer text (auto-signed `— PI, <date>`). Requires `--topic` + `--id`.
+- `--overwrite`: replace an existing answer (mutually exclusive with `--append`).
+- `--append`: add a signed line below the existing answer (mutually exclusive with `--overwrite`).
+
 **Exit codes**:
-- 0: rendered.
+
+Read mode:
+- 0: rendered (empty result is still 0).
+- 2 (argument parser): invalid flag combination — `--all` + `--topic`, or `--open` + `--answered` — rejected by the argument parser (clap's standard usage-error code, consistent with other `wkas` commands).
 - 4 (`E_NOTFOUND`): named topic does not exist.
-- 8 (`E_ARGUMENT`): mutually-exclusive flags both set (`--all` + `--topic`,
-  or `--open` + `--answered`).
+
+Write mode:
+- 0: answer written successfully.
+- 2 (argument parser): invalid flag combination — `--overwrite` + `--append` together, or `--answer` without `--topic`/`--id` — rejected by the argument parser before the handler runs (clap's standard usage-error code).
+- 2 (`E_SCHEMA`): QUESTIONS.md is malformed (missing answer line, duplicate ID, …). Run `wkas validate <t>` then `wkas repair <t>`.
+- 4 (`E_NOTFOUND`): topic or question ID not found.
+- 6 (`E_IO`): I/O failure writing QUESTIONS.md.
+- 7 (`E_REFUSED`): question already answered (pass `--overwrite` or `--append`), or HEAD is not on `main`.
+- 8 (`E_ARGUMENT`): `--id` not shaped as Q-NNN; or empty `--answer` text — handler-level validation that runs after the argument parser.
 
 **Examples**:
 
+    $ wkas questions
+    # crp-structure-function [active]
+      next: re-run the binding assay with the corrected buffer
+      open questions (2):
+        - Q-004 Concentration range for the binding assay?
+        - Q-005 Should we widen scope to mutants? [soft]
+    # grant-2026-jst [blocked]
+      next: wait for PI answer on Q-001
+      open questions (1):
+        - Q-001 Section 4 budget cap for travel?
+
     $ wkas questions --topic crp-structure-function --answered
-    Q-001  Does the disulfide pattern in CRP-X match the canonical knot?
-           answer: yes — matches inhibitor-cystine-knot. — PI, 2026-05-03
+    topic                   id     prompt                                             asked  answer
+    crp-structure-function  Q-001  Does the disulfide pattern in CRP-X match…         1     yes — matches inhibitor-cystine-knot.
+
+    $ wkas questions --topic crp-structure-function --id Q-004 \
+        --answer "1 nM to 10 µM, log-spaced"
+    ✓ questions topic crp-structure-function Q-004: Q-004 answered (open → answered)
+
+    $ wkas questions --topic crp-structure-function --id Q-004 \
+        --answer "correction: 0.1 nM lower bound" --append
+    ✓ questions topic crp-structure-function Q-004: Q-004 answered (open → answered)
 
 **See also**: `../../../references/folder-spec.md` §6 (QUESTIONS format), `wkas ask --hard`
 for the soft/hard priority distinction.
@@ -965,7 +998,7 @@ auto-increment race-prone and breaks the open-iff-empty detector.
 **Default is soft**. Without flags, `wkas ask` records the question
 with `*priority: soft*`: the question is logged for PI review without
 halting the cycle. The topic stays `active`, surfacing the open
-question in `wkas asks` / `wkas questions` while the LLM continues
+question in `wkas questions` while the LLM continues
 producing the work it can complete without the answer. Use this shape
 when the question is steering — "I'd like guidance, but I have
 non-blocking work to do meanwhile."

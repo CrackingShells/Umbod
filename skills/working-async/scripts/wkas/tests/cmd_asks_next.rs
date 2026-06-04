@@ -1,12 +1,16 @@
-//! Integration tests for `wkas asks` and `wkas next [--explain]`
-//! (Step 2 of cmd-pi-read).
+//! Integration tests for the asks-compatible digest path of `wkas questions`
+//! and for `wkas next [--explain]`.
+//!
+//! The three former `asks` tests now drive `run_questions_to` in no-filter
+//! (digest) mode — the identical render path that replaced `wkas asks` in the
+//! Step 1 consolidation. The four `next` tests are unchanged.
 
 use std::fs;
 use std::path::Path;
 
 use serde_json::Value;
 use tempfile::tempdir;
-use wkas::commands::pi::asks::run_asks_to;
+use wkas::commands::shared::questions::run_questions_to;
 use wkas::commands::pi::next::run_next_to;
 use wkas::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
 
@@ -66,9 +70,11 @@ fn default_status(slug: &str, state: TopicState) -> StatusFrontmatter {
     }
 }
 
-fn run_asks_str(root: &Path, json: bool) -> String {
+/// Drive the digest path: no filters set → digest mode.
+fn run_digest_str(root: &Path, json: bool) -> String {
     let mut buf: Vec<u8> = Vec::new();
-    run_asks_to(root, json, true, &mut buf).expect("asks must succeed");
+    run_questions_to(root, false, None, false, false, None, None, false, false, json, true, &mut buf)
+        .expect("questions digest must succeed");
     String::from_utf8(buf).unwrap()
 }
 
@@ -79,7 +85,7 @@ fn run_next_str(root: &Path, explain: bool, json: bool) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// asks
+// Former `wkas asks` tests — now drive the digest path of `wkas questions`
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -93,8 +99,8 @@ fn cmd_asks_aggregates_open_questions_and_next_decision() {
     .unwrap();
     make_handoff(dir.path(), "alpha", 1, "open", "answer Q-001 about dataset");
 
-    let raw = run_asks_str(dir.path(), true);
-    let parsed: Value = serde_json::from_str(&raw).expect("asks --json must parse");
+    let raw = run_digest_str(dir.path(), true);
+    let parsed: Value = serde_json::from_str(&raw).expect("questions digest --json must parse");
     let arr = parsed.as_array().unwrap();
     assert_eq!(arr.len(), 1);
     assert_eq!(arr[0]["topic"], "alpha");
@@ -115,7 +121,7 @@ fn cmd_asks_surfaces_stalled_reminder() {
         &default_status("stuck", TopicState::Stalled),
     );
 
-    let raw = run_asks_str(dir.path(), true);
+    let raw = run_digest_str(dir.path(), true);
     let parsed: Value = serde_json::from_str(&raw).unwrap();
     let row = &parsed.as_array().unwrap()[0];
     assert_eq!(row["state"], "stalled");
@@ -130,7 +136,7 @@ fn cmd_asks_human_lists_topic_headers() {
     make_topic(dir.path(), "alpha", &default_status("alpha", TopicState::Active));
     make_topic(dir.path(), "beta", &default_status("beta", TopicState::Blocked));
 
-    let buf = run_asks_str(dir.path(), false);
+    let buf = run_digest_str(dir.path(), false);
     assert!(buf.contains("# alpha"));
     assert!(buf.contains("# beta"));
     assert!(buf.contains("[active]"));
