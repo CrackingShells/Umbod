@@ -18,7 +18,7 @@ Deliver a single `wkas questions` command that shows questions (digest by defaul
 ## Status
 ```mermaid
 graph TD
-    consolidate_questions_dashboard[Consolidate questions dashboard]:::inprogress
+    consolidate_questions_dashboard[Consolidate questions dashboard]:::done
     answer_in_place[Answer in place]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -30,7 +30,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `consolidate_questions_dashboard.md` | 📄 Leaf Task | 🔄 In Progress |
+| `consolidate_questions_dashboard.md` | 📄 Leaf Task | ✅ Done |
 | `answer_in_place/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
@@ -40,3 +40,4 @@ graph TD
 ## Progress
 | Node | Branch | Commits | Notes |
 |:-----|:-------|:--------|:------|
+| `consolidate_questions_dashboard.md` | claude/romantic-ardinghelli-935150 | 6 | ab98bc2 S1 digest fold; 38ba962 S2 remove asks; 75be073 S3 tests; 1b1b0fb S4 docs; 89cef62 S5 regression; 874741c verifier fix (stale cli.md asks refs). Suite green, clippy clean. |
