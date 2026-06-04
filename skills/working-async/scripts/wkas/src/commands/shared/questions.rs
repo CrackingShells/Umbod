@@ -36,14 +36,20 @@
 
 use std::path::Path;
 
-use anyhow::{Context as _, Result};
+use anyhow::{anyhow, Context as _, Result};
+use chrono::Utc;
+use git2::Repository;
 use serde_json::json;
 
 use crate::commands::pi::style::{Styler, Tier};
+use crate::commands::shared::map_questions_error;
 use crate::cycles::{cycle_dir_path, latest_cycle, validate_handoff, HandoffFrontmatter};
-use crate::questions::{parse_questions, Question, QuestionPriority};
+use crate::git_ops::assert_head_on_main;
+use crate::questions::{parse_questions, set_answer, AnswerMode, Question, QuestionPriority};
 use crate::state::TopicState;
 use crate::topics::{enumerate_topics, Topic};
+use crate::ux::error::WkasError;
+use crate::ux::json::render_summary;
 
 // ---------------------------------------------------------------------------
 // Digest view (bare `wkas questions`)
@@ -298,10 +304,96 @@ pub fn run_questions_to<W: std::io::Write>(
     no_color: bool,
     out: &mut W,
 ) -> Result<()> {
-    // Write mode: handled in Step 4. For now forward-declare the
-    // parameters as used to satisfy the compiler while the handler
-    // body lands in the next leaf step.
-    let _ = (id, answer, overwrite, append);
+    // -----------------------------------------------------------------------
+    // Write mode: --answer present → answer the question in place BEFORE
+    // any read rendering.
+    // -----------------------------------------------------------------------
+    if let Some(answer_text) = answer {
+        // Both --topic and --id are required by clap when --answer is
+        // set, so these unwraps are guaranteed by the CLI layer.
+        let topic_slug = topic_filter.expect("--topic required with --answer (clap enforces)");
+        let q_id = id.expect("--id required with --answer (clap enforces)");
+
+        // Validate --id shape: must match Q-NNN (Q- prefix + digits).
+        let id_valid = q_id.strip_prefix("Q-").map_or(false, |rest| {
+            !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())
+        });
+        if !id_valid {
+            return Err(anyhow!(WkasError::InvalidArgument(format!(
+                "invalid question id '{q_id}': expected Q-NNN"
+            ))));
+        }
+
+        // Reject empty --answer text.
+        if answer_text.trim().is_empty() {
+            return Err(anyhow!(WkasError::InvalidArgument(
+                "--answer text must not be empty".to_owned()
+            )));
+        }
+
+        // Branch-alignment gate: PI signaling lands on main.
+        let repo = Repository::open(project_root).with_context(|| {
+            format!("failed to open git repo at `{}`", project_root.display())
+        })?;
+        assert_head_on_main(&repo)?;
+
+        // Resolve the topic via enumerate_topics.
+        let topics = enumerate_topics(project_root).with_context(|| {
+            format!(
+                "failed to enumerate topics under `{}`",
+                project_root.display()
+            )
+        })?;
+        let resolved = topics.iter().find(|t| t.slug == topic_slug).ok_or_else(|| {
+            anyhow!(WkasError::NotFound(format!(
+                "topic '{topic_slug}' not found under __threads__/"
+            )))
+        })?;
+
+        // Determine AnswerMode from flags + question state.
+        // Parse questions first to learn whether the target Q is open.
+        // Map parse errors (malformed file) through the stable taxonomy so
+        // callers see E_SCHEMA / E_IO rather than the raw parser message.
+        let _qs = parse_questions(&resolved.questions_path)
+            .map_err(|e| anyhow!(map_questions_error(topic_slug, e)))?;
+
+        // If the file is empty/absent (qs is empty) and the id doesn't
+        // exist, QuestionNotFound is surfaced by set_answer; fall through.
+        let mode = if overwrite {
+            AnswerMode::Overwrite
+        } else if append {
+            AnswerMode::Append
+        } else {
+            // FillOpen: set_answer will refuse if already answered.
+            AnswerMode::FillOpen
+        };
+
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+
+        set_answer(
+            &resolved.questions_path,
+            q_id,
+            answer_text,
+            mode,
+            &today,
+        )
+        .map_err(|e| anyhow!(map_questions_error(topic_slug, e)))?;
+
+        let verb_object = format!("questions topic {topic_slug} {q_id}");
+        let details_human = format!("{q_id} answered (open → answered)");
+        let details_json = json!({
+            "topic": topic_slug,
+            "id": q_id,
+            "transition": "open → answered",
+            "path": resolved.questions_path.display().to_string(),
+        });
+        writeln!(
+            out,
+            "{}",
+            render_summary("questions", Some(topic_slug), &verb_object, &details_human, details_json, json_mode),
+        )?;
+        return Ok(());
+    }
 
     // EXPLICIT: when no read filter is set we render the digest view
     // (per-topic grouping + next_decision). Any filter → flat table.
