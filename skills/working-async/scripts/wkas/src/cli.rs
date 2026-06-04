@@ -214,8 +214,30 @@ pub enum Command {
         re_cycle: Option<u32>,
     },
 
-    /// Cross-topic question dashboard, shared with the LLM.
-    #[command(next_help_heading = "PI signaling", about = "[Shared] Question dashboard")]
+    /// Cross-topic question dashboard and in-place answer writer.
+    ///
+    /// **Read mode** (no `--answer`): renders the digest (bare invocation)
+    /// or a flat filtered table (`--all`, `--topic`, `--open`, `--answered`).
+    ///
+    /// **Write mode** (`--answer`): answer the question identified by
+    /// `--topic` + `--id` in place. By default refuses if the question is
+    /// already answered; pass `--overwrite` to replace or `--append` to add
+    /// a follow-up line below the existing answer.
+    #[command(
+        next_help_heading = "PI signaling",
+        about = "[Shared] Question dashboard / in-place answer writer",
+        long_about = "Cross-topic question dashboard and in-place answer writer.\n\
+                      \n\
+                      Read mode (no --answer):\n\
+                      - Bare invocation → digest (per-topic grouping, next_decision, open Qs).\n\
+                      - Any read flag → flat filtered table.\n\
+                      \n\
+                      Write mode (--answer TEXT --topic SLUG --id Q-NNN):\n\
+                      - Writes 'TEXT — PI, <UTC date>' into the question's *answer:* block.\n\
+                      - Refuses if already answered unless --overwrite (replace) or --append\n\
+                      (add below existing). --overwrite and --append are mutually exclusive.\n\
+                      - Requires HEAD to be on main (PI signaling gate)."
+    )]
     Questions {
         /// Show questions for every topic (default: current/active topics).
         #[arg(long, conflicts_with = "topic")]
@@ -229,6 +251,28 @@ pub enum Command {
         /// Restrict to answered questions.
         #[arg(long)]
         answered: bool,
+
+        // ---- write mode flags ----
+
+        /// Question ID to answer (e.g. `Q-001`). Required with `--answer`.
+        #[arg(long, requires = "answer")]
+        id: Option<String>,
+
+        /// Answer text to write into the question's `*answer:*` block.
+        /// Requires `--topic` and `--id`. Appends `— PI, <UTC date>`
+        /// automatically.
+        #[arg(long, requires = "topic", requires = "id")]
+        answer: Option<String>,
+
+        /// Replace an existing answer (requires `--answer`; mutually
+        /// exclusive with `--append`).
+        #[arg(long, requires = "answer", conflicts_with = "append")]
+        overwrite: bool,
+
+        /// Add a signed line below the existing answer (requires `--answer`;
+        /// mutually exclusive with `--overwrite`).
+        #[arg(long, requires = "answer", conflicts_with = "overwrite")]
+        append: bool,
     },
 
     // ----- LLM cycle -----

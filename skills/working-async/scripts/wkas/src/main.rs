@@ -171,7 +171,22 @@ fn dispatch(args: Cli) -> Result<()> {
             topic,
             open,
             answered,
-        } => commands::shared::questions(all, topic.as_deref(), open, answered, json, no_color),
+            id,
+            answer,
+            overwrite,
+            append,
+        } => commands::shared::questions(
+            all,
+            topic.as_deref(),
+            open,
+            answered,
+            id.as_deref(),
+            answer.as_deref(),
+            overwrite,
+            append,
+            json,
+            no_color,
+        ),
 
         // LLM cycle
         Command::Wake { dry_run } => commands::llm::wake(dry_run, json),

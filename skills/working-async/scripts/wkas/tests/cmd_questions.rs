@@ -90,6 +90,10 @@ fn run_to_string(
         topic_filter,
         open,
         answered,
+        None,    // id
+        None,    // answer (read mode)
+        false,   // overwrite
+        false,   // append
         json_mode,
         no_color,
         &mut buf,

@@ -224,16 +224,24 @@ impl Row {
 /// passed. `open` and `answered` are the raw flag values; the filter
 /// is normalised inside per the rules in the module header.
 ///
+/// When `answer.is_some()` the write branch is taken (see
+/// [`run_questions_to`] for details).
+///
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] when topic enumeration fails or any
 /// `QUESTIONS.md` fails strict parsing.
+#[allow(clippy::too_many_arguments)]
 pub fn run_questions(
     project_root: &Path,
     all: bool,
     topic_filter: Option<&str>,
     open: bool,
     answered: bool,
+    id: Option<&str>,
+    answer: Option<&str>,
+    overwrite: bool,
+    append: bool,
     json_mode: bool,
     no_color: bool,
 ) -> Result<()> {
@@ -244,6 +252,10 @@ pub fn run_questions(
         topic_filter,
         open,
         answered,
+        id,
+        answer,
+        overwrite,
+        append,
         json_mode,
         no_color,
         &mut stdout,
@@ -251,6 +263,14 @@ pub fn run_questions(
 }
 
 /// Same as [`run_questions`] but writes into the supplied writer.
+///
+/// ## Write-mode dispatch
+///
+/// When `answer.is_some()` the write branch is taken first (before
+/// any read rendering): validates the id shape, checks the main-branch
+/// gate, resolves the topic, maps `(overwrite, append)` to an
+/// [`crate::questions::AnswerMode`], calls
+/// [`crate::questions::set_answer`], and emits a success summary.
 ///
 /// ## Read-mode dispatch
 ///
@@ -270,10 +290,19 @@ pub fn run_questions_to<W: std::io::Write>(
     topic_filter: Option<&str>,
     open: bool,
     answered: bool,
+    id: Option<&str>,
+    answer: Option<&str>,
+    overwrite: bool,
+    append: bool,
     json_mode: bool,
     no_color: bool,
     out: &mut W,
 ) -> Result<()> {
+    // Write mode: handled in Step 4. For now forward-declare the
+    // parameters as used to satisfy the compiler while the handler
+    // body lands in the next leaf step.
+    let _ = (id, answer, overwrite, append);
+
     // EXPLICIT: when no read filter is set we render the digest view
     // (per-topic grouping + next_decision). Any filter → flat table.
     // This matches the "digest is the default" decision locked in the
