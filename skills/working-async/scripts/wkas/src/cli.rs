@@ -150,10 +150,6 @@ pub enum Command {
     #[command(next_help_heading = "PI read", about = "[PI] Full topic detail")]
     Show { topic: String },
 
-    /// Cross-topic: open QUESTIONS plus each topic's latest next_decision.
-    #[command(next_help_heading = "PI read", about = "[PI] What does the LLM want?")]
-    Asks,
-
     /// Predict which topic the LLM will pick on the next `wake`.
     #[command(next_help_heading = "PI read", about = "[PI] Predict next wake target")]
     Next {
