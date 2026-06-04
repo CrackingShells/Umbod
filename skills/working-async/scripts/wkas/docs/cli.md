@@ -685,16 +685,17 @@ Write mode:
 
 Read mode:
 - 0: rendered (empty result is still 0).
+- 2 (argument parser): invalid flag combination — `--all` + `--topic`, or `--open` + `--answered` — rejected by the argument parser (clap's standard usage-error code, consistent with other `wkas` commands).
 - 4 (`E_NOTFOUND`): named topic does not exist.
-- 8 (`E_ARGUMENT`): mutually-exclusive flags both set (`--all` + `--topic`, or `--open` + `--answered`).
 
 Write mode:
 - 0: answer written successfully.
+- 2 (argument parser): invalid flag combination — `--overwrite` + `--append` together, or `--answer` without `--topic`/`--id` — rejected by the argument parser before the handler runs (clap's standard usage-error code).
 - 2 (`E_SCHEMA`): QUESTIONS.md is malformed (missing answer line, duplicate ID, …). Run `wkas validate <t>` then `wkas repair <t>`.
 - 4 (`E_NOTFOUND`): topic or question ID not found.
 - 6 (`E_IO`): I/O failure writing QUESTIONS.md.
 - 7 (`E_REFUSED`): question already answered (pass `--overwrite` or `--append`), or HEAD is not on `main`.
-- 8 (`E_ARGUMENT`): `--id` not shaped as Q-NNN; empty `--answer` text; `--overwrite` + `--append` both set.
+- 8 (`E_ARGUMENT`): `--id` not shaped as Q-NNN; or empty `--answer` text — handler-level validation that runs after the argument parser.
 
 **Examples**:
 
