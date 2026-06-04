@@ -19,7 +19,7 @@ via clap `next_help_heading`:
 
 **Shared** is a tag, not a sixth bucket. Several commands are intended to be
 useful from either side (`validate`, `log`, `search-reports`, `questions`,
-`status`, `show`, `asks`); each is listed under its primary clap heading and
+`status`, `show`); each is listed under its primary clap heading and
 marked `Shared` in the quick-reference table below.
 
 ## Contents
@@ -28,14 +28,14 @@ marked `Shared` in the quick-reference table below.
 - 2. Global flags
 - 3. Exit codes
 - 4. PI lifecycle (`init`, `pause`, `resume`, `reopen`, `close`, `priority`)
-- 5. PI read (`status`, `show`, `asks`, `next`, `validate`, `repair`, `log`, `search-reports`)
+- 5. PI read (`status`, `show`, `next`, `validate`, `repair`, `log`, `search-reports`)
 - 6. PI signaling (`ack`, `inbox`, `questions`)
 - 7. LLM cycle (`wake`, `diff`, `begin-cycle`, `finish-cycle`, `abort-cycle`)
 - 8. LLM signaling (`ask`, `inbox-ack`)
 
 ## 1. Quick reference
 
-Twenty-four commands. The audience tag is the *primary* caller; commands
+Twenty-three commands. The audience tag is the *primary* caller; commands
 tagged Shared are intended to be useful to both.
 
 | Command | Audience | Purpose |
@@ -48,7 +48,6 @@ tagged Shared are intended to be useful to both.
 | `priority` | PI | Set `priority: high|normal|low` in STATUS. |
 | `status` | PI | Per-topic dashboard ("morning-coffee command"). |
 | `show` | PI | Full STATUS, latest cycle outcome, open Qs, recent commits. |
-| `asks` | PI | Cross-topic open-Qs + each topic's latest `next_decision`. |
 | `next` | PI | Predict which topic the LLM will pick on the next `wake`. |
 | `validate` | Shared | Validate every topic; with `--fix --confirm` repair. |
 | `repair` | PI | Last-resort schema repair for a single topic. |
