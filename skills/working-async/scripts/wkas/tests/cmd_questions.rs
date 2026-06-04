@@ -17,6 +17,35 @@ use tempfile::tempdir;
 use wkas::commands::shared::questions::run_questions_to;
 use wkas::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
 
+fn make_handoff(
+    root: &Path,
+    slug: &str,
+    cycle: u32,
+    outcome: &str,
+    next_decision: &str,
+) {
+    let dir = root
+        .join("__threads__")
+        .join(slug)
+        .join("cycles")
+        .join(format!("cycle-{cycle:03}"));
+    fs::create_dir_all(&dir).unwrap();
+    let handoff = format!(
+        "---\n\
+         cycle: {cycle}\n\
+         topic: {slug}\n\
+         artifacts: []\n\
+         roadmap_refs: []\n\
+         next_decision: {next_decision:?}\n\
+         outcome: {outcome}\n\
+         ---\n\
+         body\n",
+    );
+    fs::write(dir.join("HANDOFF.md"), handoff).unwrap();
+    fs::write(dir.join("WORKLOG.md"), "wlog\n").unwrap();
+    fs::write(dir.join("ARTIFACTS.md"), "art\n").unwrap();
+}
+
 fn default_status(slug: &str, state: TopicState) -> StatusFrontmatter {
     StatusFrontmatter {
         topic: slug.to_owned(),
@@ -155,8 +184,8 @@ fn cmd_questions_json_emits_array_with_status_field() {
     let dir = tempdir().unwrap();
     make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
 
-    // Default filter is open-only — one row expected.
-    let out = run_to_string(dir.path(), false, None, false, false, true, true);
+    // Use --open flag to trigger table mode; open-only filter → one row.
+    let out = run_to_string(dir.path(), false, None, true, false, true, true);
     let v: Value = serde_json::from_str(&out).expect("json parse");
     let arr = v.as_array().expect("top-level array");
     assert_eq!(arr.len(), 1, "expected one open question row");
@@ -191,7 +220,8 @@ fn cmd_questions_human_table_includes_header_columns() {
     let dir = tempdir().unwrap();
     make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
 
-    let out = run_to_string(dir.path(), false, None, false, false, false, true);
+    // Use --open flag to trigger table mode; renders a fixed-width table.
+    let out = run_to_string(dir.path(), false, None, true, false, false, true);
     // Header row.
     assert!(out.contains("topic"));
     assert!(out.contains("id"));
@@ -200,4 +230,51 @@ fn cmd_questions_human_table_includes_header_columns() {
     assert!(out.contains("answer"));
     // Footer count.
     assert!(out.contains("(1 question)"), "footer count missing: {out}");
+}
+
+#[test]
+fn questions_digest_when_no_filter() {
+    // Bare `wkas questions` (no flags) renders the digest — per-topic
+    // grouping with next_decision and open-only questions. This covers
+    // the relocated `asks` behaviour.
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
+    make_handoff(dir.path(), "alpha", 1, "open", "address dtype budget");
+
+    // JSON digest mode: array of per-topic objects.
+    let out = run_to_string(dir.path(), false, None, false, false, true, true);
+    let v: Value = serde_json::from_str(&out).expect("json parse");
+    let arr = v.as_array().expect("top-level array");
+    assert_eq!(arr.len(), 1, "one topic row");
+    let row = &arr[0];
+    assert_eq!(row["topic"].as_str(), Some("alpha"));
+    assert_eq!(row["state"].as_str(), Some("active"));
+    assert_eq!(row["next_decision"].as_str(), Some("address dtype budget"));
+    assert_eq!(row["latest_cycle"].as_u64(), Some(1));
+    // Only open question Q-001 should appear in the digest.
+    let qs = row["open_questions"].as_array().unwrap();
+    assert_eq!(qs.len(), 1, "only open questions in digest");
+    assert_eq!(qs[0]["id"].as_str(), Some("Q-001"));
+    assert!(row["stall_message"].is_null());
+}
+
+#[test]
+fn questions_table_when_filtered() {
+    // `wkas questions --topic alpha` (any filter flag) renders the flat
+    // table rather than the digest.
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
+    make_topic_with_questions(dir.path(), "beta", TopicState::Blocked, Q_OPEN_BETA);
+
+    // Human table mode with a topic filter.
+    let out = run_to_string(dir.path(), false, Some("alpha"), false, false, false, true);
+    // Table header columns present.
+    assert!(out.contains("topic"), "header topic column: {out}");
+    assert!(out.contains("id"), "header id column: {out}");
+    assert!(out.contains("prompt"), "header prompt column: {out}");
+    // Only alpha data, not beta.
+    assert!(out.contains("dtype budget?"), "alpha Q-001 prompt: {out}");
+    assert!(!out.contains("cell line?"), "beta must be filtered: {out}");
+    // Footer present.
+    assert!(out.contains("question"), "footer missing: {out}");
 }

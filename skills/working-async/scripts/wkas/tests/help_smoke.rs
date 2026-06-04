@@ -61,7 +61,6 @@ const SUBCOMMANDS: &[&str] = &[
     // PI read
     "status",
     "show",
-    "asks",
     "next",
     "validate",
     "repair",
@@ -103,11 +102,11 @@ fn help_smoke_each_subcommand() {
 
 #[test]
 fn help_smoke_subcommand_count() {
-    // Hard fail-loud guard: scaffold spec calls for 24 distinct subcommands
-    // (see roadmap leaf cargo_scaffold.md Step 2).
+    // Hard fail-loud guard: 23 distinct subcommands after retiring `asks`
+    // (see roadmap leaf consolidate_questions_dashboard.md Step 2).
     assert_eq!(
         SUBCOMMANDS.len(),
-        24,
+        23,
         "subcommand list drifted from the leaf spec"
     );
 }
