@@ -19,7 +19,7 @@ Deliver a single `wkas questions` command that shows questions (digest by defaul
 ```mermaid
 graph TD
     consolidate_questions_dashboard[Consolidate questions dashboard]:::done
-    answer_in_place[Answer in place]:::planned
+    answer_in_place[Answer in place]:::inprogress
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -31,7 +31,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `consolidate_questions_dashboard.md` | 📄 Leaf Task | ✅ Done |
-| `answer_in_place/` | 📁 Directory | ⬜ Planned |
+| `answer_in_place/` | 📁 Directory | 🔄 In Progress |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
