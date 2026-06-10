@@ -1,7 +1,7 @@
 # Folder Spec
 
 The canonical layout of a `__threads__/<topic>/` directory: which files exist,
-who writes them, the schema of `STATUS.md`, the six-state FSM, the auto-flip
+who writes them, the schema of `STATUS.md`, the seven-state FSM, the auto-flip
 rules, and the `_errands` convention. This document is the substrate spec.
 For per-cycle execution see `cycle-protocol.md`; for branching see
 `git-discipline.md`.
@@ -103,7 +103,7 @@ truth.
 ```yaml
 ---
 topic: <topic-slug>            # must equal the folder name
-state: active                  # active | needs-pi-review | blocked | paused | stalled | closed
+state: active                  # active | needs-pi-review | pi-reviewed | blocked | paused | stalled | closed
 priority: normal               # high | normal | low
 review_cadence: per-cycle      # per-cycle (default) | on-milestones
 stall_threshold: 3             # cycle-done count w/o resolution-shaped signal → stalled
@@ -135,7 +135,7 @@ for auto-flip decisions (§5).
 
 ## 4. State machine
 
-Six states. Triggers are listed below; the actual mechanism (which CLI
+Seven states. Triggers are listed below; the actual mechanism (which CLI
 command fires which transition) is in `cycle-protocol.md`.
 
 ```mermaid
@@ -143,8 +143,12 @@ stateDiagram-v2
     [*] --> active: wkas init
     active --> needs_pi_review: LLM finish-cycle (per cadence)
     active --> blocked: LLM wkas ask (open Q)
-    needs_pi_review --> active: resolution-shaped signal (auto-flip)
-    blocked --> active: every Q answered (auto-flip)
+    needs_pi_review --> pi_reviewed: wkas ack (explicit)
+    needs_pi_review --> active: content resolution signal (auto-flip)
+    pi_reviewed --> active: wkas begin-cycle (consumes input)
+    pi_reviewed --> paused: wkas pause
+    pi_reviewed --> closed: wkas close
+    blocked --> active: every hard Q answered (auto-flip)
     active --> stalled: N cycle-done w/o resolution signal
     stalled --> active: wkas resume (only)
     active --> paused: wkas pause
@@ -159,21 +163,30 @@ stateDiagram-v2
 
 | State | Meaning | Picked up on wake? | Set by |
 |-------|---------|--------------------|--------|
-| `active` | Work it. | yes | `wkas init`; PI override; auto-flip from `needs-pi-review` or `blocked` |
+| `active` | Work it. | yes | `wkas init`; PI override; `begin-cycle` consuming `pi-reviewed`; auto-flip from `needs-pi-review` (content signal) or `blocked` |
 | `needs-pi-review` | LLM finished a cycle (per-cycle cadence) or hit a milestone. | no | LLM at `finish-cycle` |
-| `blocked` | An open question is in `QUESTIONS.md`. | no | LLM mid-cycle via `wkas ask` |
+| `pi-reviewed` | PI ran `wkas ack`: their input is waiting for the LLM to pick up. Picked up like `active` and consumed back to `active` at `begin-cycle`. | yes | PI (`wkas ack`) |
+| `blocked` | An open hard question is in `QUESTIONS.md`. | no | LLM mid-cycle via `wkas ask` |
 | `paused` | PI parked the topic. | no | PI (`wkas pause`) |
 | `stalled` | N consecutive `cycle-done` outcomes without a resolution-shaped PI signal — the deferred-decision brake. | no | LLM auto-set at `finish-cycle`; only `wkas resume` exits |
 | `closed` | Done. | no, ever | PI (`wkas close`) |
 
 `wkas wake` evaluates auto-flips before topic selection, so freshly
-flipped topics become eligible the same wake-up.
+flipped topics become eligible the same wake-up. `pi-reviewed` is itself
+not auto-flipped at wake — it is already eligible and is consumed to
+`active` only when `begin-cycle` starts the cycle that incorporates the
+PI input.
 
 ## 5. Auto-flip rules
 
 Auto-flip is the mechanism that lets the PI resume a topic by doing the
 natural thing — answering, revising, posting `re:` feedback — instead of
 running an explicit "resume" command. State and content stay coupled.
+
+Explicit `wkas ack` is **not** an auto-flip: it sets the persisted
+`pi-reviewed` state synchronously (see §4) rather than leaving a signal to
+be inferred at the next wake. The signals below are the *content* edits the
+PI makes without running a command, which still auto-resume the topic.
 
 **Content-hash predicate (sync-safe).** mtime is unreliable on iCloud,
 Dropbox, and VirtioFS shares: sync events rewrite mtimes without content
@@ -186,7 +199,6 @@ active`:
 
 | Class | Detection | Resolution-shaped? |
 |-------|-----------|--------------------|
-| `WkasAck` — explicit `wkas ack <topic>` | explicit | yes |
 | `QuestionAnswered` — an open Q in `QUESTIONS.md` got a non-empty `*answer:*` | content-hash + parse | yes |
 | `IntentRevised` — `INTENT.md` content-hash changed | content-hash | yes |
 | `InboxReCycle` — `INBOX.md` got a new entry tagged `re: cycle-NNN[/path]` | regex on INBOX | yes |
@@ -196,21 +208,28 @@ active`:
 The `Ambient` exclusion is load-bearing: it prevents low-value cycles
 around a deferred decision just because the PI dropped an unrelated note.
 
-**The three rules:**
+**The rules:**
 
-1. `needs-pi-review → active` iff any **resolution-shaped** signal observed
-   since the snapshot at `begin-cycle` of the most recent cycle.
-2. `blocked → active` iff every Q in `QUESTIONS.md` has a non-empty
-   `*answer:*` block (open-iff-empty rule, §6).
+1. `needs-pi-review → active` iff any **resolution-shaped** content signal
+   above was observed since the snapshot at `begin-cycle` of the most recent
+   cycle. (Explicit `wkas ack` instead lands the topic in `pi-reviewed`,
+   which is consumed to `active` at `begin-cycle`.)
+2. `blocked → active` iff every **hard** Q in `QUESTIONS.md` has a non-empty
+   `*answer:*` block (open-iff-empty rule, §6). Soft questions do not gate.
 3. `stalled` does **NOT** auto-flip. Only `wkas resume <topic>` exits this
    state — forces explicit PI acknowledgement of the stall.
+4. `pi-reviewed` is **NOT** auto-flipped at wake. It is already wake-eligible
+   and is consumed to `active` by `begin-cycle`.
 
 **Stall-counter mechanics.** A hidden per-topic counter
 `cycle-done-without-resolution`:
 
 - Increments at `finish-cycle` when `outcome == cycle-done` and no
   resolution-shaped signal occurred during the cycle.
-- Resets to 0 on any resolution-shaped signal.
+- Resets to 0 on any resolution-shaped signal, and by `wkas ack` (which is
+  itself a resolution). Because `ack` no longer leaves a persistent marker,
+  this reset is a one-time event — the brake resumes climbing on the next
+  unresolved cycle and is never permanently defeated.
 - At `stall_threshold` (default 3): `state → stalled`, `wake` skips the
   topic until `wkas resume`.
 

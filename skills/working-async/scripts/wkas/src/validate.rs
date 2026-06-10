@@ -1270,6 +1270,7 @@ fn plan_status_fix(path: &Path) -> std::io::Result<Option<FixApplied>> {
         state_str,
         "active"
             | "needs-pi-review"
+            | "pi-reviewed"
             | "blocked"
             | "paused"
             | "stalled"

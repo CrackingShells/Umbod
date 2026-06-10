@@ -16,7 +16,7 @@ use wkas::commands::llm::begin_cycle::run_begin_cycle;
 use wkas::commands::llm::finish_cycle::{run_finish_cycle, FinishCycleArgs};
 use wkas::cycles::cycle_dir_path;
 use wkas::git_ops::cycle_tag_name;
-use wkas::state::{parse_status, read_stall_counter, ReviewCadence, TopicState};
+use wkas::state::{parse_status, read_stall_counter, write_status, ReviewCadence, TopicState};
 use wkas::topics::enumerate_topics;
 
 // --- fixtures ---------------------------------------------------------------
@@ -365,11 +365,12 @@ fn cmd_finish_cycle_stall_counter_increments_on_open_no_signal() {
 }
 
 #[test]
-fn cmd_finish_cycle_stall_counter_resets_on_resolution_signal() {
+fn cmd_finish_cycle_stall_counter_resets_on_resolution_signal_then_increments_again() {
     let dir = tempdir().unwrap();
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "on-milestones", 99);
     checkout_topic_branch(&repo, "alpha");
+    let topic_root = dir.path().join("__threads__").join("alpha");
 
     // Cycle 0: Open + no signal → counter=1.
     run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle 0");
@@ -378,20 +379,61 @@ fn cmd_finish_cycle_stall_counter_resets_on_resolution_signal() {
     let out0 = run_finish_cycle(&args, dir.path()).expect("finish-cycle 0");
     assert_eq!(out0.stall_counter, 1);
 
-    // Cycle 1: simulate `wkas ack` (touch .wkas/ack). begin-cycle then
-    // capture-snapshot → finish-cycle should classify as resolution-shaped
-    // and reset the counter to 0.
-    let topic_root = dir.path().join("__threads__").join("alpha");
-    let wkas_dir = topic_root.join(".wkas");
-    fs::create_dir_all(&wkas_dir).unwrap();
-    fs::write(wkas_dir.join("ack"), "").unwrap();
-
+    // Cycle 1: a content-diff resolution signal (INTENT.md revised after
+    // the begin-cycle snapshot) must reset the counter to 0. The edit is
+    // committed so the finish-cycle clean-tree guard passes while the
+    // content still differs from the begin-cycle snapshot.
     run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle 1");
+    fs::write(topic_root.join("INTENT.md"), "# Brief\n\nrevised direction\n").unwrap();
+    commit_workdir(dir.path(), "pi: revise INTENT");
     let args1 = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
     let out1 = run_finish_cycle(&args1, dir.path()).expect("finish-cycle 1");
     assert_eq!(
         out1.stall_counter, 0,
         "resolution-shaped signal must reset the counter"
+    );
+
+    // Cycle 2: no signal again → counter climbs back to 1. This is the
+    // stall-brake regression: the old `.wkas/ack` marker was never cleared,
+    // so once written it reset the counter on EVERY subsequent cycle and the
+    // brake could never fire. With the marker retired, a one-time resolution
+    // signal does not linger.
+    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle 2");
+    let args2 = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let out2 = run_finish_cycle(&args2, dir.path()).expect("finish-cycle 2");
+    assert_eq!(
+        out2.stall_counter, 1,
+        "a prior reset must be one-time; the counter must resume climbing"
+    );
+}
+
+#[test]
+fn cmd_finish_cycle_from_non_active_state_refuses() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
+
+    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    // Hand-corrupt STATUS to a non-active state, then attempt to finish.
+    // Routing through `can_transition` must refuse rather than silently
+    // force-assign — a cycle is only ever finished from `active`. Commit
+    // the edit so the finish-cycle clean-tree guard passes and we reach
+    // the cadence routing that produces the refusal.
+    let status_path = dir.path().join("__threads__").join("alpha").join("STATUS.md");
+    let (mut fm, body) = parse_status(&status_path).unwrap();
+    fm.state = TopicState::Blocked;
+    write_status(&status_path, &fm, &body).unwrap();
+    commit_workdir(dir.path(), "test: corrupt state to blocked");
+
+    let worklog = write_worklog(dir.path());
+    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let err = run_finish_cycle(&args, dir.path())
+        .expect_err("finish-cycle from a non-active state must refuse");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("active"),
+        "refusal should mention the active-start invariant, got: {msg}"
     );
 }
 

@@ -68,8 +68,8 @@ use crate::git_ops::{
 };
 use crate::integration::roadmap::{topic_has_roadmap, update_roadmap_node, RoadmapError};
 use crate::state::{
-    classify_signal, increment_stall_counter, parse_status, reset_stall_counter, write_status,
-    ReviewCadence, SignalClass, TopicState,
+    can_transition, classify_signal, increment_stall_counter, parse_status, reset_stall_counter,
+    write_status, ReviewCadence, SignalClass, TopicState, Trigger,
 };
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::error::WkasError;
@@ -247,7 +247,7 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
         )
     })?;
     let mut new_status = status;
-    apply_cadence_and_outcome(&mut new_status, args);
+    apply_cadence_and_outcome(&mut new_status, args)?;
 
     // -- 4. Stall counter ---------------------------------------------------
     let signal = classify_signal(&topic.root, &topic.slug, &loader)
@@ -262,7 +262,16 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
     let stalled = if matches!(new_status.state, TopicState::Stalled) {
         true
     } else if counter_now >= new_status.stall_threshold && counter_now > 0 {
-        new_status.state = TopicState::Stalled;
+        // Route the stall flip through the FSM table too: the post-cadence
+        // state is `NeedsPiReview` (per-cycle) or `Active` (on-milestones +
+        // Open), both of which have a `StallThresholdReached → Stalled` edge.
+        new_status.state = can_transition(new_status.state, Trigger::StallThresholdReached)
+            .with_context(|| {
+                format!(
+                    "finish-cycle: cannot apply stall brake from state `{}`",
+                    new_status.state
+                )
+            })?;
         true
     } else {
         false
@@ -597,21 +606,51 @@ fn format_l3_refusal(offenders: &[String]) -> String {
 ///   otherwise the topic stays in its prior state (typically Active).
 /// - `outcome == ProposedResolution` → also set `proposed_resolution: true`.
 /// - `outcome == Escalated` → also set `escalation_reason` from args.
-fn apply_cadence_and_outcome(status: &mut crate::state::StatusFrontmatter, args: &FinishCycleArgs) {
+///
+/// The state mutation is routed through [`can_transition`] so the FSM
+/// table is the single source of truth: the trigger is derived from the
+/// outcome (`ProposedResolution`/`Escalated` map to their eponymous
+/// triggers; `Open`/`BlockedOnQuestions` map to `CycleCompleted`). The
+/// invariant is that a cycle is always finished from `Active` (wake
+/// selects only `active`/`pi-reviewed`; begin-cycle consumes
+/// `pi-reviewed`→`active`; `wkas ask` no longer mutates STATUS
+/// mid-cycle), so every reachable trigger has an edge. A finish on a
+/// non-`Active` STATUS has no such edge and surfaces as a refusal rather
+/// than a silent force-assign — the intended drift signal.
+///
+/// # Errors
+///
+/// Returns [`crate::state::TransitionError`] (as `anyhow`) when the
+/// derived `(state, trigger)` pair has no FSM edge — i.e. the cycle was
+/// finished from a state other than `Active`.
+fn apply_cadence_and_outcome(
+    status: &mut crate::state::StatusFrontmatter,
+    args: &FinishCycleArgs,
+) -> Result<()> {
     let milestone_outcome = matches!(
         args.outcome,
         CycleOutcome::Escalated | CycleOutcome::ProposedResolution | CycleOutcome::BlockedOnQuestions
     );
-    match status.review_cadence {
-        ReviewCadence::PerCycle => status.state = TopicState::NeedsPiReview,
-        ReviewCadence::OnMilestones => {
-            if milestone_outcome {
-                status.state = TopicState::NeedsPiReview;
-            }
-            // EXPLICIT: on-milestones + Open outcome leaves the state
-            // alone (typically Active). The cycle ended cleanly; no PI
-            // review is required until the next milestone outcome.
-        }
+    let trigger = match args.outcome {
+        CycleOutcome::ProposedResolution => Trigger::ProposedResolution,
+        CycleOutcome::Escalated => Trigger::EscalationTriggered,
+        CycleOutcome::Open | CycleOutcome::BlockedOnQuestions => Trigger::CycleCompleted,
+    };
+    let flip = match status.review_cadence {
+        ReviewCadence::PerCycle => true,
+        // EXPLICIT: on-milestones + Open outcome leaves the state alone
+        // (typically Active). The cycle ended cleanly; no PI review is
+        // required until the next milestone outcome.
+        ReviewCadence::OnMilestones => milestone_outcome,
+    };
+    if flip {
+        status.state = can_transition(status.state, trigger).with_context(|| {
+            format!(
+                "finish-cycle: refusing to complete topic from state `{}` \
+                 (a cycle must be finished from `active`)",
+                status.state
+            )
+        })?;
     }
     if matches!(args.outcome, CycleOutcome::ProposedResolution) {
         status.proposed_resolution = true;
@@ -619,6 +658,7 @@ fn apply_cadence_and_outcome(status: &mut crate::state::StatusFrontmatter, args:
     if matches!(args.outcome, CycleOutcome::Escalated) {
         status.escalation_reason = args.escalation_reason.clone();
     }
+    Ok(())
 }
 
 /// Update the persistent stall counter and return the new value.

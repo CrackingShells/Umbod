@@ -21,9 +21,10 @@ use std::path::Path;
 ///
 /// Persisted verbatim in `STATUS.md` frontmatter (see [`StatusFrontmatter`]
 /// in later steps) using the kebab-case spellings shown in the design plan.
-/// Six variants only — fewer would lose information per the FSM derivation
-/// in R01.
-// EXHAUSTIVE: the FSM is closed by design — adding a seventh state would be
+/// Seven variants only — fewer would lose information per the FSM derivation
+/// in R01 (extended with `PiReviewed` so PI acknowledgement is an explicit,
+/// persisted state rather than a signal inferred lazily at wake).
+// EXHAUSTIVE: the FSM is closed by design — adding an eighth state would be
 // a protocol change requiring coordinated edits to STATUS.md schema, the
 // transition table, the auto-flip predicates, and `wkas wake` topic
 // selection. Every match on `TopicState` must therefore be checked
@@ -36,6 +37,11 @@ pub enum TopicState {
     Active,
     /// Cycle ended under per-cycle / on-milestones cadence; awaits PI signal.
     NeedsPiReview,
+    /// PI ran `wkas ack`; their input is waiting for the LLM to pick up.
+    /// Wake-eligible like `Active`, but consumed at `begin-cycle` (→ `Active`)
+    /// so the LLM knows fresh PI input has been incorporated. Set only by the
+    /// explicit `wkas ack` command (`NeedsPiReview → PiReviewed`).
+    PiReviewed,
     /// LLM ran `wkas ask`; at least one open question gates progress.
     Blocked,
     /// PI ran `wkas pause`; LLM skips on wake until `wkas resume`.
@@ -52,6 +58,7 @@ impl fmt::Display for TopicState {
         let s = match self {
             Self::Active => "active",
             Self::NeedsPiReview => "needs-pi-review",
+            Self::PiReviewed => "pi-reviewed",
             Self::Blocked => "blocked",
             Self::Paused => "paused",
             Self::Stalled => "stalled",
@@ -80,6 +87,9 @@ pub enum Trigger {
     InboxReCycle,
     /// LLM finished a cycle under per-cycle / on-milestones cadence.
     CycleCompleted,
+    /// LLM ran `wkas begin-cycle` on a `pi-reviewed` topic, consuming the
+    /// PI input (`PiReviewed → Active`).
+    CycleStarted,
     /// PI ran `wkas pause <topic>`.
     WkasPause,
     /// PI ran `wkas resume <topic>` (exits paused or stalled).
@@ -129,10 +139,10 @@ pub const fn can_transition(
     from: TopicState,
     trigger: Trigger,
 ) -> Result<TopicState, TransitionError> {
-    use TopicState::{Active, Blocked, Closed, NeedsPiReview, Paused, Stalled};
+    use TopicState::{Active, Blocked, Closed, NeedsPiReview, Paused, PiReviewed, Stalled};
     use Trigger::{
-        CycleCompleted, EscalationTriggered, IntentRevised, InboxReCycle, LlmAsk, PiAck,
-        ProposedResolution, QuestionAnswered, StallThresholdReached, WkasClose, WkasPause,
+        CycleCompleted, CycleStarted, EscalationTriggered, IntentRevised, InboxReCycle, LlmAsk,
+        PiAck, ProposedResolution, QuestionAnswered, StallThresholdReached, WkasClose, WkasPause,
         WkasResume, WkasReopen,
     };
 
@@ -145,11 +155,21 @@ pub const fn can_transition(
         (Active, WkasClose) => Closed,
         (Active, StallThresholdReached) => Stalled,
 
-        // From NeedsPiReview — resolution-shaped signals reactivate
-        (NeedsPiReview, PiAck | QuestionAnswered | IntentRevised | InboxReCycle) => Active,
+        // From NeedsPiReview — an explicit `wkas ack` moves to the persisted
+        // `pi-reviewed` state; the other resolution-shaped *signals* (detected
+        // lazily at wake from PI content edits) reactivate straight to active.
+        (NeedsPiReview, PiAck) => PiReviewed,
+        (NeedsPiReview, QuestionAnswered | IntentRevised | InboxReCycle) => Active,
         (NeedsPiReview, WkasPause) => Paused,
         (NeedsPiReview, WkasClose) => Closed,
         (NeedsPiReview, StallThresholdReached) => Stalled,
+
+        // From PiReviewed — consumed at begin-cycle; PI may still pause/close.
+        // No stall edge: `wkas ack` resets the stall counter and `pi-reviewed`
+        // is a wake no-op, so the brake is unreachable from here.
+        (PiReviewed, CycleStarted) => Active,
+        (PiReviewed, WkasPause) => Paused,
+        (PiReviewed, WkasClose) => Closed,
 
         // From Blocked — answering all open questions reactivates.
         // QuestionAnswered triggers blocked → active only when the caller has
@@ -581,17 +601,19 @@ use std::collections::HashMap;
 /// Classification of the most recent PI signal observed since the last
 /// begin-cycle snapshot.
 ///
-/// Mirrors R01's "PI signal classes" table verbatim. The first four
+/// Mirrors R01's "PI signal classes" table verbatim. The first three
 /// variants are *resolution-shaped* (count for `needs-pi-review →
 /// active` auto-flip and reset the stall counter); the last two are
 /// not.
-// EXHAUSTIVE: the table is closed in the design plan. Adding a seventh
-// variant would require a corresponding row in the design doc and is a
+///
+/// Explicit `wkas ack` is no longer a signal class: it sets the
+/// `pi-reviewed` state synchronously (see [`TopicState::PiReviewed`]),
+/// so there is nothing to infer at wake.
+// EXHAUSTIVE: the table is closed in the design plan. Adding a variant
+// would require a corresponding row in the design doc and is a
 // protocol-visible change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignalClass {
-    /// PI ran `wkas ack <topic>` (explicit "I reviewed, continue").
-    WkasAck,
     /// PI filled an `*answer:*` block in QUESTIONS.md.
     QuestionAnswered {
         /// Identifier of the question (e.g. `Q-001`) the PI answered.
@@ -619,10 +641,7 @@ impl SignalClass {
     pub const fn is_resolution_shaped(&self) -> bool {
         matches!(
             self,
-            Self::WkasAck
-                | Self::QuestionAnswered { .. }
-                | Self::IntentRevised
-                | Self::InboxReCycle { .. }
+            Self::QuestionAnswered { .. } | Self::IntentRevised | Self::InboxReCycle { .. }
         )
     }
 }
@@ -792,14 +811,14 @@ fn last_cycle_number(topic_root: &Path) -> Option<u32> {
 /// for `(topic, last_cycle)` and return the dominant signal class.
 ///
 /// Detection order (first match wins):
-/// 1. `wkas ack` marker (`<topic_root>/.wkas/ack` exists with mtime
-///    after the snapshot's STATUS.md mtime — but we use existence
-///    only here for content-hash purity).
-/// 2. INBOX entry matching `^re: cycle-\d+`.
-/// 3. New non-empty `*answer:*` block in QUESTIONS.md.
-/// 4. INTENT.md content-hash differs from snapshot.
-/// 5. Any other diff in INBOX.md → `Ambient`.
-/// 6. No diff anywhere → `None`.
+/// 1. INBOX entry matching `^re: cycle-\d+`.
+/// 2. New non-empty `*answer:*` block in QUESTIONS.md.
+/// 3. INTENT.md content-hash differs from snapshot.
+/// 4. Any other diff in INBOX.md → `Ambient`.
+/// 5. No diff anywhere → `None`.
+///
+/// Explicit `wkas ack` is not classified here: it sets the `pi-reviewed`
+/// state synchronously rather than leaving a signal to be inferred.
 ///
 /// # Errors
 ///
@@ -810,11 +829,6 @@ pub fn classify_signal(
     topic: &str,
     snapshot_loader: &dyn SnapshotLoader,
 ) -> anyhow::Result<SignalClass> {
-    // Rule 1: explicit `wkas ack` marker.
-    if topic_root.join(".wkas").join("ack").exists() {
-        return Ok(SignalClass::WkasAck);
-    }
-
     // Resolve snapshot. If no prior cycle exists there is no baseline
     // to compare against — treat as `None`.
     let Some(last_cycle) = last_cycle_number(topic_root) else {
@@ -824,26 +838,26 @@ pub fn classify_signal(
 
     let live = read_pi_files_or_empty(topic_root)?;
 
-    // Rule 2: INBOX `re: cycle-NNN` entry that wasn't in the snapshot.
+    // Rule 1: INBOX `re: cycle-NNN` entry that wasn't in the snapshot.
     if let Some(cycle) = detect_inbox_re_cycle(snapshot.get("INBOX.md"), live.get("INBOX.md")) {
         return Ok(SignalClass::InboxReCycle { cycle });
     }
 
-    // Rule 3: newly-non-empty *answer:* block in QUESTIONS.md.
+    // Rule 2: newly-non-empty *answer:* block in QUESTIONS.md.
     if let Some(q_id) =
         detect_question_answered(snapshot.get("QUESTIONS.md"), live.get("QUESTIONS.md"))
     {
         return Ok(SignalClass::QuestionAnswered { q_id });
     }
 
-    // Rule 4: INTENT.md content changed.
+    // Rule 3: INTENT.md content changed.
     if snapshot.get("INTENT.md").map(Vec::as_slice).unwrap_or(&[])
         != live.get("INTENT.md").map(Vec::as_slice).unwrap_or(&[])
     {
         return Ok(SignalClass::IntentRevised);
     }
 
-    // Rule 5: INBOX changed but not as `re: cycle-`.
+    // Rule 4: INBOX changed but not as `re: cycle-`.
     if snapshot.get("INBOX.md").map(Vec::as_slice).unwrap_or(&[])
         != live.get("INBOX.md").map(Vec::as_slice).unwrap_or(&[])
     {
@@ -1079,6 +1093,11 @@ pub fn auto_flip(
                 }
             }
         }
+        // PiReviewed: no-op *at wake*. It is wake-eligible (the LLM picks
+        // it up like `active`) and is consumed to `active` at begin-cycle —
+        // NOT here. Flipping it at wake would discard the "fresh PI input"
+        // signal before the cycle that incorporates it has even started.
+        TopicState::PiReviewed => {}
         // Stalled, Paused, Closed: no auto-flip per design.
         // EXPLICIT: deliberate no-op. Stalled requires explicit `wkas
         // resume` to acknowledge the stall (R01 design rationale: B2

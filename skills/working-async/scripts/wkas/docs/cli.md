@@ -53,7 +53,7 @@ tagged Shared are intended to be useful to both.
 | `repair` | PI | Last-resort schema repair for a single topic. |
 | `log` | Shared | Render a cycle's WORKLOG/HANDOFF without filesystem dives. |
 | `search-reports` | Shared | Free-text search over `__reports__/`, with filters. |
-| `ack` | PI | "Reviewed, looks good" — auto-flips `needs-pi-review → active`. |
+| `ack` | PI | "Reviewed, looks good" — sets `needs-pi-review → pi-reviewed`; consumed to `active` at next `begin-cycle`. |
 | `inbox` | PI | Atomic append to a topic's `INBOX.md`. |
 | `questions` | Shared | Cross-topic question dashboard, filterable. |
 | `wake` | LLM | Topic-selection pipeline; returns chosen topic, branch, and manifest paths (does not change cwd). |
@@ -554,43 +554,49 @@ LLM's wake-up context-gathering.
 
 **Audience**: PI
 
-**Synopsis**: `wkas ack <topic> [--summary "<text>"]`
+**Synopsis**: `wkas ack <topic>`
 
 **Behavior**: The minimum-friction "I reviewed, looks good, continue"
-signal. Counts as a resolution-shaped signal and auto-flips
-`needs-pi-review → active` immediately so the topic becomes eligible on
-the next `wake`. Writes a marker file recording PI acknowledgement.
+signal. On a `needs-pi-review` topic it sets the persisted state to
+`pi-reviewed` (FSM edge) and resets the stall counter. `pi-reviewed` is
+wake-eligible just like `active`, so the topic is selectable on the next
+`wake`; `begin-cycle` then consumes it back to `active` once the LLM picks
+it up. The acknowledgement is the STATUS state itself — no marker file is
+written, so a topic the PI has reviewed reads `pi-reviewed` rather than
+being indistinguishable from one still awaiting review.
+
+On any other accepted state (`active`, `blocked`, `stalled`, or an
+already-`pi-reviewed` topic) the state is left unchanged and the counter is
+not reset — ack there is purely the commit step below. A second ack on a
+`pi-reviewed` topic is an idempotent no-op on state.
 
 If any of `STATUS.md` / `INTENT.md` / `INBOX.md` / `QUESTIONS.md` differs
-from `HEAD` (because the PI revised intent or appended to the inbox in
-the same edit pass that produced the ack), `wkas ack` also commits those
-four files on `main` with a `pi-ack(<slug>): <summary>` Conventional
-Commits message. The summary is taken from `--summary` if provided, else
-auto-generated from which files changed (e.g. `pi-ack(crp): revise intent
-+ inbox note`). The commit step is idempotent: multiple back-to-back
-runs of `wkas ack` without intervening edits create at most one commit.
+from `HEAD` (because the PI revised intent or appended to the inbox in the
+same edit pass that produced the ack — and, for a `needs-pi-review` topic,
+the `→ pi-reviewed` STATUS write itself), `wkas ack` commits those four
+files on `main` with an auto-generated `pi-ack(<slug>): <summary>`
+Conventional Commits message. The commit step is idempotent: multiple
+back-to-back runs without intervening edits create at most one commit.
 
 `pi-ack` commits are searchable with `git log --grep='^pi-ack' --oneline`
 (see the Commit conventions section above) so the PI's review trail is
 discoverable from git history alone. Must run on `main`; invoking from
 a `topic/<slug>` worktree is refused.
 
-**Flags**:
-- `--summary <text>`: override the auto-generated `pi-ack` commit
-  subject. Ignored if no PI files differ from HEAD.
-
 **Exit codes**:
 - 0: acked (and committed if PI files changed).
 - 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): topic is not in `needs-pi-review` (would be a no-op), or invoked off `main`.
+- 7 (`E_REFUSED`): topic is `paused` or `closed` (use `wkas resume` /
+  `wkas reopen` first), or invoked off `main`.
 
 **Examples**:
 
     $ wkas ack crp-structure-function
-    state: needs-pi-review → active; pi-ack(crp-structure-function): clarified intent committed on main
+    ack topic crp-structure-function: → pi-reviewed; 1 file committed (a1b2c3d)
 
-**See also**: `../../../references/folder-spec.md` §5 (`WkasAck` signal class), Commit
-conventions (above) for the `pi-ack` type.
+**See also**: `../../../references/folder-spec.md` §4 (the `pi-reviewed`
+state) and §5 (resolution-shaped signals), Commit conventions (above) for
+the `pi-ack` type.
 
 ### `wkas inbox` — append to INBOX
 
@@ -823,7 +829,10 @@ plus the recovery hint to resolve manually then re-run. Auto-checks
 the open-Q hard-block (refuses to start if any Q has an empty
 `*answer:*` block); captures the live PI files into
 `refs/wkas/snapshots/<topic>/<NNN>`; creates `cycles/cycle-NNN/`;
-records the cycle's start. If a prior cycle dir exists without a tag
+records the cycle's start. If the topic was `pi-reviewed` (the PI ran
+`wkas ack`), begin-cycle consumes that input and flips the state back to
+`active` — the snapshot baseline records the `pi-reviewed` STATUS, and the
+flip to `active` rides the cycle's own commits. If a prior cycle dir exists without a tag
 (orphan from a crash), refuses unless `--resume` (continue writing
 into it) or `--abort-prior` (delete and start fresh) is passed.
 

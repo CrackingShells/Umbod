@@ -16,9 +16,9 @@ use serde_json::json;
 use crate::commands::pi::style::{Styler, Tier};
 use crate::cycles::last_cycle_mtime as cycles_last_cycle_mtime;
 use crate::git_ops::GitSnapshotLoader;
-use crate::questions::count_open;
 use crate::state::{
-    classify_signal, read_stall_counter, Priority, SignalClass, TopicState,
+    classify_signal, count_open_hard_questions, read_stall_counter, Priority, SignalClass,
+    TopicState,
 };
 use crate::topics::{enumerate_topics, Topic};
 
@@ -112,9 +112,11 @@ fn build_trace(topic: &Topic, repo: Option<&Repository>) -> Result<CandidateTrac
             }
         }
         TopicState::Blocked => {
-            if count_open(topic).unwrap_or(0) == 0 {
+            // Parity with the real wake auto-flip: only *hard* open questions
+            // gate the unblock (soft questions are steering notes).
+            if count_open_hard_questions(&topic.root).unwrap_or(0) == 0 {
                 state_after = TopicState::Active;
-                fired_flips.push("blocked→active (no open questions)".to_owned());
+                fired_flips.push("blocked→active (no open hard questions)".to_owned());
             }
         }
         TopicState::Active => {
@@ -124,12 +126,15 @@ fn build_trace(topic: &Topic, repo: Option<&Repository>) -> Result<CandidateTrac
                 fired_flips.push(format!("active→stalled (counter={counter})"));
             }
         }
+        // PiReviewed is wake-eligible (consumed at begin-cycle, not at wake),
+        // so it is not flipped in the preview — it ranks alongside `active`.
+        TopicState::PiReviewed => {}
         // EXPLICIT: terminal / PI-intent states have no auto-flip path.
         TopicState::Stalled | TopicState::Paused | TopicState::Closed => {}
     }
 
     let excluded_reason = match state_after {
-        TopicState::Active => None,
+        TopicState::Active | TopicState::PiReviewed => None,
         TopicState::NeedsPiReview => Some("state needs-pi-review (run `wkas ack`)".to_owned()),
         TopicState::Blocked => Some("state blocked (open questions remain)".to_owned()),
         TopicState::Paused => Some("state paused (run `wkas resume`)".to_owned()),
@@ -172,7 +177,6 @@ fn pick_winner(traces: &[CandidateTrace]) -> Option<String> {
 
 fn signal_label(s: &SignalClass) -> &'static str {
     match s {
-        SignalClass::WkasAck => "wkas-ack",
         SignalClass::QuestionAnswered { .. } => "question-answered",
         SignalClass::IntentRevised => "intent-revised",
         SignalClass::InboxReCycle { .. } => "inbox-re-cycle",

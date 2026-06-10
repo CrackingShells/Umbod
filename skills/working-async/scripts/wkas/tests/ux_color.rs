@@ -135,6 +135,7 @@ fn paint_state_palette_matches_design_plan() {
     let cases = [
         (TopicState::Active, "32"),
         (TopicState::NeedsPiReview, "33"),
+        (TopicState::PiReviewed, "36"),
         (TopicState::Blocked, "31"),
         (TopicState::Stalled, "31"),
         (TopicState::Paused, "90"),

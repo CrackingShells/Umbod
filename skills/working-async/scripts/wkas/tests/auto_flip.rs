@@ -78,24 +78,13 @@ fn write_pi(root: &Path, intent: &str, inbox: &str, questions: &str, status: &st
 
 #[test]
 fn auto_flip_signal_class_resolution_shaped_predicate() {
-    assert!(SignalClass::WkasAck.is_resolution_shaped());
+    // `wkas ack` is no longer a signal class — it sets the `pi-reviewed`
+    // state synchronously rather than leaving a marker to be inferred.
     assert!(SignalClass::QuestionAnswered { q_id: "Q-001".to_owned() }.is_resolution_shaped());
     assert!(SignalClass::IntentRevised.is_resolution_shaped());
     assert!(SignalClass::InboxReCycle { cycle: 1 }.is_resolution_shaped());
     assert!(!SignalClass::Ambient.is_resolution_shaped());
     assert!(!SignalClass::None.is_resolution_shaped());
-}
-
-#[test]
-fn auto_flip_classify_wkas_ack_marker() {
-    let dir = tempdir().unwrap();
-    make_topic(dir.path());
-    fs::create_dir_all(dir.path().join(".wkas")).unwrap();
-    fs::write(dir.path().join(".wkas").join("ack"), "").unwrap();
-
-    let snaps = MemSnapshots::default();
-    let signal = classify_signal(dir.path(), "test-topic", &snaps).unwrap();
-    assert_eq!(signal, SignalClass::WkasAck);
 }
 
 #[test]
@@ -253,12 +242,11 @@ fn auto_flip_rule2_no_flip_when_open_question_remains() {
 fn auto_flip_rule3_stalled_does_not_auto_flip_on_signal() {
     let dir = tempdir().unwrap();
     make_topic(dir.path());
-    // Plant a strong resolution-shaped signal.
-    fs::create_dir_all(dir.path().join(".wkas")).unwrap();
-    fs::write(dir.path().join(".wkas").join("ack"), "").unwrap();
-    write_pi(dir.path(), "intent", "i", "q", "s");
+    // Plant a strong resolution-shaped signal (INTENT.md revised).
+    write_pi(dir.path(), "intent v2", "i", "q", "s");
 
-    let snaps = MemSnapshots::default();
+    let mut snaps = MemSnapshots::default();
+    snaps.insert("test-topic", 1, snapshot("intent v1", "i", "q", "s"));
     let mut status = fm(TopicState::Stalled, 3);
     let events = auto_flip(dir.path(), &mut status, &snaps).unwrap();
     assert_eq!(
@@ -266,6 +254,22 @@ fn auto_flip_rule3_stalled_does_not_auto_flip_on_signal() {
         TopicState::Stalled,
         "Stalled must require explicit wkas resume"
     );
+    assert!(events.is_empty());
+}
+
+#[test]
+fn auto_flip_pi_reviewed_is_noop_at_wake() {
+    // `pi-reviewed` is wake-eligible and consumed at begin-cycle, NOT at
+    // wake — auto_flip must leave it untouched even with a fresh signal.
+    let dir = tempdir().unwrap();
+    make_topic(dir.path());
+    write_pi(dir.path(), "intent v2", "i", "q", "s");
+
+    let mut snaps = MemSnapshots::default();
+    snaps.insert("test-topic", 1, snapshot("intent v1", "i", "q", "s"));
+    let mut status = fm(TopicState::PiReviewed, 3);
+    let events = auto_flip(dir.path(), &mut status, &snaps).unwrap();
+    assert_eq!(status.state, TopicState::PiReviewed);
     assert!(events.is_empty());
 }
 

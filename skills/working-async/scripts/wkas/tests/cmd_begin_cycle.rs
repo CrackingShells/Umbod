@@ -266,6 +266,45 @@ fn cmd_begin_cycle_proceeds_on_paused_topic() {
     let _ = TopicState::Paused;
 }
 
+#[test]
+fn cmd_begin_cycle_consumes_pi_reviewed_to_active() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+    // PI acked → topic sits in `pi-reviewed` (wake-eligible). Beginning a
+    // cycle is where the LLM incorporates the PI input, so begin-cycle must
+    // consume the state back to `active`.
+    let path = dir.path().join("__threads__").join("alpha").join("STATUS.md");
+    let content = fs::read_to_string(&path).unwrap();
+    fs::write(&path, content.replace("state: active", "state: pi-reviewed")).unwrap();
+    checkout_topic_branch(&repo, "alpha");
+
+    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(
+        after.contains("state: active"),
+        "begin-cycle must consume pi-reviewed → active; STATUS is:\n{after}"
+    );
+}
+
+#[test]
+fn cmd_begin_cycle_leaves_active_state_unchanged() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+    checkout_topic_branch(&repo, "alpha");
+
+    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+
+    let path = dir.path().join("__threads__").join("alpha").join("STATUS.md");
+    let after = fs::read_to_string(&path).unwrap();
+    assert!(
+        after.contains("state: active"),
+        "begin-cycle on an active topic must leave state active; STATUS is:\n{after}"
+    );
+}
+
 // --- branch precondition (relocated from former validate check) -------------
 
 #[test]
