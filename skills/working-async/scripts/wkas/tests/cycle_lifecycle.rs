@@ -29,6 +29,7 @@ fn write_status_md(topic_dir: &Path, slug: &str, state: TopicState) {
         state = match state {
             TopicState::Active => "active",
             TopicState::NeedsPiReview => "needs-pi-review",
+            TopicState::PiReviewed => "pi-reviewed",
             TopicState::Blocked => "blocked",
             TopicState::Paused => "paused",
             TopicState::Stalled => "stalled",

@@ -66,10 +66,34 @@ fn state_transitions_legal_active_to_stalled_via_threshold() {
 }
 
 #[test]
-fn state_transitions_legal_needs_pi_review_to_active_via_pi_ack() {
+fn state_transitions_legal_needs_pi_review_to_pi_reviewed_via_pi_ack() {
     assert_eq!(
         can_transition(TopicState::NeedsPiReview, Trigger::PiAck),
+        Ok(TopicState::PiReviewed)
+    );
+}
+
+#[test]
+fn state_transitions_legal_pi_reviewed_to_active_via_cycle_started() {
+    assert_eq!(
+        can_transition(TopicState::PiReviewed, Trigger::CycleStarted),
         Ok(TopicState::Active)
+    );
+}
+
+#[test]
+fn state_transitions_legal_pi_reviewed_to_paused_via_wkas_pause() {
+    assert_eq!(
+        can_transition(TopicState::PiReviewed, Trigger::WkasPause),
+        Ok(TopicState::Paused)
+    );
+}
+
+#[test]
+fn state_transitions_legal_pi_reviewed_to_closed_via_wkas_close() {
+    assert_eq!(
+        can_transition(TopicState::PiReviewed, Trigger::WkasClose),
+        Ok(TopicState::Closed)
     );
 }
 
@@ -263,9 +287,53 @@ fn state_transitions_illegal_blocked_to_active_via_pi_ack() {
 }
 
 #[test]
+fn state_transitions_illegal_pi_reviewed_rejects_non_consume_triggers() {
+    // PiReviewed only exits via CycleStarted (begin-cycle consumption),
+    // WkasPause, or WkasClose. Everything else is a caller bug.
+    for trigger in [
+        Trigger::PiAck,
+        Trigger::QuestionAnswered,
+        Trigger::IntentRevised,
+        Trigger::InboxReCycle,
+        Trigger::CycleCompleted,
+        Trigger::LlmAsk,
+        Trigger::WkasResume,
+        Trigger::WkasReopen,
+        Trigger::EscalationTriggered,
+        Trigger::ProposedResolution,
+        Trigger::StallThresholdReached,
+    ] {
+        assert!(
+            can_transition(TopicState::PiReviewed, trigger).is_err(),
+            "PiReviewed must reject {trigger:?}"
+        );
+    }
+}
+
+#[test]
+fn state_transitions_illegal_cycle_started_only_from_pi_reviewed() {
+    // CycleStarted is the begin-cycle consumption edge; it is legal only
+    // from PiReviewed.
+    for from in [
+        TopicState::Active,
+        TopicState::NeedsPiReview,
+        TopicState::Blocked,
+        TopicState::Paused,
+        TopicState::Stalled,
+        TopicState::Closed,
+    ] {
+        assert!(
+            can_transition(from, Trigger::CycleStarted).is_err(),
+            "CycleStarted must be illegal from {from}"
+        );
+    }
+}
+
+#[test]
 fn state_transitions_display_renders_kebab_case() {
     assert_eq!(TopicState::Active.to_string(), "active");
     assert_eq!(TopicState::NeedsPiReview.to_string(), "needs-pi-review");
+    assert_eq!(TopicState::PiReviewed.to_string(), "pi-reviewed");
     assert_eq!(TopicState::Blocked.to_string(), "blocked");
     assert_eq!(TopicState::Paused.to_string(), "paused");
     assert_eq!(TopicState::Stalled.to_string(), "stalled");

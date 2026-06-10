@@ -253,7 +253,7 @@ no `--force`, no `--no-verify` path through the cycle boundary.
 
 ## See also
 
-- `folder-spec.md` — file roles, STATUS schema, the six-state FSM
+- `folder-spec.md` — file roles, STATUS schema, the seven-state FSM
 - `cycle-protocol.md` — the per-cycle 6-step script
 - `wkas-cli.md` — `init`, `wake`, `begin-cycle`, `finish-cycle`, `close`,
   `diff` command details

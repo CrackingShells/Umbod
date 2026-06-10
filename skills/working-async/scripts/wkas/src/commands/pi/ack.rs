@@ -2,24 +2,28 @@
 //!
 //! Two-phase handler:
 //!
-//! 1. **Marker step.** Writes (or refreshes) `<topic_root>/.wkas/ack`.
-//!    The auto-flip predicate in [`crate::state::classify_signal`]
-//!    recognises the marker as a [`crate::state::SignalClass::WkasAck`]
-//!    — a resolution-shaped signal that flips
-//!    `needs-pi-review → active` on the next `wkas wake`.
+//! 1. **State step.** On a `needs-pi-review` topic, ack drives the FSM
+//!    edge `needs-pi-review → pi-reviewed` ([`crate::state::Trigger::PiAck`])
+//!    and resets the stall counter. The persisted `pi-reviewed` state is
+//!    what makes the topic wake-eligible again (consumed back to `active`
+//!    at the next `wkas begin-cycle`); there is no inferred marker. On any
+//!    other accepted state (`active` / already-`pi-reviewed` / `blocked` /
+//!    `stalled`) ack leaves the state untouched and only commits edits.
 //!
-//! 2. **Commit step.** After the marker is written, the handler also
+//! 2. **Commit step.** After the (optional) state write, the handler
 //!    commits any pending edits to the four PI-mailbox files
 //!    (`STATUS.md`, `INTENT.md`, `INBOX.md`, `QUESTIONS.md` under
 //!    `__threads__/<topic>/`) on the current branch with a
 //!    `pi-ack(<topic>): <summary>` message. The PI's natural workflow
 //!    is "edit files; tell wkas I'm done." Folding the commit into
 //!    the ack lets the PI run one command instead of two
-//!    (`git commit` + `wkas ack`). Multiple back-to-back acks remain
-//!    idempotent: when no PI files differ from `HEAD`, no commit is
-//!    made; only the marker is refreshed. Unrelated staged or
-//!    unstaged changes elsewhere in the working tree are left alone —
-//!    the commit step stages only the four PI files via
+//!    (`git commit` + `wkas ack`). A `needs-pi-review → pi-reviewed`
+//!    state write is itself one of the staged STATUS edits, so it rides
+//!    the same commit. Multiple back-to-back acks remain idempotent: a
+//!    second ack on the resulting `pi-reviewed` topic is a no-op on state
+//!    and, when no PI files differ from `HEAD`, makes no commit. Unrelated
+//!    staged or unstaged changes elsewhere in the working tree are left
+//!    alone — the commit step stages only the four PI files via
 //!    `index.add_path`, never `add_all`.
 //!
 //! Refusal rules (mirrors the leaf spec):
@@ -27,14 +31,8 @@
 //!   `wkas reopen`. Silently sending them an ack would conflict with
 //!   the PI's earlier explicit pause / close intent, so this handler
 //!   refuses up front rather than relying on the FSM's later edge
-//!   rejection. The refusal happens BEFORE the marker write and BEFORE
+//!   rejection. The refusal happens BEFORE the state write and BEFORE
 //!   the commit step.
-//!
-//! The marker lives at `<topic_root>/.wkas/ack` (a *file* inside the
-//! `.wkas/` directory) — not `.wkas-ack` at the topic root — because
-//! that is the path [`crate::state::classify_signal`] already
-//! detects. Aligning the writer with the existing detector keeps the
-//! `state` public surface stable.
 //!
 //! ## Hook bypass on the ack-commit
 //!
@@ -49,16 +47,16 @@
 //! based view remains identical before and after.
 
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context as _, Result};
-use chrono::Utc;
 use git2::{Repository, Status};
 use serde_json::{json, Value};
 
 use crate::commits::{format_message, CommitType};
-use crate::state::{parse_status, TopicState};
+use crate::state::{
+    can_transition, parse_status, reset_stall_counter, write_status, TopicState, Trigger,
+};
 use crate::ux::json::render_summary;
 
 /// Short label for each of the four PI-mailbox files. The `(stem,
@@ -79,21 +77,22 @@ const PI_FILES: [(&str, &str); 4] = [
 /// `project_root` is the project's main checkout — the same path
 /// `wkas` resolves from the cwd at CLI invocation. Post-amendment-A1
 /// the four PI files live under `<project_root>/__threads__/<topic>/`
-/// on `main` (no per-topic worktree), so the marker file at
-/// `<project_root>/__threads__/<topic>/.wkas/ack` and any
+/// on `main` (no per-topic worktree), so the STATUS write and any
 /// `pi-ack(<topic>): ...` commit both land in the same repository.
 ///
 /// Steps:
 /// 1. Read `STATUS.md` to obtain the current state.
 /// 2. Refuse if the topic is `paused` or `closed`.
-/// 3. Create the `.wkas/` directory under the topic root if missing.
-/// 4. Write the `ack` marker file (timestamp line, `sync_all` to disk).
-/// 5. If `project_root` is a git repository, diff the four PI files
-///    against `HEAD`. If at least one shows pending changes, stage
-///    just those four (selectively — never `add_all`) and create a
-///    `pi-ack(<topic>): <summary>` commit via libgit2. If none
-///    differ, skip the commit entirely (no `--allow-empty`).
-/// 6. Print the confirmation line.
+/// 3. If the topic is `needs-pi-review`, transition it to `pi-reviewed`
+///    (FSM edge [`Trigger::PiAck`]), persist STATUS, and reset the stall
+///    counter. Other accepted states leave the state unchanged.
+/// 4. If `project_root` is a git repository, diff the four PI files
+///    against `HEAD`. If at least one shows pending changes (including the
+///    STATUS state write from step 3), stage just those four (selectively
+///    — never `add_all`) and create a `pi-ack(<topic>): <summary>` commit
+///    via libgit2. If none differ, skip the commit entirely (no
+///    `--allow-empty`).
+/// 5. Print the confirmation line.
 ///
 /// # Errors
 ///
@@ -101,11 +100,11 @@ const PI_FILES: [(&str, &str); 4] = [
 /// - `STATUS.md` is missing or malformed (propagated from
 ///   [`parse_status`]);
 /// - the topic state is `paused` or `closed`;
-/// - any I/O failure during `.wkas/` create or `ack` write;
+/// - any I/O failure during the STATUS write or stall-counter reset;
 /// - any libgit2 failure during the commit step (open repo, status,
-///   index, tree, commit). Marker-write success is preserved on
-///   commit-step failure — the marker remains on disk so the next
-///   ack can retry the commit step against the same filesystem state.
+///   index, tree, commit). The STATUS write in step 3 is preserved on
+///   commit-step failure — it remains on disk so the next ack can retry
+///   the commit step against the same filesystem state.
 pub fn run_ack(topic: &str, project_root: &Path, json: bool) -> Result<()> {
     // Branch-alignment gate: PI mutations land on `main` per protocol.
     // Opening the repo is opportunistic — synthetic-topic tests use a
@@ -116,7 +115,7 @@ pub fn run_ack(topic: &str, project_root: &Path, json: bool) -> Result<()> {
     }
     let topic_root = project_root.join("__threads__").join(topic);
     let status_path = topic_root.join("STATUS.md");
-    let (status, _body) = parse_status(&status_path)
+    let (status, body) = parse_status(&status_path)
         .with_context(|| format!("failed to read STATUS for topic `{topic}`"))?;
 
     match status.state {
@@ -139,38 +138,50 @@ pub fn run_ack(topic: &str, project_root: &Path, json: bool) -> Result<()> {
                  reactivate it."
             ));
         }
-        // EXPLICIT: every other state accepts the ack. Active doesn't
-        // need it, but writing the marker is harmless — the auto-flip
-        // predicate only consults it from `needs-pi-review`. Stalled
-        // also accepts so the PI's intent is recorded even though the
-        // marker alone won't lift `stalled` (only `wkas resume` does).
+        // EXPLICIT: every other state accepts the ack. Only
+        // `needs-pi-review` carries an FSM transition (→ `pi-reviewed`,
+        // below); `active` / already-`pi-reviewed` / `blocked` / `stalled`
+        // accept the ack as a commit of pending PI edits but leave the
+        // state untouched (there is no `PiAck` edge from them, and the
+        // marker that used to be written is gone). In particular `stalled`
+        // is NOT lifted by ack — only `wkas resume` exits it.
         TopicState::Active
         | TopicState::NeedsPiReview
+        | TopicState::PiReviewed
         | TopicState::Blocked
         | TopicState::Stalled => {}
     }
 
-    let wkas_dir = topic_root.join(".wkas");
-    fs::create_dir_all(&wkas_dir).with_context(|| {
-        format!(
-            "failed to create `.wkas/` under topic `{topic}` at `{}`",
-            wkas_dir.display()
-        )
-    })?;
-    let marker = wkas_dir.join("ack");
-    write_marker(&marker)
-        .with_context(|| format!("failed to write ack marker at `{}`", marker.display()))?;
+    // Synchronous FSM transition: an explicit `wkas ack` on a topic
+    // awaiting review records the PI's acknowledgement as a persisted
+    // `pi-reviewed` state (the LLM picks it up like `active` and consumes
+    // it at begin-cycle) and resets the stall counter — ack is a
+    // resolution signal, so the deferred-decision brake starts fresh.
+    let new_state = if status.state == TopicState::NeedsPiReview {
+        let to = can_transition(status.state, Trigger::PiAck).map_err(|e| {
+            anyhow!("refusing to ack topic `{topic}` (state {}): {e}", status.state)
+        })?;
+        let mut next = status;
+        next.state = to;
+        write_status(&status_path, &next, &body)
+            .with_context(|| format!("failed to write STATUS for topic `{topic}`"))?;
+        reset_stall_counter(&topic_root)
+            .with_context(|| format!("failed to reset stall counter for topic `{topic}`"))?;
+        to
+    } else {
+        status.state
+    };
 
     // Commit step is opportunistic: if the project_root is not a git
     // repository (e.g. the legacy cmd_ack tests that use `tempdir()`
-    // without `git init`), skip the commit cleanly. The marker write
-    // alone is sufficient to drive the auto-flip predicate.
+    // without `git init`), skip the commit cleanly. The STATUS state
+    // change (when any) is one of the staged PI-file edits.
     let commit_outcome = match Repository::open(project_root) {
         Ok(repo) => commit_pending_pi_edits(&repo, topic)?,
         Err(_) => CommitOutcome::NoRepo,
     };
 
-    print_ack_summary(topic, &marker, &commit_outcome, json);
+    print_ack_summary(topic, new_state, &commit_outcome, json);
     Ok(())
 }
 
@@ -370,8 +381,9 @@ fn build_ack_summary(stems: &[&'static str]) -> String {
 }
 
 /// Print the success summary in human or JSON form.
-fn print_ack_summary(topic: &str, marker: &Path, outcome: &CommitOutcome, json: bool) {
+fn print_ack_summary(topic: &str, state: TopicState, outcome: &CommitOutcome, json: bool) {
     let verb_object = format!("ack topic {topic}");
+    let state_str = state.to_string();
     let (details_human, details_json) = match outcome {
         CommitOutcome::Committed { sha, files } => {
             // INDEX: short SHA is the first 7 hex chars; the OID is
@@ -379,19 +391,19 @@ fn print_ack_summary(topic: &str, marker: &Path, outcome: &CommitOutcome, json: 
             let short = &sha[..7];
             let n = files.len();
             let plural = if n == 1 { "" } else { "s" };
-            let human = format!("{n} file{plural} committed ({short})");
+            let human = format!("→ {state_str}; {n} file{plural} committed ({short})");
             let json_payload: Value = json!({
-                "marker": marker.display().to_string(),
+                "state": state_str,
                 "commit": sha,
                 "files_committed": files,
             });
             (human, json_payload)
         }
         CommitOutcome::NoChanges | CommitOutcome::NoRepo => {
-            let human = "marker refreshed (no pending edits)".to_owned();
+            let human = format!("→ {state_str} (no pending edits)");
             let files: [&str; 0] = [];
             let json_payload: Value = json!({
-                "marker": marker.display().to_string(),
+                "state": state_str,
                 "commit": Value::Null,
                 "files_committed": files,
             });
@@ -402,22 +414,4 @@ fn print_ack_summary(topic: &str, marker: &Path, outcome: &CommitOutcome, json: 
         "{}",
         render_summary("ack", Some(topic), &verb_object, &details_human, details_json, json),
     );
-}
-
-/// Write a one-line ISO-8601 UTC timestamp to `path`, creating or
-/// truncating as needed and flushing to disk before returning.
-fn write_marker(path: &Path) -> std::io::Result<()> {
-    // The body content is informational only — the auto-flip predicate
-    // checks `path.exists()`, not the file contents — so a single
-    // timestamp line is sufficient for human inspection.
-    let now = Utc::now().to_rfc3339();
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(path)?;
-    f.write_all(now.as_bytes())?;
-    f.write_all(b"\n")?;
-    f.sync_all()?;
-    Ok(())
 }

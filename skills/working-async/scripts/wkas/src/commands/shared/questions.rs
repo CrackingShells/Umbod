@@ -125,7 +125,7 @@ fn render_digest_human(rows: &[DigestRow], styler: &Styler) -> String {
     for row in rows {
         let header = format!("# {slug} [{state}]\n", slug = row.slug, state = row.state);
         let tier = match row.state {
-            TopicState::Active => Tier::Active,
+            TopicState::Active | TopicState::PiReviewed => Tier::Active,
             TopicState::NeedsPiReview => Tier::Warn,
             TopicState::Blocked | TopicState::Stalled => Tier::Bad,
             TopicState::Paused | TopicState::Closed => Tier::Muted,
@@ -532,7 +532,7 @@ fn snippet(s: &str, max_chars: usize) -> String {
 
 fn tier_for(state: TopicState) -> Tier {
     match state {
-        TopicState::Active => Tier::Active,
+        TopicState::Active | TopicState::PiReviewed => Tier::Active,
         TopicState::NeedsPiReview => Tier::Warn,
         TopicState::Blocked | TopicState::Stalled => Tier::Bad,
         TopicState::Paused | TopicState::Closed => Tier::Muted,

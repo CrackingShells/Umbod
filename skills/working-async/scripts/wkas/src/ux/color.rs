@@ -167,6 +167,7 @@ pub fn parse_ls_colors_str(raw: &str) -> HashMap<String, String> {
 /// |-----------------|---------------|
 /// | `Active`        | green   (32)  |
 /// | `NeedsPiReview` | yellow  (33)  |
+/// | `PiReviewed`    | cyan    (36)  |
 /// | `Blocked`       | red     (31)  |
 /// | `Stalled`       | red     (31)  |
 /// | `Paused`        | grey    (90)  |
@@ -191,6 +192,7 @@ const fn state_label(state: TopicState) -> &'static str {
     match state {
         TopicState::Active => "active",
         TopicState::NeedsPiReview => "needs-pi-review",
+        TopicState::PiReviewed => "pi-reviewed",
         TopicState::Blocked => "blocked",
         TopicState::Paused => "paused",
         TopicState::Stalled => "stalled",
@@ -203,6 +205,7 @@ const fn state_sgr(state: TopicState) -> &'static str {
     match state {
         TopicState::Active => "32",
         TopicState::NeedsPiReview => "33",
+        TopicState::PiReviewed => "36",
         TopicState::Blocked | TopicState::Stalled => "31",
         TopicState::Paused | TopicState::Closed => "90",
     }

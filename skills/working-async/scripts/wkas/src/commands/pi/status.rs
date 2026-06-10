@@ -24,8 +24,8 @@ use crate::cycles::{cycle_dir_path, latest_cycle, validate_handoff, HandoffFront
 use crate::git_ops::GitSnapshotLoader;
 use crate::questions::count_open;
 use crate::state::{
-    classify_signal, read_stall_counter, AutoFlipEvent, Priority, SignalClass, StatusFrontmatter,
-    TopicState,
+    classify_signal, count_open_hard_questions, read_stall_counter, AutoFlipEvent, Priority,
+    SignalClass, StatusFrontmatter, TopicState,
 };
 use crate::topics::{enumerate_topics, Topic};
 
@@ -197,7 +197,9 @@ fn preview_next_flips(topic: &Topic, repo: Option<&Repository>) -> Vec<String> {
             }
         }
         TopicState::Blocked => {
-            if count_open(topic).unwrap_or(0) == 0 {
+            // Parity with the real wake auto-flip: only *hard* open questions
+            // gate the unblock.
+            if count_open_hard_questions(&topic.root).unwrap_or(0) == 0 {
                 out.push(flip_label(&AutoFlipEvent::BlockedToActive));
             }
         }
@@ -207,6 +209,9 @@ fn preview_next_flips(topic: &Topic, repo: Option<&Repository>) -> Vec<String> {
                 out.push(flip_label(&AutoFlipEvent::FlippedToStalled { counter }));
             }
         }
+        // PiReviewed is consumed at begin-cycle, not at wake — no flip to
+        // preview here.
+        TopicState::PiReviewed => {}
         // EXPLICIT: Stalled / Paused / Closed have no auto-flips by
         // design (R01 "B2 brake against deferred-decision spirals" and
         // PI-intent states must not be lifted by filesystem signals).
@@ -236,7 +241,6 @@ fn flip_label(evt: &AutoFlipEvent) -> String {
 /// Short label for a [`SignalClass`].
 fn signal_label(s: &SignalClass) -> &'static str {
     match s {
-        SignalClass::WkasAck => "wkas-ack",
         SignalClass::QuestionAnswered { .. } => "question-answered",
         SignalClass::IntentRevised => "intent-revised",
         SignalClass::InboxReCycle { .. } => "inbox-re-cycle",
@@ -267,7 +271,7 @@ fn priority_str(p: Priority) -> &'static str {
 /// Map a state to its semantic styling tier for the `state` column.
 fn state_tier(state: TopicState) -> Tier {
     match state {
-        TopicState::Active => Tier::Active,
+        TopicState::Active | TopicState::PiReviewed => Tier::Active,
         TopicState::NeedsPiReview => Tier::Warn,
         TopicState::Blocked | TopicState::Stalled => Tier::Bad,
         TopicState::Paused | TopicState::Closed => Tier::Muted,

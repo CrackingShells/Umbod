@@ -26,6 +26,7 @@ fn write_status(
     let st = match state {
         TopicState::Active => "active",
         TopicState::NeedsPiReview => "needs-pi-review",
+        TopicState::PiReviewed => "pi-reviewed",
         TopicState::Blocked => "blocked",
         TopicState::Paused => "paused",
         TopicState::Stalled => "stalled",
@@ -95,6 +96,30 @@ fn topic_selection_filters_to_active_only() {
     let pick = select_next_topic(topics, &clock).unwrap();
     // Despite beta having higher priority, only alpha is Active.
     assert_eq!(pick.slug, "alpha");
+}
+
+#[test]
+fn topic_selection_pi_reviewed_is_wake_eligible() {
+    // A `pi-reviewed` topic (PI acked) is wake-eligible just like `active`.
+    let dir = tempdir().unwrap();
+    write_status(dir.path(), "alpha", TopicState::PiReviewed, Priority::Normal);
+    write_status(dir.path(), "beta", TopicState::NeedsPiReview, Priority::High);
+    let topics = enumerate_topics(dir.path()).unwrap();
+    let clock = StubClock::default();
+    let pick = select_next_topic(topics, &clock).expect("pi-reviewed must be selectable");
+    assert_eq!(pick.slug, "alpha");
+}
+
+#[test]
+fn topic_selection_pi_reviewed_ranks_with_active_by_priority() {
+    // `pi-reviewed` and `active` rank on the same keys; higher priority wins.
+    let dir = tempdir().unwrap();
+    write_status(dir.path(), "alpha", TopicState::Active, Priority::Normal);
+    write_status(dir.path(), "beta", TopicState::PiReviewed, Priority::High);
+    let topics = enumerate_topics(dir.path()).unwrap();
+    let clock = StubClock::default();
+    let pick = select_next_topic(topics, &clock).unwrap();
+    assert_eq!(pick.slug, "beta", "high-priority pi-reviewed must beat normal active");
 }
 
 #[test]

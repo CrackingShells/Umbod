@@ -48,9 +48,12 @@ proceed. **Never bury steering questions in report bodies.** See
 A cycle runs as: `wkas wake` → read the manifest → `wkas diff` → `wkas
 begin-cycle` → execute the work (with sub-agents and the verifier) → `wkas
 finish-cycle`. The CLI enforces ordering and rejects out-of-order
-transitions. See `references/cycle-protocol.md` for the precise sequence,
-required inputs at each step, and the exact artifacts produced;
-`references/wkas-patterns.md` for copy-paste incantations per task.
+transitions. A topic the PI has acked is in the `pi-reviewed` state: it is
+picked up at `wake` exactly like `active`, and `begin-cycle` consumes it
+back to `active` once you start incorporating the PI's input. See
+`references/cycle-protocol.md` for the precise sequence, required inputs at
+each step, and the exact artifacts produced; `references/wkas-patterns.md`
+for copy-paste incantations per task.
 
 ## Build bootstrap
 

@@ -2,12 +2,13 @@
 //!
 //! Two test groups:
 //!
-//! 1. **Marker-only path.** Tests that arrange a synthetic topic root
-//!    under a bare `tempfile::tempdir()` (no `git init`) — the commit
-//!    step in `run_ack` is opportunistic and skips cleanly when the
-//!    project root is not a repository. These tests cover marker
-//!    creation, refusal on `paused` / `closed`, and the auto-flip
-//!    path picking the marker up as a [`SignalClass::WkasAck`].
+//! 1. **State path.** Tests that arrange a synthetic topic root under a
+//!    bare `tempfile::tempdir()` (no `git init`) — the commit step in
+//!    `run_ack` is opportunistic and skips cleanly when the project root
+//!    is not a repository. These tests cover the synchronous
+//!    `needs-pi-review → pi-reviewed` transition, the stall-counter reset,
+//!    idempotency on an already-`pi-reviewed` topic, and refusal on
+//!    `paused` / `closed`.
 //!
 //! 2. **Commit path.** Tests that bootstrap a real git repository
 //!    via libgit2, scaffold the four PI files at
@@ -17,7 +18,6 @@
 //!    unrelated staged changes are not swept into the ack commit,
 //!    and idempotency across multiple back-to-back runs.
 
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -25,22 +25,11 @@ use git2::Repository;
 use tempfile::tempdir;
 use wkas::commands::pi::ack::run_ack;
 use wkas::state::{
-    auto_flip, classify_signal, AutoFlipEvent, Priority, ReviewCadence, SignalClass,
-    SnapshotLoader, StatusFrontmatter, TopicState,
+    parse_status, read_stall_counter, write_stall_counter, Priority, ReviewCadence,
+    StatusFrontmatter, TopicState,
 };
 
 const TOPIC: &str = "alpha";
-
-/// In-memory snapshot loader — `auto_flip` requires *some* loader, but
-/// for the ack-marker path it never has to consult one.
-#[derive(Default)]
-struct EmptySnapshots;
-
-impl SnapshotLoader for EmptySnapshots {
-    fn load_snapshot(&self, _topic: &str, _cycle: u32) -> anyhow::Result<HashMap<String, Vec<u8>>> {
-        Ok(HashMap::new())
-    }
-}
 
 fn default_status(slug: &str, state: TopicState) -> StatusFrontmatter {
     StatusFrontmatter {
@@ -72,57 +61,45 @@ fn make_topic(root: &Path, slug: &str, fm: &StatusFrontmatter) {
 }
 
 #[test]
-fn cmd_ack_writes_marker_file_under_topic_dot_wkas_dir() {
+fn cmd_ack_sets_state_pi_reviewed_from_needs_pi_review() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::NeedsPiReview));
+    let topic_root = dir.path().join("__threads__").join(TOPIC);
+    // Seed a non-zero stall counter so we can prove ack resets it.
+    write_stall_counter(&topic_root, 2).unwrap();
 
     run_ack(TOPIC, dir.path(), false).expect("ack must succeed from needs-pi-review");
 
-    let marker = dir
-        .path()
-        .join("__threads__")
-        .join(TOPIC)
-        .join(".wkas")
-        .join("ack");
-    assert!(marker.is_file(), "ack marker must exist at {}", marker.display());
-    let body = fs::read_to_string(&marker).unwrap();
+    let (status, _body) = parse_status(&topic_root.join("STATUS.md")).expect("parse STATUS");
+    assert_eq!(
+        status.state,
+        TopicState::PiReviewed,
+        "ack must persist the pi-reviewed state"
+    );
+    assert_eq!(
+        read_stall_counter(&topic_root).unwrap(),
+        0,
+        "ack is a resolution signal — the stall counter must reset"
+    );
+    // The marker path is fully retired: no `.wkas/ack` file is written.
     assert!(
-        body.trim().len() >= 10,
-        "marker body should contain a timestamp line, got: {body:?}"
+        !topic_root.join(".wkas").join("ack").exists(),
+        "ack must not write a marker file anymore"
     );
 }
 
 #[test]
-fn cmd_ack_marker_classifies_as_wkas_ack_signal() {
+fn cmd_ack_on_pi_reviewed_is_idempotent() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::NeedsPiReview));
-
-    run_ack(TOPIC, dir.path(), false).expect("ack must succeed");
-
+    make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::PiReviewed));
     let topic_root = dir.path().join("__threads__").join(TOPIC);
-    let snaps = EmptySnapshots;
-    let signal = classify_signal(&topic_root, TOPIC, &snaps).expect("classify");
-    assert_eq!(signal, SignalClass::WkasAck);
-}
 
-#[test]
-fn cmd_ack_drives_auto_flip_needs_pi_review_to_active() {
-    let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::NeedsPiReview));
+    // A second ack on an already-pi-reviewed topic is a no-op on state and
+    // must not error.
+    run_ack(TOPIC, dir.path(), false).expect("ack on pi-reviewed must succeed");
 
-    run_ack(TOPIC, dir.path(), false).expect("ack must succeed");
-
-    let topic_root = dir.path().join("__threads__").join(TOPIC);
-    let snaps = EmptySnapshots;
-    let mut status = default_status(TOPIC, TopicState::NeedsPiReview);
-    let events = auto_flip(&topic_root, &mut status, &snaps).expect("auto_flip");
-
-    assert_eq!(status.state, TopicState::Active);
-    assert_eq!(events.len(), 1);
-    assert!(matches!(
-        events[0],
-        AutoFlipEvent::NeedsPiReviewToActive { signal: SignalClass::WkasAck }
-    ));
+    let (status, _body) = parse_status(&topic_root.join("STATUS.md")).expect("parse STATUS");
+    assert_eq!(status.state, TopicState::PiReviewed);
 }
 
 #[test]
@@ -138,14 +115,10 @@ fn cmd_ack_refuses_when_paused() {
         "expected resume hint, got: {msg}"
     );
 
-    // Marker must NOT have been written.
-    let marker = dir
-        .path()
-        .join("__threads__")
-        .join(TOPIC)
-        .join(".wkas")
-        .join("ack");
-    assert!(!marker.exists(), "no marker should be written on refusal");
+    // State must be untouched by the refusal.
+    let topic_root = dir.path().join("__threads__").join(TOPIC);
+    let (status, _body) = parse_status(&topic_root.join("STATUS.md")).expect("parse STATUS");
+    assert_eq!(status.state, TopicState::Paused, "refusal must not mutate state");
 }
 
 #[test]
@@ -160,29 +133,6 @@ fn cmd_ack_refuses_when_closed() {
         msg.contains("wkas reopen"),
         "expected reopen hint, got: {msg}"
     );
-}
-
-#[test]
-fn cmd_ack_is_idempotent_overwrites_existing_marker() {
-    let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::NeedsPiReview));
-
-    run_ack(TOPIC, dir.path(), false).expect("first ack");
-    let marker = dir
-        .path()
-        .join("__threads__")
-        .join(TOPIC)
-        .join(".wkas")
-        .join("ack");
-    let first = fs::read_to_string(&marker).unwrap();
-
-    // A second ack should overwrite (truncate) without erroring.
-    run_ack(TOPIC, dir.path(), false).expect("second ack");
-    let second = fs::read_to_string(&marker).unwrap();
-    // Both bodies are timestamps; either is acceptable so long as the
-    // file is well-formed and non-empty.
-    assert!(!first.trim().is_empty());
-    assert!(!second.trim().is_empty());
 }
 
 #[test]
@@ -250,10 +200,15 @@ fn init_repo_with_main_commit(dir: &Path) -> Repository {
 /// PI files.
 ///
 /// Returns the absolute path to the topic directory.
-fn scaffold_topic_on_main(repo: &Repository, project_root: &Path, slug: &str) -> PathBuf {
+fn scaffold_topic_on_main(
+    repo: &Repository,
+    project_root: &Path,
+    slug: &str,
+    state: TopicState,
+) -> PathBuf {
     let fm = StatusFrontmatter {
         topic: slug.to_owned(),
-        state: TopicState::NeedsPiReview,
+        state,
         priority: Priority::Normal,
         review_cadence: ReviewCadence::PerCycle,
         stall_threshold: 3,
@@ -324,7 +279,8 @@ fn cmd_ack_commits_pi_edits_when_changed() {
     let dir = tempdir().unwrap();
     let project_root = dir.path();
     let repo = init_repo_with_main_commit(project_root);
-    let topic_dir = scaffold_topic_on_main(&repo, project_root, TOPIC);
+    let topic_dir =
+        scaffold_topic_on_main(&repo, project_root, TOPIC, TopicState::NeedsPiReview);
 
     // Edit INTENT.md so there is a pending change to commit.
     fs::write(
@@ -371,7 +327,9 @@ fn cmd_ack_no_commit_when_no_changes() {
     let dir = tempdir().unwrap();
     let project_root = dir.path();
     let repo = init_repo_with_main_commit(project_root);
-    scaffold_topic_on_main(&repo, project_root, TOPIC);
+    // Start from `active` so ack makes no state change — a `needs-pi-review`
+    // start would (correctly) commit the `→ pi-reviewed` STATUS edit.
+    scaffold_topic_on_main(&repo, project_root, TOPIC, TopicState::Active);
 
     let baseline = head_oid_hex(&repo);
 
@@ -391,7 +349,8 @@ fn cmd_ack_ignores_unrelated_staged_changes() {
     let dir = tempdir().unwrap();
     let project_root = dir.path();
     let repo = init_repo_with_main_commit(project_root);
-    let topic_dir = scaffold_topic_on_main(&repo, project_root, TOPIC);
+    let topic_dir =
+        scaffold_topic_on_main(&repo, project_root, TOPIC, TopicState::NeedsPiReview);
 
     // Edit one PI file (legitimate ack-input).
     fs::write(
@@ -441,12 +400,12 @@ fn cmd_ack_multiple_runs_idempotent() {
     let dir = tempdir().unwrap();
     let project_root = dir.path();
     let repo = init_repo_with_main_commit(project_root);
-    scaffold_topic_on_main(&repo, project_root, TOPIC);
+    // `active` start → every ack is a pure no-op on state, so no commits.
+    scaffold_topic_on_main(&repo, project_root, TOPIC, TopicState::Active);
 
     let baseline = head_oid_hex(&repo);
 
-    // Three runs back-to-back with no edits between. Marker file
-    // mtime updates each time (fine — we only assert on commit count).
+    // Three runs back-to-back with no edits between.
     run_ack(TOPIC, project_root, false).expect("ack #1");
     run_ack(TOPIC, project_root, false).expect("ack #2");
     run_ack(TOPIC, project_root, false).expect("ack #3");

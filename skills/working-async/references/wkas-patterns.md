@@ -227,7 +227,7 @@ documentation. For canonical detail see `../scripts/wkas/docs/cli.md`.
 | `wkas reopen <slug> --confirm` | PI | Re-enters a `closed` topic; `--confirm` gates accidents. |
 | `wkas close <slug>` | PI | Marks done; merges `topic/<slug>` `--no-ff` into `main`. |
 | `wkas priority <slug> <high\|normal\|low>` | PI | Adjusts wake-time ranking. |
-| `wkas ack <slug>` | PI | "I reviewed, looks good, continue" — a resolution-shaped signal that auto-flips `needs-pi-review → active` without forcing a content edit. |
+| `wkas ack <slug>` | PI | "I reviewed, looks good, continue" — sets `needs-pi-review → pi-reviewed` (wake-eligible like `active`, consumed back to `active` at `begin-cycle`) without forcing a content edit. |
 | `wkas inbox <slug> --append "..."` | PI | Atomic append to INBOX.md. |
 | `wkas status` | PI | Per-topic dashboard ("morning-coffee command"). |
 | `wkas show <slug>` | Shared | Full topic detail (state, last cycle, open Qs, branch, recent commits). The agent reads this at wake; the PI reads it during review. |

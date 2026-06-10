@@ -42,7 +42,7 @@ use crate::cycles::{
     create_cycle_dir, cycle_dir_path, detect_orphan_cycle, latest_cycle, next_cycle_number,
 };
 use crate::git_ops::{merge_no_ff, write_pi_snapshot, MergeOptions, MergeOutcome};
-use crate::state::PI_FILES;
+use crate::state::{can_transition, parse_status, write_status, TopicState, Trigger, PI_FILES};
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::error::WkasError;
 
@@ -230,6 +230,27 @@ pub fn run_begin_cycle(
     // ---- PI snapshot ref --------------------------------------------------
     write_topic_pi_snapshot(&repo, resolved, cycle_n)
         .with_context(|| format!("failed to write PI snapshot for topic `{topic}` cycle-{cycle_n:03}"))?;
+
+    // ---- Consume pi-reviewed ----------------------------------------------
+    // A `pi-reviewed` topic is wake-eligible because the PI ran `wkas ack`;
+    // beginning a cycle is the point where the LLM incorporates that input,
+    // so consume the state back to `active` (FSM edge `CycleStarted`). Done
+    // AFTER the snapshot write so the snapshot baseline records the
+    // `pi-reviewed` STATUS; the working-tree flip to `active` is left
+    // uncommitted and rides the cycle's own commits (mirrors how `wake`'s
+    // auto-flip writes STATUS uncommitted). Re-read from disk because the
+    // merge above may have advanced STATUS past the enumerate-time snapshot.
+    let status_path = resolved.status_path.clone();
+    let (cur_status, body) = parse_status(&status_path)
+        .with_context(|| format!("failed to parse STATUS.md for topic `{topic}`"))?;
+    if cur_status.state == TopicState::PiReviewed {
+        let to = can_transition(cur_status.state, Trigger::CycleStarted)
+            .map_err(|e| anyhow!("begin-cycle: cannot consume pi-reviewed for `{topic}`: {e}"))?;
+        let mut next = cur_status;
+        next.state = to;
+        write_status(&status_path, &next, &body)
+            .with_context(|| format!("failed to write STATUS.md for topic `{topic}`"))?;
+    }
 
     // ---- Output -----------------------------------------------------------
     let manifest_paths = build_manifest_paths(resolved, cycle_n);
