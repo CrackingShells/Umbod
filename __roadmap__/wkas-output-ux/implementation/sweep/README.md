@@ -17,7 +17,7 @@
 graph TD
     show[show command]:::done
     search-reports[search-reports command]:::done
-    log[log command]:::inprogress
+    log[log command]:::done
     validate-repair[validate + repair commands]:::planned
     status[status command (off Styler)]:::planned
     questions[questions command (off Styler)]:::planned
@@ -39,7 +39,7 @@ graph TD
 |:-----|:-----|:-------|
 | `show.md` | 📄 Leaf Task | ✅ Done |
 | `search-reports.md` | 📄 Leaf Task | ✅ Done |
-| `log.md` | 📄 Leaf Task | 🔄 In Progress |
+| `log.md` | 📄 Leaf Task | ✅ Done |
 | `validate-repair.md` | 📄 Leaf Task | ⬜ Planned |
 | `status.md` | 📄 Leaf Task | ⬜ Planned |
 | `questions.md` | 📄 Leaf Task | ⬜ Planned |
