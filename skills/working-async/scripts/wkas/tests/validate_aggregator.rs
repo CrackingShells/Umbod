@@ -10,9 +10,11 @@ use std::path::Path;
 use git2::Repository;
 use tempfile::tempdir;
 use wkas::topics::{enumerate_topics, Topic};
-use wkas::validate::{
-    report_human, report_json, validate_project, validate_topic, ViolationCode,
-};
+use wkas::commands::pi::validate::ValidateNoFixView;
+use wkas::ux::color::ColorConfig;
+use wkas::ux::render::human::HumanRenderer;
+use wkas::ux::render::llm::LlmRenderer;
+use wkas::validate::{validate_project, validate_topic, ViolationCode};
 
 // --- fixtures ---------------------------------------------------------------
 
@@ -149,21 +151,29 @@ fn validate_aggregator_project_fails_when_threads_root_missing() {
     assert!(msg.contains("__threads__") || msg.contains("topic enumeration"));
 }
 
-// --- report_human -----------------------------------------------------------
+// --- human rendering (via ValidateNoFixView) --------------------------------
 
 #[test]
-fn validate_aggregator_report_human_marks_clean_topic_with_ok() {
+fn validate_aggregator_human_marks_clean_topic() {
     let dir = tempdir().unwrap();
     init_repo(dir.path());
     scaffold_topic(dir.path(), "alpha");
     let reports = validate_project(dir.path()).unwrap();
-    let text = report_human(&reports);
-    assert!(text.starts_with("OK    alpha"), "got: {text}");
-    assert!(text.contains("summary: 1 topic(s), 0 violation(s)"));
+    let view = ValidateNoFixView::from_reports(&reports);
+    let doc = view.to_document();
+    let color = ColorConfig::disabled();
+    let text = HumanRenderer::new(&color).render(&doc);
+    // Per-topic section + "clean" Severity::Ok word for a clean topic.
+    assert!(text.contains("alpha"), "topic slug must appear: {text}");
+    assert!(text.contains("clean"), "clean severity word must appear: {text}");
+    // No retired glyphs.
+    for glyph in ["✓", "✗", "⚠", "⏸", "🔒"] {
+        assert!(!text.contains(glyph), "retired glyph `{glyph}` in: {text}");
+    }
 }
 
 #[test]
-fn validate_aggregator_report_human_lists_each_violation() {
+fn validate_aggregator_human_lists_each_violation() {
     let dir = tempdir().unwrap();
     init_repo(dir.path());
     let topic = scaffold_topic(dir.path(), "alpha");
@@ -171,47 +181,44 @@ fn validate_aggregator_report_human_lists_each_violation() {
     fs::remove_file(&topic.questions_path).unwrap();
 
     let reports = validate_project(dir.path()).unwrap();
-    let text = report_human(&reports);
-    assert!(text.starts_with("FAIL  alpha"), "got: {text}");
-    assert!(text.contains("missing-pi-file"));
-    assert!(text.contains("INBOX.md"));
-    assert!(text.contains("QUESTIONS.md"));
-    // Plain ASCII only — no color escapes, no Unicode glyphs.
-    assert!(!text.contains('\x1b'));
+    let view = ValidateNoFixView::from_reports(&reports);
+    let doc = view.to_document();
+    let color = ColorConfig::disabled();
+    let text = HumanRenderer::new(&color).render(&doc);
+    assert!(text.contains("alpha"), "topic slug must appear: {text}");
+    assert!(text.contains("missing-pi-file"), "violation code must appear: {text}");
+    assert!(text.contains("INBOX.md"), "INBOX.md path must appear: {text}");
+    assert!(text.contains("QUESTIONS.md"), "QUESTIONS.md path must appear: {text}");
+    // No raw ANSI escapes (color disabled).
+    assert!(!text.contains('\x1b'), "no ANSI escapes with disabled color");
 }
 
-// --- report_json ------------------------------------------------------------
+// --- LLM rendering (via ValidateNoFixView) ----------------------------------
 
 #[test]
-fn validate_aggregator_report_json_is_valid_array() {
+fn validate_aggregator_llm_output_has_required_keys() {
     let dir = tempdir().unwrap();
     init_repo(dir.path());
     scaffold_topic(dir.path(), "alpha");
     let reports = validate_project(dir.path()).unwrap();
-    let json = report_json(&reports);
-    let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid json");
-    assert!(parsed.is_array());
-    let arr = parsed.as_array().unwrap();
-    assert_eq!(arr.len(), 1);
-    assert_eq!(arr[0]["topic"], "alpha");
-    assert_eq!(arr[0]["checks_run"], 7);
-    assert!(arr[0]["violations"].is_array());
+    let view = ValidateNoFixView::from_reports(&reports);
+    let doc = view.to_document();
+    let text = LlmRenderer::new().render(&doc);
+    assert!(text.contains("alpha"), "topic slug must appear: {text}");
+    assert!(!text.contains('\x1b'), "LLM output must be uncoloured");
 }
 
 #[test]
-fn validate_aggregator_report_json_encodes_violation_fields() {
+fn validate_aggregator_llm_output_contains_violation_code() {
     let dir = tempdir().unwrap();
     init_repo(dir.path());
     let topic = scaffold_topic(dir.path(), "alpha");
     fs::remove_file(&topic.inbox_path).unwrap();
     let reports = validate_project(dir.path()).unwrap();
-    let json = report_json(&reports);
-    let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid json");
-    let violations = &parsed[0]["violations"];
-    assert_eq!(violations.as_array().unwrap().len(), 1);
-    let v = &violations[0];
-    assert_eq!(v["code"], "missing-pi-file");
-    assert!(v["file"].as_str().unwrap().ends_with("INBOX.md"));
-    assert!(v["line"].is_null());
-    assert!(v["message"].as_str().unwrap().contains("INBOX.md"));
+    let view = ValidateNoFixView::from_reports(&reports);
+    let doc = view.to_document();
+    let text = LlmRenderer::new().render(&doc);
+    assert!(text.contains("missing-pi-file"), "violation code must appear: {text}");
+    assert!(text.contains("INBOX.md"), "file path must appear: {text}");
+    assert!(!text.contains('\x1b'), "LLM output must be uncoloured");
 }

@@ -47,8 +47,10 @@
 //! reported, never guessed.
 //!
 //! Step 1 lives below. Step 2 adds the [`validate_topic`] /
-//! [`validate_project`] aggregator and the [`report_human`] /
-//! [`report_json`] renderers; Step 3 adds the constrained `--fix`.
+//! [`validate_project`] aggregator; Step 3 adds the constrained `--fix`.
+//! Human/LLM rendering is handled by the view types in
+//! `commands::pi::validate` and `commands::pi::repair` via the shared
+//! `Document`→renderer pipeline.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -851,119 +853,6 @@ fn lenient_validate(
     Ok(out)
 }
 
-// ---------------------------------------------------------------------------
-// Renderers
-// ---------------------------------------------------------------------------
-
-/// Render `reports` as a plain ASCII summary.
-///
-/// One section per topic. Clean topics render as a single-line `OK`
-/// entry; topics with violations expand each entry as
-/// `  <code>: <file>: <message>` (indented for grep-friendly scan).
-/// The trailing line is a project-level totals summary.
-///
-/// **No color, no Unicode symbols.** A later `cmd_ux_polish` leaf adds
-/// styling on top of the returned string; this module produces the
-/// stable plain text the styler decorates so downstream tooling (CI,
-/// pipelines) can rely on the textual shape.
-#[must_use]
-pub fn report_human(reports: &[ValidationReport]) -> String {
-    let mut out = String::new();
-    let mut total_violations: usize = 0;
-    for report in reports {
-        if report.is_clean() {
-            out.push_str(&format!(
-                "OK    {topic} ({checks} checks)\n",
-                topic = report.topic,
-                checks = report.checks_run,
-            ));
-        } else {
-            total_violations = total_violations.saturating_add(report.violations.len());
-            out.push_str(&format!(
-                "FAIL  {topic} ({n} violation(s) across {checks} checks)\n",
-                topic = report.topic,
-                n = report.violations.len(),
-                checks = report.checks_run,
-            ));
-            for v in &report.violations {
-                let line_part = match v.line {
-                    Some(l) => format!(":{l}"),
-                    None => String::new(),
-                };
-                out.push_str(&format!(
-                    "  {code}: {file}{line}: {msg}\n",
-                    code = v.code.as_str(),
-                    file = v.file.display(),
-                    line = line_part,
-                    msg = v.message,
-                ));
-            }
-        }
-    }
-    out.push_str(&format!(
-        "summary: {topics} topic(s), {viols} violation(s)\n",
-        topics = reports.len(),
-        viols = total_violations,
-    ));
-    out
-}
-
-/// Render `reports` as a JSON document.
-///
-/// Schema (one object per report, top-level array):
-///
-/// ```json
-/// [
-///   {
-///     "topic": "alpha",
-///     "checks_run": 7,
-///     "violations": [
-///       {
-///         "code": "missing-pi-file",
-///         "file": "/path/to/INBOX.md",
-///         "line": null,
-///         "message": "INBOX.md is missing; will be recreated by `wkas validate --fix`"
-///       }
-///     ]
-///   }
-/// ]
-/// ```
-///
-/// Field order is fixed by the `serde_json::json!` macro at the call
-/// site. `line` serialises as `null` when absent.
-///
-/// # Errors
-///
-/// Emits a fall-back string `[]` if `serde_json` ever fails to
-/// serialize (impossible for the closed schema below; the conditional
-/// is defensive). Production callers can [`unwrap`] the success path.
-#[must_use]
-pub fn report_json(reports: &[ValidationReport]) -> String {
-    let payload: Vec<serde_json::Value> = reports
-        .iter()
-        .map(|r| {
-            let viols: Vec<serde_json::Value> = r
-                .violations
-                .iter()
-                .map(|v| {
-                    serde_json::json!({
-                        "code": v.code.as_str(),
-                        "file": v.file.display().to_string(),
-                        "line": v.line,
-                        "message": v.message,
-                    })
-                })
-                .collect();
-            serde_json::json!({
-                "topic": r.topic,
-                "checks_run": r.checks_run,
-                "violations": viols,
-            })
-        })
-        .collect();
-    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "[]".to_owned())
-}
-
 // ===========================================================================
 // Step 3: constrained `--fix`
 // ===========================================================================
@@ -1010,34 +899,6 @@ pub struct FixSummary {
     pub dry_run: bool,
 }
 
-impl FixSummary {
-    /// Concise human-readable rendering for the CLI handler to print.
-    #[must_use]
-    pub fn render(&self) -> String {
-        let mut out = String::new();
-        if self.dry_run {
-            out.push_str("dry-run (no writes): pass --confirm to apply\n");
-        }
-        for f in &self.fixes_applied {
-            let verb = if self.dry_run { "would fix" } else { "fixed" };
-            out.push_str(&format!(
-                "{verb}  {code}  {file}  {change}\n",
-                code = f.code.as_str(),
-                file = f.file.display(),
-                change = f.change,
-            ));
-        }
-        for s in &self.fixes_skipped {
-            out.push_str(&format!(
-                "skip   {code}  {file}  {reason}\n",
-                code = s.code.as_str(),
-                file = s.file.display(),
-                reason = s.reason,
-            ));
-        }
-        out
-    }
-}
 
 /// Apply the narrow subset of schema-level repairs.
 ///
