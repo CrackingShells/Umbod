@@ -32,11 +32,13 @@ use anyhow::{anyhow, Context as _, Result};
 use git2::Repository;
 use serde::Serialize;
 
+use crate::cli::OutputMode;
 use crate::commands::llm::inbox_ack::{build_inbox_entry_views, InboxEntryView};
 use crate::cycles::{cycle_dir_path, detect_orphan_cycle, latest_cycle};
 use crate::git_ops::GitSnapshotLoader;
 use crate::state::{auto_flip, write_status, AutoFlipEvent};
 use crate::topics::{enumerate_topics, select_next_topic, CycleClock, Topic};
+use crate::ux::color::ColorConfig;
 
 /// Concrete [`CycleClock`] backed by [`crate::cycles::last_cycle_mtime`].
 ///
@@ -122,15 +124,18 @@ impl AutoFlipJson {
     }
 }
 
-/// JSON output schema for `wkas wake`.
+/// JSON-serialisable view of a `wkas wake` run.
 ///
 /// Carries the chosen topic's slug, branch name, the ordered manifest
 /// paths the LLM must read, and the auto-flip events applied this wake.
 /// `chosen` is `None` when no topic was eligible. Post-amendment-A1
 /// there is no `worktree` field — the runtime owns worktree placement,
 /// not `wkas`.
+///
+/// Field names and ordering match the previous [`WakeOutput`] shape so
+/// the JSON contract is byte-stable for any existing consumer.
 #[derive(Debug, Clone, Serialize)]
-pub struct WakeOutput {
+pub struct WakeView {
     /// Slug of the selected topic, or `None` when no topic was eligible.
     pub chosen: Option<String>,
     /// `topic/<slug>` branch name. `None` when `chosen` is `None`.
@@ -160,6 +165,9 @@ pub struct WakeOutput {
     /// hook used to fight legitimate mid-cycle commits.
     pub orphan_advisories: Vec<String>,
 }
+
+/// Backward-compat alias: integration tests import this name.
+pub type WakeOutput = WakeView;
 
 /// Run the `wkas wake` command end-to-end against `project_root`.
 ///
@@ -192,7 +200,37 @@ pub struct WakeOutput {
 /// - STATUS write-back fails;
 /// - opening the git repository at `project_root` fails (auto-flip
 ///   requires the snapshot loader, which needs the repo).
+// Exposed as `pub` for integration tests that call it via the lib crate;
+// the binary shim calls `run_wake_to` directly (stdout path).
+#[allow(dead_code)]
 pub fn run_wake(project_root: &Path, dry_run: bool, json: bool) -> Result<()> {
+    let mode = if json {
+        OutputMode::Json
+    } else {
+        OutputMode::Human
+    };
+    let color = ColorConfig::disabled();
+    let mut stdout = std::io::stdout();
+    run_wake_to(project_root, dry_run, mode, &color, &mut stdout)
+}
+
+/// Writer-aware implementation of `wkas wake`.
+///
+/// Same as [`run_wake`] but accepts an explicit [`OutputMode`],
+/// [`ColorConfig`], and output writer. This is the primary entry point
+/// for the binary shim and for tests that need to control the output
+/// mode or capture output without spawning a subprocess.
+///
+/// # Errors
+///
+/// See [`run_wake`]. Additionally returns I/O errors from `out`.
+pub fn run_wake_to<W: std::io::Write>(
+    project_root: &Path,
+    dry_run: bool,
+    mode: OutputMode,
+    color: &ColorConfig,
+    out: &mut W,
+) -> Result<()> {
     let repo = Repository::open(project_root).with_context(|| {
         format!(
             "failed to open git repository at `{}`",
@@ -269,11 +307,11 @@ pub fn run_wake(project_root: &Path, dry_run: bool, json: bool) -> Result<()> {
     // hard error — `wake` runs even when INBOX is missing (fresh
     // topic), and surfacing ids is best-effort relative to picking a
     // topic.
-    let output = match chosen {
+    let view = match chosen {
         Some(t) => {
             let manifest_paths = build_manifest_paths(&t)?;
             let inbox = read_inbox_entry_views(&t);
-            WakeOutput {
+            WakeView {
                 chosen: Some(t.slug.clone()),
                 branch: Some(format!("topic/{slug}", slug = t.slug)),
                 manifest_paths,
@@ -283,7 +321,7 @@ pub fn run_wake(project_root: &Path, dry_run: bool, json: bool) -> Result<()> {
                 orphan_advisories,
             }
         }
-        None => WakeOutput {
+        None => WakeView {
             chosen: None,
             branch: None,
             manifest_paths: Vec::new(),
@@ -294,13 +332,19 @@ pub fn run_wake(project_root: &Path, dry_run: bool, json: bool) -> Result<()> {
         },
     };
 
-    // Step 5: print.
-    if json {
-        let s = serde_json::to_string_pretty(&output)
-            .context("failed to serialize wake output as JSON")?;
-        println!("{s}");
+    // Step 5: emit.
+    if matches!(mode, OutputMode::Json) {
+        writeln!(
+            out,
+            "{}",
+            serde_json::to_string_pretty(&view)
+                .context("failed to serialize wake output as JSON")?,
+        )?;
     } else {
-        print_human(&output);
+        // Human (and LLM until step 2 wires the renderers).
+        let mut human_out = String::new();
+        format_human(&view, &mut human_out);
+        write!(out, "{human_out}")?;
     }
     Ok(())
 }
@@ -381,48 +425,58 @@ fn wake_orphan_advisory(topics: &[Topic], repo: &Repository) -> Vec<String> {
     out
 }
 
-/// Print the wake result in human-readable form.
-fn print_human(out: &WakeOutput) {
-    if let Some(slug) = out.chosen.as_ref() {
-        println!("→ wake selected topic: {slug}");
-        if let Some(branch) = out.branch.as_ref() {
-            println!("  branch: {branch}");
+/// Format the wake result as human-readable text into `buf`.
+///
+/// Used by the human and LLM (fallback until step 2) render branches.
+/// Does not use bare `println!` — all output is pushed into `buf`.
+fn format_human(view: &WakeView, buf: &mut String) {
+    use std::fmt::Write as _;
+    if let Some(slug) = view.chosen.as_ref() {
+        let _ = writeln!(buf, "→ wake selected topic: {slug}");
+        if let Some(branch) = view.branch.as_ref() {
+            let _ = writeln!(buf, "  branch: {branch}");
         }
-        if !out.manifest_paths.is_empty() {
-            println!("  manifest (read in order):");
-            for p in &out.manifest_paths {
-                println!("    - {}", p.display());
+        if !view.manifest_paths.is_empty() {
+            let _ = writeln!(buf, "  manifest (read in order):");
+            for p in &view.manifest_paths {
+                let _ = writeln!(buf, "    - {}", p.display());
             }
         }
-        if !out.inbox.is_empty() {
-            println!(
+        if !view.inbox.is_empty() {
+            let _ = writeln!(
+                buf,
                 "  INBOX entries (pass id to `wkas inbox-ack --items <id>`):"
             );
-            for entry in &out.inbox {
+            for entry in &view.inbox {
                 let short = crate::commands::llm::inbox_ack::short_entry_id(&entry.id);
-                println!(
+                let _ = writeln!(
+                    buf,
                     "    - [ID {short}…]  {preview}",
                     preview = entry.preview,
                 );
             }
         }
     } else {
-        println!("× no eligible topic for wake (result={})", out.result);
+        let _ = writeln!(buf, "no eligible topic for wake (result={})", view.result);
     }
-    if !out.auto_flips.is_empty() {
-        println!("  auto-flips applied:");
-        for ev in &out.auto_flips {
+    if !view.auto_flips.is_empty() {
+        let _ = writeln!(buf, "  auto-flips applied:");
+        for ev in &view.auto_flips {
             // BORROW: serde_json::to_string borrows ev for one call;
             // failures here are surfaced as a fallback Debug print so
             // the human path never errors out on display alone.
             match serde_json::to_string(ev) {
-                Ok(s) => println!("    - {s}"),
-                Err(_) => println!("    - {ev:?}"),
+                Ok(s) => {
+                    let _ = writeln!(buf, "    - {s}");
+                }
+                Err(_) => {
+                    let _ = writeln!(buf, "    - {ev:?}");
+                }
             }
         }
     }
-    for advisory in &out.orphan_advisories {
-        println!("{advisory}");
+    for advisory in &view.orphan_advisories {
+        let _ = writeln!(buf, "{advisory}");
     }
 }
 

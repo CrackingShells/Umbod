@@ -51,14 +51,15 @@ fn is_json(mode: OutputMode) -> bool {
     matches!(mode, OutputMode::Json)
 }
 
-/// `wkas wake [--dry-run]` shim — see [`wake::run_wake`].
+/// `wkas wake [--dry-run]` shim — see [`wake::run_wake_to`].
 ///
 /// # Errors
 ///
-/// Propagates any error from [`wake::run_wake`].
-pub fn wake(dry_run: bool, mode: OutputMode, _color: &ColorConfig) -> Result<()> {
+/// Propagates any error from [`wake::run_wake_to`].
+pub fn wake(dry_run: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    wake::run_wake(&root, dry_run, is_json(mode))
+    let mut stdout = std::io::stdout();
+    wake::run_wake_to(&root, dry_run, mode, color, &mut stdout)
 }
 
 /// `wkas diff <topic> [--from N] [--to N]` shim — see [`diff::run_diff_to`].
