@@ -24,7 +24,7 @@
 //! heading `#` stripping, list marker normalisation, fence-line removal)
 //! so the text is clean plain text for piped or `--no-color` contexts.
 
-use crate::ux::color::ColorConfig;
+use crate::ux::color::{paint_h2, paint_label, ColorConfig};
 
 /// Render `src` (a CommonMark-subset markdown string) to a terminal-legible
 /// string.
@@ -52,14 +52,14 @@ pub fn render_markdown(src: &str, color: &ColorConfig) -> String {
 
         if in_fence {
             // Interior fence lines → dim when colour is on.
-            out.push_str(&style_dim(line, color));
+            out.push_str(&paint_label(line, color));
             out.push('\n');
             continue;
         }
 
         // --- ATX headings (#, ##, ###) ---
         if let Some(heading_text) = strip_atx_heading(line) {
-            out.push_str(&style_bold(heading_text, color));
+            out.push_str(&paint_h2(heading_text, color));
             out.push('\n');
             continue;
         }
@@ -136,7 +136,7 @@ fn render_inline(line: &str, color: &ColorConfig) -> String {
         {
             if let Some(end) = find_closing(bytes, i + 2, b"**") {
                 let inner = &line[i + 2..end];
-                out.push_str(&style_bold(inner, color));
+                out.push_str(&paint_h2(inner, color));
                 i = end + 2;
                 continue;
             }
@@ -149,7 +149,7 @@ fn render_inline(line: &str, color: &ColorConfig) -> String {
         {
             if let Some(end) = find_closing(bytes, i + 2, b"__") {
                 let inner = &line[i + 2..end];
-                out.push_str(&style_bold(inner, color));
+                out.push_str(&paint_h2(inner, color));
                 i = end + 2;
                 continue;
             }
@@ -159,7 +159,7 @@ fn render_inline(line: &str, color: &ColorConfig) -> String {
         if bytes[i] == b'`' && bytes.get(i + 1).is_some() {
             if let Some(end) = find_closing(bytes, i + 1, b"`") {
                 let inner = &line[i + 1..end];
-                out.push_str(&style_dim(inner, color));
+                out.push_str(&paint_label(inner, color));
                 i = end + 1;
                 continue;
             }
@@ -185,26 +185,6 @@ fn find_closing(bytes: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
         return None;
     }
     (from..=(bytes.len() - needle_len)).find(|&i| bytes[i..i + needle_len] == *needle)
-}
-
-/// Wrap `text` in bold SGR (SGR `1`) when colour is enabled.
-fn style_bold(text: &str, color: &ColorConfig) -> String {
-    if color.enabled() {
-        format!("\x1b[1m{text}\x1b[0m")
-    } else {
-        // BORROW: return an owned `String` so the return type is uniform.
-        text.to_owned()
-    }
-}
-
-/// Wrap `text` in dim SGR (SGR `2`) when colour is enabled.
-fn style_dim(text: &str, color: &ColorConfig) -> String {
-    if color.enabled() {
-        format!("\x1b[2m{text}\x1b[0m")
-    } else {
-        // BORROW: return an owned `String` so the return type is uniform.
-        text.to_owned()
-    }
 }
 
 // ===========================================================================

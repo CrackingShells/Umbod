@@ -41,6 +41,7 @@ use std::io::IsTerminal as _;
 use std::path::Path;
 
 use crate::state::TopicState;
+use crate::ux::render::doc::Field;
 
 /// Configuration produced by [`detect`] and consumed by [`paint_state`]
 /// and [`paint_path`].
@@ -355,6 +356,39 @@ pub fn paint_muted(text: &str, cfg: &ColorConfig) -> String {
     format!("\x1b[2;90m{text}\x1b[0m")
 }
 
+/// Paint `glyph` in the colour associated with `accent`'s semantic type.
+///
+/// This is the single entry point for gutter-bar painting in renderers.
+/// Rooting all accent colouring here keeps every SGR emission inside
+/// `ux::color` and prevents renderers from constructing raw escape
+/// literals.
+///
+/// ## Accent variant mapping
+///
+/// | `Field` variant        | SGR applied                             |
+/// |------------------------|-----------------------------------------|
+/// | `Field::State(s)`      | per-state colour (see [`paint_state`])  |
+/// | All other variants     | no wrapping — bare `glyph` returned     |
+///
+/// Returns bare `glyph` when [`ColorConfig::enabled`] is `false`,
+/// preserving plain-text layout (the gutter column is still visible).
+#[must_use]
+pub fn paint_accent_glyph(accent: &Field, glyph: &str, cfg: &ColorConfig) -> String {
+    if !cfg.enabled {
+        // BORROW: return an owned `String` so the return type is uniform.
+        return glyph.to_owned();
+    }
+    match accent {
+        Field::State(s) => {
+            let code = state_sgr(*s);
+            format!("\x1b[{code}m{glyph}\x1b[0m")
+        }
+        // EXPLICIT: non-State accent variants (Id, Plain, Outcome, …) carry
+        // no canonical colour role for the gutter; return plain glyph.
+        _ => glyph.to_owned(),
+    }
+}
+
 // ===========================================================================
 // Unit tests
 // ===========================================================================
@@ -362,6 +396,27 @@ pub fn paint_muted(text: &str, cfg: &ColorConfig) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ux::render::doc::Field;
+
+    /// Verify that `paint_accent_glyph` wraps the glyph in the correct
+    /// state SGR when colour is enabled, and returns the bare glyph when
+    /// colour is disabled (no escape bytes emitted).
+    #[test]
+    fn paint_accent_glyph_state_enabled_wraps_in_state_sgr() {
+        let cfg = ColorConfig {
+            enabled: true,
+            ls_colors: None,
+        };
+        let result = paint_accent_glyph(&Field::State(TopicState::Active), "▏", &cfg);
+        assert_eq!(result, "\x1b[32m▏\x1b[0m");
+    }
+
+    #[test]
+    fn paint_accent_glyph_disabled_returns_bare_glyph() {
+        let cfg = ColorConfig::disabled();
+        let result = paint_accent_glyph(&Field::State(TopicState::Active), "▏", &cfg);
+        assert_eq!(result, "▏");
+    }
 
     /// Verify that `paint_tier(Tier::Active, "active")` wraps in the
     /// canonical green SGR sequence when colour is enabled, and returns

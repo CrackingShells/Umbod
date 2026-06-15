@@ -30,7 +30,8 @@
 
 use crate::state::{Priority, TopicState};
 use crate::ux::color::{
-    paint_h1, paint_h2, paint_label, paint_muted, paint_path, paint_state, ColorConfig,
+    paint_accent_glyph, paint_h1, paint_h2, paint_label, paint_muted, paint_path, paint_state,
+    ColorConfig,
 };
 use crate::ux::render::doc::{Block, DiffLine, Document, Field, Severity};
 use crate::ux::render::markdown::render_markdown;
@@ -333,10 +334,10 @@ impl<'a> HumanRenderer<'a> {
 
 /// Prefix `line` with a coloured `▏ ` gutter when `accent` is `Some`.
 ///
-/// The accent field is interpreted as a colour source:
-/// - `Field::State(s)` → `paint_state` colour
-/// - `Field::Severity` mapped to tier colour (via [`severity_sgr`])
-/// - Any other field → no gutter (fallback)
+/// The accent field is interpreted as a colour source via
+/// [`paint_accent_glyph`]:
+/// - `Field::State(s)` → per-state SGR colour
+/// - Any other field → plain glyph (no colour wrapping)
 fn with_gutter(line: String, accent: Option<&Field>, color: &ColorConfig) -> String {
     let Some(acc) = accent else {
         return line;
@@ -346,30 +347,11 @@ fn with_gutter(line: String, accent: Option<&Field>, color: &ColorConfig) -> Str
 }
 
 /// Return a coloured (or plain) gutter bar for the given accent [`Field`].
+///
+/// Delegates to [`paint_accent_glyph`] so all SGR emission stays inside
+/// `ux::color` — no escape literals are constructed here.
 fn paint_gutter_for_accent(accent: &Field, color: &ColorConfig) -> String {
-    if !color.enabled() {
-        // BORROW: return plain glyph so plain-text layout still shows a column.
-        return GUTTER_GLYPH.to_owned();
-    }
-    let code = match accent {
-        Field::State(s) => state_sgr_code(*s),
-        // Severity-bearing accents use the tier mapping.
-        _ => return GUTTER_GLYPH.to_owned(),
-    };
-    format!("\x1b[{code}m{GUTTER_GLYPH}\x1b[0m")
-}
-
-/// Return the canonical SGR code string for a [`TopicState`] (mirrors
-/// the private `state_sgr` in `color.rs` — kept local so `color.rs`'s
-/// private helpers are not exposed).
-const fn state_sgr_code(state: TopicState) -> &'static str {
-    match state {
-        TopicState::Active => "32",
-        TopicState::NeedsPiReview => "33",
-        TopicState::PiReviewed => "36",
-        TopicState::Blocked | TopicState::Stalled => "31",
-        TopicState::Paused | TopicState::Closed => "90",
-    }
+    paint_accent_glyph(accent, GUTTER_GLYPH, color)
 }
 
 // ---------------------------------------------------------------------------
