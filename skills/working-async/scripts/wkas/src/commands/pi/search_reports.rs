@@ -181,6 +181,10 @@ pub fn run_search_reports(
 /// # Errors
 ///
 /// See [`run_search_reports`]. Additionally returns I/O errors from `out`.
+// Exposed as `pub` for integration tests that import it from the lib;
+// the binary shim calls `run_search_reports` instead, so the binary sees
+// this as dead code even though integration tests consume it via the lib.
+#[allow(dead_code)]
 pub fn run_search_reports_to<W: std::io::Write>(
     project_root: &Path,
     query: &str,
@@ -215,6 +219,9 @@ pub fn run_search_reports_to<W: std::io::Write>(
 /// # Errors
 ///
 /// See [`run_search_reports`]. Additionally returns I/O errors from `out`.
+// Exposed as `pub` for integration tests that need all three modes;
+// the binary shim uses `run_search_reports` (stdout path) directly.
+#[allow(dead_code)]
 pub fn run_search_reports_with_mode<W: std::io::Write>(
     project_root: &Path,
     query: &str,
