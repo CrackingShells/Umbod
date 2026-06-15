@@ -26,6 +26,7 @@ use crate::git_ops::assert_head_on_main;
 use crate::state::{parse_status, write_status, Priority, TopicState};
 use crate::ux::color::ColorConfig;
 use crate::ux::json::{from_to_value, render_summary};
+use crate::ux::render::doc::Field;
 
 /// Run the `wkas priority <topic> <level>` command inside the topic's
 /// worktree.
@@ -88,9 +89,12 @@ fn print_priority_summary(slug: &str, old: Priority, new: Priority, mode: Output
     let verb_object = format!("priority topic {slug}");
     let details_human = format!("{from} → {to}");
     let details_json = from_to_value(from, to);
+    // Typed transition lets the human renderer colour the priority words.
+    let from_field = Field::Priority(old);
+    let to_field = Field::Priority(new);
     println!(
         "{}",
-        render_summary("priority", Some(slug), &verb_object, &details_human, details_json, mode, color),
+        render_summary("priority", Some(slug), &verb_object, &details_human, details_json, mode, color, Some((&from_field, &to_field))),
     );
 }
 

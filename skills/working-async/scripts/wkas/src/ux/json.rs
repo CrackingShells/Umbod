@@ -24,7 +24,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::cli::OutputMode;
-use crate::ux::color::{paint_accent_glyph, ColorConfig};
+use crate::ux::color::{paint_accent_glyph, paint_field, ColorConfig};
 use crate::ux::render::doc::{Field, Severity};
 
 /// Mutating-command success envelope.
@@ -122,6 +122,9 @@ const GUTTER_GLYPH: &str = "▏";
 /// - [`OutputMode::Json`] → single-line compact [`OkEnvelope`] (UNCHANGED).
 /// - [`OutputMode::Human`] → green gutter `▏ ` (via `Severity::Ok` accent)
 ///   followed by `<verb_object>: <details_human>` (no `✓` glyph).
+///   When `transition` is `Some((from, to))` the `details_human` string is
+///   replaced by `<from_coloured> → <to_coloured>` so state/priority words
+///   carry their canonical colour.
 /// - [`OutputMode::Llm`] → terse plain `<verb_object>: <details_human>`
 ///   (no gutter, no colour).
 ///
@@ -130,6 +133,12 @@ const GUTTER_GLYPH: &str = "▏";
 /// structured payload that goes into [`OkEnvelope::details`]. Keeping
 /// the two formats separate lets the human form stay visually compact
 /// while the JSON form preserves rich structure.
+///
+/// `transition` is an optional pair of typed [`Field`] values representing
+/// the `(from, to)` endpoints of a state-change or priority-change
+/// operation. When `Some`, the human renderer paints each endpoint via
+/// [`paint_field`] and joins them with a plain ` → `. Ignored by the JSON
+/// and LLM branches (they use `details_human` / `details_json` directly).
 #[must_use]
 pub fn render_summary(
     command: &str,
@@ -139,6 +148,7 @@ pub fn render_summary(
     details_json: Value,
     mode: OutputMode,
     color: &ColorConfig,
+    transition: Option<(&Field, &Field)>,
 ) -> String {
     match mode {
         OutputMode::Json => {
@@ -155,10 +165,16 @@ pub fn render_summary(
                 severity: Severity::Ok,
             };
             let gutter = paint_accent_glyph(&accent, GUTTER_GLYPH, color);
-            if details_human.is_empty() {
+            // When a typed transition is provided, colour the endpoints.
+            let details = if let Some((from, to)) = transition {
+                format!("{} → {}", paint_field(from, color), paint_field(to, color))
+            } else {
+                details_human.to_owned()
+            };
+            if details.is_empty() {
                 format!("{gutter} {verb_object}")
             } else {
-                format!("{gutter} {verb_object}: {details_human}")
+                format!("{gutter} {verb_object}: {details}")
             }
         }
         OutputMode::Llm => {

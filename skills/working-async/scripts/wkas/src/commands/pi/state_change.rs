@@ -25,6 +25,7 @@ use crate::commits::{format_message, CommitType};
 use crate::state::{can_transition, parse_status, write_status, TopicState, Trigger};
 use crate::ux::color::ColorConfig;
 use crate::ux::json::{from_to_value, render_summary};
+use crate::ux::render::doc::Field;
 
 /// Apply `trigger` to the topic at `topic_root`'s STATUS, writing the
 /// new state and committing on the current `HEAD` branch.
@@ -153,8 +154,11 @@ pub fn print_state_change_summary(
     let verb_object = format!("{verb} topic {slug}");
     let details_human = format!("{from_s} → {to_s}");
     let details_json = from_to_value(&from_s, &to_s);
+    // Typed transition lets the human renderer colour the state words.
+    let from_field = Field::State(from);
+    let to_field = Field::State(to);
     println!(
         "{}",
-        render_summary(command, Some(slug), &verb_object, &details_human, details_json, mode, color),
+        render_summary(command, Some(slug), &verb_object, &details_human, details_json, mode, color, Some((&from_field, &to_field))),
     );
 }

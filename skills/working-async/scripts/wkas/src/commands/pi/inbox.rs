@@ -106,7 +106,7 @@ pub fn run_inbox_append(
     });
     println!(
         "{}",
-        render_summary("inbox", Some(topic), &verb_object, &details_human, details_json, mode, color),
+        render_summary("inbox", Some(topic), &verb_object, &details_human, details_json, mode, color, None),
     );
     Ok(())
 }

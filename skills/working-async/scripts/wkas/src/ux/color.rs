@@ -396,6 +396,49 @@ pub fn paint_accent_glyph(accent: &Field, glyph: &str, cfg: &ColorConfig) -> Str
     }
 }
 
+/// Paint a [`Field`] value as a styled string.
+///
+/// Mirrors the [`crate::ux::render::human::HumanRenderer`]'s field
+/// rendering so transition labels in one-line success summaries use the
+/// same colour roles as the full-document renderer:
+///
+/// | [`Field`] variant        | Rendered as                                    |
+/// |--------------------------|------------------------------------------------|
+/// | `State(s)`               | per-state colour via [`paint_state`]           |
+/// | `Priority(p)`            | muted label via [`paint_muted`]                |
+/// | `Count(n)`, `Id(s)`, …   | plain string (no colour wrapping)              |
+/// | `Severity { text, sev }` | tier colour matching `sev`                     |
+///
+/// Returns plain text when [`ColorConfig::enabled`] is `false`.
+#[must_use]
+pub fn paint_field(field: &Field, cfg: &ColorConfig) -> String {
+    use crate::ux::render::doc::Severity;
+    match field {
+        Field::State(s) => paint_state(*s, cfg),
+        Field::Priority(p) => {
+            let label = match p {
+                crate::state::Priority::High => "high",
+                crate::state::Priority::Normal => "normal",
+                crate::state::Priority::Low => "low",
+            };
+            paint_muted(label, cfg)
+        }
+        Field::Count(n) => n.to_string(),
+        Field::Id(s) => paint_muted(s, cfg),
+        Field::Path(p) => paint_path(p, cfg),
+        Field::Outcome(s) | Field::Plain(s) => s.clone(),
+        Field::Severity { text, severity } => {
+            let tier = match severity {
+                Severity::Ok => Tier::Active,
+                Severity::Warn => Tier::Warn,
+                Severity::Bad => Tier::Bad,
+                Severity::Info => Tier::Plain,
+            };
+            cfg.paint_tier(tier, text)
+        }
+    }
+}
+
 // ===========================================================================
 // Unit tests
 // ===========================================================================

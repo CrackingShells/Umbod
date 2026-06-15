@@ -195,7 +195,7 @@ pub fn run_init(slug: &str, project_root: &Path, mode: OutputMode, color: &Color
     let verb_object = format!("initialized topic {slug}");
     println!(
         "{}",
-        render_summary("init", Some(slug), &verb_object, &details_human, details_json, mode, color),
+        render_summary("init", Some(slug), &verb_object, &details_human, details_json, mode, color, None),
     );
     Ok(())
 }

@@ -414,6 +414,6 @@ fn print_ack_summary(topic: &str, state: TopicState, outcome: &CommitOutcome, mo
     };
     println!(
         "{}",
-        render_summary("ack", Some(topic), &verb_object, &details_human, details_json, mode, color),
+        render_summary("ack", Some(topic), &verb_object, &details_human, details_json, mode, color, None),
     );
 }

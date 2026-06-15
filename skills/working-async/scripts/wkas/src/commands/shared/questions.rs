@@ -629,7 +629,7 @@ pub fn run_questions_to<W: std::io::Write>(
         writeln!(
             out,
             "{}",
-            render_summary("questions", Some(topic_slug), &verb_object, &details_human, details_json, mode, color),
+            render_summary("questions", Some(topic_slug), &verb_object, &details_human, details_json, mode, color, None),
         )?;
         return Ok(());
     }
