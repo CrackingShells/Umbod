@@ -3,8 +3,9 @@
 //! Parses argv via [`cli::Cli`] and dispatches to a per-subcommand
 //! handler. The dispatcher itself is split out from `main` so tests can
 //! call it without spawning a child process; `main` adds the top-level
-//! error formatting (`wkas: error[<code>]: <message>`) and exit-code
-//! mapping defined by the [`ux::error::WkasError`] taxonomy.
+//! error formatting (canon Ch.4: red gutter `▏` + `error[<code>]` in
+//! `c.halted` + message) and exit-code mapping defined by the
+//! [`ux::error::WkasError`] taxonomy.
 
 mod cli;
 mod commands;
