@@ -19,11 +19,51 @@ use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// Output format selected via `--format` or the legacy `--json` alias.
+///
+/// The resolved variant drives the output code path in every handler:
+/// [`OutputMode::Json`] → compact JSON envelope; [`OutputMode::Llm`] →
+/// falls back to human until sweep leaves implement LLM-specific prose;
+/// [`OutputMode::Human`] (default) → ANSI-capable terminal output.
+// EXHAUSTIVE: three modes are the stable contract; a new mode (e.g.
+// `csv`) requires a deliberate UX amendment, not a silent extension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum OutputFormat {
+    /// Human-readable, ANSI-coloured output (default).
+    Human,
+    /// Machine-readable, single-line compact JSON envelopes.
+    Json,
+    /// LLM-optimised Markdown prose (falls back to human until sweep
+    /// leaves implement it).
+    Llm,
+}
+
+/// Resolved output mode threading through every handler.
+///
+/// Constructed once in `main.rs::dispatch` via [`Cli::output_mode`] and
+/// passed to every command handler. Handlers must not inspect `--json`
+/// or `--format` directly after this point.
+// EXHAUSTIVE: mirrors `OutputFormat` exactly; kept as a separate type so
+// the CLI surface and the internal dispatch surface can evolve
+// independently if needed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputMode {
+    /// Human-readable terminal output.
+    Human,
+    /// Compact JSON envelope output.
+    Json,
+    /// LLM-optimised Markdown output (falls back to human).
+    Llm,
+}
+
 /// Top-level `wkas` argument parser.
 ///
-/// Carries two global flags shared by every subcommand:
+/// Carries global flags shared by every subcommand:
 /// - `--no-color`: disables ANSI colors regardless of terminal capability.
-/// - `--json`: switches mutating-command summaries to machine-readable JSON.
+/// - `--json`: switches mutating-command summaries to machine-readable JSON
+///   (back-compat alias for `--format json`).
+/// - `--format`: selects the output mode (`human` / `json` / `llm`);
+///   defaults to `human`. `--json` wins when both are present.
 #[derive(Debug, Parser)]
 #[command(
     name = "wkas",
@@ -41,11 +81,44 @@ pub struct Cli {
     pub no_color: bool,
 
     /// Emit machine-readable JSON instead of human-formatted summaries.
+    ///
+    /// Back-compat alias for `--format json`. When both `--json` and
+    /// `--format` are supplied, `--json` wins.
     #[arg(long, global = true)]
     pub json: bool,
 
+    /// Select the output mode (`human` / `json` / `llm`).
+    ///
+    /// Defaults to `human`. `--json` is an alias for `--format json` and
+    /// takes precedence when both flags are present.
+    #[arg(long, global = true, value_enum, default_value = "human")]
+    pub format: OutputFormat,
+
     #[command(subcommand)]
     pub command: Command,
+}
+
+impl Cli {
+    /// Resolve the effective [`OutputMode`] from `--json` and `--format`.
+    ///
+    /// Resolution order:
+    /// 1. `--json` (back-compat alias) → `OutputMode::Json`.
+    /// 2. `--format json` → `OutputMode::Json`.
+    /// 3. `--format llm` → `OutputMode::Llm`.
+    /// 4. Default (`--format human`) → `OutputMode::Human`.
+    ///
+    /// This is the single place that consumes both flags; handlers receive
+    /// only the resolved [`OutputMode`].
+    #[must_use]
+    pub fn output_mode(&self) -> OutputMode {
+        if self.json || matches!(self.format, OutputFormat::Json) {
+            return OutputMode::Json;
+        }
+        match self.format {
+            OutputFormat::Llm => OutputMode::Llm,
+            OutputFormat::Human | OutputFormat::Json => OutputMode::Human,
+        }
+    }
 }
 
 /// Outcome of an LLM cycle, recorded in the cycle's HANDOFF and surfaced in
