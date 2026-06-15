@@ -365,15 +365,17 @@ pub fn paint_muted(text: &str, cfg: &ColorConfig) -> String {
 ///
 /// ## Accent variant mapping
 ///
-/// | `Field` variant        | SGR applied                             |
-/// |------------------------|-----------------------------------------|
-/// | `Field::State(s)`      | per-state colour (see [`paint_state`])  |
-/// | All other variants     | no wrapping — bare `glyph` returned     |
+/// | `Field` variant               | SGR applied                                  |
+/// |-------------------------------|----------------------------------------------|
+/// | `Field::State(s)`             | per-state colour (see [`paint_state`])       |
+/// | `Field::Severity { sev, … }`  | tier colour for `sev` (Ok→32, Warn→33, …)   |
+/// | All other variants            | no wrapping — bare `glyph` returned          |
 ///
 /// Returns bare `glyph` when [`ColorConfig::enabled`] is `false`,
 /// preserving plain-text layout (the gutter column is still visible).
 #[must_use]
 pub fn paint_accent_glyph(accent: &Field, glyph: &str, cfg: &ColorConfig) -> String {
+    use crate::ux::render::doc::Severity;
     if !cfg.enabled {
         // BORROW: return an owned `String` so the return type is uniform.
         return glyph.to_owned();
@@ -383,7 +385,16 @@ pub fn paint_accent_glyph(accent: &Field, glyph: &str, cfg: &ColorConfig) -> Str
             let code = state_sgr(*s);
             format!("\x1b[{code}m{glyph}\x1b[0m")
         }
-        // EXPLICIT: non-State accent variants (Id, Plain, Outcome, …) carry
+        Field::Severity { severity, .. } => {
+            let tier = match severity {
+                Severity::Ok => Tier::Active,
+                Severity::Warn => Tier::Warn,
+                Severity::Bad => Tier::Bad,
+                Severity::Info => Tier::Plain,
+            };
+            cfg.paint_tier(tier, glyph)
+        }
+        // EXPLICIT: other accent variants (Id, Plain, Outcome, …) carry
         // no canonical colour role for the gutter; return plain glyph.
         _ => glyph.to_owned(),
     }

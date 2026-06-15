@@ -306,6 +306,7 @@ impl<'a> HumanRenderer<'a> {
 
     /// Render a [`Field`] to its styled string, using `self.color`.
     fn render_field(&self, field: &Field) -> String {
+        use crate::ux::render::doc::Severity as DocSeverity;
         match field {
             Field::State(s) => paint_state(*s, self.color),
             Field::Priority(p) => paint_muted(priority_label(*p), self.color),
@@ -313,6 +314,17 @@ impl<'a> HumanRenderer<'a> {
             Field::Id(s) => paint_muted(s, self.color),
             Field::Path(p) => paint_path(p, self.color),
             Field::Outcome(s) | Field::Plain(s) => s.clone(),
+            Field::Severity { text, severity } => {
+                use crate::ux::color::Tier;
+                // Severity → Tier: Ok→Active, Warn→Warn, Bad→Bad, Info→Plain
+                let tier = match severity {
+                    DocSeverity::Ok => Tier::Active,
+                    DocSeverity::Warn => Tier::Warn,
+                    DocSeverity::Bad => Tier::Bad,
+                    DocSeverity::Info => Tier::Plain,
+                };
+                self.color.paint_tier(tier, text)
+            }
         }
     }
 
@@ -324,6 +336,7 @@ impl<'a> HumanRenderer<'a> {
             Field::Count(n) => n.to_string(),
             Field::Id(s) | Field::Outcome(s) | Field::Plain(s) => s.clone(),
             Field::Path(p) => p.display().to_string(),
+            Field::Severity { text, .. } => text.clone(),
         }
     }
 }

@@ -178,6 +178,8 @@ fn field_plain(field: &Field) -> String {
         Field::Count(n) => n.to_string(),
         Field::Id(s) | Field::Outcome(s) | Field::Plain(s) => s.trim().to_owned(),
         Field::Path(p) => p.display().to_string(),
+        // LLM renderer: emit plain text only — no colour wrapping.
+        Field::Severity { text, .. } => text.trim().to_owned(),
     }
 }
 

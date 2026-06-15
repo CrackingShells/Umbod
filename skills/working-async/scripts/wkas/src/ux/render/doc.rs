@@ -176,6 +176,18 @@ pub enum Field {
     Outcome(String),
     /// Untyped plain text that does not fit a richer variant.
     Plain(String),
+    /// Severity-coloured text (e.g. stall word, escalation flag).
+    ///
+    /// The human renderer paints `text` in the canonical tier colour for
+    /// `severity` (via [`crate::ux::color::ColorConfig::paint_tier`]); the
+    /// LLM renderer emits `text` uncoloured. Used wherever the canon
+    /// requires colour+word to carry severity — never a glyph.
+    Severity {
+        /// Display text (e.g. `"near-stall"`, `"yes"`).
+        text: String,
+        /// Severity level that drives the colour tier selection.
+        severity: Severity,
+    },
 }
 
 /// A single line in a [`Block::Diff`] hunk.

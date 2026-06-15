@@ -29,7 +29,7 @@ use crate::state::{
 };
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
-use crate::ux::render::doc::{Block, Document, Field};
+use crate::ux::render::doc::{Block, Document, Field, Severity};
 use crate::ux::render::human::HumanRenderer;
 use crate::ux::render::llm::LlmRenderer;
 
@@ -144,8 +144,8 @@ impl StatusView {
                 )
                 .unwrap_or(TopicState::Active);
 
-                // Stall column — ordinal word form (canon Ch.1 / stall rule).
-                let stall_plain = stall_word(row);
+                // Stall column — severity-coloured ordinal word (canon Ch.1).
+                let stall_field = stall_field(row);
 
                 // Priority column.
                 let priority_typed = match row.priority.as_str() {
@@ -154,8 +154,18 @@ impl StatusView {
                     _ => Priority::Normal,
                 };
 
-                // escalated column — "yes" (halted tier) or "no".
-                let escalated_str = if row.escalated { "yes" } else { "no" };
+                // escalated column — severity-coloured "yes" (Bad) or plain "no".
+                let escalated_field = if row.escalated {
+                    Field::Severity {
+                        text: "yes".to_owned(),
+                        severity: Severity::Bad,
+                    }
+                } else {
+                    Field::Severity {
+                        text: "no".to_owned(),
+                        severity: Severity::Info,
+                    }
+                };
 
                 // age column.
                 let age_str = row.age_days.map_or_else(|| "-".to_owned(), |d| d.to_string());
@@ -177,9 +187,9 @@ impl StatusView {
                     // CAST: `open_questions` is `usize`; widening to `u64` is
                     // safe — question counts are small non-negative integers.
                     Field::Count(row.open_questions as u64),
-                    Field::Plain(escalated_str.to_owned()),
+                    escalated_field,
                     Field::Plain(age_str),
-                    Field::Plain(stall_plain),
+                    stall_field,
                     Field::Plain(flips_str),
                 ]
             })
@@ -422,23 +432,33 @@ fn build_frontmatter_view(fm: &StatusFrontmatter) -> StatusFrontmatterView {
 }
 
 // ---------------------------------------------------------------------------
-// Stall column — ordinal word form (canon: never a glyph)
+// Stall column — severity-coloured ordinal word (canon: never a glyph)
 // ---------------------------------------------------------------------------
 
-/// Stall-counter text in the canon word form.
+/// Stall-counter [`Field`] with canonical severity colouring.
 ///
-/// The canon (Ch.1) retires `⚠`/`✗` glyphs in favour of ordinal words:
-/// - calm: `"<c>/<t>"` (plain)
-/// - threshold-1: `"<c>/<t> near-stall"` (attention colour in human renderer)
-/// - threshold: `"<c>/<t> stalled"` (halted colour in human renderer)
-fn stall_word(row: &StatusRowView) -> String {
+/// The canon (Ch.1) retires `⚠`/`✗` glyphs in favour of ordinal words
+/// carrying colour:
+/// - calm: `"<c>/<t>"` — [`Severity::Info`] (plain, no colour wrap)
+/// - threshold-1: `"<c>/<t> near-stall"` — [`Severity::Warn`] (yellow)
+/// - threshold: `"<c>/<t> stalled"` — [`Severity::Bad`] (red)
+fn stall_field(row: &StatusRowView) -> Field {
     let base = format!("{}/{}", row.stall_counter, row.stall_threshold);
     if row.state == "stalled" && row.stall_counter >= row.stall_threshold {
-        format!("{base} stalled")
+        Field::Severity {
+            text: format!("{base} stalled"),
+            severity: Severity::Bad,
+        }
     } else if row.stall_threshold > 0 && row.stall_counter + 1 == row.stall_threshold {
-        format!("{base} near-stall")
+        Field::Severity {
+            text: format!("{base} near-stall"),
+            severity: Severity::Warn,
+        }
     } else {
-        base
+        Field::Severity {
+            text: base,
+            severity: Severity::Info,
+        }
     }
 }
 
