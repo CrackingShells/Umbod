@@ -11,7 +11,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context as _, Result};
 use git2::Repository;
-use serde_json::json;
+use serde::Serialize;
 
 use crate::commands::pi::style::{Styler, Tier};
 use crate::cycles::last_cycle_mtime as cycles_last_cycle_mtime;
@@ -21,6 +21,59 @@ use crate::state::{
     TopicState,
 };
 use crate::topics::{enumerate_topics, Topic};
+
+// ---------------------------------------------------------------------------
+// NextView — single source of truth for the JSON branch
+// ---------------------------------------------------------------------------
+
+/// Per-candidate row in the ranking trace (surfaced under `--explain`).
+///
+/// Field names and ordering match the legacy `json!{…}` payload
+/// exactly so the JSON contract stays byte-stable.
+#[derive(Debug, Clone, Serialize)]
+pub struct NextCandidateView {
+    /// Topic slug.
+    pub topic: String,
+    /// FSM state before the preview auto-flip (kebab-case).
+    pub state_before: String,
+    /// FSM state after applying preview auto-flip predicates (kebab-case).
+    pub state_after_preview: String,
+    /// Priority label (`"high"` / `"normal"` / `"low"`).
+    pub priority: String,
+    /// `true` when no cycle directory exists for this topic yet.
+    pub first_cycle: bool,
+    /// Short human-readable labels for each auto-flip predicate that fired.
+    pub fired_flips: Vec<String>,
+    /// Reason the candidate was excluded, `null` when eligible.
+    pub excluded_reason: Option<String>,
+}
+
+/// Complete typed view of a `wkas next` result.
+///
+/// This is the single source of truth for the JSON output mode:
+/// - `--json` (no `--explain`): serialises only `winner` + `chosen`.
+/// - `--json --explain`: serialises all four fields including the
+///   `trace` and `ranking` arrays.
+///
+/// Human and LLM output is derived from [`NextView::to_document`].
+#[derive(Debug, Clone, Serialize)]
+pub struct NextView {
+    /// Topic slug of the winning candidate, `null` when no eligible
+    /// Active topics remain after the preview auto-flip.
+    pub winner: Option<String>,
+    /// Alias for `winner` added in the cmd_ux_polish sweep;
+    /// both fields are always populated identically.
+    pub chosen: Option<String>,
+    /// Per-candidate ranking trace; `None` serialises as absent (skipped).
+    ///
+    /// Present only under `--explain`; `serde` skips the field when `None`
+    /// so the no-explain JSON payload stays compact.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace: Option<Vec<NextCandidateView>>,
+    /// Alias for `trace` (cmd_ux_polish alias); skipped when `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ranking: Option<Vec<NextCandidateView>>,
+}
 
 /// Per-candidate ranking trace surfaced under `--explain`.
 #[derive(Debug, Clone)]
@@ -254,36 +307,45 @@ fn render_next_human(
     out
 }
 
-fn render_next_json(traces: &[CandidateTrace], winner: Option<&str>, explain: bool) -> String {
-    let trace_payload: Vec<serde_json::Value> = traces
-        .iter()
-        .map(|t| {
-            json!({
-                "topic": t.slug,
-                "state_before": format!("{}", t.state_before),
-                "state_after_preview": format!("{}", t.state_after_preview),
-                "priority": priority_str(t.priority),
-                "first_cycle": t.is_first_cycle,
-                "fired_flips": t.fired_flips,
-                "excluded_reason": t.excluded_reason,
+/// Build a [`NextView`] from the ranking traces and render it to JSON.
+///
+/// Field names and the presence / absence of `trace` / `ranking` match
+/// the legacy `json!{…}` payload exactly so existing JSON contract tests
+/// stay green.
+fn build_next_view(traces: &[CandidateTrace], winner: Option<&str>, explain: bool) -> NextView {
+    let winner_owned = winner.map(ToOwned::to_owned);
+    if explain {
+        let candidates: Vec<NextCandidateView> = traces
+            .iter()
+            .map(|t| NextCandidateView {
+                topic: t.slug.clone(),
+                state_before: format!("{}", t.state_before),
+                state_after_preview: format!("{}", t.state_after_preview),
+                priority: priority_str(t.priority).to_owned(),
+                first_cycle: t.is_first_cycle,
+                fired_flips: t.fired_flips.clone(),
+                excluded_reason: t.excluded_reason.clone(),
             })
-        })
-        .collect();
-    // Aliases `chosen` and `ranking` mirror the cmd_ux_polish leaf
-    // spec; the original `winner` / `trace` fields stay populated so
-    // earlier integration tests keep passing.
-    let payload = if explain {
-        json!({
-            "winner": winner,
-            "chosen": winner,
-            "trace": trace_payload,
-            "ranking": trace_payload,
-        })
+            .collect();
+        // Both `trace` and `ranking` are populated with the same data so
+        // both the original field name and the cmd_ux_polish alias work.
+        NextView {
+            winner: winner_owned.clone(),
+            chosen: winner_owned,
+            trace: Some(candidates.clone()),
+            ranking: Some(candidates),
+        }
     } else {
-        json!({
-            "winner": winner,
-            "chosen": winner,
-        })
-    };
-    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_owned())
+        NextView {
+            winner: winner_owned.clone(),
+            chosen: winner_owned,
+            trace: None,
+            ranking: None,
+        }
+    }
+}
+
+fn render_next_json(traces: &[CandidateTrace], winner: Option<&str>, explain: bool) -> String {
+    let view = build_next_view(traces, winner, explain);
+    serde_json::to_string_pretty(&view).unwrap_or_else(|_| "{}".to_owned())
 }
