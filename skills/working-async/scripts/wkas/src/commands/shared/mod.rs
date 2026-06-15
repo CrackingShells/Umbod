@@ -73,9 +73,9 @@ pub fn map_questions_error(topic: &str, err: QuestionsError) -> WkasError {
 /// # Errors
 ///
 /// Propagates any error from [`log::run_log`].
-pub fn log(topic: &str, cycle: Option<u32>, mode: OutputMode, _color: &ColorConfig) -> Result<()> {
+pub fn log(topic: &str, cycle: Option<u32>, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    log::run_log(&root, topic, cycle, is_json(mode))
+    log::run_log(&root, topic, cycle, mode, color)
 }
 
 /// `wkas questions [--all | --topic X] [--open | --answered]
