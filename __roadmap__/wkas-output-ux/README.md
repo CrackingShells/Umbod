@@ -26,7 +26,7 @@ Every `wkas` command renders one typed `ViewModel` into human / JSON / LLM modes
 ## Status
 ```mermaid
 graph TD
-    architecture[Render-from-model foundation]:::inprogress
+    architecture[Render-from-model foundation]:::done
     design-canon[Output design canon]:::done
     implementation[Renderers + per-command sweep]:::planned
     classDef done       fill:#166534,color:#bbf7d0
@@ -39,7 +39,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `architecture.md` | 📄 Leaf Task | 🔄 In Progress |
+| `architecture.md` | 📄 Leaf Task | ✅ Done |
 | `design-canon.md` | 📄 Leaf Task | ✅ Done |
 | `implementation/` | 📁 Directory | ⬜ Planned |
 
