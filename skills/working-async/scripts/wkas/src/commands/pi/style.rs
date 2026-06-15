@@ -17,13 +17,9 @@
 //!    and need stable, deterministic shape; the harder isatty
 //!    detection lives in the polish leaf.
 //!
-//! Symbol vocabulary (matches the leaf spec):
-//! - `OK`  → `✓`
-//! - `BAD` → `✗`
-//! - `WARN` → `⚠`
-//! - `ARROW` → `→`
-//! - `PAUSE` → `⏸`
-//! - `LOCK` → `🔒`
+//! Tiers still active: `Active` (green), `Warn` (yellow), `Plain` (unstyled).
+//! The `Bad` and `Muted` variants were removed when `questions.rs` migrated to
+//! the shared renderers — they were the only callers.
 
 use std::env;
 
@@ -32,21 +28,15 @@ use std::env;
 /// Each tier maps to one ANSI SGR escape; the polish leaf may add
 /// brightness / underline modifiers but the tier names stay stable.
 // EXHAUSTIVE: the tier set is the public color contract surfaced by
-// `wkas status` / `show` / `asks` / `next`. Adding a tier means a new
-// state-tier mapping in the design plan.
+// `wkas next`. Adding a tier means a new state-tier mapping in the
+// design plan. `Bad`, `Muted`, and `Plain` were removed when
+// `questions.rs` migrated to the shared renderers (the only callers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tier {
     /// Active topics / fresh signals — green.
     Active,
     /// Needs-pi-review / near-stall — yellow.
     Warn,
-    /// Blocked / stalled / escalated — red.
-    Bad,
-    /// Paused / closed — grey.
-    Muted,
-    /// No styling (plain text). Pending deletion of this whole module.
-    #[allow(dead_code)]
-    Plain,
 }
 
 /// Tiny helper that knows how to wrap a string with the right ANSI
@@ -69,19 +59,16 @@ impl Styler {
     }
 
     /// Wrap `text` with the SGR escapes for `tier`. Returns the
-    /// borrowed `text` unchanged when styling is disabled or when
-    /// `tier == Tier::Plain`.
+    /// borrowed `text` unchanged when styling is disabled.
     #[must_use]
     pub fn paint(&self, tier: Tier, text: &str) -> String {
-        if !self.enabled || matches!(tier, Tier::Plain) {
+        if !self.enabled {
             return text.to_owned();
         }
+        // EXHAUSTIVE: only Active and Warn are live tiers; see enum comment.
         let code = match tier {
             Tier::Active => "32", // green
             Tier::Warn => "33",   // yellow
-            Tier::Bad => "31",    // red
-            Tier::Muted => "90",  // bright black / grey
-            Tier::Plain => "0",
         };
         format!("\x1b[{code}m{text}\x1b[0m")
     }

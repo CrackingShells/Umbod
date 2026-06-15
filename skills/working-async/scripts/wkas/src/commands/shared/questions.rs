@@ -784,26 +784,6 @@ const fn resolve_status_filter(open: bool, answered: bool) -> StatusFilter {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/// Truncate `s` to at most `max_chars` characters, appending `…` when
-/// truncation occurred. Operates on character boundaries to stay
-/// UTF-8-safe even for multi-byte text.
-fn snippet(s: &str, max_chars: usize) -> String {
-    let trimmed = s.trim().replace('\n', " ");
-    let count = trimmed.chars().count();
-    if count <= max_chars {
-        return trimmed;
-    }
-    // BORROW: take the first `max_chars - 1` characters as a borrowed
-    // iterator, then materialise into an owned String with the ellipsis
-    // appended.
-    let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
-    out.push('…');
-    out
-}
 
 // ===========================================================================
 // Unit tests
@@ -815,23 +795,6 @@ mod unit {
     use crate::state::TopicState;
     use crate::ux::color::ColorConfig;
     use crate::ux::render::doc::Block;
-
-    #[test]
-    fn snippet_keeps_short_strings_intact() {
-        assert_eq!(snippet("abc", 10), "abc");
-    }
-
-    #[test]
-    fn snippet_truncates_with_ellipsis() {
-        let s = snippet("the quick brown fox", 8);
-        assert_eq!(s, "the qui…");
-    }
-
-    #[test]
-    fn snippet_collapses_newlines_to_spaces() {
-        let s = snippet("line one\nline two", 50);
-        assert_eq!(s, "line one line two");
-    }
 
     #[test]
     fn resolve_status_filter_default_is_open_only() {
