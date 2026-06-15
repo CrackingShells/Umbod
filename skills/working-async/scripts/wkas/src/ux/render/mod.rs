@@ -14,5 +14,9 @@
 pub mod doc;
 pub mod json;
 
+// Pre-emptive public surface consumed by the per-command sweep leaves;
+// callers do not exist yet so the compiler warns — suppress until sweep lands.
+#[allow(unused_imports)]
 pub use doc::{Block, DiffLine, Document, Field, Severity};
+#[allow(unused_imports)]
 pub use json::JsonRenderer;

@@ -507,3 +507,36 @@ pub enum Command {
         items: Vec<String>,
     },
 }
+
+// ===========================================================================
+// Unit tests
+// ===========================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `--json` (back-compat alias) must resolve to [`OutputMode::Json`]
+    /// regardless of the `--format` default.
+    #[test]
+    fn output_mode_json_flag_resolves_to_json() {
+        let cli = Cli::try_parse_from(["wkas", "--json", "status"]).unwrap();
+        assert_eq!(cli.output_mode(), OutputMode::Json);
+    }
+
+    /// `--format json` must resolve to [`OutputMode::Json`], confirming
+    /// the canonical long flag works independently of the `--json` alias.
+    #[test]
+    fn output_mode_format_json_resolves_to_json() {
+        let cli = Cli::try_parse_from(["wkas", "--format", "json", "status"]).unwrap();
+        assert_eq!(cli.output_mode(), OutputMode::Json);
+    }
+
+    /// Plain invocation (no output flags) must default to
+    /// [`OutputMode::Human`].
+    #[test]
+    fn output_mode_default_resolves_to_human() {
+        let cli = Cli::try_parse_from(["wkas", "status"]).unwrap();
+        assert_eq!(cli.output_mode(), OutputMode::Human);
+    }
+}

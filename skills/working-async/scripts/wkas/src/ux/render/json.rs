@@ -50,7 +50,12 @@ impl JsonRenderer {
     #[must_use]
     pub fn envelope_line(command: &str, topic: Option<&str>, details: Value) -> String {
         let env = match topic {
+            // Topic-scoped command: include the topic slug in the envelope.
             Some(t) => OkEnvelope::new(command, t, details),
+            // Cross-topic command (`validate`, `wake` dry-run, etc.): omit
+            // the topic field so the envelope schema stays uniform.
+            // EXPLICIT: `None` arm is load-bearing — cross-topic commands
+            // must not carry a `topic` key in the JSON output.
             None => OkEnvelope::for_global(command, details),
         };
         env.to_line()
@@ -68,6 +73,7 @@ impl JsonRenderer {
     /// [`serde_json::to_string_pretty`] (e.g. a non-string map key in a
     /// nested structure). In practice this is unreachable for the closed
     /// structs `wkas` serialises.
+    #[must_use = "the caller must print or otherwise consume the rendered JSON string"]
     pub fn read_pretty<T: Serialize>(value: &T) -> Result<String> {
         serde_json::to_string_pretty(value)
             .context("failed to serialise read-command payload as pretty JSON")
