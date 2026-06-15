@@ -4,9 +4,9 @@
 //! the PI heading in [`crate::cli`] for discoverability; the canonical
 //! implementations will live here once they exist.
 //!
-//! Every shim now accepts a resolved [`OutputMode`] and a [`ColorConfig`]
-//! threaded from `dispatch`; the inner `run_*` functions continue to
-//! receive `json: bool` and `no_color: bool` derived from those values.
+//! Every shim accepts a resolved [`OutputMode`] and a [`ColorConfig`]
+//! threaded from `dispatch`; the inner `run_*` functions receive those
+//! values directly.
 
 use anyhow::{Context as _, Result};
 
@@ -26,16 +26,6 @@ pub mod questions;
 /// Returns [`anyhow::Error`] if [`std::env::current_dir`] fails.
 fn cwd_project_root() -> Result<std::path::PathBuf> {
     std::env::current_dir().context("failed to read current working directory")
-}
-
-/// Derive `json: bool` from the resolved [`OutputMode`].
-///
-/// `Json` mode → `true`; all other modes → `false`. Bridges the new
-/// `OutputMode`-based dispatch into the existing `json: bool` handler
-/// parameters until the sweep leaves migrate fully.
-#[inline]
-fn is_json(mode: OutputMode) -> bool {
-    matches!(mode, OutputMode::Json)
 }
 
 /// Map a [`QuestionsError`] to a [`WkasError`] for the questions
@@ -109,7 +99,7 @@ pub fn questions(
         answer,
         overwrite,
         append,
-        is_json(mode),
-        !color.enabled(),
+        mode,
+        color,
     )
 }

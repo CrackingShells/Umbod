@@ -23,8 +23,10 @@ use std::path::Path;
 use git2::Repository;
 use serde_json::Value;
 use tempfile::tempdir;
+use wkas::cli::OutputMode;
 use wkas::commands::shared::questions::run_questions_to;
 use wkas::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
+use wkas::ux::color::ColorConfig;
 use wkas::ux::error::WkasError;
 
 fn make_handoff(
@@ -93,6 +95,16 @@ fn run_to_string(
     json_mode: bool,
     no_color: bool,
 ) -> String {
+    let mode = if json_mode {
+        OutputMode::Json
+    } else {
+        OutputMode::Human
+    };
+    let color = if no_color {
+        ColorConfig::disabled()
+    } else {
+        ColorConfig::disabled() // tests always disable colour for stable output
+    };
     let mut buf: Vec<u8> = Vec::new();
     run_questions_to(
         root,
@@ -100,12 +112,12 @@ fn run_to_string(
         topic_filter,
         open,
         answered,
-        None,    // id
-        None,    // answer (read mode)
-        false,   // overwrite
-        false,   // append
-        json_mode,
-        no_color,
+        None,   // id
+        None,   // answer (read mode)
+        false,  // overwrite
+        false,  // append
+        mode,
+        &color,
         &mut buf,
     )
     .expect("questions must succeed");
@@ -365,8 +377,8 @@ fn run_answer(
         Some(answer_text),
         overwrite,
         append,
-        false, // json_mode
-        true,  // no_color
+        OutputMode::Human,
+        &ColorConfig::disabled(),
         &mut buf,
     )?;
     Ok(String::from_utf8(buf).expect("utf-8"))

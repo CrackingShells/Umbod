@@ -4,6 +4,13 @@
 //! Renders either the **digest** view (bare invocation, no read filter
 //! set) or a flat **table** view (any read filter set).
 //!
+//! ## Architecture
+//!
+//! One [`QuestionsView`] is the single data source for the two read shapes:
+//! - `--json`: `serde_json::to_string_pretty(&view)` — schema unchanged.
+//! - `--format human`: [`QuestionsView::to_document`] → [`HumanRenderer`].
+//! - `--format llm`: [`QuestionsView::to_document`] → [`LlmRenderer`].
+//!
 //! ## Render dispatch
 //!
 //! - **No read filter** (`--all`, `--topic`, `--open`, `--answered` all
@@ -39,23 +46,284 @@ use std::path::Path;
 use anyhow::{anyhow, Context as _, Result};
 use chrono::Utc;
 use git2::Repository;
-use serde_json::json;
+use serde::Serialize;
 
-use crate::commands::pi::style::{Styler, Tier};
+use crate::cli::OutputMode;
 use crate::commands::shared::map_questions_error;
 use crate::cycles::{cycle_dir_path, latest_cycle, validate_handoff, HandoffFrontmatter};
 use crate::git_ops::assert_head_on_main;
 use crate::questions::{parse_questions, set_answer, AnswerMode, Question, QuestionPriority};
 use crate::state::TopicState;
 use crate::topics::{enumerate_topics, Topic};
+use crate::ux::color::ColorConfig;
 use crate::ux::error::WkasError;
 use crate::ux::json::render_summary;
+use crate::ux::render::doc::{Block, Document, Field};
+use crate::ux::render::human::HumanRenderer;
+use crate::ux::render::llm::LlmRenderer;
 
 // ---------------------------------------------------------------------------
-// Digest view (bare `wkas questions`)
+// Serialisable view model (READ paths only)
 // ---------------------------------------------------------------------------
 
-/// Per-topic aggregate rendered by the digest (bare `wkas questions`).
+/// JSON-serialisable question row inside a digest topic entry.
+///
+/// Field names and order reproduce the previous `json!` payload for the
+/// `open_questions` array inside each digest row, so the JSON contract
+/// is byte-stable.
+#[derive(Debug, Clone, Serialize)]
+pub struct DigestQuestionView {
+    /// Question ID (e.g. `"Q-001"`).
+    pub id: String,
+    /// Full question prompt.
+    pub prompt: String,
+    /// Cycle in which the question was asked, `null` when absent.
+    pub asked_cycle: Option<u32>,
+    /// Priority label — `"hard"` or `"soft"`.
+    pub priority: String,
+}
+
+/// JSON-serialisable row for the digest view (one entry per topic).
+///
+/// Field names match `{topic, state, next_decision, latest_cycle,
+/// open_questions, stall_message}` so the JSON contract is byte-stable.
+#[derive(Debug, Clone, Serialize)]
+pub struct DigestRowView {
+    /// Topic slug.
+    pub topic: String,
+    /// Current FSM state (kebab-case string e.g. `"active"`).
+    pub state: String,
+    /// Latest HANDOFF.next_decision text, or `null` when the topic
+    /// has not finished a cycle.
+    pub next_decision: Option<String>,
+    /// Latest cycle number, `null` when no cycles exist.
+    pub latest_cycle: Option<u32>,
+    /// Open questions for the topic, in parser order.
+    pub open_questions: Vec<DigestQuestionView>,
+    /// Stalled-topic reminder text, `null` when not stalled.
+    pub stall_message: Option<String>,
+}
+
+/// JSON-serialisable row for the flat table view (one entry per question).
+///
+/// Field names match `{topic, topic_state, id, prompt, asked_cycle,
+/// priority, answer, status}` so the JSON contract is byte-stable.
+#[derive(Debug, Clone, Serialize)]
+pub struct TableRowView {
+    /// Topic slug.
+    pub topic: String,
+    /// Topic FSM state (kebab-case string).
+    pub topic_state: String,
+    /// Question ID (e.g. `"Q-001"`).
+    pub id: String,
+    /// Full question prompt.
+    pub prompt: String,
+    /// Cycle in which the question was asked, `null` when absent.
+    pub asked_cycle: Option<u32>,
+    /// Priority label — `"hard"` or `"soft"`.
+    pub priority: String,
+    /// Answer text, `null` when open.
+    pub answer: Option<String>,
+    /// Status label — `"open"` or `"answered"`.
+    pub status: String,
+}
+
+/// Typed view of a `wkas questions` read result — either a per-topic
+/// digest or a flat filtered table.
+///
+/// This is the single source of truth for all three read output modes:
+/// - `--json`: `serde_json::to_string_pretty(&view)` — schema unchanged.
+/// - `--format human`: [`QuestionsView::to_document`] → [`HumanRenderer`].
+/// - `--format llm`: [`QuestionsView::to_document`] → [`LlmRenderer`].
+// EXHAUSTIVE: two shapes are the stable contract; a new shape (e.g.
+// "calendar" view) is a deliberate UX addition, not a forward-compat hook.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum QuestionsView {
+    /// Digest: bare `wkas questions`, no filters.
+    Digest {
+        /// Per-topic digest rows.
+        rows: Vec<DigestRowView>,
+    },
+    /// Table: filtered `wkas questions --topic X` etc.
+    Table {
+        /// Per-question table rows.
+        rows: Vec<TableRowView>,
+    },
+}
+
+impl QuestionsView {
+    /// Derive the presentation [`Document`] consumed by human and LLM
+    /// renderers. The JSON shape is never altered here — only the view
+    /// data is re-expressed as semantic blocks.
+    #[must_use]
+    pub fn to_document(&self) -> Document {
+        match self {
+            QuestionsView::Digest { rows } => digest_to_document(rows),
+            QuestionsView::Table { rows } => table_to_document(rows),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Document builders
+// ---------------------------------------------------------------------------
+
+/// Build a [`Document`] for the digest view.
+fn digest_to_document(rows: &[DigestRowView]) -> Document {
+    let mut doc = Document::new(None);
+
+    if rows.is_empty() {
+        doc.push(Block::Empty("(no topics under __threads__/)".to_owned()));
+        return doc;
+    }
+
+    for row in rows {
+        let state_typed = parse_state(&row.state);
+
+        // Section per topic: title carries the slug and state in brackets
+        // (preserving the legacy "# alpha [active]" format); the section
+        // accent hues the gutter bar with the state colour.
+        let section_title = format!("{} [{}]", row.topic, row.state);
+        let mut section_blocks: Vec<Block> = Vec::new();
+
+        // Stall callout (Bad severity) when stalled.
+        if let Some(msg) = &row.stall_message {
+            section_blocks.push(Block::Callout {
+                severity: crate::ux::render::doc::Severity::Bad,
+                text: msg.clone(),
+            });
+        }
+
+        // next_decision as a KeyValues row.
+        let nd_text = row
+            .next_decision
+            .as_deref()
+            .unwrap_or("(no cycle yet)")
+            .to_owned();
+        section_blocks.push(Block::KeyValues(vec![
+            ("state".to_owned(), Field::State(state_typed)),
+            ("next".to_owned(), Field::Plain(nd_text)),
+        ]));
+
+        // Open questions list.
+        if row.open_questions.is_empty() {
+            section_blocks.push(Block::Empty("open questions: (none)".to_owned()));
+        } else {
+            let items: Vec<String> = row
+                .open_questions
+                .iter()
+                .map(|q| {
+                    // Soft questions get a `[soft]` marker so the PI can
+                    // tell at a glance which questions gate the cycle
+                    // (hard, unmarked) and which are steering-only.
+                    let tag = if q.priority == "soft" { " [soft]" } else { "" };
+                    format!("{} {}{tag}", q.id, q.prompt)
+                })
+                .collect();
+            section_blocks.push(Block::Section {
+                title: format!("open questions ({})", row.open_questions.len()),
+                blocks: vec![Block::List {
+                    ordered: false,
+                    items,
+                }],
+                accent: None,
+            });
+        }
+
+        // latest_cycle line.
+        if let Some(n) = row.latest_cycle {
+            section_blocks.push(Block::KeyValues(vec![(
+                "latest cycle".to_owned(),
+                Field::Plain(format!("cycle-{n:03}")),
+            )]));
+        }
+
+        doc.push(Block::Section {
+            title: section_title,
+            blocks: section_blocks,
+            accent: Some(Field::State(state_typed)),
+        });
+    }
+
+    doc
+}
+
+/// Build a [`Document`] for the flat table view.
+fn table_to_document(rows: &[TableRowView]) -> Document {
+    let mut doc = Document::new(None);
+
+    if rows.is_empty() {
+        doc.push(Block::Empty(
+            "(no questions match the filter)".to_owned(),
+        ));
+        return doc;
+    }
+
+    // Table: topic / id / prompt / asked / answer
+    let headers = vec![
+        "topic".to_owned(),
+        "id".to_owned(),
+        "prompt".to_owned(),
+        "asked".to_owned(),
+        "answer".to_owned(),
+    ];
+
+    let table_rows: Vec<Vec<Field>> = rows
+        .iter()
+        .map(|r| {
+            // Soft questions get a `[soft] ` marker on the prompt
+            // so the PI can distinguish steering questions from blocking
+            // ones at a glance. Hard is the default and prints unmarked.
+            let prompt_text = if r.priority == "soft" {
+                format!("[soft] {}", r.prompt)
+            } else {
+                r.prompt.clone()
+            };
+            let asked_str = r
+                .asked_cycle
+                .map_or_else(|| "-".to_owned(), |n| n.to_string());
+            let answer_str = r.answer.as_deref().unwrap_or("(open)").to_owned();
+            vec![
+                // Topic slug as a plain field; state colouring is provided
+                // by the section accent in the digest view. The table keeps
+                // topic slugs as neutral identifiers per the output canon.
+                Field::Plain(r.topic.clone()),
+                Field::Id(r.id.clone()),
+                Field::Plain(prompt_text),
+                Field::Plain(asked_str),
+                Field::Plain(answer_str),
+            ]
+        })
+        .collect();
+
+    doc.push(Block::Table {
+        headers,
+        rows: table_rows,
+    });
+
+    // Footer count.
+    let n = rows.len();
+    let s = if n == 1 { "" } else { "s" };
+    doc.push(Block::Paragraph(format!("({n} question{s})")));
+
+    doc
+}
+
+/// Parse a kebab-case state string back to a typed [`TopicState`].
+///
+/// Falls back to `TopicState::Active` for unknown strings so the renderer
+/// never panics on unexpected data.
+fn parse_state(s: &str) -> TopicState {
+    serde_json::from_value::<TopicState>(serde_json::Value::String(s.to_owned()))
+        .unwrap_or(TopicState::Active)
+}
+
+// ---------------------------------------------------------------------------
+// Data gathering — digest
+// ---------------------------------------------------------------------------
+
+/// Per-topic aggregate used internally during digest construction.
 #[derive(Debug, Clone)]
 struct DigestRow {
     /// Topic slug.
@@ -75,9 +343,6 @@ struct DigestRow {
 }
 
 /// Build one [`DigestRow`] for `topic`.
-///
-/// Reuses `cycles::{latest_cycle, cycle_dir_path, validate_handoff}`
-/// and `questions::parse_questions` exactly as the former `asks.rs` did.
 fn build_digest_row(topic: &Topic) -> Result<DigestRow> {
     let questions = parse_questions(&topic.questions_path).with_context(|| {
         format!(
@@ -116,96 +381,43 @@ fn build_digest_row(topic: &Topic) -> Result<DigestRow> {
     })
 }
 
-fn render_digest_human(rows: &[DigestRow], styler: &Styler) -> String {
-    let mut out = String::new();
-    if rows.is_empty() {
-        out.push_str("(no topics under __threads__/)\n");
-        return out;
-    }
-    for row in rows {
-        let header = format!("# {slug} [{state}]\n", slug = row.slug, state = row.state);
-        let tier = match row.state {
-            TopicState::Active | TopicState::PiReviewed => Tier::Active,
-            TopicState::NeedsPiReview => Tier::Warn,
-            TopicState::Blocked | TopicState::Stalled => Tier::Bad,
-            TopicState::Paused | TopicState::Closed => Tier::Muted,
-        };
-        out.push_str(&styler.paint(tier, &header));
-        if let Some(msg) = &row.stall_message {
-            out.push_str(&styler.paint(Tier::Bad, &format!("  {msg}\n")));
-        }
-        match &row.next_decision {
-            Some(nd) => out.push_str(&format!("  next: {nd}\n")),
-            None => out.push_str("  next: (no cycle yet)\n"),
-        }
-        if row.open_questions.is_empty() {
-            out.push_str("  open questions: (none)\n");
-        } else {
-            out.push_str(&format!(
-                "  open questions ({n}):\n",
-                n = row.open_questions.len(),
-            ));
-            for q in &row.open_questions {
-                // Soft questions get a `[soft]` marker so the PI can
-                // tell at a glance which questions actually gate the
-                // cycle (hard, unmarked) and which are steering-only.
-                let tag = match q.priority {
-                    QuestionPriority::Hard => "",
-                    QuestionPriority::Soft => " [soft]",
-                };
-                out.push_str(&format!("    - {} {}{tag}\n", q.id, q.prompt));
-            }
-        }
-        if let Some(n) = row.latest_cycle {
-            out.push_str(&format!("  latest cycle: cycle-{n:03}\n"));
-        }
-        out.push('\n');
-    }
-    out
-}
-
-fn render_digest_json(rows: &[DigestRow]) -> String {
-    let entries: Vec<serde_json::Value> = rows
+/// Convert an internal [`DigestRow`] to the serialisable [`DigestRowView`].
+fn digest_row_to_view(row: &DigestRow) -> DigestRowView {
+    // EXHAUSTIVE: priority label covers all variants —
+    // hard (unmarked, blocking) and soft (steering, non-blocking).
+    // Adding a third variant is a deliberate protocol change, not a hook.
+    let open_questions: Vec<DigestQuestionView> = row
+        .open_questions
         .iter()
-        .map(|row| {
-            let qs: Vec<serde_json::Value> = row
-                .open_questions
-                .iter()
-                .map(|q| {
-                    // EXHAUSTIVE: priority label covers all variants —
-                    // hard (unmarked, blocking) and soft (steering,
-                    // non-blocking). Adding a third variant is a
-                    // deliberate protocol change, not a hook.
-                    let priority_label = match q.priority {
-                        QuestionPriority::Hard => "hard",
-                        QuestionPriority::Soft => "soft",
-                    };
-                    json!({
-                        "id": q.id,
-                        "prompt": q.prompt,
-                        "asked_cycle": q.asked_cycle,
-                        "priority": priority_label,
-                    })
-                })
-                .collect();
-            json!({
-                "topic": row.slug,
-                "state": format!("{}", row.state),
-                "next_decision": row.next_decision,
-                "latest_cycle": row.latest_cycle,
-                "open_questions": qs,
-                "stall_message": row.stall_message,
-            })
+        .map(|q| {
+            let priority_label = match q.priority {
+                QuestionPriority::Hard => "hard",
+                QuestionPriority::Soft => "soft",
+            };
+            DigestQuestionView {
+                id: q.id.clone(),
+                prompt: q.prompt.clone(),
+                asked_cycle: q.asked_cycle,
+                priority: priority_label.to_owned(),
+            }
         })
         .collect();
-    serde_json::to_string_pretty(&entries).unwrap_or_else(|_| "[]".to_owned())
+
+    DigestRowView {
+        topic: row.slug.clone(),
+        state: format!("{}", row.state),
+        next_decision: row.next_decision.clone(),
+        latest_cycle: row.latest_cycle,
+        open_questions,
+        stall_message: row.stall_message.clone(),
+    }
 }
 
 // ---------------------------------------------------------------------------
-// Table view (filtered `wkas questions`)
+// Data gathering — table
 // ---------------------------------------------------------------------------
 
-/// One row of the rendered dashboard.
+/// One row of the rendered dashboard (internal).
 #[derive(Debug, Clone)]
 struct Row {
     /// Topic slug.
@@ -223,8 +435,40 @@ impl Row {
     }
 }
 
-/// Run the `wkas questions` dashboard against `project_root`, writing
-/// to stdout.
+/// Convert an internal [`Row`] to the serialisable [`TableRowView`].
+fn row_to_view(row: &Row) -> TableRowView {
+    // `priority` is always populated (legacy questions resolve
+    // to "hard" via the parser default) so consumers can rely
+    // on the field being present in every row.
+    let priority_label = match row.question.priority {
+        QuestionPriority::Hard => "hard",
+        QuestionPriority::Soft => "soft",
+    };
+    TableRowView {
+        topic: row.slug.clone(),
+        topic_state: format!("{}", row.state),
+        id: row.question.id.clone(),
+        prompt: row.question.prompt.clone(),
+        asked_cycle: row.question.asked_cycle,
+        priority: priority_label.to_owned(),
+        answer: row.question.answer.clone(),
+        status: if row.is_open() { "open" } else { "answered" }.to_owned(),
+    }
+}
+
+fn build_row(topic: &Topic, question: Question) -> Row {
+    Row {
+        slug: topic.slug.clone(),
+        state: topic.status.state,
+        question,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public entry points
+// ---------------------------------------------------------------------------
+
+/// Run `wkas questions` against `project_root`, writing to stdout.
 ///
 /// `topic_filter` is `None` when `--all` is set or no `--topic` was
 /// passed. `open` and `answered` are the raw flag values; the filter
@@ -248,8 +492,8 @@ pub fn run_questions(
     answer: Option<&str>,
     overwrite: bool,
     append: bool,
-    json_mode: bool,
-    no_color: bool,
+    mode: OutputMode,
+    color: &ColorConfig,
 ) -> Result<()> {
     let mut stdout = std::io::stdout();
     run_questions_to(
@@ -262,8 +506,8 @@ pub fn run_questions(
         answer,
         overwrite,
         append,
-        json_mode,
-        no_color,
+        mode,
+        color,
         &mut stdout,
     )
 }
@@ -300,10 +544,12 @@ pub fn run_questions_to<W: std::io::Write>(
     answer: Option<&str>,
     overwrite: bool,
     append: bool,
-    json_mode: bool,
-    no_color: bool,
+    mode: OutputMode,
+    color: &ColorConfig,
     out: &mut W,
 ) -> Result<()> {
+    let json_mode = matches!(mode, OutputMode::Json);
+
     // -----------------------------------------------------------------------
     // Write mode: --answer present → answer the question in place BEFORE
     // any read rendering.
@@ -353,7 +599,7 @@ pub fn run_questions_to<W: std::io::Write>(
         // Determine AnswerMode from flags + question state.
         // If the file is empty/absent and the id doesn't exist,
         // QuestionNotFound is surfaced by set_answer; fall through.
-        let mode = if overwrite {
+        let answer_mode = if overwrite {
             AnswerMode::Overwrite
         } else if append {
             AnswerMode::Append
@@ -368,14 +614,14 @@ pub fn run_questions_to<W: std::io::Write>(
             &resolved.questions_path,
             q_id,
             answer_text,
-            mode,
+            answer_mode,
             &today,
         )
         .map_err(|e| anyhow!(map_questions_error(topic_slug, e)))?;
 
         let verb_object = format!("questions topic {topic_slug} {q_id}");
         let details_human = format!("{q_id} answered (open → answered)");
-        let details_json = json!({
+        let details_json = serde_json::json!({
             "topic": topic_slug,
             "id": q_id,
             "transition": "open → answered",
@@ -402,17 +648,14 @@ pub fn run_questions_to<W: std::io::Write>(
                 project_root.display()
             )
         })?;
-        let mut digest_rows: Vec<DigestRow> = Vec::with_capacity(topics.len());
+        let mut digest_rows: Vec<DigestRowView> = Vec::with_capacity(topics.len());
         for topic in &topics {
-            digest_rows.push(build_digest_row(topic)?);
+            let row = build_digest_row(topic)?;
+            digest_rows.push(digest_row_to_view(&row));
         }
-        if json_mode {
-            writeln!(out, "{}", render_digest_json(&digest_rows))?;
-        } else {
-            let styler = Styler::new(no_color);
-            let rendered = render_digest_human(&digest_rows, &styler);
-            write!(out, "{rendered}")?;
-        }
+
+        let view = QuestionsView::Digest { rows: digest_rows };
+        render_view(&view, mode, color, out)?;
         return Ok(());
     }
 
@@ -448,15 +691,55 @@ pub fn run_questions_to<W: std::io::Write>(
         .filter(|r| status_filter.matches(r))
         .collect();
 
-    if json_mode {
-        writeln!(out, "{}", render_json(&filtered))?;
-    } else {
-        let styler = Styler::new(no_color);
-        let rendered = render_human(&filtered, &styler);
-        write!(out, "{rendered}")?;
+    let table_rows: Vec<TableRowView> = filtered.iter().map(row_to_view).collect();
+    let view = QuestionsView::Table { rows: table_rows };
+    render_view(&view, mode, color, out)?;
+    Ok(())
+}
+
+/// Dispatch a [`QuestionsView`] to the correct output mode.
+///
+/// JSON output serialises the inner `rows` Vec directly (a top-level
+/// array) so the contract is byte-identical to the previous inline
+/// `serde_json::json!` construction.
+fn render_view<W: std::io::Write>(
+    view: &QuestionsView,
+    mode: OutputMode,
+    color: &ColorConfig,
+    out: &mut W,
+) -> Result<()> {
+    match mode {
+        OutputMode::Json => {
+            // Emit the inner rows Vec as a top-level JSON array.
+            // EXPLICIT: do NOT serialise `view` itself — the enum wrapper
+            // would add a redundant `rows` key. The contract is a bare array.
+            let json = match view {
+                QuestionsView::Digest { rows } => {
+                    serde_json::to_string_pretty(rows).unwrap_or_else(|_| "[]".to_owned())
+                }
+                QuestionsView::Table { rows } => {
+                    serde_json::to_string_pretty(rows).unwrap_or_else(|_| "[]".to_owned())
+                }
+            };
+            writeln!(out, "{json}")?;
+        }
+        OutputMode::Human => {
+            let doc = view.to_document();
+            let rendered = HumanRenderer::new(color).render(&doc);
+            write!(out, "{rendered}")?;
+        }
+        OutputMode::Llm => {
+            let doc = view.to_document();
+            let rendered = LlmRenderer::new().render(&doc);
+            write!(out, "{rendered}")?;
+        }
     }
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// Status filter
+// ---------------------------------------------------------------------------
 
 /// Resolved status filter. The clap layer guarantees `open` and
 /// `answered` cannot both be true.
@@ -501,16 +784,8 @@ const fn resolve_status_filter(open: bool, answered: bool) -> StatusFilter {
     }
 }
 
-fn build_row(topic: &Topic, question: Question) -> Row {
-    Row {
-        slug: topic.slug.clone(),
-        state: topic.status.state,
-        question,
-    }
-}
-
 // ---------------------------------------------------------------------------
-// Rendering — human
+// Helpers
 // ---------------------------------------------------------------------------
 
 /// Truncate `s` to at most `max_chars` characters, appending `…` when
@@ -530,124 +805,16 @@ fn snippet(s: &str, max_chars: usize) -> String {
     out
 }
 
-fn tier_for(state: TopicState) -> Tier {
-    match state {
-        TopicState::Active | TopicState::PiReviewed => Tier::Active,
-        TopicState::NeedsPiReview => Tier::Warn,
-        TopicState::Blocked | TopicState::Stalled => Tier::Bad,
-        TopicState::Paused | TopicState::Closed => Tier::Muted,
-    }
-}
-
-fn render_human(rows: &[Row], styler: &Styler) -> String {
-    let mut out = String::new();
-    if rows.is_empty() {
-        out.push_str("(no questions match the filter)\n");
-        return out;
-    }
-    // Column widths derived from the data so the table stays readable
-    // without external `tabwriter` machinery. Minimum widths match the
-    // header labels.
-    let topic_w = rows
-        .iter()
-        .map(|r| r.slug.chars().count())
-        .max()
-        .unwrap_or(0)
-        .max("topic".len());
-    let id_w = rows
-        .iter()
-        .map(|r| r.question.id.chars().count())
-        .max()
-        .unwrap_or(0)
-        .max("id".len());
-    let prompt_w = 50usize;
-    let cycle_w = "asked".len().max(
-        rows.iter()
-            .map(|r| r.question.asked_cycle.map_or(1, |n| format!("{n}").len()))
-            .max()
-            .unwrap_or(1),
-    );
-
-    out.push_str(&format!(
-        "{topic:<topic_w$}  {id:<id_w$}  {prompt:<prompt_w$}  {cycle:<cycle_w$}  answer\n",
-        topic = "topic",
-        id = "id",
-        prompt = "prompt",
-        cycle = "asked",
-    ));
-    for row in rows {
-        let topic_cell = format!("{:<topic_w$}", row.slug);
-        let id_cell = format!("{:<id_w$}", row.question.id);
-        // Soft questions get a leading `[soft] ` marker on the prompt
-        // so the PI can distinguish steering questions from blocking
-        // ones at a glance. Hard is the default and prints unmarked.
-        let prompt_text = match row.question.priority {
-            QuestionPriority::Hard => snippet(&row.question.prompt, prompt_w),
-            QuestionPriority::Soft => snippet(
-                &format!("[soft] {prompt}", prompt = row.question.prompt),
-                prompt_w,
-            ),
-        };
-        let prompt_cell = format!("{prompt_text:<prompt_w$}");
-        let cycle_cell = format!(
-            "{:<cycle_w$}",
-            row.question
-                .asked_cycle
-                .map_or_else(|| "-".to_owned(), |n| format!("{n}")),
-        );
-        let answer_cell = match &row.question.answer {
-            Some(a) => snippet(a, 60),
-            None => "(open)".to_owned(),
-        };
-        out.push_str(&format!(
-            "{topic}  {id}  {prompt}  {cycle}  {answer}\n",
-            topic = styler.paint(tier_for(row.state), &topic_cell),
-            id = id_cell,
-            prompt = prompt_cell,
-            cycle = cycle_cell,
-            answer = answer_cell,
-        ));
-    }
-    out.push_str(&format!("\n({n} question{s})\n",
-        n = rows.len(),
-        s = if rows.len() == 1 { "" } else { "s" },
-    ));
-    out
-}
-
-// ---------------------------------------------------------------------------
-// Rendering — JSON
-// ---------------------------------------------------------------------------
-
-fn render_json(rows: &[Row]) -> String {
-    let entries: Vec<serde_json::Value> = rows
-        .iter()
-        .map(|r| {
-            // `priority` is always populated (legacy questions resolve
-            // to "hard" via the parser default) so consumers can rely
-            // on the field being present in every row.
-            let priority_label = match r.question.priority {
-                QuestionPriority::Hard => "hard",
-                QuestionPriority::Soft => "soft",
-            };
-            json!({
-                "topic": r.slug,
-                "topic_state": format!("{}", r.state),
-                "id": r.question.id,
-                "prompt": r.question.prompt,
-                "asked_cycle": r.question.asked_cycle,
-                "priority": priority_label,
-                "answer": r.question.answer,
-                "status": if r.is_open() { "open" } else { "answered" },
-            })
-        })
-        .collect();
-    serde_json::to_string_pretty(&entries).unwrap_or_else(|_| "[]".to_owned())
-}
+// ===========================================================================
+// Unit tests
+// ===========================================================================
 
 #[cfg(test)]
 mod unit {
     use super::*;
+    use crate::state::TopicState;
+    use crate::ux::color::ColorConfig;
+    use crate::ux::render::doc::Block;
 
     #[test]
     fn snippet_keeps_short_strings_intact() {
@@ -679,5 +846,298 @@ mod unit {
     #[test]
     fn resolve_status_filter_answered_alone_is_answered_only() {
         assert_eq!(resolve_status_filter(false, true), StatusFilter::AnsweredOnly);
+    }
+
+    // -----------------------------------------------------------------------
+    // QuestionsView::to_document — digest shape
+    // -----------------------------------------------------------------------
+
+    fn make_digest_view(topic: &str, state: &str, qs: Vec<DigestQuestionView>) -> QuestionsView {
+        QuestionsView::Digest {
+            rows: vec![DigestRowView {
+                topic: topic.to_owned(),
+                state: state.to_owned(),
+                next_decision: Some("address dtype budget".to_owned()),
+                latest_cycle: Some(1),
+                open_questions: qs,
+                stall_message: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn digest_to_document_has_section_per_topic() {
+        let view = make_digest_view("alpha", "active", vec![]);
+        let doc = view.to_document();
+        let section_count = doc
+            .blocks
+            .iter()
+            .filter(|b| matches!(b, Block::Section { .. }))
+            .count();
+        assert!(section_count >= 1, "must have at least one section");
+    }
+
+    #[test]
+    fn digest_to_document_soft_question_gets_tag() {
+        let view = make_digest_view(
+            "alpha",
+            "active",
+            vec![DigestQuestionView {
+                id: "Q-001".to_owned(),
+                prompt: "is the sky blue?".to_owned(),
+                asked_cycle: Some(1),
+                priority: "soft".to_owned(),
+            }],
+        );
+        let doc = view.to_document();
+        // Find any list item that contains Q-001
+        fn find_in_blocks(blocks: &[Block]) -> bool {
+            for b in blocks {
+                match b {
+                    Block::List { items, .. } => {
+                        if items.iter().any(|i| i.contains("[soft]")) {
+                            return true;
+                        }
+                    }
+                    Block::Section { blocks: inner, .. } => {
+                        if find_in_blocks(inner) {
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            false
+        }
+        assert!(
+            find_in_blocks(&doc.blocks),
+            "soft question must have [soft] tag in document",
+        );
+    }
+
+    #[test]
+    fn digest_to_document_empty_topics_yields_empty_block() {
+        let view = QuestionsView::Digest { rows: vec![] };
+        let doc = view.to_document();
+        let has_empty = doc.blocks.iter().any(|b| matches!(b, Block::Empty(_)));
+        assert!(has_empty, "empty digest must produce an Empty block");
+    }
+
+    // -----------------------------------------------------------------------
+    // QuestionsView::to_document — table shape
+    // -----------------------------------------------------------------------
+
+    fn make_table_view(prompt: &str, priority: &str) -> QuestionsView {
+        QuestionsView::Table {
+            rows: vec![TableRowView {
+                topic: "alpha".to_owned(),
+                topic_state: "active".to_owned(),
+                id: "Q-001".to_owned(),
+                prompt: prompt.to_owned(),
+                asked_cycle: Some(1),
+                priority: priority.to_owned(),
+                answer: None,
+                status: "open".to_owned(),
+            }],
+        }
+    }
+
+    #[test]
+    fn table_to_document_has_table_block() {
+        let view = make_table_view("dtype budget?", "hard");
+        let doc = view.to_document();
+        let has_table = doc.blocks.iter().any(|b| matches!(b, Block::Table { .. }));
+        assert!(has_table, "table view must produce a Table block");
+    }
+
+    #[test]
+    fn table_to_document_headers_include_topic_id_prompt_asked_answer() {
+        let view = make_table_view("dtype budget?", "hard");
+        let doc = view.to_document();
+        if let Some(Block::Table { headers, .. }) = doc.blocks.iter().find(|b| matches!(b, Block::Table { .. })) {
+            for col in &["topic", "id", "prompt", "asked", "answer"] {
+                assert!(
+                    headers.iter().any(|h| h == col),
+                    "headers must contain `{col}`; got: {headers:?}",
+                );
+            }
+        } else {
+            panic!("Table block expected");
+        }
+    }
+
+    #[test]
+    fn table_to_document_soft_question_prompt_has_tag() {
+        let view = make_table_view("dtype budget?", "soft");
+        let doc = view.to_document();
+        if let Some(Block::Table { rows, .. }) = doc.blocks.iter().find(|b| matches!(b, Block::Table { .. })) {
+            // The prompt cell (index 2) contains the [soft] tag.
+            let has_soft_tag = rows.iter().flatten().any(|f| {
+                matches!(f, Field::Plain(s) | Field::Id(s) if s.contains("[soft]"))
+            });
+            assert!(has_soft_tag, "soft question must have [soft] tag in table prompt cell");
+        } else {
+            panic!("Table block expected");
+        }
+    }
+
+    #[test]
+    fn table_to_document_empty_rows_yields_empty_block() {
+        let view = QuestionsView::Table { rows: vec![] };
+        let doc = view.to_document();
+        let has_empty = doc.blocks.iter().any(|b| matches!(b, Block::Empty(_)));
+        assert!(has_empty, "empty table must produce an Empty block");
+    }
+
+    // -----------------------------------------------------------------------
+    // Human renderer — no retired glyph
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn human_no_retired_glyph_digest() {
+        let view = make_digest_view(
+            "alpha",
+            "active",
+            vec![DigestQuestionView {
+                id: "Q-001".to_owned(),
+                prompt: "dtype?".to_owned(),
+                asked_cycle: Some(1),
+                priority: "hard".to_owned(),
+            }],
+        );
+        let doc = view.to_document();
+        let out = HumanRenderer::new(&ColorConfig::disabled()).render(&doc);
+        for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
+            assert!(
+                !out.contains(g),
+                "retired glyph `{g}` must not appear; got: {out:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn human_no_retired_glyph_table() {
+        let view = make_table_view("dtype?", "hard");
+        let doc = view.to_document();
+        let out = HumanRenderer::new(&ColorConfig::disabled()).render(&doc);
+        for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
+            assert!(
+                !out.contains(g),
+                "retired glyph `{g}` must not appear; got: {out:?}",
+            );
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // LLM renderer — terse + uncoloured
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn llm_digest_is_uncoloured() {
+        let view = make_digest_view("alpha", "active", vec![]);
+        let doc = view.to_document();
+        let out = LlmRenderer::new().render(&doc);
+        assert!(
+            !out.contains('\x1b'),
+            "LLM digest must contain no ANSI escapes; got: {out:?}",
+        );
+    }
+
+    #[test]
+    fn llm_table_is_uncoloured() {
+        let view = make_table_view("dtype?", "hard");
+        let doc = view.to_document();
+        let out = LlmRenderer::new().render(&doc);
+        assert!(
+            !out.contains('\x1b'),
+            "LLM table must contain no ANSI escapes; got: {out:?}",
+        );
+    }
+
+    #[test]
+    fn llm_table_contains_question_data() {
+        let view = make_table_view("dtype budget?", "hard");
+        let doc = view.to_document();
+        let out = LlmRenderer::new().render(&doc);
+        assert!(
+            out.contains("dtype budget?"),
+            "LLM table must contain question prompt; got: {out:?}",
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // JSON serialisation — digest schema is byte-stable
+    // -----------------------------------------------------------------------
+    //
+    // NOTE: the JSON path in `render_view` serialises the inner `rows` Vec
+    // directly (a top-level array), not the `QuestionsView` wrapper.  These
+    // tests mirror that behaviour.
+
+    #[test]
+    fn json_digest_schema_has_required_keys() {
+        let rows = vec![DigestRowView {
+            topic: "alpha".to_owned(),
+            state: "active".to_owned(),
+            next_decision: Some("decide".to_owned()),
+            latest_cycle: Some(1),
+            open_questions: vec![DigestQuestionView {
+                id: "Q-001".to_owned(),
+                prompt: "prompt?".to_owned(),
+                asked_cycle: Some(1),
+                priority: "hard".to_owned(),
+            }],
+            stall_message: None,
+        }];
+        let raw = serde_json::to_string_pretty(&rows).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let arr = parsed.as_array().unwrap();
+        let row = &arr[0];
+        assert_eq!(row["topic"].as_str(), Some("alpha"));
+        assert_eq!(row["state"].as_str(), Some("active"));
+        assert!(row["next_decision"].is_string());
+        assert!(row["latest_cycle"].is_number());
+        assert!(row["open_questions"].is_array());
+        assert!(row["stall_message"].is_null());
+    }
+
+    #[test]
+    fn json_table_schema_has_required_keys() {
+        let rows = vec![TableRowView {
+            topic: "alpha".to_owned(),
+            topic_state: "active".to_owned(),
+            id: "Q-001".to_owned(),
+            prompt: "prompt?".to_owned(),
+            asked_cycle: Some(1),
+            priority: "hard".to_owned(),
+            answer: None,
+            status: "open".to_owned(),
+        }];
+        let raw = serde_json::to_string_pretty(&rows).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let arr = parsed.as_array().unwrap();
+        let row = &arr[0];
+        assert_eq!(row["topic"].as_str(), Some("alpha"));
+        assert_eq!(row["id"].as_str(), Some("Q-001"));
+        assert_eq!(row["status"].as_str(), Some("open"));
+        assert!(row["answer"].is_null());
+    }
+
+    // -----------------------------------------------------------------------
+    // `parse_state` round-trips known variants
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn parse_state_round_trips_active() {
+        assert_eq!(parse_state("active"), TopicState::Active);
+    }
+
+    #[test]
+    fn parse_state_round_trips_blocked() {
+        assert_eq!(parse_state("blocked"), TopicState::Blocked);
+    }
+
+    #[test]
+    fn parse_state_unknown_falls_back_to_active() {
+        assert_eq!(parse_state("unknown-xyz"), TopicState::Active);
     }
 }

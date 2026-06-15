@@ -10,9 +10,11 @@ use std::path::Path;
 
 use serde_json::Value;
 use tempfile::tempdir;
+use wkas::cli::OutputMode;
 use wkas::commands::shared::questions::run_questions_to;
 use wkas::commands::pi::next::run_next_to;
 use wkas::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
+use wkas::ux::color::ColorConfig;
 
 /// Lay out a synthetic topic at `<root>/__threads__/<slug>/`.
 fn make_topic(root: &Path, slug: &str, fm: &StatusFrontmatter) {
@@ -72,9 +74,23 @@ fn default_status(slug: &str, state: TopicState) -> StatusFrontmatter {
 
 /// Drive the digest path: no filters set → digest mode.
 fn run_digest_str(root: &Path, json: bool) -> String {
+    let mode = if json { OutputMode::Json } else { OutputMode::Human };
     let mut buf: Vec<u8> = Vec::new();
-    run_questions_to(root, false, None, false, false, None, None, false, false, json, true, &mut buf)
-        .expect("questions digest must succeed");
+    run_questions_to(
+        root,
+        false,
+        None,
+        false,
+        false,
+        None,
+        None,
+        false,
+        false,
+        mode,
+        &ColorConfig::disabled(),
+        &mut buf,
+    )
+    .expect("questions digest must succeed");
     String::from_utf8(buf).unwrap()
 }
 
@@ -137,10 +153,16 @@ fn cmd_asks_human_lists_topic_headers() {
     make_topic(dir.path(), "beta", &default_status("beta", TopicState::Blocked));
 
     let buf = run_digest_str(dir.path(), false);
-    assert!(buf.contains("# alpha"));
-    assert!(buf.contains("# beta"));
-    assert!(buf.contains("[active]"));
-    assert!(buf.contains("[blocked]"));
+    // Section title format: "{slug} [{state}]" — rendered as an h2 heading
+    // (no leading `#` in human output; only LLM renderer adds `## ` prefix).
+    assert!(buf.contains("alpha"), "alpha topic must appear: {buf}");
+    assert!(buf.contains("beta"), "beta topic must appear: {buf}");
+    assert!(buf.contains("[active]"), "[active] state must appear: {buf}");
+    assert!(buf.contains("[blocked]"), "[blocked] state must appear: {buf}");
+    // No retired glyphs.
+    for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
+        assert!(!buf.contains(g), "retired glyph `{g}` must not appear: {buf}");
+    }
 }
 
 // ---------------------------------------------------------------------------
