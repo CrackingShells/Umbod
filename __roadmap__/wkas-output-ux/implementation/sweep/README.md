@@ -23,7 +23,7 @@ graph TD
     questions[questions command (off Styler)]:::planned
     next[next command (off Styler)]:::planned
     diff[diff command]:::done
-    wake[wake command]:::planned
+    wake[wake command]:::inprogress
     mutating-summaries[13 mutating-command summaries]:::planned
     errors[error formatter]:::planned
     verification[Consistency + test verification]:::planned
@@ -45,7 +45,7 @@ graph TD
 | `questions.md` | 📄 Leaf Task | ⬜ Planned |
 | `next.md` | 📄 Leaf Task | ⬜ Planned |
 | `diff.md` | 📄 Leaf Task | ✅ Done |
-| `wake.md` | 📄 Leaf Task | ⬜ Planned |
+| `wake.md` | 📄 Leaf Task | 🔄 In Progress |
 | `mutating-summaries.md` | 📄 Leaf Task | ⬜ Planned |
 | `errors.md` | 📄 Leaf Task | ⬜ Planned |
 | `verification/` | 📁 Directory | ⬜ Planned |
