@@ -25,7 +25,7 @@ use wkas::cli::OutputMode;
 use wkas::commands::pi::next::run_next_to;
 use wkas::commands::pi::show::run_show_to;
 use wkas::commands::pi::status::run_status_to;
-use wkas::commands::pi::validate::run_validate_to;
+use wkas::commands::pi::validate::run_validate_to_with_mode;
 use wkas::commands::shared::log::run_log_to;
 use wkas::commands::shared::questions::run_questions_to;
 use wkas::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
@@ -183,8 +183,16 @@ fn ux_json_validate_emits_violations_and_checks_run() {
     init_repo(dir.path());
     make_topic(dir.path(), "alpha", TopicState::Active);
     let mut buf: Vec<u8> = Vec::new();
-    let _exit = run_validate_to(dir.path(), false, false, true, &mut buf)
-        .expect("validate succeeds (no I/O failure)");
+    let color = ColorConfig::disabled();
+    let _exit = run_validate_to_with_mode(
+        dir.path(),
+        false,
+        false,
+        OutputMode::Json,
+        &color,
+        &mut buf,
+    )
+    .expect("validate succeeds (no I/O failure)");
     let v = json_from_bytes(&buf);
     assert!(
         v.is_object(),

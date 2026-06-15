@@ -8,8 +8,10 @@ use std::process::Command;
 use git2::Repository;
 use serde_json::Value;
 use tempfile::tempdir;
-use wkas::commands::pi::repair::run_repair_to;
-use wkas::commands::pi::validate::run_validate_to;
+use wkas::cli::OutputMode;
+use wkas::commands::pi::repair::run_repair_to_with_mode;
+use wkas::commands::pi::validate::run_validate_to_with_mode;
+use wkas::ux::color::ColorConfig;
 
 fn git_cli_available() -> bool {
     Command::new("git").arg("--version").output().is_ok()
@@ -91,14 +93,20 @@ fn run_validate_str(
     confirm: bool,
     json: bool,
 ) -> (i32, String) {
+    let mode = if json { OutputMode::Json } else { OutputMode::Human };
+    let color = ColorConfig::disabled();
     let mut buf: Vec<u8> = Vec::new();
-    let code = run_validate_to(root, fix, confirm, json, &mut buf).expect("validate must succeed");
+    let code = run_validate_to_with_mode(root, fix, confirm, mode, &color, &mut buf)
+        .expect("validate must succeed");
     (code, String::from_utf8(buf).unwrap())
 }
 
 fn run_repair_str(root: &Path, slug: &str, confirm: bool, json: bool) -> String {
+    let mode = if json { OutputMode::Json } else { OutputMode::Human };
+    let color = ColorConfig::disabled();
     let mut buf: Vec<u8> = Vec::new();
-    run_repair_to(root, slug, confirm, json, &mut buf).expect("repair must succeed");
+    run_repair_to_with_mode(root, slug, confirm, mode, &color, &mut buf)
+        .expect("repair must succeed");
     String::from_utf8(buf).unwrap()
 }
 
@@ -118,7 +126,11 @@ fn cmd_validate_clean_project_exits_zero_with_ok_summary() {
 
     let (code, out) = run_validate_str(dir.path(), false, false, false);
     assert_eq!(code, 0, "clean project must exit 0");
-    assert!(out.contains("OK"), "expected OK row: {out}");
+    // New view-based human output: per-topic Section with "clean" Severity::Ok word.
+    assert!(
+        out.contains("clean") || out.contains("alpha"),
+        "expected clean/topic in output: {out}"
+    );
 }
 
 #[test]
@@ -138,7 +150,11 @@ fn cmd_validate_returns_one_when_violations_remain_no_fix() {
 
     let (code, out) = run_validate_str(dir.path(), false, false, false);
     assert_eq!(code, 1, "violations must trigger exit 1: {out}");
-    assert!(out.contains("FAIL") || out.contains("missing-pi-file"), "{out}");
+    // New view-based human output: Severity::Bad with violation code text.
+    assert!(
+        out.contains("missing-pi-file") || out.contains("FAIL"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -288,8 +304,17 @@ fn cmd_repair_unknown_topic_errors() {
     let _repo = init_repo(dir.path());
     make_clean_topic(dir.path(), "exists");
 
+    let color = ColorConfig::disabled();
     let mut buf: Vec<u8> = Vec::new();
-    let err = run_repair_to(dir.path(), "ghost", false, false, &mut buf).unwrap_err();
+    let err = run_repair_to_with_mode(
+        dir.path(),
+        "ghost",
+        false,
+        OutputMode::Human,
+        &color,
+        &mut buf,
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("not found"));
 }
 

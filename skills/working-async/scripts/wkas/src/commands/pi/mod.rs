@@ -153,26 +153,38 @@ pub fn next(explain: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> 
     next::run_next(&root, explain, mode, color)
 }
 
-/// `wkas validate [--fix --confirm]` shim — see [`validate::run_validate`].
+/// `wkas validate [--fix --confirm]` shim — see
+/// [`validate::run_validate_to_with_mode`].
+///
+/// In no-fix mode with violations, [`process::exit(1)`] is called after the
+/// report is flushed to stdout.
 ///
 /// # Errors
 ///
-/// Propagates any error from [`validate::run_validate`]. In no-fix
-/// mode an error indicates that violations remain; the binary's
-/// outer harness translates this into exit code 1.
-pub fn validate(fix: bool, confirm: bool, mode: OutputMode, _color: &ColorConfig) -> Result<()> {
+/// Propagates any error from [`validate::run_validate_to_with_mode`].
+pub fn validate(fix: bool, confirm: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> {
+    use std::io::Write as _;
     let root = cwd_project_root()?;
-    validate::run_validate(&root, fix, confirm, is_json(mode))
+    let mut stdout = std::io::stdout();
+    let exit_code =
+        validate::run_validate_to_with_mode(&root, fix, confirm, mode, color, &mut stdout)?;
+    if exit_code != 0 {
+        let _ = stdout.flush();
+        std::process::exit(exit_code);
+    }
+    Ok(())
 }
 
-/// `wkas repair <topic> [--confirm]` shim — see [`repair::run_repair`].
+/// `wkas repair <topic> [--confirm]` shim — see
+/// [`repair::run_repair_to_with_mode`].
 ///
 /// # Errors
 ///
-/// Propagates any error from [`repair::run_repair`].
-pub fn repair(topic: &str, confirm: bool, mode: OutputMode, _color: &ColorConfig) -> Result<()> {
+/// Propagates any error from [`repair::run_repair_to_with_mode`].
+pub fn repair(topic: &str, confirm: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    repair::run_repair(&root, topic, confirm, is_json(mode))
+    let mut stdout = std::io::stdout();
+    repair::run_repair_to_with_mode(&root, topic, confirm, mode, color, &mut stdout)
 }
 
 /// `wkas ack <topic>` shim — see [`ack::run_ack`].

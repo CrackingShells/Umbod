@@ -19,10 +19,19 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context as _, Result};
 use git2::Repository;
-use serde_json::json;
+use serde::Serialize;
 
+use crate::cli::OutputMode;
 use crate::git_ops::assert_head_on_main;
+use crate::ux::color::ColorConfig;
+use crate::ux::render::doc::{Block, Document, Field, Severity};
+use crate::ux::render::human::HumanRenderer;
+use crate::ux::render::llm::LlmRenderer;
 use crate::validate::{validate_project, ValidationReport, ViolationCode};
+
+// ---------------------------------------------------------------------------
+// Internal plan type
+// ---------------------------------------------------------------------------
 
 /// Outcome of one repair plan entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,33 +41,140 @@ struct RepairAction {
     change: String,
 }
 
-/// Run `wkas repair <topic> [--confirm]` against `project_root`.
+// ---------------------------------------------------------------------------
+// Typed view structs — single source of truth for all three output modes
+// ---------------------------------------------------------------------------
+
+/// One action row inside [`RepairView`].
 ///
-/// # Errors
-///
-/// - [`anyhow::Error`] when the topic is not found in the validation
-///   report, when validation itself fails, or when a write fails in
-///   `--confirm` mode.
-pub fn run_repair(
-    project_root: &Path,
-    topic: &str,
-    confirm: bool,
-    json_mode: bool,
-) -> Result<()> {
-    let mut stdout = std::io::stdout();
-    run_repair_to(project_root, topic, confirm, json_mode, &mut stdout)
+/// Field names and ordering match the previous `render_plan_json` helper
+/// exactly so the JSON schema is byte-stable.
+#[derive(Debug, Clone, Serialize)]
+pub struct RepairActionView {
+    /// Violation code triggering the action.
+    pub code: String,
+    /// Absolute path of the file to be written (or already written).
+    pub file: String,
+    /// Short description of the change.
+    pub change: String,
 }
 
-/// Same as [`run_repair`] but writes into the supplied writer.
+/// Top-level repair JSON envelope.
+///
+/// Matches the shape produced by the previous `render_plan_json` helper
+/// byte-for-byte (key order fixed by struct field order + `serde_json`).
+#[derive(Debug, Clone, Serialize)]
+pub struct RepairView {
+    /// Topic slug that was (or would be) repaired.
+    pub topic: String,
+    /// `true` iff `--confirm` was NOT passed.
+    pub dry_run: bool,
+    /// Repair actions planned or applied.
+    pub actions: Vec<RepairActionView>,
+}
+
+impl RepairView {
+    /// Build a [`RepairView`] from the topic report and plan.
+    #[must_use]
+    fn from_plan(report: &ValidationReport, plan: &[RepairAction], dry_run: bool) -> Self {
+        let actions = plan
+            .iter()
+            .map(|a| RepairActionView {
+                code: a.code.as_str().to_owned(),
+                file: a.file.display().to_string(),
+                change: a.change.clone(),
+            })
+            .collect();
+        Self {
+            topic: report.topic.clone(),
+            dry_run,
+            actions,
+        }
+    }
+
+    /// Derive the presentation [`Document`] for human/LLM rendering.
+    ///
+    /// Dry-run shows the plan with `Severity::Warn` on each action;
+    /// live mode shows applied actions with `Severity::Ok`.
+    #[must_use]
+    pub fn to_document(&self) -> Document {
+        let mut doc = Document::new(Some(format!("wkas repair {}", self.topic)));
+
+        if self.dry_run {
+            doc.push(Block::Callout {
+                severity: Severity::Warn,
+                text: format!(
+                    "dry-run repair for `{}` ({} action(s)). Pass --confirm to apply.",
+                    self.topic,
+                    self.actions.len(),
+                ),
+            });
+        } else {
+            doc.push(Block::Callout {
+                severity: Severity::Ok,
+                text: format!(
+                    "repaired `{}` ({} action(s)).",
+                    self.topic,
+                    self.actions.len(),
+                ),
+            });
+        }
+
+        if self.actions.is_empty() {
+            doc.push(Block::Empty("nothing to repair".to_owned()));
+            return doc;
+        }
+
+        let verb = if self.dry_run { "would" } else { "fixed" };
+        let action_severity = if self.dry_run {
+            Severity::Warn
+        } else {
+            Severity::Ok
+        };
+        let action_blocks: Vec<Block> = self
+            .actions
+            .iter()
+            .map(|a| {
+                Block::KeyValues(vec![
+                    (
+                        verb.to_owned(),
+                        Field::Severity {
+                            text: a.code.clone(),
+                            severity: action_severity,
+                        },
+                    ),
+                    ("file".to_owned(), Field::Path(PathBuf::from(&a.file))),
+                    ("change".to_owned(), Field::Plain(a.change.clone())),
+                ])
+            })
+            .collect();
+
+        doc.push(Block::Section {
+            title: "Actions".to_owned(),
+            blocks: action_blocks,
+            accent: None,
+        });
+
+        doc
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public entry points
+// ---------------------------------------------------------------------------
+
+/// Full-featured implementation accepting an explicit [`OutputMode`] and
+/// [`ColorConfig`]. Used by the CLI dispatcher and future tests for LLM output.
 ///
 /// # Errors
 ///
-/// See [`run_repair`]. Additionally returns I/O errors from `out`.
-pub fn run_repair_to<W: std::io::Write>(
+/// See [`run_repair`].
+pub fn run_repair_to_with_mode<W: std::io::Write>(
     project_root: &Path,
     topic: &str,
     confirm: bool,
-    json_mode: bool,
+    mode: OutputMode,
+    color: &ColorConfig,
     out: &mut W,
 ) -> Result<()> {
     // Branch-alignment gate: PI mutations land on `main`. Run before
@@ -78,22 +194,25 @@ pub fn run_repair_to<W: std::io::Write>(
     let dry_run = !confirm;
 
     if dry_run {
-        if json_mode {
-            writeln!(out, "{}", render_plan_json(report, &plan, true))?;
-        } else {
-            writeln!(
-                out,
-                "dry-run repair for `{topic}` ({n} action(s)). Pass --confirm to apply.",
-                n = plan.len(),
-            )?;
-            for a in &plan {
+        let view = RepairView::from_plan(report, &plan, true);
+        match mode {
+            OutputMode::Json => {
                 writeln!(
                     out,
-                    "  would {code}  {file}  {change}",
-                    code = a.code.as_str(),
-                    file = a.file.display(),
-                    change = a.change,
+                    "{}",
+                    serde_json::to_string_pretty(&view)
+                        .unwrap_or_else(|_| "{}".to_owned()),
                 )?;
+            }
+            OutputMode::Human => {
+                let doc = view.to_document();
+                let rendered = HumanRenderer::new(color).render(&doc);
+                write!(out, "{rendered}")?;
+            }
+            OutputMode::Llm => {
+                let doc = view.to_document();
+                let rendered = LlmRenderer::new().render(&doc);
+                write!(out, "{rendered}")?;
             }
         }
         return Ok(());
@@ -105,26 +224,33 @@ pub fn run_repair_to<W: std::io::Write>(
         apply_repair(a)?;
         applied.push(a.clone());
     }
-    if json_mode {
-        writeln!(out, "{}", render_plan_json(report, &applied, false))?;
-    } else {
-        writeln!(
-            out,
-            "repaired `{topic}` ({n} action(s)).",
-            n = applied.len()
-        )?;
-        for a in &applied {
+    let view = RepairView::from_plan(report, &applied, false);
+    match mode {
+        OutputMode::Json => {
             writeln!(
                 out,
-                "  fixed {code}  {file}  {change}",
-                code = a.code.as_str(),
-                file = a.file.display(),
-                change = a.change,
+                "{}",
+                serde_json::to_string_pretty(&view)
+                    .unwrap_or_else(|_| "{}".to_owned()),
             )?;
+        }
+        OutputMode::Human => {
+            let doc = view.to_document();
+            let rendered = HumanRenderer::new(color).render(&doc);
+            write!(out, "{rendered}")?;
+        }
+        OutputMode::Llm => {
+            let doc = view.to_document();
+            let rendered = LlmRenderer::new().render(&doc);
+            write!(out, "{rendered}")?;
         }
     }
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// Private helpers
+// ---------------------------------------------------------------------------
 
 /// Build the repair plan for `report`. `repair` extends the
 /// `validate --fix` allow-list with an INTENT.md placeholder action.
@@ -254,25 +380,163 @@ fn apply_repair(action: &RepairAction) -> Result<()> {
     Ok(())
 }
 
-fn render_plan_json(
-    report: &ValidationReport,
-    plan: &[RepairAction],
-    dry_run: bool,
-) -> String {
-    let actions: Vec<serde_json::Value> = plan
-        .iter()
-        .map(|a| {
-            json!({
-                "code": a.code.as_str(),
-                "file": a.file.display().to_string(),
-                "change": a.change,
-            })
-        })
-        .collect();
-    let payload = json!({
-        "topic": report.topic,
-        "dry_run": dry_run,
-        "actions": actions,
-    });
-    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_owned())
+// ===========================================================================
+// Unit tests
+// ===========================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::validate::{ValidationReport, Violation};
+    use std::path::PathBuf;
+
+    fn stub_report(topic: &str, violations: Vec<Violation>) -> ValidationReport {
+        ValidationReport {
+            topic: topic.to_owned(),
+            violations,
+            checks_run: 7,
+        }
+    }
+
+    fn stub_violation(code: ViolationCode, file: &str) -> Violation {
+        Violation {
+            file: PathBuf::from(file),
+            line: None,
+            code,
+            message: format!("synthetic: {}", code.as_str()),
+        }
+    }
+
+    // --- RepairView ---
+
+    #[test]
+    fn repair_view_dry_run_true_when_confirm_false() {
+        let report = stub_report("alpha", vec![]);
+        let plan: Vec<RepairAction> = vec![];
+        let view = RepairView::from_plan(&report, &plan, true);
+        assert!(view.dry_run);
+        assert_eq!(view.topic, "alpha");
+        assert!(view.actions.is_empty());
+    }
+
+    #[test]
+    fn repair_view_action_fields_preserved() {
+        let v = stub_violation(ViolationCode::MissingPiFile, "/tmp/INBOX.md");
+        let report = stub_report("alpha", vec![v.clone()]);
+        let plan = vec![RepairAction {
+            file: v.file.clone(),
+            code: v.code,
+            change: "create INBOX.md".to_owned(),
+        }];
+        let view = RepairView::from_plan(&report, &plan, false);
+        assert_eq!(view.actions.len(), 1);
+        assert_eq!(view.actions[0].code, "missing-pi-file");
+        assert!(view.actions[0].file.ends_with("INBOX.md"));
+    }
+
+    #[test]
+    fn repair_view_json_has_required_keys() {
+        let report = stub_report("alpha", vec![]);
+        let plan: Vec<RepairAction> = vec![];
+        let view = RepairView::from_plan(&report, &plan, true);
+        let json = serde_json::to_string_pretty(&view).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["topic"], "alpha");
+        assert_eq!(parsed["dry_run"], true);
+        assert!(parsed["actions"].is_array());
+    }
+
+    #[test]
+    fn repair_view_to_document_dry_run_has_warn_callout() {
+        let report = stub_report("alpha", vec![]);
+        let plan: Vec<RepairAction> = vec![];
+        let view = RepairView::from_plan(&report, &plan, true);
+        let doc = view.to_document();
+        let has_warn = doc.blocks.iter().any(|b| {
+            matches!(
+                b,
+                Block::Callout {
+                    severity: Severity::Warn,
+                    ..
+                }
+            )
+        });
+        assert!(has_warn, "dry-run must emit a Warn callout");
+    }
+
+    #[test]
+    fn repair_view_to_document_live_has_ok_callout() {
+        let report = stub_report("alpha", vec![]);
+        let plan: Vec<RepairAction> = vec![];
+        let view = RepairView::from_plan(&report, &plan, false);
+        let doc = view.to_document();
+        let has_ok = doc.blocks.iter().any(|b| {
+            matches!(
+                b,
+                Block::Callout {
+                    severity: Severity::Ok,
+                    ..
+                }
+            )
+        });
+        assert!(has_ok, "live repair must emit an Ok callout");
+    }
+
+    #[test]
+    fn repair_view_llm_output_is_uncoloured() {
+        let v = stub_violation(ViolationCode::MissingPiFile, "/tmp/INBOX.md");
+        let report = stub_report("alpha", vec![v.clone()]);
+        let plan = vec![RepairAction {
+            file: v.file,
+            code: v.code,
+            change: "create INBOX.md".to_owned(),
+        }];
+        let view = RepairView::from_plan(&report, &plan, true);
+        let doc = view.to_document();
+        let out = LlmRenderer::new().render(&doc);
+        assert!(
+            !out.contains('\x1b'),
+            "LLM output must have no ANSI escapes; got: {out:?}"
+        );
+    }
+
+    #[test]
+    fn repair_view_llm_output_mentions_topic_and_code() {
+        let v = stub_violation(ViolationCode::MissingPiFile, "/tmp/INBOX.md");
+        let report = stub_report("alpha", vec![v.clone()]);
+        let plan = vec![RepairAction {
+            file: v.file,
+            code: v.code,
+            change: "create INBOX.md".to_owned(),
+        }];
+        let view = RepairView::from_plan(&report, &plan, false);
+        let doc = view.to_document();
+        let out = LlmRenderer::new().render(&doc);
+        assert!(out.contains("alpha"), "LLM output must contain topic");
+        assert!(
+            out.contains("missing-pi-file"),
+            "LLM output must contain violation code"
+        );
+    }
+
+    #[test]
+    fn repair_view_human_no_retired_glyph() {
+        let v = stub_violation(ViolationCode::IntentMissing, "/tmp/INTENT.md");
+        let report = stub_report("alpha", vec![v.clone()]);
+        let plan = vec![RepairAction {
+            file: v.file,
+            code: v.code,
+            change: "create placeholder".to_owned(),
+        }];
+        let view = RepairView::from_plan(&report, &plan, true);
+        let doc = view.to_document();
+        let color = ColorConfig::disabled();
+        let out = HumanRenderer::new(&color).render(&doc);
+        for glyph in ["✓", "✗", "⚠", "⏸", "🔒"] {
+            assert!(
+                !out.contains(glyph),
+                "retired glyph `{glyph}` must not appear in human output"
+            );
+        }
+    }
 }

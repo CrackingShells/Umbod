@@ -30,7 +30,9 @@ use wkas::commands::pi::init::run_init;
 use wkas::commands::pi::pause::run_pause;
 use wkas::commands::pi::priority::run_priority;
 use wkas::commands::pi::reopen::run_reopen;
-use wkas::commands::pi::repair::run_repair_to;
+use wkas::cli::OutputMode;
+use wkas::commands::pi::repair::run_repair_to_with_mode;
+use wkas::ux::color::ColorConfig;
 use wkas::commands::pi::resume::run_resume;
 use wkas::ux::error::WkasError;
 
@@ -196,11 +198,12 @@ fn pi_priority_refuses_on_topic_branch() {
 #[test]
 fn pi_repair_refuses_on_topic_branch() {
     let Some((_dir, wt)) = setup_topic_on_branch(TOPIC) else { return };
-    // Drive `run_repair_to` rather than `run_repair` so the test does
-    // not depend on global stdout. `--confirm == true` ensures the
+    // Drive `run_repair_to_with_mode` rather than spawning a binary so the
+    // test does not depend on global stdout. `--confirm == true` ensures the
     // branch-alignment refusal fires before any dry-run early return.
+    let color = ColorConfig::disabled();
     let mut sink: Vec<u8> = Vec::new();
-    let err = run_repair_to(&wt, TOPIC, true, false, &mut sink)
+    let err = run_repair_to_with_mode(&wt, TOPIC, true, OutputMode::Human, &color, &mut sink)
         .expect_err("repair must refuse off main");
     assert_refused_on_main(&err, "repair");
 }
