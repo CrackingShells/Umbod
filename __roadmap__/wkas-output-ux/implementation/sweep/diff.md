@@ -4,12 +4,12 @@
 **Pre-conditions**:
 - [ ] `show`/`log` leaves done (follow their pattern in `src/commands/pi/show.rs`, `src/commands/shared/log.rs`).
 **Success Gates**:
-- ⬜ `cargo test` + `cargo clippy -- -D warnings` pass.
-- ⬜ `diff --json` schema unchanged; existing diff JSON tests stay green.
-- ⬜ Human: per-file sections with `Block::Diff` (added lines green, removed red); the "no changes" case is a plain/`Empty` line (NOT a `✓` glyph); `→` is allowed; no retired glyph.
-- ⬜ `--format llm` terse + uncoloured.
-- ⬜ Routes output through a writer + the shared renderers (no bare `println!`).
-- ⬜ Old `println!` human blocks and inline `json!` gone.
+- ✅ `cargo test` + `cargo clippy -- -D warnings` pass.
+- ✅ `diff --json` schema unchanged; existing diff JSON tests stay green.
+- ✅ Human: per-file sections with `Block::Diff` (added lines green, removed red); the "no changes" case is a plain/`Empty` line (NOT a `✓` glyph); `→` is allowed; no retired glyph.
+- ✅ `--format llm` terse + uncoloured.
+- ✅ Routes output through a writer + the shared renderers (no bare `println!`).
+- ✅ Old `println!` human blocks and inline `json!` gone.
 **References**: Pattern `src/commands/pi/show.rs`. Current handler `src/commands/llm/diff.rs` (uses `println!` directly + a `×`/`✓` glyph in the no-change path). Canon `__canons__/wkas-output-ux/` (Ch.5 diff polarity → `c.active`/`c.halted`).
 
 ## Step 1: DiffView serialised to JSON
