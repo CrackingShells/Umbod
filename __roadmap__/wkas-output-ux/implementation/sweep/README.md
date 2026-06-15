@@ -15,7 +15,7 @@
 ## Status
 ```mermaid
 graph TD
-    show[show command]:::planned
+    show[show command]:::inprogress
     search-reports[search-reports command]:::planned
     log[log command]:::planned
     validate-repair[validate + repair commands]:::planned
@@ -37,7 +37,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `show.md` | 📄 Leaf Task | ⬜ Planned |
+| `show.md` | 📄 Leaf Task | 🔄 In Progress |
 | `search-reports.md` | 📄 Leaf Task | ⬜ Planned |
 | `log.md` | 📄 Leaf Task | ⬜ Planned |
 | `validate-repair.md` | 📄 Leaf Task | ⬜ Planned |
