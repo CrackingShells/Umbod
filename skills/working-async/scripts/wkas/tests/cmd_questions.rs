@@ -306,6 +306,89 @@ fn questions_table_when_filtered() {
 }
 
 // ===========================================================================
+// --format llm read tests
+// ===========================================================================
+
+fn run_to_string_llm(
+    root: &Path,
+    all: bool,
+    topic_filter: Option<&str>,
+    open: bool,
+    answered: bool,
+) -> String {
+    let mut buf: Vec<u8> = Vec::new();
+    run_questions_to(
+        root,
+        all,
+        topic_filter,
+        open,
+        answered,
+        None,
+        None,
+        false,
+        false,
+        OutputMode::Llm,
+        &ColorConfig::disabled(),
+        &mut buf,
+    )
+    .expect("questions llm must succeed");
+    String::from_utf8(buf).expect("utf-8 output")
+}
+
+#[test]
+fn cmd_questions_llm_digest_is_uncoloured() {
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
+
+    // Bare invocation → digest mode.
+    let out = run_to_string_llm(dir.path(), false, None, false, false);
+    assert!(
+        !out.contains('\x1b'),
+        "LLM digest must contain no ANSI escapes; got: {out:?}",
+    );
+    assert!(out.contains("alpha"), "topic slug must appear: {out}");
+    assert!(out.contains("dtype budget?"), "open Q must appear: {out}");
+    // Answered Q-002 filtered out of the digest.
+    assert!(!out.contains("batch size?"), "answered Q must not appear: {out}");
+}
+
+#[test]
+fn cmd_questions_llm_table_is_uncoloured() {
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
+
+    // --open filter → table mode.
+    let out = run_to_string_llm(dir.path(), false, None, true, false);
+    assert!(
+        !out.contains('\x1b'),
+        "LLM table must contain no ANSI escapes; got: {out:?}",
+    );
+    assert!(out.contains("alpha"), "topic must appear: {out}");
+    assert!(out.contains("dtype budget?"), "open Q must appear: {out}");
+}
+
+#[test]
+fn cmd_questions_llm_soft_question_has_tag() {
+    const Q_SOFT: &str = "\
+# Questions
+
+## Q-001 how many epochs?
+*asked: cycle-001*
+*priority: soft*
+*answer:*
+";
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_SOFT);
+
+    // Digest mode.
+    let out = run_to_string_llm(dir.path(), false, None, false, false);
+    assert!(
+        out.contains("[soft]"),
+        "soft question must have [soft] tag in LLM digest; got: {out:?}",
+    );
+}
+
+// ===========================================================================
 // Write-mode integration tests (--answer path)
 // ===========================================================================
 
