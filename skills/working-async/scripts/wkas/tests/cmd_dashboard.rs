@@ -232,14 +232,24 @@ fn cmd_show_human_renders_all_sections() {
     .unwrap();
 
     let buf = run_show_to_string(dir.path(), "story", false);
-    assert!(buf.contains("# topic: story"));
-    assert!(buf.contains("STATUS frontmatter"));
-    assert!(buf.contains("## INTENT"));
-    assert!(buf.contains("## Latest cycle"));
-    assert!(buf.contains("HANDOFF.md"));
-    assert!(buf.contains("WORKLOG.md"));
-    assert!(buf.contains("Open questions: 1"));
-    assert!(buf.contains("Q-001"));
+    // Canon-styled human output: document title is the topic slug.
+    assert!(buf.contains("story"), "topic slug must appear in output: {buf}");
+    // Status section with key-value frontmatter.
+    assert!(buf.contains("Status"), "Status section must appear: {buf}");
+    assert!(buf.contains("state:"), "state KV must appear: {buf}");
+    // Intent and cycle sections.
+    assert!(buf.contains("Intent"), "Intent section must appear: {buf}");
+    assert!(buf.contains("Latest cycle"), "Latest cycle section must appear: {buf}");
+    // HANDOFF and WORKLOG bodies are rendered via Markdown block.
+    assert!(buf.contains("HANDOFF.md"), "HANDOFF heading must appear: {buf}");
+    assert!(buf.contains("WORKLOG.md"), "WORKLOG heading must appear: {buf}");
+    // Open questions section.
+    assert!(buf.contains("Open questions"), "Open questions section must appear: {buf}");
+    assert!(buf.contains("Q-001"), "open question id must appear: {buf}");
+    // No retired glyphs.
+    for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
+        assert!(!buf.contains(g), "retired glyph `{g}` must not appear: {buf}");
+    }
 }
 
 #[test]

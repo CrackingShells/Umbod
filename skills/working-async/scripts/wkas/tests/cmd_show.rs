@@ -6,15 +6,21 @@
 //! straight back to `wkas inbox-ack --items <id>`, and the human
 //! mode must prefix each entry with the 7-hex-char short id so the
 //! agent can grep without parsing JSON.
+//!
+//! Also covers Step 3 of the wkas-output-ux sweep: all three output
+//! modes (JSON, human, LLM) derive from `ShowView`; human and LLM
+//! output go through the shared renderers.
 
 use std::fs;
 use std::path::Path;
 
 use git2::Repository;
 use tempfile::tempdir;
+use wkas::cli::OutputMode;
 use wkas::commands::llm::inbox_ack::entry_digest;
-use wkas::commands::pi::show::run_show_to;
+use wkas::commands::pi::show::{run_show_to, run_show_with_mode};
 use wkas::topics::{append_inbox, enumerate_topics};
+use wkas::ux::color::ColorConfig;
 
 /// Init a tempdir as a git repo with a single `main` commit so
 /// `enumerate_topics` and downstream commands have a real repo to
@@ -174,9 +180,84 @@ fn show_human_includes_short_inbox_ids() {
         );
     }
 
-    // Sanity: the section header is present.
+    // Sanity: an Inbox section heading is present (canon Title Case).
     assert!(
-        stdout.contains("## INBOX entries:"),
-        "human show must include the INBOX entries section; got:\n{stdout}",
+        stdout.contains("Inbox"),
+        "human show must include the Inbox section; got:\n{stdout}",
+    );
+
+    // Canon compliance: no retired glyphs.
+    for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
+        assert!(
+            !stdout.contains(g),
+            "human show must not emit retired glyph `{g}`; got:\n{stdout}",
+        );
+    }
+}
+
+#[test]
+fn show_human_section_headings_present() {
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "beta");
+
+    let mut buf: Vec<u8> = Vec::new();
+    run_show_to(dir.path(), "beta", false, &mut buf)
+        .expect("show (human) must succeed");
+    let stdout = String::from_utf8(buf).expect("show stdout must be UTF-8");
+
+    // Canon section headings (Title Case per spec).
+    for heading in &["Status", "Intent", "Latest cycle", "Open questions", "Inbox", "Recent commits"] {
+        assert!(
+            stdout.contains(heading),
+            "human show must include section heading `{heading}`; got:\n{stdout}",
+        );
+    }
+}
+
+#[test]
+fn show_llm_mode_is_uncoloured_and_has_topic_and_sections() {
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    // Add a question so we can check it surfaces in LLM output.
+    scaffold_topic_in_main(dir.path(), "llm-test");
+    fs::write(
+        dir.path()
+            .join("__threads__")
+            .join("llm-test")
+            .join("QUESTIONS.md"),
+        "# Questions\n\n## Q-001 Is the sky blue?\n*asked: cycle-001*\n*priority: hard*\n*answer:*\n\n",
+    )
+    .unwrap();
+
+    let color = ColorConfig::disabled();
+    let mut buf: Vec<u8> = Vec::new();
+    run_show_with_mode(dir.path(), "llm-test", OutputMode::Llm, &color, &mut buf)
+        .expect("show --format llm must succeed");
+    let stdout = String::from_utf8(buf).expect("show stdout must be UTF-8");
+
+    // No ANSI colour bytes.
+    assert!(
+        !stdout.contains('\x1b'),
+        "LLM show must not contain ANSI escapes; got:\n{stdout:?}",
+    );
+    // Topic appears as the title.
+    assert!(
+        stdout.contains("llm-test"),
+        "LLM show must include the topic slug; got:\n{stdout}",
+    );
+    // Section labels use `## ` prefix per LlmRenderer contract.
+    assert!(
+        stdout.contains("## Status"),
+        "LLM show must include `## Status` section; got:\n{stdout}",
+    );
+    assert!(
+        stdout.contains("## Open questions"),
+        "LLM show must include open-questions section; got:\n{stdout}",
+    );
+    // The open question itself must appear.
+    assert!(
+        stdout.contains("Q-001"),
+        "LLM show must surface the open question id; got:\n{stdout}",
     );
 }
