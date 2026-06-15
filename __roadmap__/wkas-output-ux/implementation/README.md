@@ -15,7 +15,7 @@
 ## Status
 ```mermaid
 graph TD
-    renderers[Human / LLM / markdown renderers]:::inprogress
+    renderers[Human / LLM / markdown renderers]:::done
     sweep[Per-command sweep]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -27,7 +27,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `renderers.md` | 📄 Leaf Task | 🔄 In Progress |
+| `renderers.md` | 📄 Leaf Task | ✅ Done |
 | `sweep/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
