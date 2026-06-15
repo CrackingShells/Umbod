@@ -1,5 +1,10 @@
 //! Terminal-aware ANSI styling for `wkas` read commands.
 //!
+//! This is the single colour-decision authority for the entire `wkas`
+//! binary. All tier-based painting for renderers should use
+//! [`ColorConfig::paint_tier`]; state-specific painting uses
+//! [`paint_state`]; path painting uses [`paint_path`].
+//!
 //! Resolution order for "should I emit colour escapes?":
 //!
 //! 1. The caller-supplied `--no-color` flag from the global CLI surface
@@ -10,6 +15,9 @@
 //!    by tests via writer-aware entry points), styling is disabled.
 //! 4. Otherwise, styling is enabled.
 //!
+//! [`detect`] is the single decision entry point; call it once at
+//! dispatch time and thread the resulting [`ColorConfig`] everywhere.
+//!
 //! The module also parses `LS_COLORS` so future renderers can colour
 //! filesystem paths with the user's existing palette. The current
 //! consumers (`status`, `show`, `asks`, `next`, `log`, `validate`,
@@ -19,13 +27,13 @@
 //!
 //! ## Relationship to [`crate::commands::pi::style`]
 //!
-//! `commands::pi::style` is the per-tier styler used by the dashboard
-//! row renderer. It still works and is still called from
-//! [`crate::commands::pi::status::run_status_to`]. The new
-//! [`ColorConfig`] is the cross-cutting *configuration* object: it
-//! decides whether colour is on, parses `LS_COLORS`, and feeds the
-//! per-tier paint helpers in this module. The two layers are
-//! complementary — `style::Styler` paints, `ColorConfig` decides.
+//! `commands::pi::style` carries the original [`crate::commands::pi::style::Styler`]
+//! used by the dashboard row renderer. It still works and is still called
+//! from [`crate::commands::pi::status::run_status_to`]. This module is
+//! the cross-cutting *authority*: it decides whether colour is on, parses
+//! `LS_COLORS`, and exposes [`ColorConfig::paint_tier`] with the same
+//! canon SGR codes. Consumers migrate to [`ColorConfig::paint_tier`]
+//! during the sweep; `style::Styler` is deleted in the verification node.
 
 use std::collections::HashMap;
 use std::env;
@@ -72,6 +80,59 @@ impl ColorConfig {
             ls_colors: None,
         }
     }
+
+    /// Paint `text` with the canon SGR colour for `tier`.
+    ///
+    /// Returns `text` unchanged when `self.enabled` is `false` or
+    /// when `tier` is [`Tier::Plain`].
+    ///
+    /// SGR code → tier mapping (canon colour roles):
+    ///
+    /// | Tier    | SGR | Colour              |
+    /// |---------|-----|---------------------|
+    /// | Active  | 32  | green               |
+    /// | Warn    | 33  | yellow              |
+    /// | Bad     | 31  | red                 |
+    /// | Muted   | 90  | bright-black / grey |
+    /// | Plain   | —   | (no wrapping)       |
+    #[must_use]
+    pub fn paint_tier(&self, tier: Tier, text: &str) -> String {
+        if !self.enabled || matches!(tier, Tier::Plain) {
+            // BORROW: `to_owned()` converts the `&str` to an owned
+            // `String` so the return type is uniform across branches.
+            return text.to_owned();
+        }
+        let code = match tier {
+            Tier::Active => "32", // green
+            Tier::Warn => "33",   // yellow
+            Tier::Bad => "31",    // red
+            Tier::Muted => "90",  // bright-black / grey
+            Tier::Plain => "0",   // unreachable; handled above
+        };
+        format!("\x1b[{code}m{text}\x1b[0m")
+    }
+}
+
+/// Semantic colour tier used by [`ColorConfig::paint_tier`].
+///
+/// Mirrors [`crate::commands::pi::style::Tier`] so renderers can migrate
+/// to the single-authority API without a breaking name change. The
+/// per-tier SGR codes are the canon colour roles from the output canon
+/// (`active=green32, warn=yellow33, bad=red31, muted=grey90`).
+// EXHAUSTIVE: tier names are the public colour contract for all renderers;
+// adding a tier is a deliberate canon change, not a silent extension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tier {
+    /// Active topics / fresh signals — green (SGR 32).
+    Active,
+    /// Needs-pi-review / near-stall — yellow (SGR 33).
+    Warn,
+    /// Blocked / stalled / escalated — red (SGR 31).
+    Bad,
+    /// Paused / closed — bright-black / grey (SGR 90).
+    Muted,
+    /// No styling; text passes through unchanged.
+    Plain,
 }
 
 /// Detect whether ANSI escapes should be emitted.
@@ -244,4 +305,70 @@ fn lookup_path_sgr(p: &Path, cfg: &ColorConfig) -> Option<String> {
     }
     let key = if p.is_dir() { "di" } else { "fi" };
     palette.get(key).cloned()
+}
+
+// ===========================================================================
+// Unit tests
+// ===========================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Verify that `paint_tier(Tier::Active, "active")` wraps in the
+    /// canonical green SGR sequence when colour is enabled, and returns
+    /// the bare text when disabled.
+    #[test]
+    fn paint_tier_active_enabled_wraps_green() {
+        let cfg = ColorConfig {
+            enabled: true,
+            ls_colors: None,
+        };
+        let result = cfg.paint_tier(Tier::Active, "active");
+        assert_eq!(result, "\x1b[32mactive\x1b[0m");
+    }
+
+    #[test]
+    fn paint_tier_disabled_returns_plain() {
+        let cfg = ColorConfig::disabled();
+        let result = cfg.paint_tier(Tier::Active, "active");
+        assert_eq!(result, "active");
+    }
+
+    #[test]
+    fn paint_tier_plain_never_wraps() {
+        let cfg = ColorConfig {
+            enabled: true,
+            ls_colors: None,
+        };
+        let result = cfg.paint_tier(Tier::Plain, "plain text");
+        assert_eq!(result, "plain text");
+    }
+
+    #[test]
+    fn paint_tier_warn_wraps_yellow() {
+        let cfg = ColorConfig {
+            enabled: true,
+            ls_colors: None,
+        };
+        assert_eq!(cfg.paint_tier(Tier::Warn, "warn"), "\x1b[33mwarn\x1b[0m");
+    }
+
+    #[test]
+    fn paint_tier_bad_wraps_red() {
+        let cfg = ColorConfig {
+            enabled: true,
+            ls_colors: None,
+        };
+        assert_eq!(cfg.paint_tier(Tier::Bad, "bad"), "\x1b[31mbad\x1b[0m");
+    }
+
+    #[test]
+    fn paint_tier_muted_wraps_grey() {
+        let cfg = ColorConfig {
+            enabled: true,
+            ls_colors: None,
+        };
+        assert_eq!(cfg.paint_tier(Tier::Muted, "muted"), "\x1b[90mmuted\x1b[0m");
+    }
 }
