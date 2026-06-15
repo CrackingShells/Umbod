@@ -233,28 +233,6 @@ pub fn run_log_to<W: std::io::Write>(
     run_log_to_writer(project_root, topic_slug, cycle, mode, &color, out)
 }
 
-/// Same as [`run_log`] but writes into the supplied writer and accepts
-/// an explicit [`OutputMode`] and [`ColorConfig`].
-///
-/// This is the primary entry point for tests that need to control the
-/// output mode (e.g. LLM mode tests).
-///
-/// # Errors
-///
-/// See [`run_log`]. Additionally returns I/O errors from `out`.
-// Exposed as `pub` for integration tests that need all three modes.
-#[allow(dead_code)]
-pub fn run_log_with_mode<W: std::io::Write>(
-    project_root: &Path,
-    topic_slug: &str,
-    cycle: Option<u32>,
-    mode: OutputMode,
-    color: &ColorConfig,
-    out: &mut W,
-) -> Result<()> {
-    run_log_to_writer(project_root, topic_slug, cycle, mode, color, out)
-}
-
 /// Internal implementation shared by all public entry points.
 fn run_log_to_writer<W: std::io::Write>(
     project_root: &Path,
