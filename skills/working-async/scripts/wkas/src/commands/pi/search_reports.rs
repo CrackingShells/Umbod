@@ -95,8 +95,9 @@ impl SearchReportsView {
 
         for hit in &self.hits {
             let path = PathBuf::from(&hit.path);
-            // Section heading: the file path via Field::Path (paint_path).
-            let meta = format!("topic={}  name={}", hit.topic, hit.name_segment);
+            // Path rendered via Field::Path so HumanRenderer calls
+            // paint_path on it (canonical cyan / LS_COLORS colour).
+            let meta_label = format!("topic={}  name={}", hit.topic, hit.name_segment);
             let match_items: Vec<String> = hit
                 .matches
                 .iter()
@@ -104,22 +105,29 @@ impl SearchReportsView {
                 .collect();
 
             doc.push(Block::Section {
+                // Section title carries the file path as a plain string for
+                // the heading; the Field::Path entry below drives paint_path.
                 title: path.display().to_string(),
                 blocks: vec![
-                    // Dim meta line: topic= name=
-                    Block::KeyValues(vec![(
-                        "meta".to_owned(),
-                        Field::Plain(meta),
-                    )]),
-                    // Matched lines as a list
+                    // Path as Field::Path → paint_path (coloured paths).
+                    // Dim meta below it: topic= name= as plain label.
+                    Block::KeyValues(vec![
+                        (
+                            "path".to_owned(),
+                            Field::Path(path.clone()),
+                        ),
+                        (
+                            "meta".to_owned(),
+                            Field::Plain(meta_label),
+                        ),
+                    ]),
+                    // Matched lines as a list: `N: text`
                     Block::List {
                         ordered: false,
                         items: match_items,
                     },
                 ],
-                // Use Field::Path so HumanRenderer can colour the path
-                // via paint_path in the section heading.
-                accent: Some(Field::Path(path)),
+                accent: None,
             });
         }
 
@@ -515,6 +523,7 @@ mod tests {
     fn human_mode_contains_path_and_match_line() {
         let view = one_hit_view();
         let doc = view.to_document();
+        // Colour disabled: verify path text and match text appear.
         let out = HumanRenderer::new(&ColorConfig::disabled()).render(&doc);
         assert!(
             out.contains("01-analysis-baseline_v1.md"),
@@ -523,6 +532,23 @@ mod tests {
         assert!(
             out.contains("Disulfide bond pattern looks canonical."),
             "human output must contain the matched text; got: {out:?}",
+        );
+    }
+
+    #[test]
+    fn human_mode_path_coloured_via_paint_path() {
+        let view = one_hit_view();
+        let doc = view.to_document();
+        // Colour enabled: paint_path wraps in cyan (SGR 36) or LS_COLORS code.
+        let out = HumanRenderer::new(&color_on()).render(&doc);
+        assert!(
+            out.contains("01-analysis-baseline_v1.md"),
+            "coloured output must contain the filename; got: {out:?}",
+        );
+        // paint_path uses default cyan (36) when no LS_COLORS entry matches.
+        assert!(
+            out.contains("\x1b[36m"),
+            "path must be wrapped in cyan via paint_path; got: {out:?}",
         );
     }
 
