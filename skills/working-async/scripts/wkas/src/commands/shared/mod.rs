@@ -3,10 +3,16 @@
 //! Read-side commands routed through this module are also re-surfaced under
 //! the PI heading in [`crate::cli`] for discoverability; the canonical
 //! implementations will live here once they exist.
+//!
+//! Every shim now accepts a resolved [`OutputMode`] and a [`ColorConfig`]
+//! threaded from `dispatch`; the inner `run_*` functions continue to
+//! receive `json: bool` and `no_color: bool` derived from those values.
 
 use anyhow::{Context as _, Result};
 
+use crate::cli::OutputMode;
 use crate::questions::QuestionsError;
+use crate::ux::color::ColorConfig;
 use crate::ux::error::WkasError;
 
 pub mod log;
@@ -20,6 +26,16 @@ pub mod questions;
 /// Returns [`anyhow::Error`] if [`std::env::current_dir`] fails.
 fn cwd_project_root() -> Result<std::path::PathBuf> {
     std::env::current_dir().context("failed to read current working directory")
+}
+
+/// Derive `json: bool` from the resolved [`OutputMode`].
+///
+/// `Json` mode → `true`; all other modes → `false`. Bridges the new
+/// `OutputMode`-based dispatch into the existing `json: bool` handler
+/// parameters until the sweep leaves migrate fully.
+#[inline]
+fn is_json(mode: OutputMode) -> bool {
+    matches!(mode, OutputMode::Json)
 }
 
 /// Map a [`QuestionsError`] to a [`WkasError`] for the questions
@@ -57,9 +73,9 @@ pub fn map_questions_error(topic: &str, err: QuestionsError) -> WkasError {
 /// # Errors
 ///
 /// Propagates any error from [`log::run_log`].
-pub fn log(topic: &str, cycle: Option<u32>, json: bool) -> Result<()> {
+pub fn log(topic: &str, cycle: Option<u32>, mode: OutputMode, _color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    log::run_log(&root, topic, cycle, json)
+    log::run_log(&root, topic, cycle, is_json(mode))
 }
 
 /// `wkas questions [--all | --topic X] [--open | --answered]
@@ -79,9 +95,21 @@ pub fn questions(
     answer: Option<&str>,
     overwrite: bool,
     append: bool,
-    json: bool,
-    no_color: bool,
+    mode: OutputMode,
+    color: &ColorConfig,
 ) -> Result<()> {
     let root = cwd_project_root()?;
-    questions::run_questions(&root, all, topic, open, answered, id, answer, overwrite, append, json, no_color)
+    questions::run_questions(
+        &root,
+        all,
+        topic,
+        open,
+        answered,
+        id,
+        answer,
+        overwrite,
+        append,
+        is_json(mode),
+        !color.enabled(),
+    )
 }
