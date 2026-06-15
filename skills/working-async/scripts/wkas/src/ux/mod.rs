@@ -1,7 +1,6 @@
 //! Cross-cutting UX helpers shared by every `wkas` subcommand.
 //!
-//! Three submodules cover the polish surface defined by the
-//! `cmd_ux_polish` leaf:
+//! Submodules:
 //!
 //! - [`color`]: terminal-aware ANSI styling with `NO_COLOR`,
 //!   `--no-color`, isatty, and `LS_COLORS` honoured.
@@ -12,8 +11,11 @@
 //!   summary.
 //! - [`error`]: the [`error::WkasError`] taxonomy that `main.rs`
 //!   formats to stderr with stable error codes and exit codes.
+//! - [`render`]: the render-from-model foundation — [`render::Document`],
+//!   [`render::Block`], [`render::Field`] and per-format renderers.
 
 pub mod color;
 pub mod error;
 pub mod json;
+pub mod render;
 pub mod symbols;
