@@ -26,7 +26,7 @@ graph TD
     wake[wake command]:::done
     mutating-summaries[13 mutating-command summaries]:::done
     errors[error formatter]:::done
-    verification[Consistency + test verification]:::planned
+    verification[Consistency + test verification]:::inprogress
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -48,7 +48,7 @@ graph TD
 | `wake.md` | 📄 Leaf Task | ✅ Done |
 | `mutating-summaries.md` | 📄 Leaf Task | ✅ Done |
 | `errors.md` | 📄 Leaf Task | ✅ Done |
-| `verification/` | 📁 Directory | ⬜ Planned |
+| `verification/` | 📁 Directory | 🔄 In Progress |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
