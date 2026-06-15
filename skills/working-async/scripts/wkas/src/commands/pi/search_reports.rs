@@ -6,33 +6,130 @@
 //! `__reports__/<topic>/`. The `--type` filter does **prefix match**
 //! on the `<name>` segment (i.e. ignoring the `<round>-` prefix and
 //! the `_v<version>.md` suffix).
+//!
+//! ## Architecture
+//!
+//! One [`SearchReportsView`] is the single data source for all three
+//! output modes: JSON serialises it directly via `serde`, human and LLM
+//! faces are derived from [`SearchReportsView::to_document`] and passed
+//! to [`crate::ux::render::human::HumanRenderer`] /
+//! [`crate::ux::render::llm::LlmRenderer`] respectively.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use serde_json::json;
+use serde::Serialize;
 use walkdir::WalkDir;
 
-use crate::cli::ReportType;
+use crate::cli::{OutputMode, ReportType};
+use crate::ux::color::ColorConfig;
+use crate::ux::render::doc::{Block, Document, Field};
+use crate::ux::render::human::HumanRenderer;
+use crate::ux::render::llm::LlmRenderer;
 
-/// One file's matches.
-#[derive(Debug, Clone)]
-struct FileHit {
-    path: PathBuf,
-    topic: String,
-    name_segment: String,
-    matches: Vec<MatchLine>,
-}
+// ---------------------------------------------------------------------------
+// SearchReportsView — the single source of truth
+// ---------------------------------------------------------------------------
 
-/// One line that matched the query.
-#[derive(Debug, Clone)]
-struct MatchLine {
+/// One matched line inside a file hit.
+///
+/// Field names match the previous `json!` payload so the JSON schema
+/// is byte-stable for any existing consumer.
+#[derive(Debug, Clone, Serialize)]
+pub struct MatchLineView {
     /// 1-based line number.
-    line: u32,
+    pub line: u32,
     /// Verbatim line text (trim_end).
-    text: String,
+    pub text: String,
 }
+
+/// One file's search results.
+///
+/// Field names and ordering match the previous inline `json!` output
+/// (`path`, `topic`, `name_segment`, `matches`) so no JSON consumer
+/// is broken.
+#[derive(Debug, Clone, Serialize)]
+pub struct FileHitView {
+    /// Absolute path to the report file.
+    pub path: String,
+    /// Topic directory name (the component just below `__reports__/`).
+    pub topic: String,
+    /// Name segment extracted from `<round>-<name>_v<version>.md`.
+    pub name_segment: String,
+    /// Matched lines within the file.
+    pub matches: Vec<MatchLineView>,
+}
+
+/// Complete, typed view of a `wkas search-reports` result.
+///
+/// This is the single source of truth for all three output modes:
+/// - `--json`: `serde_json::to_string_pretty(&view.hits)` — schema
+///   unchanged (array of `{path, topic, name_segment, matches[{line,text}]}`).
+/// - `--format human`: [`SearchReportsView::to_document`] → [`HumanRenderer`].
+/// - `--format llm`: [`SearchReportsView::to_document`] → [`LlmRenderer`].
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchReportsView {
+    /// Per-file hits; serialised directly as a JSON array.
+    pub hits: Vec<FileHitView>,
+    /// The query string (kept for the empty-result message).
+    #[serde(skip)]
+    pub query: String,
+}
+
+impl SearchReportsView {
+    /// Derive the presentation [`Document`] consumed by human and LLM
+    /// renderers. The JSON shape is never altered here — only the view
+    /// data is re-expressed as semantic blocks.
+    #[must_use]
+    pub fn to_document(&self) -> Document {
+        let mut doc = Document::new(None);
+
+        if self.hits.is_empty() {
+            doc.push(Block::Empty(format!(
+                "no matches for `{}`",
+                self.query
+            )));
+            return doc;
+        }
+
+        for hit in &self.hits {
+            let path = PathBuf::from(&hit.path);
+            // Section heading: the file path via Field::Path (paint_path).
+            let meta = format!("topic={}  name={}", hit.topic, hit.name_segment);
+            let match_items: Vec<String> = hit
+                .matches
+                .iter()
+                .map(|m| format!("{}: {}", m.line, m.text))
+                .collect();
+
+            doc.push(Block::Section {
+                title: path.display().to_string(),
+                blocks: vec![
+                    // Dim meta line: topic= name=
+                    Block::KeyValues(vec![(
+                        "meta".to_owned(),
+                        Field::Plain(meta),
+                    )]),
+                    // Matched lines as a list
+                    Block::List {
+                        ordered: false,
+                        items: match_items,
+                    },
+                ],
+                // Use Field::Path so HumanRenderer can colour the path
+                // via paint_path in the section heading.
+                accent: Some(Field::Path(path)),
+            });
+        }
+
+        doc
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public entry points
+// ---------------------------------------------------------------------------
 
 /// Run `wkas search-reports`, writing to stdout.
 ///
@@ -50,20 +147,28 @@ pub fn run_search_reports(
     query: &str,
     topic_filter: Option<&str>,
     type_filter: Option<ReportType>,
-    json_mode: bool,
+    mode: OutputMode,
+    color: &ColorConfig,
 ) -> Result<()> {
     let mut stdout = std::io::stdout();
-    run_search_reports_to(
+    run_search_reports_to_writer(
         project_root,
         query,
         topic_filter,
         type_filter,
-        json_mode,
+        mode,
+        color,
         &mut stdout,
     )
 }
 
-/// Same as [`run_search_reports`] but writes into the supplied writer.
+/// Same as [`run_search_reports`] but accepts `json_mode: bool` for
+/// backward compatibility with existing integration tests.
+///
+/// `true` → [`OutputMode::Json`]; `false` → [`OutputMode::Human`]
+/// with colour disabled (no TTY context is available here).
+/// Tests that need LLM mode or a live [`ColorConfig`] should use
+/// [`run_search_reports_with_mode`] directly.
 ///
 /// # Errors
 ///
@@ -76,54 +181,153 @@ pub fn run_search_reports_to<W: std::io::Write>(
     json_mode: bool,
     out: &mut W,
 ) -> Result<()> {
+    let mode = if json_mode {
+        OutputMode::Json
+    } else {
+        OutputMode::Human
+    };
+    let color = ColorConfig::disabled();
+    run_search_reports_to_writer(
+        project_root,
+        query,
+        topic_filter,
+        type_filter,
+        mode,
+        &color,
+        out,
+    )
+}
+
+/// Same as [`run_search_reports`] but writes into the supplied writer
+/// and accepts an explicit [`OutputMode`] and [`ColorConfig`].
+///
+/// This is the primary entry point for tests that need to control the
+/// output mode (e.g. LLM mode tests).
+///
+/// # Errors
+///
+/// See [`run_search_reports`]. Additionally returns I/O errors from `out`.
+pub fn run_search_reports_with_mode<W: std::io::Write>(
+    project_root: &Path,
+    query: &str,
+    topic_filter: Option<&str>,
+    type_filter: Option<ReportType>,
+    mode: OutputMode,
+    color: &ColorConfig,
+    out: &mut W,
+) -> Result<()> {
+    run_search_reports_to_writer(
+        project_root,
+        query,
+        topic_filter,
+        type_filter,
+        mode,
+        color,
+        out,
+    )
+}
+
+/// Internal implementation shared by all public entry points.
+fn run_search_reports_to_writer<W: std::io::Write>(
+    project_root: &Path,
+    query: &str,
+    topic_filter: Option<&str>,
+    type_filter: Option<ReportType>,
+    mode: OutputMode,
+    color: &ColorConfig,
+    out: &mut W,
+) -> Result<()> {
+    let view = build_search_reports_view(project_root, query, topic_filter, type_filter)?;
+
+    match mode {
+        OutputMode::Json => {
+            // Serialise only the hits array — the JSON schema is the array,
+            // not the wrapper struct, so consumers see an unchanged contract.
+            writeln!(
+                out,
+                "{}",
+                serde_json::to_string_pretty(&view.hits)
+                    .unwrap_or_else(|_| "[]".to_owned()),
+            )?;
+        }
+        OutputMode::Human => {
+            let doc = view.to_document();
+            let rendered = HumanRenderer::new(color).render(&doc);
+            write!(out, "{rendered}")?;
+        }
+        OutputMode::Llm => {
+            let doc = view.to_document();
+            let rendered = LlmRenderer::new().render(&doc);
+            write!(out, "{rendered}")?;
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Data gathering
+// ---------------------------------------------------------------------------
+
+/// Gather all per-file hits into a [`SearchReportsView`].
+///
+/// # Errors
+///
+/// Returns [`anyhow::Error`] for any filesystem walk failure that
+/// is not "directory missing".
+fn build_search_reports_view(
+    project_root: &Path,
+    query: &str,
+    topic_filter: Option<&str>,
+    type_filter: Option<ReportType>,
+) -> Result<SearchReportsView> {
     let reports_root = project_root.join("__reports__");
-    let hits = if reports_root.is_dir() {
+    let raw_hits = if reports_root.is_dir() {
         walk_reports(&reports_root, query, topic_filter, type_filter)?
     } else {
         Vec::new()
     };
 
-    if json_mode {
-        let payload: Vec<serde_json::Value> = hits
-            .iter()
-            .map(|h| {
-                json!({
-                    "path": h.path.display().to_string(),
-                    "topic": h.topic,
-                    "name_segment": h.name_segment,
-                    "matches": h.matches
-                        .iter()
-                        .map(|m| json!({
-                            "line": m.line,
-                            "text": m.text,
-                        }))
-                        .collect::<Vec<_>>(),
+    let hits: Vec<FileHitView> = raw_hits
+        .into_iter()
+        .map(|h| FileHitView {
+            path: h.path.display().to_string(),
+            topic: h.topic,
+            name_segment: h.name_segment,
+            matches: h
+                .matches
+                .into_iter()
+                .map(|m| MatchLineView {
+                    line: m.line,
+                    text: m.text,
                 })
-            })
-            .collect();
-        writeln!(
-            out,
-            "{}",
-            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "[]".to_owned()),
-        )?;
-    } else {
-        if hits.is_empty() {
-            writeln!(out, "no matches for query `{query}`")?;
-        }
-        for h in &hits {
-            writeln!(
-                out,
-                "{path}  [topic={topic}, name={name}]",
-                path = h.path.display(),
-                topic = h.topic,
-                name = h.name_segment,
-            )?;
-            for m in &h.matches {
-                writeln!(out, "  {line}: {text}", line = m.line, text = m.text)?;
-            }
-        }
-    }
-    Ok(())
+                .collect(),
+        })
+        .collect();
+
+    Ok(SearchReportsView {
+        hits,
+        query: query.to_owned(),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Private helpers
+// ---------------------------------------------------------------------------
+
+/// One file's matches (internal, pre-view representation).
+struct FileHit {
+    path: PathBuf,
+    topic: String,
+    name_segment: String,
+    matches: Vec<MatchLine>,
+}
+
+/// One line that matched the query (internal).
+struct MatchLine {
+    /// 1-based line number.
+    line: u32,
+    /// Verbatim line text (trim_end).
+    text: String,
 }
 
 /// Walk `<reports_root>/<topic>/<round>-<name>_v<version>.md` and
@@ -242,5 +446,137 @@ fn strip_version_suffix(rest: &str) -> Option<String> {
         Some(name.to_owned())
     } else {
         None
+    }
+}
+
+// ===========================================================================
+// Unit tests
+// ===========================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ux::color::{detect_for_writer, ColorConfig};
+
+    fn color_on() -> ColorConfig {
+        detect_for_writer(false, true)
+    }
+
+    /// Build a minimal [`SearchReportsView`] with one hit for unit tests.
+    fn one_hit_view() -> SearchReportsView {
+        SearchReportsView {
+            hits: vec![FileHitView {
+                path: "/tmp/__reports__/alpha/01-analysis-baseline_v1.md".to_owned(),
+                topic: "alpha".to_owned(),
+                name_segment: "analysis-baseline".to_owned(),
+                matches: vec![
+                    MatchLineView {
+                        line: 3,
+                        text: "Disulfide bond pattern looks canonical.".to_owned(),
+                    },
+                ],
+            }],
+            query: "Disulfide".to_owned(),
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // to_document: structural shape
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn to_document_one_hit_produces_one_section() {
+        let view = one_hit_view();
+        let doc = view.to_document();
+        let section_count = doc
+            .blocks
+            .iter()
+            .filter(|b| matches!(b, Block::Section { .. }))
+            .count();
+        assert_eq!(section_count, 1, "one hit must produce exactly one section");
+    }
+
+    #[test]
+    fn to_document_empty_produces_empty_block() {
+        let view = SearchReportsView {
+            hits: Vec::new(),
+            query: "needle".to_owned(),
+        };
+        let doc = view.to_document();
+        let has_empty = doc.blocks.iter().any(|b| matches!(b, Block::Empty(_)));
+        assert!(has_empty, "zero hits must produce an Empty block");
+    }
+
+    // -----------------------------------------------------------------------
+    // Human renderer: path presence and match line presence
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn human_mode_contains_path_and_match_line() {
+        let view = one_hit_view();
+        let doc = view.to_document();
+        let out = HumanRenderer::new(&ColorConfig::disabled()).render(&doc);
+        assert!(
+            out.contains("01-analysis-baseline_v1.md"),
+            "human output must contain the filename; got: {out:?}",
+        );
+        assert!(
+            out.contains("Disulfide bond pattern looks canonical."),
+            "human output must contain the matched text; got: {out:?}",
+        );
+    }
+
+    #[test]
+    fn human_mode_no_retired_glyph() {
+        let view = one_hit_view();
+        let doc = view.to_document();
+        // Test with colour on to catch any inadvertent glyph insertion.
+        let out = HumanRenderer::new(&color_on()).render(&doc);
+        for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
+            assert!(
+                !out.contains(g),
+                "retired glyph `{g}` must not appear in human output; got: {out:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn human_mode_empty_result_contains_no_matches() {
+        let view = SearchReportsView {
+            hits: Vec::new(),
+            query: "needle".to_owned(),
+        };
+        let doc = view.to_document();
+        let out = HumanRenderer::new(&ColorConfig::disabled()).render(&doc);
+        assert!(
+            out.contains("no matches"),
+            "empty result must say 'no matches'; got: {out:?}",
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // LLM renderer: terse and uncoloured
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn llm_mode_is_uncoloured() {
+        let view = one_hit_view();
+        let doc = view.to_document();
+        let out = LlmRenderer::new().render(&doc);
+        assert!(
+            !out.contains('\x1b'),
+            "LLM output must contain no ANSI escapes; got: {out:?}",
+        );
+    }
+
+    #[test]
+    fn llm_mode_contains_match_text() {
+        let view = one_hit_view();
+        let doc = view.to_document();
+        let out = LlmRenderer::new().render(&doc);
+        assert!(
+            out.contains("Disulfide"),
+            "LLM output must contain the matched text; got: {out:?}",
+        );
     }
 }

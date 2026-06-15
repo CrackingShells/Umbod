@@ -214,8 +214,8 @@ pub fn search_reports(
     topic: Option<&str>,
     report_type: Option<ReportType>,
     mode: OutputMode,
-    _color: &ColorConfig,
+    color: &ColorConfig,
 ) -> Result<()> {
     let root = cwd_project_root()?;
-    search_reports::run_search_reports(&root, query, topic, report_type, is_json(mode))
+    search_reports::run_search_reports(&root, query, topic, report_type, mode, color)
 }
