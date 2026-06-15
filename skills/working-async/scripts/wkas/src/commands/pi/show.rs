@@ -558,6 +558,10 @@ fn recent_commits_for(project_root: &Path, topic: &Topic) -> Result<Vec<CommitRo
 }
 
 /// Convert a parsed [`Question`] into the serialisable [`ShowQuestion`] row.
+///
+/// Replaces the previous `question_json` helper that returned a raw
+/// `serde_json::Value`; the typed view lets serde drive serialisation
+/// deterministically instead of constructing the JSON manually.
 fn question_to_view(q: &Question) -> ShowQuestion {
     let priority_label = match q.priority {
         QuestionPriority::Hard => "hard",
