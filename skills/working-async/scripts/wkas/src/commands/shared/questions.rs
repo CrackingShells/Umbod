@@ -57,7 +57,7 @@ use crate::state::TopicState;
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
 use crate::ux::error::WkasError;
-use crate::ux::json::render_summary;
+use crate::ux::json::{render_summary, SummaryArgs};
 use crate::ux::render::doc::{Block, Document, Field};
 use crate::ux::render::human::HumanRenderer;
 use crate::ux::render::llm::LlmRenderer;
@@ -629,7 +629,16 @@ pub fn run_questions_to<W: std::io::Write>(
         writeln!(
             out,
             "{}",
-            render_summary("questions", Some(topic_slug), &verb_object, &details_human, details_json, mode, color, None),
+            render_summary(SummaryArgs {
+                command: "questions",
+                topic: Some(topic_slug),
+                verb_object: &verb_object,
+                details_human: &details_human,
+                details_json,
+                mode,
+                color,
+                transition: None,
+            }),
         )?;
         return Ok(());
     }

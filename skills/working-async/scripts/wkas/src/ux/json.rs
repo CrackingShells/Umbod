@@ -117,39 +117,53 @@ impl<'a> ErrEnvelope<'a> {
 /// human renderer's `GUTTER_GLYPH` constant.
 const GUTTER_GLYPH: &str = "▏";
 
+/// Arguments bundle for [`render_summary`].
+///
+/// Grouping the per-call arguments into a struct keeps the call-site
+/// readable and stays within Clippy's `too_many_arguments` limit.
+pub struct SummaryArgs<'a> {
+    /// Subcommand name (kebab-case), forwarded to [`OkEnvelope::command`].
+    pub command: &'a str,
+    /// Topic slug, forwarded to [`OkEnvelope::topic`]. `None` for
+    /// cross-topic commands.
+    pub topic: Option<&'a str>,
+    /// Short human/LLM label: `"<verb> <object>"`, e.g. `"init topic foo"`.
+    pub verb_object: &'a str,
+    /// Human/LLM-form details string rendered after the colon.
+    pub details_human: &'a str,
+    /// Structured JSON payload for the [`OkEnvelope::details`] field.
+    pub details_json: Value,
+    /// Output mode, determines which branch of the formatter fires.
+    pub mode: OutputMode,
+    /// Colour configuration. Pass [`ColorConfig::disabled()`] in tests.
+    pub color: &'a ColorConfig,
+    /// Optional typed `(from, to)` pair for state/priority transitions.
+    /// When `Some`, the human branch paints each endpoint via [`paint_field`]
+    /// and joins them with ` → `. Ignored by the JSON and LLM branches.
+    pub transition: Option<(&'a Field, &'a Field)>,
+}
+
 /// Format a mutating-command success summary as a single line.
 ///
 /// - [`OutputMode::Json`] → single-line compact [`OkEnvelope`] (UNCHANGED).
 /// - [`OutputMode::Human`] → green gutter `▏ ` (via `Severity::Ok` accent)
 ///   followed by `<verb_object>: <details_human>` (no `✓` glyph).
-///   When `transition` is `Some((from, to))` the `details_human` string is
-///   replaced by `<from_coloured> → <to_coloured>` so state/priority words
-///   carry their canonical colour.
+///   When [`SummaryArgs::transition`] is `Some((from, to))` the details are
+///   replaced by `<from_coloured> → <to_coloured>`.
 /// - [`OutputMode::Llm`] → terse plain `<verb_object>: <details_human>`
 ///   (no gutter, no colour).
-///
-/// `details_human` is the human/LLM-form details string (whatever the
-/// handler wants to surface after the colon). `details_json` is the
-/// structured payload that goes into [`OkEnvelope::details`]. Keeping
-/// the two formats separate lets the human form stay visually compact
-/// while the JSON form preserves rich structure.
-///
-/// `transition` is an optional pair of typed [`Field`] values representing
-/// the `(from, to)` endpoints of a state-change or priority-change
-/// operation. When `Some`, the human renderer paints each endpoint via
-/// [`paint_field`] and joins them with a plain ` → `. Ignored by the JSON
-/// and LLM branches (they use `details_human` / `details_json` directly).
 #[must_use]
-pub fn render_summary(
-    command: &str,
-    topic: Option<&str>,
-    verb_object: &str,
-    details_human: &str,
-    details_json: Value,
-    mode: OutputMode,
-    color: &ColorConfig,
-    transition: Option<(&Field, &Field)>,
-) -> String {
+pub fn render_summary(args: SummaryArgs<'_>) -> String {
+    let SummaryArgs {
+        command,
+        topic,
+        verb_object,
+        details_human,
+        details_json,
+        mode,
+        color,
+        transition,
+    } = args;
     match mode {
         OutputMode::Json => {
             let env = match topic {

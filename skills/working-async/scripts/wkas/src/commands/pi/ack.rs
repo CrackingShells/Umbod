@@ -59,7 +59,7 @@ use crate::state::{
 };
 use crate::cli::OutputMode;
 use crate::ux::color::ColorConfig;
-use crate::ux::json::render_summary;
+use crate::ux::json::{render_summary, SummaryArgs};
 
 /// Short label for each of the four PI-mailbox files. The `(stem,
 /// filename)` pairing lets the commit-summary builder spell the
@@ -414,6 +414,15 @@ fn print_ack_summary(topic: &str, state: TopicState, outcome: &CommitOutcome, mo
     };
     println!(
         "{}",
-        render_summary("ack", Some(topic), &verb_object, &details_human, details_json, mode, color, None),
+        render_summary(SummaryArgs {
+            command: "ack",
+            topic: Some(topic),
+            verb_object: &verb_object,
+            details_human: &details_human,
+            details_json,
+            mode,
+            color,
+            transition: None,
+        }),
     );
 }

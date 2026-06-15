@@ -55,7 +55,7 @@ use crate::commits::{format_message, CommitType};
 use crate::git_ops::{install_precommit_hook, HookInstallResult};
 use crate::gitignore::ensure_gitignore_entries;
 use crate::ux::color::ColorConfig;
-use crate::ux::json::render_summary;
+use crate::ux::json::{render_summary, SummaryArgs};
 
 /// The wkas-managed `.gitignore` entries. Currently a single rule:
 /// `.wkas/`, which gitignores the runtime-state directory each topic
@@ -195,7 +195,16 @@ pub fn run_init(slug: &str, project_root: &Path, mode: OutputMode, color: &Color
     let verb_object = format!("initialized topic {slug}");
     println!(
         "{}",
-        render_summary("init", Some(slug), &verb_object, &details_human, details_json, mode, color, None),
+        render_summary(SummaryArgs {
+            command: "init",
+            topic: Some(slug),
+            verb_object: &verb_object,
+            details_human: &details_human,
+            details_json,
+            mode,
+            color,
+            transition: None,
+        }),
     );
     Ok(())
 }

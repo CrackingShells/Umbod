@@ -24,7 +24,7 @@ use crate::cli::OutputMode;
 use crate::commits::{format_message, CommitType};
 use crate::state::{can_transition, parse_status, write_status, TopicState, Trigger};
 use crate::ux::color::ColorConfig;
-use crate::ux::json::{from_to_value, render_summary};
+use crate::ux::json::{from_to_value, render_summary, SummaryArgs};
 use crate::ux::render::doc::Field;
 
 /// Apply `trigger` to the topic at `topic_root`'s STATUS, writing the
@@ -159,6 +159,15 @@ pub fn print_state_change_summary(
     let to_field = Field::State(to);
     println!(
         "{}",
-        render_summary(command, Some(slug), &verb_object, &details_human, details_json, mode, color, Some((&from_field, &to_field))),
+        render_summary(SummaryArgs {
+            command,
+            topic: Some(slug),
+            verb_object: &verb_object,
+            details_human: &details_human,
+            details_json,
+            mode,
+            color,
+            transition: Some((&from_field, &to_field)),
+        }),
     );
 }

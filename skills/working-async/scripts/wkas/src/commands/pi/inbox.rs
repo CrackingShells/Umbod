@@ -50,7 +50,7 @@ use crate::cli::OutputMode;
 use crate::git_ops::assert_head_on_main;
 use crate::topics::{append_inbox, enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
-use crate::ux::json::render_summary;
+use crate::ux::json::{render_summary, SummaryArgs};
 
 /// Run the `wkas inbox <topic> --append <text> [--re-cycle N]`
 /// command against a worktree root.
@@ -106,7 +106,16 @@ pub fn run_inbox_append(
     });
     println!(
         "{}",
-        render_summary("inbox", Some(topic), &verb_object, &details_human, details_json, mode, color, None),
+        render_summary(SummaryArgs {
+            command: "inbox",
+            topic: Some(topic),
+            verb_object: &verb_object,
+            details_human: &details_human,
+            details_json,
+            mode,
+            color,
+            transition: None,
+        }),
     );
     Ok(())
 }

@@ -47,7 +47,7 @@ use crate::state::{can_transition, parse_status, write_status, TopicState, Trigg
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
 use crate::ux::error::WkasError;
-use crate::ux::json::render_summary;
+use crate::ux::json::{render_summary, SummaryArgs};
 
 /// JSON output schema for `begin-cycle`.
 ///
@@ -280,7 +280,16 @@ pub fn run_begin_cycle(
         );
         println!(
             "{}",
-            render_summary("begin-cycle", Some(topic), &verb_object, &details_human, serde_json::Value::Null, mode, color, None),
+            render_summary(SummaryArgs {
+                command: "begin-cycle",
+                topic: Some(topic),
+                verb_object: &verb_object,
+                details_human: &details_human,
+                details_json: serde_json::Value::Null,
+                mode,
+                color,
+                transition: None,
+            }),
         );
         println!("  branch: {}", output.branch);
         println!("  cycle dir: {}", output.cycle_dir.display());

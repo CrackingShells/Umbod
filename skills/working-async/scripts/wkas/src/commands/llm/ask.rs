@@ -43,7 +43,7 @@ use crate::cycles::latest_cycle;
 use crate::questions::{append_question, QuestionPriority};
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
-use crate::ux::json::render_summary;
+use crate::ux::json::{render_summary, SummaryArgs};
 
 /// JSON output schema for `wkas ask`.
 ///
@@ -133,7 +133,16 @@ pub fn run_ask(
         let details_human = format!("{q_id} ({prio}) appended", q_id = output.q_id, prio = output.priority);
         println!(
             "{}",
-            render_summary("ask", Some(&output.topic), &verb_object, &details_human, serde_json::Value::Null, mode, color, None),
+            render_summary(SummaryArgs {
+                command: "ask",
+                topic: Some(&output.topic),
+                verb_object: &verb_object,
+                details_human: &details_human,
+                details_json: serde_json::Value::Null,
+                mode,
+                color,
+                transition: None,
+            }),
         );
     }
     Ok(())

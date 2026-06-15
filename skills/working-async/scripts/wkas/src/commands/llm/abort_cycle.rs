@@ -30,7 +30,7 @@ use crate::cycles::{cycle_dir_path, latest_cycle};
 use crate::git_ops::list_cycle_tags;
 use crate::topics::enumerate_topics;
 use crate::ux::color::ColorConfig;
-use crate::ux::json::render_summary;
+use crate::ux::json::{render_summary, SummaryArgs};
 
 /// Structured JSON output of `wkas abort-cycle`.
 #[derive(Debug, Clone, Serialize)]
@@ -183,7 +183,16 @@ pub fn run_and_print(project_root: &Path, topic: &str, mode: OutputMode, color: 
         };
         println!(
             "{}",
-            render_summary("abort-cycle", Some(topic), &verb_object, &details_human, serde_json::Value::Null, mode, color, None),
+            render_summary(SummaryArgs {
+                command: "abort-cycle",
+                topic: Some(topic),
+                verb_object: &verb_object,
+                details_human: &details_human,
+                details_json: serde_json::Value::Null,
+                mode,
+                color,
+                transition: None,
+            }),
         );
     }
     Ok(())

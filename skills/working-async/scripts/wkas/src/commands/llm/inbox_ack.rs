@@ -90,7 +90,7 @@ use crate::commits::{format_message, CommitType};
 use crate::cycles::{cycle_dir_path, latest_cycle, next_cycle_number};
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
-use crate::ux::json::render_summary;
+use crate::ux::json::{render_summary, SummaryArgs};
 
 /// JSON output schema for `wkas inbox-ack`.
 ///
@@ -215,7 +215,16 @@ pub fn run_inbox_ack(
         );
         println!(
             "{}",
-            render_summary("inbox-ack", Some(topic), &verb_object, &details_human, serde_json::Value::Null, mode, color, None),
+            render_summary(SummaryArgs {
+                command: "inbox-ack",
+                topic: Some(topic),
+                verb_object: &verb_object,
+                details_human: &details_human,
+                details_json: serde_json::Value::Null,
+                mode,
+                color,
+                transition: None,
+            }),
         );
     }
     Ok(())

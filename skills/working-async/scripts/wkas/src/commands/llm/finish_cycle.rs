@@ -74,7 +74,7 @@ use crate::state::{
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
 use crate::ux::error::WkasError;
-use crate::ux::json::render_summary;
+use crate::ux::json::{render_summary, SummaryArgs};
 
 /// CLI-side, owned variant of finish-cycle inputs.
 ///
@@ -985,7 +985,16 @@ pub fn run_and_print(
         );
         println!(
             "{}",
-            render_summary("finish-cycle", Some(topic), &verb_object, &details_human, serde_json::Value::Null, mode, color, None),
+            render_summary(SummaryArgs {
+                command: "finish-cycle",
+                topic: Some(topic),
+                verb_object: &verb_object,
+                details_human: &details_human,
+                details_json: serde_json::Value::Null,
+                mode,
+                color,
+                transition: None,
+            }),
         );
         if out.stalled {
             println!(
