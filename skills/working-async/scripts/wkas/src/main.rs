@@ -46,11 +46,14 @@ mod questions;
 #[allow(dead_code)]
 mod validate;
 // Cross-cutting UX helpers: colour, JSON envelopes, error taxonomy,
-// glyph constants. The colour subsystem is wired into the read
-// commands directly; the error taxonomy is consumed by the top-level
-// formatter below. Suppress dead-code so the JSON envelope helpers stay
-// available to handlers without warning when a particular code path
-// has not yet adopted them.
+// and the render-from-model layer. The colour subsystem and error
+// taxonomy are consumed directly by the dispatch / format-error paths;
+// `JsonRenderer`, `ColorConfig::enabled`, `detect_for_writer`, the
+// `WkasError` variants (`ConcurrentEdit`, `ValidationFailed`,
+// `Internal`), `Block::List { ordered }`, and `DiffLine::Context` are
+// exposed via `lib.rs` and consumed by integration tests — the binary's
+// dispatch table does not yet reach them. Suppress dead-code here to
+// keep `--release` warning-free until those call-sites are wired in.
 #[allow(dead_code)]
 mod ux;
 // Cross-skill integration adapters (e.g. `dirtree-rdm.sh` shell-out for
