@@ -61,20 +61,21 @@ pub fn wake(dry_run: bool, mode: OutputMode, _color: &ColorConfig) -> Result<()>
     wake::run_wake(&root, dry_run, is_json(mode))
 }
 
-/// `wkas diff <topic> [--from N] [--to N]` shim — see [`diff::run_diff`].
+/// `wkas diff <topic> [--from N] [--to N]` shim — see [`diff::run_diff_to`].
 ///
 /// # Errors
 ///
-/// Propagates any error from [`diff::run_diff`].
+/// Propagates any error from [`diff::run_diff_to`].
 pub fn diff(
     topic: &str,
     from: Option<u32>,
     to: Option<u32>,
     mode: OutputMode,
-    _color: &ColorConfig,
+    color: &ColorConfig,
 ) -> Result<()> {
     let root = cwd_project_root()?;
-    diff::run_diff(&root, topic, from, to, is_json(mode))
+    let mut stdout = std::io::stdout();
+    diff::run_diff_to(&root, topic, from, to, mode, color, &mut stdout)
 }
 
 /// `wkas begin-cycle <topic> [--resume] [--abort-prior]` shim — see
