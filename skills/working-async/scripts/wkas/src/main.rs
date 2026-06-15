@@ -71,16 +71,18 @@ use anyhow::Result;
 use clap::Parser;
 
 use crate::cli::{Cli, Command, OutputMode};
-use crate::ux::color::{detect, ColorConfig};
+use crate::ux::color::{detect, detect_stderr, paint_accent_glyph, ColorConfig, Tier};
 use crate::ux::error::WkasError;
 use crate::ux::json::ErrEnvelope;
+use crate::ux::render::doc::{Field, Severity};
 
 fn main() -> ExitCode {
     let args = Cli::parse();
     let json = args.json;
+    let no_color = args.no_color;
     match dispatch(args) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(err) => format_error(&err, json),
+        Err(err) => format_error(&err, json, no_color),
     }
 }
 
@@ -92,12 +94,17 @@ fn main() -> ExitCode {
 ///    `exit_code()`.
 /// 2. Otherwise fall back to `E_INTERNAL` (exit code 15).
 ///
-/// Human format: `wkas: error[<code>]: <message>`. JSON format:
+/// Human format: red gutter `▏` + `error[<code>]` (code in `c.halted`
+/// red) + `: <message>`. JSON format:
 /// `{"ok":false,"code":"<code>","error":"<message>"}` on a single line.
+///
+/// Colour is decided via [`detect_stderr`] so the decision follows the
+/// actual writer (stderr), not stdout. The `--no-color` / `NO_COLOR` /
+/// isatty(stderr) precedence chain is honoured.
 ///
 /// Always succeeds — even if stderr is closed the [`ExitCode`] still
 /// propagates the failure.
-fn format_error(err: &anyhow::Error, json: bool) -> ExitCode {
+fn format_error(err: &anyhow::Error, json: bool, no_color: bool) -> ExitCode {
     let (code, exit_code) = err
         .chain()
         .find_map(|e| e.downcast_ref::<WkasError>())
@@ -110,7 +117,19 @@ fn format_error(err: &anyhow::Error, json: bool) -> ExitCode {
         let env = ErrEnvelope::new(code, message);
         let _ = writeln!(handle, "{}", env.to_line());
     } else {
-        let _ = writeln!(handle, "wkas: error[{code}]: {message}");
+        // Canon human form (Ch.4): red gutter ▏ + error[CODE] (code in
+        // c.halted red) + message. Colour only via ux::color — no raw
+        // escape bytes here.
+        let color = detect_stderr(no_color);
+        // Red gutter via Severity::Bad accent (colour authority: ux::color).
+        let accent = Field::Severity {
+            text: String::new(),
+            severity: Severity::Bad,
+        };
+        let gutter = paint_accent_glyph(&accent, "▏", &color);
+        // Code in c.halted (red, SGR 31).
+        let code_painted = color.paint_tier(Tier::Bad, code);
+        let _ = writeln!(handle, "{gutter} error[{code_painted}]: {message}");
     }
     let _ = handle.flush();
 
