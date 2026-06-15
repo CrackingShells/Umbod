@@ -164,7 +164,8 @@ fn ux_json_next_includes_chosen_and_ranking_under_explain() {
     make_topic(dir.path(), "alpha", TopicState::Active);
     let mut buf: Vec<u8> = Vec::new();
     // explain = true triggers the full ranking trace
-    run_next_to(dir.path(), true, true, true, &mut buf).expect("next succeeds");
+    run_next_to(dir.path(), true, OutputMode::Json, &ColorConfig::disabled(), &mut buf)
+        .expect("next succeeds");
     let v = json_from_bytes(&buf);
     assert!(
         v.get("chosen").is_some(),

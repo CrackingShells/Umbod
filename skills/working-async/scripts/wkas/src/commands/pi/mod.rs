@@ -151,7 +151,7 @@ pub fn show(topic: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
 /// Propagates any error from [`next::run_next`].
 pub fn next(explain: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    next::run_next(&root, explain, is_json(mode), !color.enabled())
+    next::run_next(&root, explain, mode, color)
 }
 
 /// `wkas validate [--fix --confirm]` shim — see [`validate::run_validate`].

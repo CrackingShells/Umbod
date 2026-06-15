@@ -11,8 +11,8 @@ use std::path::Path;
 use serde_json::Value;
 use tempfile::tempdir;
 use wkas::cli::OutputMode;
-use wkas::commands::shared::questions::run_questions_to;
 use wkas::commands::pi::next::run_next_to;
+use wkas::commands::shared::questions::run_questions_to;
 use wkas::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
 use wkas::ux::color::ColorConfig;
 
@@ -95,8 +95,10 @@ fn run_digest_str(root: &Path, json: bool) -> String {
 }
 
 fn run_next_str(root: &Path, explain: bool, json: bool) -> String {
+    let mode = if json { OutputMode::Json } else { OutputMode::Human };
     let mut buf: Vec<u8> = Vec::new();
-    run_next_to(root, explain, json, true, &mut buf).expect("next must succeed");
+    run_next_to(root, explain, mode, &ColorConfig::disabled(), &mut buf)
+        .expect("next must succeed");
     String::from_utf8(buf).unwrap()
 }
 
@@ -230,4 +232,33 @@ fn cmd_next_explain_human_mode_renders_trace_section() {
     assert!(buf.contains("ranking trace"));
     assert!(buf.contains("- alpha"));
     assert!(buf.contains("priority=normal"));
+}
+
+#[test]
+fn cmd_next_llm_mode_is_terse_and_uncoloured() {
+    let dir = tempdir().unwrap();
+    make_topic(dir.path(), "alpha", &default_status("alpha", TopicState::Active));
+
+    let mut buf: Vec<u8> = Vec::new();
+    run_next_to(
+        dir.path(),
+        false,
+        OutputMode::Llm,
+        &ColorConfig::disabled(),
+        &mut buf,
+    )
+    .expect("next --format llm must succeed");
+    let output = String::from_utf8(buf).unwrap();
+
+    // Must contain the winner slug.
+    assert!(output.contains("alpha"), "llm output must contain winner: {output}");
+    // Must not contain ANSI escape bytes.
+    assert!(
+        !output.contains('\x1b'),
+        "llm output must not contain ANSI escapes: {output:?}",
+    );
+    // No retired glyphs.
+    for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
+        assert!(!output.contains(g), "retired glyph `{g}` must not appear: {output}");
+    }
 }
