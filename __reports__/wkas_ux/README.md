@@ -8,6 +8,7 @@ UX observations and enhancement notices for the `wkas` CLI surfaced during the V
 | 01 | [01-finish_cycle_commits_roadmap_files_v0.md](01-finish_cycle_commits_roadmap_files_v0.md) | notice | 2026-05-10 | **implemented** (2026-05-12) |
 | 02 | [02-inbox_long_note_authoring_v0.md](02-inbox_long_note_authoring_v0.md) | notice | 2026-05-10 | **open** |
 | 03 | [03-cycle_004_redesign_validation_v0.md](03-cycle_004_redesign_validation_v0.md) | notice | 2026-05-18 | **open** |
+| 04 | [04-output_ux_architecture_v0.md](04-output_ux_architecture_v0.md) | architecture | 2026-06-15 | **open** (R01 for `__roadmap__/wkas-output-ux/`) |
 
 ## Status
 
