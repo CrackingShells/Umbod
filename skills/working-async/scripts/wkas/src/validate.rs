@@ -899,7 +899,6 @@ pub struct FixSummary {
     pub dry_run: bool,
 }
 
-
 /// Apply the narrow subset of schema-level repairs.
 ///
 /// Auto-fixable codes (per R01 §"--fix is intentionally narrow"):
