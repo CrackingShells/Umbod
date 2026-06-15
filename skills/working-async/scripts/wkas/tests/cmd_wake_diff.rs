@@ -11,9 +11,11 @@ use std::process::Command;
 
 use git2::Repository;
 use tempfile::tempdir;
-use wkas::commands::llm::diff::run_diff;
-use wkas::commands::llm::wake::run_wake;
+use wkas::cli::OutputMode;
+use wkas::commands::llm::diff::run_diff_to;
+use wkas::commands::llm::wake::run_wake_to;
 use wkas::commands::pi::init::run_init;
+use wkas::ux::color::ColorConfig;
 use wkas::cycles::create_cycle_dir;
 use wkas::git_ops::{tag_cycle, write_pi_snapshot};
 use wkas::state::{parse_status, write_status, TopicState};
@@ -105,7 +107,8 @@ fn cmd_wake_picks_only_active_topic() {
     // Force beta to paused so alpha must win.
     set_topic_state(dir.path(), "beta", TopicState::Paused);
 
-    run_wake(dir.path(), false, false).expect("wake must succeed");
+    run_wake_to(dir.path(), false, OutputMode::Human, &ColorConfig::disabled(), &mut std::io::sink())
+        .expect("wake must succeed");
 }
 
 #[test]
@@ -115,7 +118,8 @@ fn cmd_wake_no_eligible_topic_succeeds_with_result() {
     // Empty __threads__ — wake returns the structured no_eligible_topic.
     fs::create_dir_all(dir.path().join("__threads__")).unwrap();
 
-    run_wake(dir.path(), false, true).expect("wake must succeed even with no topics");
+    run_wake_to(dir.path(), false, OutputMode::Json, &ColorConfig::disabled(), &mut std::io::sink())
+        .expect("wake must succeed even with no topics");
 }
 
 #[test]
@@ -141,7 +145,8 @@ fn cmd_wake_dry_run_does_not_persist_auto_flip() {
     )
     .unwrap();
 
-    run_wake(dir.path(), true, false).expect("wake --dry-run must succeed");
+    run_wake_to(dir.path(), true, OutputMode::Human, &ColorConfig::disabled(), &mut std::io::sink())
+        .expect("wake --dry-run must succeed");
 
     let status_after = fs::read_to_string(
         dir.path()
@@ -163,7 +168,8 @@ fn cmd_wake_persists_auto_flip_when_not_dry_run() {
     scaffold_topic_in_main(dir.path(), "alpha");
     set_topic_state(dir.path(), "alpha", TopicState::Blocked);
 
-    run_wake(dir.path(), false, false).expect("wake must succeed");
+    run_wake_to(dir.path(), false, OutputMode::Human, &ColorConfig::disabled(), &mut std::io::sink())
+        .expect("wake must succeed");
 
     let (fm, _body) = parse_status(
         &dir.path()
@@ -191,7 +197,8 @@ fn cmd_wake_no_longer_emits_worktree_path_for_chosen_topic() {
     let _repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
 
-    run_wake(dir.path(), false, true).expect("wake must succeed");
+    run_wake_to(dir.path(), false, OutputMode::Json, &ColorConfig::disabled(), &mut std::io::sink())
+        .expect("wake must succeed");
 }
 
 #[test]
@@ -380,7 +387,8 @@ fn cmd_diff_reports_no_change_when_pi_files_match_snapshot() {
     let head = repo.head().unwrap().peel_to_commit().unwrap().id();
     tag_cycle(&repo, "alpha", 0, head).unwrap();
 
-    run_diff(dir.path(), "alpha", None, None, false).expect("diff must succeed");
+    run_diff_to(dir.path(), "alpha", None, None, OutputMode::Human, &ColorConfig::disabled(), &mut std::io::sink())
+        .expect("diff must succeed");
 }
 
 #[test]
@@ -409,7 +417,8 @@ fn cmd_diff_detects_intent_change() {
     // Mutate the live INTENT.
     fs::write(pi_dir.join("INTENT.md"), "revised intent\n").unwrap();
 
-    run_diff(dir.path(), "alpha", None, None, true).expect("diff must succeed");
+    run_diff_to(dir.path(), "alpha", None, None, OutputMode::Json, &ColorConfig::disabled(), &mut std::io::sink())
+        .expect("diff must succeed");
 }
 
 #[test]
@@ -417,7 +426,7 @@ fn cmd_diff_refuses_when_no_prior_cycle_and_no_from() {
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
-    let err = run_diff(dir.path(), "alpha", None, None, false).unwrap_err();
+    let err = run_diff_to(dir.path(), "alpha", None, None, OutputMode::Human, &ColorConfig::disabled(), &mut std::io::sink()).unwrap_err();
     let msg = err.to_string();
     assert!(
         msg.contains("no prior cycle") || msg.contains("--from"),
@@ -430,6 +439,6 @@ fn cmd_diff_topic_not_found_errors() {
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
     fs::create_dir_all(dir.path().join("__threads__")).unwrap();
-    let err = run_diff(dir.path(), "ghost", None, None, false).unwrap_err();
+    let err = run_diff_to(dir.path(), "ghost", None, None, OutputMode::Human, &ColorConfig::disabled(), &mut std::io::sink()).unwrap_err();
     assert!(err.to_string().contains("ghost"));
 }

@@ -118,12 +118,16 @@ impl DiffView {
 // Public entry points
 // ---------------------------------------------------------------------------
 
-/// Run the `wkas diff` command end-to-end, writing to stdout.
+/// Writer-aware implementation of `wkas diff`.
 ///
 /// `project_root` is the per-topic worktree (or the project root —
 /// the diff API only needs a `Repository` to read snapshot refs). The
 /// implementation prefers the project root because libgit2 will resolve
 /// the refs from any worktree-attached `Repository::open` regardless.
+///
+/// This is the single public writer entry point: the binary shim calls
+/// it with `&mut std::io::stdout().lock()`; integration tests pass a
+/// `Vec<u8>` buffer to capture output.
 ///
 /// # Errors
 ///
@@ -132,40 +136,8 @@ impl DiffView {
 /// - the topic has no prior cycle to default `--from` against and the
 ///   caller did not pass `--from` explicitly;
 /// - opening the git repository fails;
-/// - [`diff_pi_snapshot`] fails (snapshot ref missing, libgit2 error).
-// Exposed as `pub` for integration tests that call it via the lib crate;
-// the binary shim calls `run_diff_to` directly (stdout path).
-#[allow(dead_code)]
-pub fn run_diff(
-    project_root: &Path,
-    topic: &str,
-    from: Option<u32>,
-    to: Option<u32>,
-    json: bool,
-) -> Result<()> {
-    let mode = if json {
-        OutputMode::Json
-    } else {
-        OutputMode::Human
-    };
-    let color = ColorConfig::disabled();
-    let mut stdout = std::io::stdout();
-    run_diff_to(project_root, topic, from, to, mode, &color, &mut stdout)
-}
-
-/// Writer-aware implementation of `wkas diff`.
-///
-/// Same as [`run_diff`] but accepts an explicit [`OutputMode`],
-/// [`ColorConfig`], and output writer. This is the primary entry point
-/// for integration tests that need to control the output mode or capture
-/// output without spawning a subprocess.
-///
-/// # Errors
-///
-/// See [`run_diff`]. Additionally returns I/O errors from `out`.
-// Exposed as `pub` so integration tests can call it without going via
-// the stdout shim; the binary calls `run_diff` (which delegates here).
-#[allow(dead_code)]
+/// - [`diff_pi_snapshot`] fails (snapshot ref missing, libgit2 error);
+/// - writing to `out` fails.
 pub fn run_diff_to<W: std::io::Write>(
     project_root: &Path,
     topic: &str,

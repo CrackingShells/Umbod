@@ -36,7 +36,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, Context as _, Result};
+use anyhow::{Context as _, Result};
 use git2::Repository;
 use serde::Serialize;
 
@@ -330,13 +330,13 @@ impl WakeView {
 // Public entry points
 // ---------------------------------------------------------------------------
 
-/// Run the `wkas wake` command end-to-end against `project_root`,
-/// writing to stdout.
+/// Run the `wkas wake` command end-to-end against `project_root`.
 ///
-/// Returns the chosen topic's manifest paths; the runtime owns the
-/// current working directory and is responsible for invoking the cycle
-/// agent inside a worktree of `topic/<slug>`. `wake` itself does not
-/// `chdir`, fork a worktree, or emit a worktree path.
+/// Accepts an explicit [`OutputMode`] and [`ColorConfig`] plus any
+/// [`std::io::Write`] sink. This is the single public entry point: the
+/// binary shim calls it with `&mut std::io::stdout().lock()`; tests
+/// pass a `Vec<u8>` buffer or `std::io::sink()` to capture or discard
+/// output.
 ///
 /// Steps (matching the leaf spec):
 ///
@@ -361,31 +361,8 @@ impl WakeView {
 /// - `auto_flip` fails (snapshot load, I/O reading PI files);
 /// - STATUS write-back fails;
 /// - opening the git repository at `project_root` fails (auto-flip
-///   requires the snapshot loader, which needs the repo).
-// Exposed as `pub` for integration tests that call it via the lib crate;
-// the binary shim calls `run_wake_to` directly (stdout path).
-#[allow(dead_code)]
-pub fn run_wake(project_root: &Path, dry_run: bool, json: bool) -> Result<()> {
-    let mode = if json {
-        OutputMode::Json
-    } else {
-        OutputMode::Human
-    };
-    let color = ColorConfig::disabled();
-    let mut stdout = std::io::stdout();
-    run_wake_to(project_root, dry_run, mode, &color, &mut stdout)
-}
-
-/// Writer-aware implementation of `wkas wake`.
-///
-/// Same as [`run_wake`] but accepts an explicit [`OutputMode`],
-/// [`ColorConfig`], and output writer. This is the primary entry point
-/// for the binary shim and for tests that need to control the output
-/// mode or capture output without spawning a subprocess.
-///
-/// # Errors
-///
-/// See [`run_wake`]. Additionally returns I/O errors from `out`.
+///   requires the snapshot loader, which needs the repo);
+/// - writing to `out` fails.
 pub fn run_wake_to<W: std::io::Write>(
     project_root: &Path,
     dry_run: bool,
@@ -596,22 +573,6 @@ fn wake_orphan_advisory(topics: &[Topic], repo: &Repository) -> Vec<String> {
         }
     }
     out
-}
-
-/// Report a wake failure as a structured `Err` rather than the success
-/// `result: "no_eligible_topic"` form. Reserved for protocol-violation
-/// scenarios that callers must surface as exit-code-1.
-///
-/// Currently unused by [`run_wake`] but kept here so future leaf
-/// extensions (e.g. forced-failure flags) can attach to this entry
-/// point without re-deriving the message format.
-///
-/// # Errors
-///
-/// Always returns [`anyhow::Error`].
-#[allow(dead_code)]
-pub fn fail_wake(reason: &str) -> Result<()> {
-    Err(anyhow!("wkas wake failed: {reason}"))
 }
 
 // ===========================================================================

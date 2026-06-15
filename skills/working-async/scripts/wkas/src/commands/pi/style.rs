@@ -44,7 +44,8 @@ pub enum Tier {
     Bad,
     /// Paused / closed — grey.
     Muted,
-    /// No styling (plain text).
+    /// No styling (plain text). Pending deletion of this whole module.
+    #[allow(dead_code)]
     Plain,
 }
 
