@@ -19,16 +19,3 @@ pub mod human;
 pub mod json;
 pub mod llm;
 pub mod markdown;
-
-// Pre-emptive public surface consumed by the per-command sweep leaves;
-// callers do not exist yet so the compiler warns — suppress until sweep lands.
-#[allow(unused_imports)]
-pub use doc::{Block, DiffLine, Document, Field, Severity};
-#[allow(unused_imports)]
-pub use human::HumanRenderer;
-#[allow(unused_imports)]
-pub use json::JsonRenderer;
-#[allow(unused_imports)]
-pub use llm::LlmRenderer;
-#[allow(unused_imports)]
-pub use markdown::render_markdown;

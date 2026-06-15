@@ -387,18 +387,6 @@ fn severity_word(sev: Severity) -> (&'static str, crate::ux::color::Tier) {
     }
 }
 
-/// Severity SGR for use in gutter painting — not needed for state; kept
-/// as a dead-code placeholder so the function isn't orphaned.
-#[allow(dead_code)]
-fn severity_sgr(sev: Severity) -> &'static str {
-    match sev {
-        Severity::Info => "0",
-        Severity::Ok => "32",
-        Severity::Warn => "33",
-        Severity::Bad => "31",
-    }
-}
-
 /// Plain label for a [`TopicState`].
 const fn state_plain(state: TopicState) -> &'static str {
     match state {
