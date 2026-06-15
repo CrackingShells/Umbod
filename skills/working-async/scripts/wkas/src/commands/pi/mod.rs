@@ -139,9 +139,9 @@ pub fn status(detailed: bool, mode: OutputMode, color: &ColorConfig) -> Result<(
 /// # Errors
 ///
 /// Propagates any error from [`show::run_show`].
-pub fn show(topic: &str, mode: OutputMode, _color: &ColorConfig) -> Result<()> {
+pub fn show(topic: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    show::run_show(&root, topic, is_json(mode))
+    show::run_show(&root, topic, mode, color)
 }
 
 /// `wkas next [--explain]` shim — see [`next::run_next`].
