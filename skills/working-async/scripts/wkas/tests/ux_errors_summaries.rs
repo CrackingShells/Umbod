@@ -73,8 +73,10 @@ fn wkas_error_display_carries_inner_message() {
 // ---------------------------------------------------------------------------
 
 fn wkas_bin() -> PathBuf {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    manifest.join("target").join("release").join("wkas")
+    // `CARGO_BIN_EXE_wkas` is injected by Cargo for integration tests and points
+    // at the freshly-built binary for the current profile, so `cargo test` is
+    // self-contained and never runs a stale `target/release/wkas`.
+    PathBuf::from(env!("CARGO_BIN_EXE_wkas"))
 }
 
 fn git_cli_available() -> bool {

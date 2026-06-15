@@ -5,17 +5,16 @@
 //! mistakes (duplicate names, malformed enum tags, broken help-heading
 //! attributes) without exercising any business logic.
 //!
-//! Each test spawns the release binary at `target/release/wkas` (built by
-//! `cargo test --release` before tests run).
+//! Each test spawns the `wkas` binary Cargo builds for this test run
+//! (`CARGO_BIN_EXE_wkas`), so `cargo test` is self-contained.
 
 use std::path::PathBuf;
 use std::process::Command;
 
-/// Return the path to the release `wkas` binary, resolved relative to the
-/// crate's `CARGO_MANIFEST_DIR` so tests run from any cwd.
+/// Return the path to the `wkas` binary under test, via Cargo's
+/// `CARGO_BIN_EXE_wkas` (the freshly-built binary for the current profile).
 fn wkas_bin() -> PathBuf {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    manifest.join("target").join("release").join("wkas")
+    PathBuf::from(env!("CARGO_BIN_EXE_wkas"))
 }
 
 /// Invoke `wkas <args...>` and return (exit-success, stdout-len).

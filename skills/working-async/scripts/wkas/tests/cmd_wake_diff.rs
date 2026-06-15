@@ -21,12 +21,12 @@ use wkas::git_ops::{tag_cycle, write_pi_snapshot};
 use wkas::state::{parse_status, write_status, TopicState};
 use wkas::topics::enumerate_topics;
 
-/// Path to the release `wkas` binary. Tests that need to capture stdout
-/// run the binary as a subprocess; in-process tests use `run_wake`
+/// Path to the `wkas` binary under test — Cargo's `CARGO_BIN_EXE_wkas`, the
+/// freshly-built binary for the current profile. Tests that need to capture
+/// stdout run the binary as a subprocess; in-process tests use `run_wake`
 /// directly.
 fn wkas_bin() -> PathBuf {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    manifest.join("target").join("release").join("wkas")
+    PathBuf::from(env!("CARGO_BIN_EXE_wkas"))
 }
 
 fn git_cli_available() -> bool {

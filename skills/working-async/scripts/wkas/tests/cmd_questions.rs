@@ -93,18 +93,16 @@ fn run_to_string(
     open: bool,
     answered: bool,
     json_mode: bool,
-    no_color: bool,
+    // Inert scaffolding arg: this read helper always disables colour for
+    // stable, escape-free assertions regardless of what callers pass.
+    _no_color: bool,
 ) -> String {
     let mode = if json_mode {
         OutputMode::Json
     } else {
         OutputMode::Human
     };
-    let color = if no_color {
-        ColorConfig::disabled()
-    } else {
-        ColorConfig::disabled() // tests always disable colour for stable output
-    };
+    let color = ColorConfig::disabled();
     let mut buf: Vec<u8> = Vec::new();
     run_questions_to(
         root,
