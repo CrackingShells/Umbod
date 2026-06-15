@@ -25,7 +25,7 @@ graph TD
     diff[diff command]:::done
     wake[wake command]:::done
     mutating-summaries[13 mutating-command summaries]:::done
-    errors[error formatter]:::inprogress
+    errors[error formatter]:::done
     verification[Consistency + test verification]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -47,7 +47,7 @@ graph TD
 | `diff.md` | 📄 Leaf Task | ✅ Done |
 | `wake.md` | 📄 Leaf Task | ✅ Done |
 | `mutating-summaries.md` | 📄 Leaf Task | ✅ Done |
-| `errors.md` | 📄 Leaf Task | 🔄 In Progress |
+| `errors.md` | 📄 Leaf Task | ✅ Done |
 | `verification/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
