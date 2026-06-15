@@ -13,9 +13,11 @@ use std::path::Path;
 
 use serde_json::Value;
 use tempfile::tempdir;
+use wkas::cli::OutputMode;
 use wkas::commands::pi::show::run_show_to;
 use wkas::commands::pi::status::run_status_to;
 use wkas::state::{write_stall_counter, Priority, ReviewCadence, StatusFrontmatter, TopicState};
+use wkas::ux::color::ColorConfig;
 
 /// Lay out a synthetic topic at `<root>/__threads__/<slug>/` with the
 /// four PI files and the supplied frontmatter.
@@ -90,16 +92,20 @@ fn run_status_to_string(
     root: &Path,
     detailed: bool,
     json: bool,
-    no_color: bool,
+    _no_color: bool,
 ) -> String {
+    let mode = if json { OutputMode::Json } else { OutputMode::Human };
+    let color = ColorConfig::disabled();
     let mut buf: Vec<u8> = Vec::new();
-    run_status_to(root, detailed, json, no_color, &mut buf).expect("status must succeed");
+    run_status_to(root, detailed, mode, &color, &mut buf).expect("status must succeed");
     String::from_utf8(buf).expect("status output must be utf-8")
 }
 
 fn run_show_to_string(root: &Path, slug: &str, json: bool) -> String {
+    let mode = if json { OutputMode::Json } else { OutputMode::Human };
+    let color = ColorConfig::disabled();
     let mut buf: Vec<u8> = Vec::new();
-    run_show_to(root, slug, json, &mut buf).expect("show must succeed");
+    run_show_to(root, slug, mode, &color, &mut buf).expect("show must succeed");
     String::from_utf8(buf).expect("show output must be utf-8")
 }
 
@@ -174,8 +180,8 @@ fn cmd_status_marks_stall_warn_at_threshold_minus_one() {
     let buf = run_status_to_string(dir.path(), false, false, true);
     assert!(buf.contains("2/3"));
     assert!(
-        buf.contains("warn"),
-        "expected stall warn marker (counter at threshold-1): {buf}",
+        buf.contains("near-stall"),
+        "expected near-stall marker at counter=threshold-1; got: {buf}",
     );
 }
 
@@ -274,6 +280,6 @@ fn cmd_show_errors_on_unknown_topic() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), "exists", &default_status("exists", TopicState::Active));
     let mut buf: Vec<u8> = Vec::new();
-    let err = run_show_to(dir.path(), "nope", false, &mut buf).unwrap_err();
+    let err = run_show_to(dir.path(), "nope", OutputMode::Human, &ColorConfig::disabled(), &mut buf).unwrap_err();
     assert!(err.to_string().contains("not found"));
 }

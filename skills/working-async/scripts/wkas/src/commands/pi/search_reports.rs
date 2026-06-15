@@ -158,60 +158,31 @@ pub fn run_search_reports(
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let mut stdout = std::io::stdout();
-    run_search_reports_to_writer(
+    run_search_reports_to(
         project_root,
         query,
         topic_filter,
         type_filter,
         mode,
         color,
-        &mut stdout,
+        &mut std::io::stdout().lock(),
     )
 }
 
-/// Same as [`run_search_reports`] but accepts `json_mode: bool` for
-/// backward compatibility with existing integration tests.
+/// Writer-aware implementation of `wkas search-reports`.
 ///
-/// `true` → [`OutputMode::Json`]; `false` → [`OutputMode::Human`]
-/// with colour disabled (no TTY context is available here).
-/// Tests that need LLM mode or a live [`ColorConfig`] should use
-/// [`run_search_reports_with_mode`] directly.
+/// Accepts an explicit [`OutputMode`] and [`ColorConfig`] plus any
+/// [`std::io::Write`] sink. This is the single public writer entry
+/// point used by integration tests (all three output modes) and by
+/// [`run_search_reports`] (stdout path).
 ///
 /// # Errors
 ///
-/// See [`run_search_reports`]. Additionally returns I/O errors from `out`.
-// Exposed as `pub` for integration tests that import it from the lib;
-// the binary shim calls `run_search_reports` instead, so the binary sees
-// this as dead code even though integration tests consume it via the lib.
-#[allow(dead_code)]
+/// Returns [`anyhow::Error`] for any filesystem walk failure that
+/// is not "directory missing" (an absent `__reports__/` returns the
+/// empty result without erroring). Additionally returns I/O errors
+/// from `out`.
 pub fn run_search_reports_to<W: std::io::Write>(
-    project_root: &Path,
-    query: &str,
-    topic_filter: Option<&str>,
-    type_filter: Option<ReportType>,
-    json_mode: bool,
-    out: &mut W,
-) -> Result<()> {
-    let mode = if json_mode {
-        OutputMode::Json
-    } else {
-        OutputMode::Human
-    };
-    let color = ColorConfig::disabled();
-    run_search_reports_to_writer(
-        project_root,
-        query,
-        topic_filter,
-        type_filter,
-        mode,
-        &color,
-        out,
-    )
-}
-
-/// Internal implementation shared by all public entry points.
-fn run_search_reports_to_writer<W: std::io::Write>(
     project_root: &Path,
     query: &str,
     topic_filter: Option<&str>,

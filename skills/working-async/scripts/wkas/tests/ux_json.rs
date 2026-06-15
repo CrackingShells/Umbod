@@ -21,6 +21,7 @@ use std::path::Path;
 use git2::Repository;
 use serde_json::Value;
 use tempfile::tempdir;
+use wkas::cli::OutputMode;
 use wkas::commands::pi::next::run_next_to;
 use wkas::commands::pi::show::run_show_to;
 use wkas::commands::pi::status::run_status_to;
@@ -28,6 +29,7 @@ use wkas::commands::pi::validate::run_validate_to;
 use wkas::commands::shared::log::run_log_to;
 use wkas::commands::shared::questions::run_questions_to;
 use wkas::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
+use wkas::ux::color::ColorConfig;
 
 /// Build the four PI files for a synthetic topic.
 fn make_topic(root: &Path, slug: &str, state: TopicState) {
@@ -116,7 +118,7 @@ fn ux_json_status_emits_array_with_slug_state_priority() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), "alpha", TopicState::Active);
     let mut buf: Vec<u8> = Vec::new();
-    run_status_to(dir.path(), false, true, true, &mut buf).expect("status succeeds");
+    run_status_to(dir.path(), false, OutputMode::Json, &ColorConfig::disabled(), &mut buf).expect("status succeeds");
     let v = json_from_bytes(&buf);
     let arr = v.as_array().expect("status JSON is an array");
     assert_eq!(arr.len(), 1);
@@ -131,7 +133,7 @@ fn ux_json_show_returns_object_for_known_topic() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), "story", TopicState::Active);
     let mut buf: Vec<u8> = Vec::new();
-    run_show_to(dir.path(), "story", true, &mut buf).expect("show succeeds");
+    run_show_to(dir.path(), "story", OutputMode::Json, &ColorConfig::disabled(), &mut buf).expect("show succeeds");
     let v = json_from_bytes(&buf);
     assert!(
         v.is_object(),
@@ -196,7 +198,7 @@ fn ux_json_log_index_emits_array_for_topic_with_no_cycles() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), "alpha", TopicState::Active);
     let mut buf: Vec<u8> = Vec::new();
-    run_log_to(dir.path(), "alpha", None, true, &mut buf).expect("log succeeds");
+    run_log_to(dir.path(), "alpha", None, OutputMode::Json, &ColorConfig::disabled(), &mut buf).expect("log succeeds");
     let v = json_from_bytes(&buf);
     assert!(
         v.is_array() || v.is_object(),
@@ -210,7 +212,7 @@ fn ux_json_log_cycle_returns_object_with_handoff_and_worklog() {
     make_topic(dir.path(), "alpha", TopicState::Active);
     make_cycle(dir.path(), "alpha", 1);
     let mut buf: Vec<u8> = Vec::new();
-    run_log_to(dir.path(), "alpha", Some(1), true, &mut buf).expect("log --cycle succeeds");
+    run_log_to(dir.path(), "alpha", Some(1), OutputMode::Json, &ColorConfig::disabled(), &mut buf).expect("log --cycle succeeds");
     let v = json_from_bytes(&buf);
     assert_eq!(v["topic"], "alpha");
     assert_eq!(v["cycle"], 1);

@@ -198,43 +198,22 @@ pub fn run_log(
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let mut stdout = std::io::stdout();
-    run_log_to_writer(project_root, topic_slug, cycle, mode, color, &mut stdout)
+    run_log_to(project_root, topic_slug, cycle, mode, color, &mut std::io::stdout().lock())
 }
 
-/// Same as [`run_log`] but accepts `json_mode: bool` for backward
-/// compatibility with existing integration tests.
+/// Writer-aware implementation of `wkas log`.
 ///
-/// `true` → [`OutputMode::Json`]; `false` → [`OutputMode::Human`]
-/// with colour disabled (no TTY context is available here).
-/// Tests that need LLM mode or a live [`ColorConfig`] should use
-/// [`run_log_with_mode`] directly.
+/// Accepts an explicit [`OutputMode`] and [`ColorConfig`] plus any
+/// [`std::io::Write`] sink. This is the single public writer entry
+/// point used by integration tests (all three output modes) and by
+/// [`run_log`] (stdout path).
 ///
 /// # Errors
 ///
-/// See [`run_log`]. Additionally returns I/O errors from `out`.
-// Exposed as `pub` for integration tests that import it from the lib;
-// the binary shim calls `run_log` instead, so the binary sees this as
-// dead code even though integration tests consume it through the lib.
-#[allow(dead_code)]
+/// Returns [`anyhow::Error`] when topic enumeration fails, the topic
+/// is not found, or the requested cycle directory does not exist.
+/// Additionally returns I/O errors from `out`.
 pub fn run_log_to<W: std::io::Write>(
-    project_root: &Path,
-    topic_slug: &str,
-    cycle: Option<u32>,
-    json_mode: bool,
-    out: &mut W,
-) -> Result<()> {
-    let mode = if json_mode {
-        OutputMode::Json
-    } else {
-        OutputMode::Human
-    };
-    let color = ColorConfig::disabled();
-    run_log_to_writer(project_root, topic_slug, cycle, mode, &color, out)
-}
-
-/// Internal implementation shared by all public entry points.
-fn run_log_to_writer<W: std::io::Write>(
     project_root: &Path,
     topic_slug: &str,
     cycle: Option<u32>,

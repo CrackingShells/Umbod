@@ -131,7 +131,7 @@ pub fn priority(
 /// Propagates any error from [`status::run_status`].
 pub fn status(detailed: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    status::run_status(&root, detailed, is_json(mode), !color.enabled())
+    status::run_status(&root, detailed, mode, color)
 }
 
 /// `wkas show <topic>` shim — see [`show::run_show`].

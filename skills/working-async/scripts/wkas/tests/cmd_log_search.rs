@@ -6,10 +6,11 @@ use std::path::Path;
 
 use serde_json::Value;
 use tempfile::tempdir;
-use wkas::cli::ReportType;
+use wkas::cli::{OutputMode, ReportType};
 use wkas::commands::pi::search_reports::run_search_reports_to;
 use wkas::commands::shared::log::run_log_to;
 use wkas::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
+use wkas::ux::color::ColorConfig;
 
 /// Lay out a synthetic topic at `<root>/__threads__/<slug>/`.
 fn make_topic(root: &Path, slug: &str, fm: &StatusFrontmatter) {
@@ -73,8 +74,10 @@ fn default_status(slug: &str, state: TopicState) -> StatusFrontmatter {
 }
 
 fn run_log_str(root: &Path, slug: &str, cycle: Option<u32>, json: bool) -> String {
+    let mode = if json { OutputMode::Json } else { OutputMode::Human };
+    let color = ColorConfig::disabled();
     let mut buf: Vec<u8> = Vec::new();
-    run_log_to(root, slug, cycle, json, &mut buf).expect("log must succeed");
+    run_log_to(root, slug, cycle, mode, &color, &mut buf).expect("log must succeed");
     String::from_utf8(buf).unwrap()
 }
 
@@ -85,8 +88,11 @@ fn run_search_str(
     rtype: Option<ReportType>,
     json: bool,
 ) -> String {
+    let mode = if json { OutputMode::Json } else { OutputMode::Human };
+    let color = ColorConfig::disabled();
     let mut buf: Vec<u8> = Vec::new();
-    run_search_reports_to(root, query, topic, rtype, json, &mut buf).expect("search must succeed");
+    run_search_reports_to(root, query, topic, rtype, mode, &color, &mut buf)
+        .expect("search must succeed");
     String::from_utf8(buf).unwrap()
 }
 
@@ -133,7 +139,15 @@ fn cmd_log_unknown_cycle_errors() {
     make_handoff(dir.path(), "gamma", 1, "open", "x", "ok");
 
     let mut buf: Vec<u8> = Vec::new();
-    let err = run_log_to(dir.path(), "gamma", Some(99), false, &mut buf).unwrap_err();
+    let err = run_log_to(
+        dir.path(),
+        "gamma",
+        Some(99),
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+        &mut buf,
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("not found"));
 }
 

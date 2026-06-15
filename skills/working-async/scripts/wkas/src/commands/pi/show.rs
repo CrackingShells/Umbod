@@ -331,64 +331,24 @@ pub fn run_show(
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let mut stdout = std::io::stdout();
-    run_show_to_writer(project_root, topic_slug, mode, color, &mut stdout)
+    run_show_to(project_root, topic_slug, mode, color, &mut std::io::stdout().lock())
 }
 
-/// Same as [`run_show`] but accepts `json_mode: bool` for backward
-/// compatibility with existing integration tests.
+/// Writer-aware implementation of `wkas show <topic>`.
 ///
-/// `true` → [`OutputMode::Json`]; `false` → [`OutputMode::Human`]
-/// with colour disabled (no TTY context is available here).
-/// Tests that need LLM mode or a live [`ColorConfig`] should use
-/// [`run_show_with_mode`] directly.
+/// Accepts an explicit [`OutputMode`] and [`ColorConfig`] plus any
+/// [`std::io::Write`] sink. This is the single public writer entry
+/// point used by integration tests (all three output modes) and by
+/// [`run_show`] (stdout path).
 ///
 /// # Errors
 ///
-/// See [`run_show`]. Additionally returns I/O errors from `out`.
-// Exposed as `pub` for integration tests that import it from the lib;
-// the binary shim calls `run_show` instead, so the binary sees this as
-// dead code even though integration tests consume it through the lib.
-#[allow(dead_code)]
+/// Returns [`anyhow::Error`] when:
+/// - topic enumeration fails (e.g. `__threads__/` missing);
+/// - `topic_slug` does not match any topic on disk;
+/// - QUESTIONS.md fails to parse strictly;
+/// - writing to `out` fails.
 pub fn run_show_to<W: std::io::Write>(
-    project_root: &Path,
-    topic_slug: &str,
-    json_mode: bool,
-    out: &mut W,
-) -> Result<()> {
-    let mode = if json_mode {
-        OutputMode::Json
-    } else {
-        OutputMode::Human
-    };
-    let color = ColorConfig::disabled();
-    run_show_to_writer(project_root, topic_slug, mode, &color, out)
-}
-
-/// Same as [`run_show`] but writes into the supplied writer and
-/// accepts an explicit [`OutputMode`] and [`ColorConfig`].
-///
-/// This is the primary entry point for tests that need to control the
-/// output mode (e.g. LLM mode tests in `cmd_show.rs`).
-///
-/// # Errors
-///
-/// See [`run_show`]. Additionally returns I/O errors from `out`.
-// Exposed as `pub` for integration tests that need all three modes;
-// the binary shim uses `run_show` (stdout path) directly.
-#[allow(dead_code)]
-pub fn run_show_with_mode<W: std::io::Write>(
-    project_root: &Path,
-    topic_slug: &str,
-    mode: OutputMode,
-    color: &ColorConfig,
-    out: &mut W,
-) -> Result<()> {
-    run_show_to_writer(project_root, topic_slug, mode, color, out)
-}
-
-/// Internal implementation shared by all public entry points.
-fn run_show_to_writer<W: std::io::Write>(
     project_root: &Path,
     topic_slug: &str,
     mode: OutputMode,

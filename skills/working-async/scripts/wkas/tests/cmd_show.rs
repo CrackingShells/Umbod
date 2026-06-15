@@ -18,7 +18,7 @@ use git2::Repository;
 use tempfile::tempdir;
 use wkas::cli::OutputMode;
 use wkas::commands::llm::inbox_ack::entry_digest;
-use wkas::commands::pi::show::{run_show_to, run_show_with_mode};
+use wkas::commands::pi::show::run_show_to;
 use wkas::topics::{append_inbox, enumerate_topics};
 use wkas::ux::color::ColorConfig;
 
@@ -101,7 +101,7 @@ fn show_json_includes_inbox_entries_with_ids() {
     topic_with_two_inbox_entries(dir.path(), "alpha");
 
     let mut buf: Vec<u8> = Vec::new();
-    run_show_to(dir.path(), "alpha", true, &mut buf)
+    run_show_to(dir.path(), "alpha", OutputMode::Json, &ColorConfig::disabled(), &mut buf)
         .expect("show --json must succeed for a scaffolded topic");
     let stdout = String::from_utf8(buf).expect("show stdout must be UTF-8");
     let json: serde_json::Value =
@@ -151,7 +151,7 @@ fn show_human_includes_short_inbox_ids() {
     topic_with_two_inbox_entries(dir.path(), "alpha");
 
     let mut buf: Vec<u8> = Vec::new();
-    run_show_to(dir.path(), "alpha", false, &mut buf)
+    run_show_to(dir.path(), "alpha", OutputMode::Human, &ColorConfig::disabled(), &mut buf)
         .expect("show (human) must succeed for a scaffolded topic");
     let stdout = String::from_utf8(buf).expect("show stdout must be UTF-8");
 
@@ -202,7 +202,7 @@ fn show_human_section_headings_present() {
     scaffold_topic_in_main(dir.path(), "beta");
 
     let mut buf: Vec<u8> = Vec::new();
-    run_show_to(dir.path(), "beta", false, &mut buf)
+    run_show_to(dir.path(), "beta", OutputMode::Human, &ColorConfig::disabled(), &mut buf)
         .expect("show (human) must succeed");
     let stdout = String::from_utf8(buf).expect("show stdout must be UTF-8");
 
@@ -232,7 +232,7 @@ fn show_llm_mode_is_uncoloured_and_has_topic_and_sections() {
 
     let color = ColorConfig::disabled();
     let mut buf: Vec<u8> = Vec::new();
-    run_show_with_mode(dir.path(), "llm-test", OutputMode::Llm, &color, &mut buf)
+    run_show_to(dir.path(), "llm-test", OutputMode::Llm, &color, &mut buf)
         .expect("show --format llm must succeed");
     let stdout = String::from_utf8(buf).expect("show stdout must be UTF-8");
 
