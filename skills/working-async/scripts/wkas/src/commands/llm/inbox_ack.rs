@@ -85,9 +85,12 @@ use git2::Repository;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
+use crate::cli::OutputMode;
 use crate::commits::{format_message, CommitType};
 use crate::cycles::{cycle_dir_path, latest_cycle, next_cycle_number};
 use crate::topics::{enumerate_topics, Topic};
+use crate::ux::color::ColorConfig;
+use crate::ux::json::render_summary;
 
 /// JSON output schema for `wkas inbox-ack`.
 ///
@@ -147,7 +150,8 @@ pub fn run_inbox_ack(
     topic: &str,
     items: &[String],
     project_root: &Path,
-    json: bool,
+    mode: OutputMode,
+    color: &ColorConfig,
 ) -> Result<()> {
     let topics = enumerate_topics(project_root).with_context(|| {
         format!(
@@ -190,23 +194,28 @@ pub fn run_inbox_ack(
         commit_files,
     };
 
-    if json {
+    if matches!(mode, OutputMode::Json) {
         let s = serde_json::to_string(&output)
             .context("failed to serialize inbox-ack output as JSON")?;
         println!("{s}");
     } else {
+        let verb_object = format!("inbox-ack topic {topic}");
         let commit_suffix = match output.commit.as_deref() {
             // INDEX: short SHA is the first 7 hex chars; libgit2 OIDs
             // are always 40 chars long, so this slice is bounds-safe.
             Some(sha) => format!(" [commit {short}]", short = &sha[..7]),
             None => String::new(),
         };
-        println!(
-            "✓ inbox-ack: {acked} entr{plural} archived to `{path}` (cycle-{cycle:03}).{commit_suffix}",
+        let details_human = format!(
+            "{acked} entr{plural} archived to `{path}` (cycle-{cycle:03}).{commit_suffix}",
             acked = output.acked,
             plural = if output.acked == 1 { "y" } else { "ies" },
             path = output.archive_path,
             cycle = output.cycle,
+        );
+        println!(
+            "{}",
+            render_summary("inbox-ack", Some(topic), &verb_object, &details_human, serde_json::Value::Null, mode, color, None),
         );
     }
     Ok(())

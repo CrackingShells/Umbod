@@ -10,12 +10,13 @@ use std::path::Path;
 
 use git2::Repository;
 use tempfile::tempdir;
-use wkas::cli::CycleOutcome;
+use wkas::cli::{CycleOutcome, OutputMode};
 use wkas::commands::llm::abort_cycle::run_abort_cycle;
 use wkas::commands::llm::begin_cycle::run_begin_cycle;
 use wkas::commands::llm::finish_cycle::{run_finish_cycle, FinishCycleArgs};
 use wkas::cycles::{cycle_dir_path, latest_cycle, next_cycle_number};
 use wkas::topics::enumerate_topics;
+use wkas::ux::color::ColorConfig;
 
 // --- fixtures (mirror cmd_begin_cycle.rs) -----------------------------------
 
@@ -125,7 +126,7 @@ fn cmd_abort_cycle_removes_cycle_dir_after_begin_cycle() {
     scaffold_topic_in_main(dir.path(), "alpha");
     checkout_topic_branch(&repo, "alpha");
 
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     let topic = enumerate_topics(dir.path())
         .unwrap()
@@ -149,7 +150,7 @@ fn cmd_abort_cycle_refuses_on_tagged_cycle() {
     scaffold_topic_in_main(dir.path(), "alpha");
     checkout_topic_branch(&repo, "alpha");
 
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     // Run finish-cycle (with tag) to finalize cycle-000.
     let worklog = dir.path().join("worklog.md");
@@ -184,7 +185,7 @@ fn cmd_abort_cycle_then_begin_cycle_succeeds() {
     scaffold_topic_in_main(dir.path(), "alpha");
     checkout_topic_branch(&repo, "alpha");
 
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle 0");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle 0");
     run_abort_cycle(dir.path(), "alpha").expect("abort-cycle");
 
     // After abort, the topic has no on-disk cycle.
@@ -197,7 +198,7 @@ fn cmd_abort_cycle_then_begin_cycle_succeeds() {
     assert_eq!(next_cycle_number(&topic).unwrap(), 0);
 
     // A fresh begin-cycle re-allocates cycle-000.
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle 1");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle 1");
     let topic2 = enumerate_topics(dir.path())
         .unwrap()
         .into_iter()

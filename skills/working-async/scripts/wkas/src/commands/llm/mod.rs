@@ -7,10 +7,9 @@
 //! that holds the real logic. Tests bypass this resolver and call each
 //! command's `run_*` entry point with an explicit `project_root`.
 //!
-//! Every shim now accepts a resolved [`OutputMode`] and a [`ColorConfig`]
-//! threaded from `dispatch`; the inner `run_*` functions continue to
-//! receive `json: bool` derived from those values, so their call sites
-//! and tests do not change.
+//! Every shim accepts a resolved [`OutputMode`] and a [`ColorConfig`]
+//! threaded from `dispatch`; the inner `run_*` functions receive these
+//! directly to emit their success summaries via the shared formatter.
 
 use crate::cli::{CycleOutcome, OutputMode};
 use crate::ux::color::ColorConfig;
@@ -39,16 +38,6 @@ pub mod wake;
 /// the cwd was deleted out from under the process).
 fn cwd_project_root() -> Result<PathBuf> {
     std::env::current_dir().context("failed to read current working directory")
-}
-
-/// Derive `json: bool` from the resolved [`OutputMode`].
-///
-/// `Json` mode → `true`; all other modes → `false`. Bridges the new
-/// `OutputMode`-based dispatch into the existing `json: bool` handler
-/// parameters until the sweep leaves migrate fully.
-#[inline]
-fn is_json(mode: OutputMode) -> bool {
-    matches!(mode, OutputMode::Json)
 }
 
 /// `wkas wake [--dry-run]` shim — see [`wake::run_wake_to`].
@@ -90,10 +79,10 @@ pub fn begin_cycle(
     resume: bool,
     abort_prior: bool,
     mode: OutputMode,
-    _color: &ColorConfig,
+    color: &ColorConfig,
 ) -> Result<()> {
     let root = cwd_project_root()?;
-    begin_cycle::run_begin_cycle(&root, topic, resume, abort_prior, is_json(mode))
+    begin_cycle::run_begin_cycle(&root, topic, resume, abort_prior, mode, color)
 }
 
 /// `wkas finish-cycle <topic> --outcome ... --next-decision ... ...` shim
@@ -117,7 +106,7 @@ pub fn finish_cycle(
     escalation_reason: Option<&str>,
     no_tag: bool,
     mode: OutputMode,
-    _color: &ColorConfig,
+    color: &ColorConfig,
 ) -> Result<()> {
     let root = cwd_project_root()?;
     finish_cycle::run_and_print(
@@ -130,7 +119,8 @@ pub fn finish_cycle(
         worklog_file,
         escalation_reason,
         no_tag,
-        is_json(mode),
+        mode,
+        color,
     )
 }
 
@@ -139,9 +129,9 @@ pub fn finish_cycle(
 /// # Errors
 ///
 /// Propagates any error from [`abort_cycle::run_abort_cycle`].
-pub fn abort_cycle(topic: &str, mode: OutputMode, _color: &ColorConfig) -> Result<()> {
+pub fn abort_cycle(topic: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    abort_cycle::run_and_print(&root, topic, is_json(mode))
+    abort_cycle::run_and_print(&root, topic, mode, color)
 }
 
 /// `wkas ask <topic> "<question>" [--hard]` shim — see [`ask::run_ask`].
@@ -158,10 +148,10 @@ pub fn ask(
     question: &str,
     hard: bool,
     mode: OutputMode,
-    _color: &ColorConfig,
+    color: &ColorConfig,
 ) -> Result<()> {
     let root = cwd_project_root()?;
-    ask::run_ask(topic, question, hard, &root, is_json(mode))
+    ask::run_ask(topic, question, hard, &root, mode, color)
 }
 
 /// `wkas inbox-ack <topic> --items i1,i2,...` shim — see
@@ -174,8 +164,8 @@ pub fn inbox_ack(
     topic: &str,
     items: &[String],
     mode: OutputMode,
-    _color: &ColorConfig,
+    color: &ColorConfig,
 ) -> Result<()> {
     let root = cwd_project_root()?;
-    inbox_ack::run_inbox_ack(topic, items, &root, is_json(mode))
+    inbox_ack::run_inbox_ack(topic, items, &root, mode, color)
 }

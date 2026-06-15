@@ -197,7 +197,7 @@ fn wkas_authored_commits_conform_to_conventional_commits_regex() {
     //    check). The scaffold commit on `topic/<TOPIC>` shares the
     //    four PI files with the same commit on `main`, so the
     //    snapshot capture reads the same tree.
-    run_begin_cycle(root, TOPIC, false, false, false).expect("begin-cycle");
+    run_begin_cycle(root, TOPIC, false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
     // The worklog source file must live outside the project tree so
     // the honesty-contract L3 gate does not refuse on it. In
     // production agents follow the same convention (see

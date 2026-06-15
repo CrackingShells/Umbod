@@ -355,7 +355,7 @@ fn wake_json_includes_inbox_entries_with_ids() {
         .iter()
         .map(|e| e.get("id").and_then(|v| v.as_str()).unwrap().to_owned())
         .collect();
-    wkas::commands::llm::inbox_ack::run_inbox_ack("alpha", &ids, dir.path(), false)
+    wkas::commands::llm::inbox_ack::run_inbox_ack("alpha", &ids, dir.path(), OutputMode::Human, &ColorConfig::disabled())
         .expect("ids surfaced by wake must round-trip through inbox-ack");
 }
 

@@ -10,11 +10,13 @@ use std::path::Path;
 
 use git2::Repository;
 use tempfile::tempdir;
+use wkas::cli::OutputMode;
 use wkas::commands::llm::begin_cycle::run_begin_cycle;
 use wkas::cycles::{create_cycle_dir, cycle_dir_path, latest_cycle, next_cycle_number};
 use wkas::git_ops::{snapshot_ref_name, tag_cycle};
 use wkas::state::TopicState;
 use wkas::topics::enumerate_topics;
+use wkas::ux::color::ColorConfig;
 
 fn init_repo_with_main_commit(dir: &Path) -> Repository {
     let repo = Repository::init(dir).expect("init");
@@ -93,7 +95,7 @@ fn cmd_begin_cycle_creates_cycle_zero_for_first_cycle_topic() {
     scaffold_topic_in_main(dir.path(), "alpha");
     checkout_topic_branch(&repo, "alpha");
 
-    run_begin_cycle(dir.path(), "alpha", false, false, false)
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
         .expect("begin-cycle must succeed");
 
     let topic = enumerate_topics(dir.path())
@@ -121,7 +123,7 @@ fn cmd_begin_cycle_increments_cycle_number_after_finalized_prior() {
     tag_cycle(&repo, "alpha", 0, head).unwrap();
     checkout_topic_branch(&repo, "alpha");
 
-    run_begin_cycle(dir.path(), "alpha", false, false, true)
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
         .expect("begin-cycle on cycle 1 must succeed");
 
     assert_eq!(next_cycle_number(&topic).unwrap(), 2);
@@ -134,7 +136,7 @@ fn cmd_begin_cycle_writes_pi_snapshot_ref() {
     scaffold_topic_in_main(dir.path(), "alpha");
     checkout_topic_branch(&repo, "alpha");
 
-    run_begin_cycle(dir.path(), "alpha", false, false, false)
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
         .expect("begin-cycle must succeed");
 
     let ref_name = snapshot_ref_name("alpha", 0);
@@ -159,7 +161,7 @@ fn cmd_begin_cycle_refuses_on_orphan_without_flags() {
     create_cycle_dir(&topic, 0).unwrap();
     checkout_topic_branch(&repo, "alpha");
 
-    let err = run_begin_cycle(dir.path(), "alpha", false, false, false).unwrap_err();
+    let err = run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     let msg = err.to_string();
     assert!(
         msg.contains("orphan") && msg.contains("--resume") && msg.contains("--abort-prior"),
@@ -182,7 +184,7 @@ fn cmd_begin_cycle_resume_takes_ownership_of_orphan() {
     fs::write(orphan_dir.join("scratch.md"), "partial work\n").unwrap();
     checkout_topic_branch(&repo, "alpha");
 
-    run_begin_cycle(dir.path(), "alpha", true, false, false)
+    run_begin_cycle(dir.path(), "alpha", true, false, OutputMode::Human, &ColorConfig::disabled())
         .expect("begin-cycle --resume must succeed");
 
     // The orphan dir must still exist with its scratch contents.
@@ -206,7 +208,7 @@ fn cmd_begin_cycle_abort_prior_discards_orphan_and_starts_fresh() {
     fs::write(orphan_dir.join("scratch.md"), "doomed work\n").unwrap();
     checkout_topic_branch(&repo, "alpha");
 
-    run_begin_cycle(dir.path(), "alpha", false, true, false)
+    run_begin_cycle(dir.path(), "alpha", false, true, OutputMode::Human, &ColorConfig::disabled())
         .expect("begin-cycle --abort-prior must succeed");
 
     // Orphan scratch was wiped; the cycle-000 dir exists fresh after
@@ -224,7 +226,7 @@ fn cmd_begin_cycle_rejects_resume_and_abort_prior_together() {
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
-    let err = run_begin_cycle(dir.path(), "alpha", true, true, false).unwrap_err();
+    let err = run_begin_cycle(dir.path(), "alpha", true, true, OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     assert!(
         err.to_string().contains("mutually exclusive"),
         "got: {}",
@@ -239,7 +241,7 @@ fn cmd_begin_cycle_topic_not_found_errors() {
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
     fs::create_dir_all(dir.path().join("__threads__")).unwrap();
-    let err = run_begin_cycle(dir.path(), "ghost", false, false, false).unwrap_err();
+    let err = run_begin_cycle(dir.path(), "ghost", false, false, OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     assert!(err.to_string().contains("ghost"));
 }
 
@@ -261,7 +263,7 @@ fn cmd_begin_cycle_proceeds_on_paused_topic() {
 
     // The leaf spec doesn't require begin-cycle to refuse paused; the
     // guard happens upstream at wake-time. begin-cycle proceeds.
-    run_begin_cycle(dir.path(), "alpha", false, false, false)
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
         .expect("begin-cycle must not gate on paused state");
     let _ = TopicState::Paused;
 }
@@ -279,7 +281,7 @@ fn cmd_begin_cycle_consumes_pi_reviewed_to_active() {
     fs::write(&path, content.replace("state: active", "state: pi-reviewed")).unwrap();
     checkout_topic_branch(&repo, "alpha");
 
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     let after = fs::read_to_string(&path).unwrap();
     assert!(
@@ -295,7 +297,7 @@ fn cmd_begin_cycle_leaves_active_state_unchanged() {
     scaffold_topic_in_main(dir.path(), "alpha");
     checkout_topic_branch(&repo, "alpha");
 
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     let path = dir.path().join("__threads__").join("alpha").join("STATUS.md");
     let after = fs::read_to_string(&path).unwrap();
@@ -315,7 +317,7 @@ fn cmd_begin_cycle_refuses_when_head_not_on_topic_branch() {
     // HEAD is on `main` (init helper guarantees this). Do NOT check
     // out `topic/alpha` — the precondition must refuse.
 
-    let err = run_begin_cycle(dir.path(), "alpha", false, false, false).unwrap_err();
+    let err = run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     let msg = err.to_string();
     assert!(
         msg.contains("topic/alpha"),
@@ -337,7 +339,7 @@ fn cmd_begin_cycle_succeeds_on_topic_branch() {
     scaffold_topic_in_main(dir.path(), "alpha");
     checkout_topic_branch(&repo, "alpha");
 
-    run_begin_cycle(dir.path(), "alpha", false, false, false)
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
         .expect("begin-cycle must succeed when HEAD is on topic/<slug>");
 }
 
@@ -425,7 +427,7 @@ fn begin_cycle_propagates_main_pi_activity_to_topic() {
     co.force();
     repo.checkout_head(Some(&mut co)).unwrap();
 
-    run_begin_cycle(dir.path(), "alpha", false, false, false)
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
         .expect("begin-cycle must succeed when main is strictly ahead of topic");
 
     // The PI artefact on main is now reachable from topic/alpha.
@@ -478,7 +480,7 @@ fn begin_cycle_is_noop_when_main_unchanged() {
         .id();
     assert_eq!(main_tip_before, topic_tip_before);
 
-    run_begin_cycle(dir.path(), "alpha", false, false, false)
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
         .expect("begin-cycle must succeed when main is unchanged");
 
     // The sync step must have been a no-op: no new merge commit was
@@ -532,7 +534,7 @@ fn begin_cycle_refuses_on_merge_conflict() {
     co.force();
     repo.checkout_head(Some(&mut co)).unwrap();
 
-    let err = run_begin_cycle(dir.path(), "alpha", false, false, false).unwrap_err();
+    let err = run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     let msg = err.to_string();
     assert!(
         msg.contains("begin-cycle") && msg.contains("conflicting"),

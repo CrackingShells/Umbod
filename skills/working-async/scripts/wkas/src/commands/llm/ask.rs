@@ -38,9 +38,12 @@ use std::path::Path;
 use anyhow::{anyhow, Context as _, Result};
 use serde::Serialize;
 
+use crate::cli::OutputMode;
 use crate::cycles::latest_cycle;
 use crate::questions::{append_question, QuestionPriority};
 use crate::topics::{enumerate_topics, Topic};
+use crate::ux::color::ColorConfig;
+use crate::ux::json::render_summary;
 
 /// JSON output schema for `wkas ask`.
 ///
@@ -86,7 +89,8 @@ pub fn run_ask(
     question_text: &str,
     hard: bool,
     project_root: &Path,
-    json: bool,
+    mode: OutputMode,
+    color: &ColorConfig,
 ) -> Result<()> {
     let topics = enumerate_topics(project_root).with_context(|| {
         format!(
@@ -121,15 +125,15 @@ pub fn run_ask(
         priority: priority.label(),
     };
 
-    if json {
+    if matches!(mode, OutputMode::Json) {
         let s = serde_json::to_string(&output).context("failed to serialize ask output as JSON")?;
         println!("{s}");
     } else {
+        let verb_object = format!("ask topic {slug}", slug = output.topic);
+        let details_human = format!("{q_id} ({prio}) appended", q_id = output.q_id, prio = output.priority);
         println!(
-            "✓ ask: {q_id} ({prio}) appended to topic `{slug}`.",
-            q_id = output.q_id,
-            prio = output.priority,
-            slug = output.topic,
+            "{}",
+            render_summary("ask", Some(&output.topic), &verb_object, &details_human, serde_json::Value::Null, mode, color, None),
         );
     }
     Ok(())

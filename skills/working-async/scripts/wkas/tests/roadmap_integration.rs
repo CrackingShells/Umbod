@@ -283,7 +283,7 @@ fn finish_cycle_proposed_resolution_marks_leaf_done() {
     // finish-cycle's close commit will pick up any post-gate
     // mutations dirtree-rdm makes during the update step.
     commit_workdir(root, "test: commit roadmap leaf before cycle");
-    run_begin_cycle(root, TOPIC, false, false, false).expect("begin-cycle");
+    run_begin_cycle(root, TOPIC, false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
     let args = finish_args(
         root,
         CycleOutcome::ProposedResolution,
@@ -316,7 +316,7 @@ fn finish_cycle_open_outcome_leaves_roadmap_unchanged() {
 
     checkout_topic_branch(root);
     commit_workdir(root, "test: commit roadmap leaf before cycle");
-    run_begin_cycle(root, TOPIC, false, false, false).expect("begin-cycle");
+    run_begin_cycle(root, TOPIC, false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
     let args = finish_args(root, CycleOutcome::Open, vec![leaf_ref.clone()], None);
     run_finish_cycle(&args, root).expect("finish-cycle");
 
@@ -345,7 +345,7 @@ fn finish_cycle_blocked_on_questions_marks_leaf_blocked() {
 
     checkout_topic_branch(root);
     commit_workdir(root, "test: commit roadmap leaf before cycle");
-    run_begin_cycle(root, TOPIC, false, false, false).expect("begin-cycle");
+    run_begin_cycle(root, TOPIC, false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
     let args = finish_args(
         root,
         CycleOutcome::BlockedOnQuestions,
