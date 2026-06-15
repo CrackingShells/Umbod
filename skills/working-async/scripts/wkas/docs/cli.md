@@ -772,10 +772,15 @@ every legitimate mid-cycle commit.
 **Examples**:
 
     $ wkas wake
-    topic: crp-structure-function
-    branch: topic/crp-structure-function
-    auto_flips_applied: [IntentRevised]
-    manifest_paths: ...
+    → wake selected topic: crp-structure-function
+      branch: topic/crp-structure-function
+
+    manifest (read in order)
+      1: __threads__/crp-structure-function/STATUS.md
+      ...
+
+    auto-flips applied
+      - crp-structure-function: needs-pi-review → active (signal=IntentRevised)
 
 **See also**: `../../../references/cycle-protocol.md` §2 (Step 0), `../../../references/folder-spec.md` §5
 (auto-flip rules), `../../../references/git-discipline.md` §5 (snapshot refs).

@@ -17,7 +17,7 @@ use wkas::cli::OutputMode;
 use wkas::commands::pi::show::run_show_to;
 use wkas::commands::pi::status::run_status_to;
 use wkas::state::{write_stall_counter, Priority, ReviewCadence, StatusFrontmatter, TopicState};
-use wkas::ux::color::ColorConfig;
+use wkas::ux::color::{detect_for_writer, ColorConfig};
 
 /// Lay out a synthetic topic at `<root>/__threads__/<slug>/` with the
 /// four PI files and the supplied frontmatter.
@@ -282,4 +282,103 @@ fn cmd_show_errors_on_unknown_topic() {
     let mut buf: Vec<u8> = Vec::new();
     let err = run_show_to(dir.path(), "nope", OutputMode::Human, &ColorConfig::disabled(), &mut buf).unwrap_err();
     assert!(err.to_string().contains("not found"));
+}
+
+// ---------------------------------------------------------------------------
+// Gap 2: no-retired-glyph assertion for status human output
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cmd_status_human_contains_no_retired_glyphs() {
+    let dir = tempdir().unwrap();
+    make_topic(dir.path(), "glyph-check", &default_status("glyph-check", TopicState::Active));
+    // Also set a near-stall counter so the stall word path is exercised.
+    let topic_root = dir.path().join("__threads__").join("glyph-check");
+    write_stall_counter(&topic_root, 2).unwrap();
+
+    let mut buf: Vec<u8> = Vec::new();
+    run_status_to(
+        dir.path(),
+        false,
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+        &mut buf,
+    )
+    .expect("status must succeed");
+    let out = String::from_utf8(buf).expect("output must be utf-8");
+
+    for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
+        assert!(
+            !out.contains(g),
+            "retired glyph `{g}` must not appear in status human output; got: {out:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Gap 1 colour test: near-stall word is painted yellow (SGR 33)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cmd_status_near_stall_word_is_yellow_when_colour_enabled() {
+    let dir = tempdir().unwrap();
+    make_topic(
+        dir.path(),
+        "stalling-color",
+        &default_status("stalling-color", TopicState::Active),
+    );
+    let topic_root = dir.path().join("__threads__").join("stalling-color");
+    // threshold=3, counter=2 → near-stall (counter+1 == threshold)
+    write_stall_counter(&topic_root, 2).unwrap();
+
+    // Force colour on (bypassing the isatty probe so the test env captures it).
+    let color = detect_for_writer(false, true);
+    let mut buf: Vec<u8> = Vec::new();
+    run_status_to(dir.path(), false, OutputMode::Human, &color, &mut buf)
+        .expect("status must succeed");
+    let out = String::from_utf8(buf).expect("output must be utf-8");
+
+    assert!(
+        out.contains("near-stall"),
+        "near-stall word must appear; got: {out:?}"
+    );
+    assert!(
+        out.contains("\x1b[33m"),
+        "near-stall word must be painted yellow (SGR 33); got: {out:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Gap 3: --format llm assertion for status
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cmd_status_llm_is_nonempty_contains_slug_and_no_ansi() {
+    let dir = tempdir().unwrap();
+    make_topic(
+        dir.path(),
+        "llm-topic",
+        &default_status("llm-topic", TopicState::Active),
+    );
+
+    let mut buf: Vec<u8> = Vec::new();
+    run_status_to(
+        dir.path(),
+        false,
+        OutputMode::Llm,
+        &ColorConfig::disabled(),
+        &mut buf,
+    )
+    .expect("status llm must succeed");
+    let out = String::from_utf8(buf).expect("output must be utf-8");
+
+    assert!(!out.is_empty(), "LLM status output must be non-empty");
+    assert!(
+        out.contains("llm-topic"),
+        "LLM status output must contain the topic slug; got: {out:?}"
+    );
+    assert!(
+        !out.contains('\x1b'),
+        "LLM status output must not contain ANSI escapes; got: {out:?}"
+    );
 }
