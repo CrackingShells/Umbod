@@ -20,9 +20,12 @@ use std::path::Path;
 use anyhow::{anyhow, Context as _, Result};
 use git2::Repository;
 
+use crate::cli::OutputMode;
 use crate::commits::{format_message, CommitType};
 use crate::state::{can_transition, parse_status, write_status, TopicState, Trigger};
-use crate::ux::json::{from_to_value, render_summary};
+use crate::ux::color::ColorConfig;
+use crate::ux::json::{from_to_value, render_summary, SummaryArgs};
+use crate::ux::render::doc::Field;
 
 /// Apply `trigger` to the topic at `topic_root`'s STATUS, writing the
 /// new state and committing on the current `HEAD` branch.
@@ -125,14 +128,17 @@ fn commit_state_change(
 ///
 /// `command` is the kebab-case verb (`"pause"` etc.), `slug` is the
 /// topic, and `from` / `to` are the FSM endpoints. Emits either the
-/// human form (`✓ <verb> topic <slug>: <from> → <to>`) or the
-/// [`crate::ux::json::OkEnvelope`] form depending on `json`.
+/// [`crate::ux::json::OkEnvelope`] form (JSON mode) or the green-gutter
+/// human form `▏ <verb> topic <slug>: <from> → <to>` (human mode)
+/// or the terse plain form (LLM mode), routed through
+/// [`render_summary`].
 pub fn print_state_change_summary(
     command: &str,
     slug: &str,
     from: TopicState,
     to: TopicState,
-    json: bool,
+    mode: OutputMode,
+    color: &ColorConfig,
 ) {
     let verb = match command {
         "pause" => "paused",
@@ -148,8 +154,20 @@ pub fn print_state_change_summary(
     let verb_object = format!("{verb} topic {slug}");
     let details_human = format!("{from_s} → {to_s}");
     let details_json = from_to_value(&from_s, &to_s);
+    // Typed transition lets the human renderer colour the state words.
+    let from_field = Field::State(from);
+    let to_field = Field::State(to);
     println!(
         "{}",
-        render_summary(command, Some(slug), &verb_object, &details_human, details_json, json),
+        render_summary(SummaryArgs {
+            command,
+            topic: Some(slug),
+            verb_object: &verb_object,
+            details_human: &details_human,
+            details_json,
+            mode,
+            color,
+            transition: Some((&from_field, &to_field)),
+        }),
     );
 }

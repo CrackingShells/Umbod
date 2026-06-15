@@ -25,10 +25,11 @@ use std::thread;
 use clap::Parser;
 use git2::Repository;
 use tempfile::tempdir;
-use wkas::cli::{Cli, Command};
+use wkas::cli::{Cli, Command, OutputMode};
 use wkas::commands::llm::inbox_ack::{entry_digest, run_inbox_ack, split_entries};
 use wkas::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
 use wkas::topics::{append_inbox, enumerate_topics};
+use wkas::ux::color::ColorConfig;
 
 const TOPIC: &str = "alpha";
 
@@ -100,7 +101,8 @@ fn cmd_inbox_ack_happy_path_archives_and_clears_acked_entries() {
         TOPIC,
         &[h_first.clone(), h_third.clone()],
         dir.path(),
-        false,
+        OutputMode::Human,
+        &ColorConfig::disabled(),
     )
     .expect("inbox-ack must succeed");
 
@@ -137,7 +139,7 @@ fn cmd_inbox_ack_mismatch_refuses_and_leaves_inbox_untouched() {
     let before = read_inbox(dir.path(), TOPIC);
 
     let bogus = "0".repeat(64);
-    let err = run_inbox_ack(TOPIC, std::slice::from_ref(&bogus), dir.path(), false)
+    let err = run_inbox_ack(TOPIC, std::slice::from_ref(&bogus), dir.path(), OutputMode::Human, &ColorConfig::disabled())
         .expect_err("mismatched id must error");
     // anyhow's Display shows only the top context; the structured
     // mismatch message lives in the source chain.
@@ -191,7 +193,7 @@ fn cmd_inbox_ack_concurrent_append_survives_under_flock() {
 
     let handle_a = thread::spawn(move || {
         bar_a.wait();
-        run_inbox_ack(TOPIC, &[h_a, h_b], dir_a.path(), false).expect("ack ok");
+        run_inbox_ack(TOPIC, &[h_a, h_b], dir_a.path(), OutputMode::Human, &ColorConfig::disabled()).expect("ack ok");
     });
     let handle_b = thread::spawn(move || {
         bar_b.wait();
@@ -248,13 +250,13 @@ fn cmd_inbox_ack_multi_pass_within_cycle_appends_to_archive() {
     // First pass: ack batch-1.
     let entries = split_entries(&read_inbox(dir.path(), TOPIC));
     let h1 = entry_digest(&entries[0]);
-    run_inbox_ack(TOPIC, &[h1], dir.path(), false).unwrap();
+    run_inbox_ack(TOPIC, &[h1], dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap();
 
     // Second pass: ack batch-2. Archive must now contain BOTH entries.
     let entries = split_entries(&read_inbox(dir.path(), TOPIC));
     assert_eq!(entries.len(), 1, "only batch-2 left after first ack");
     let h2 = entry_digest(&entries[0]);
-    run_inbox_ack(TOPIC, &[h2], dir.path(), false).unwrap();
+    run_inbox_ack(TOPIC, &[h2], dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap();
 
     let archive = read_archive(dir.path(), TOPIC, 1);
     assert!(
@@ -280,7 +282,7 @@ fn cmd_inbox_ack_unknown_topic_errors() {
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
 
     let bogus = "0".repeat(64);
-    let err = run_inbox_ack("ghost", &[bogus], dir.path(), false)
+    let err = run_inbox_ack("ghost", &[bogus], dir.path(), OutputMode::Human, &ColorConfig::disabled())
         .expect_err("unknown topic must error");
     let msg = err.to_string();
     assert!(msg.contains("ghost"), "expected slug in error, got: {msg}");
@@ -296,7 +298,7 @@ fn cmd_inbox_ack_empty_items_is_noop() {
     append_inbox(&topic, "ts-x\nuntouched\n\n").unwrap();
     let before = read_inbox(dir.path(), TOPIC);
 
-    run_inbox_ack(TOPIC, &[], dir.path(), false).expect("empty ack succeeds");
+    run_inbox_ack(TOPIC, &[], dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("empty ack succeeds");
 
     let after = read_inbox(dir.path(), TOPIC);
     assert_eq!(before, after, "INBOX unchanged on empty items");
@@ -353,7 +355,7 @@ fn cmd_inbox_ack_commits_inbox_clear_and_archive() {
     assert_eq!(entries.len(), 1);
     let h = entry_digest(&entries[0]);
 
-    run_inbox_ack(TOPIC, &[h], dir.path(), false).expect("inbox-ack must succeed");
+    run_inbox_ack(TOPIC, &[h], dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("inbox-ack must succeed");
 
     // HEAD advanced by exactly one commit.
     let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
@@ -406,7 +408,7 @@ fn cmd_inbox_ack_no_commit_when_no_items() {
     append_inbox(&topic, "ts-x\nuntouched\n\n").unwrap();
 
     let head_before = repo.head().unwrap().peel_to_commit().unwrap().id();
-    run_inbox_ack(TOPIC, &[], dir.path(), false).expect("empty ack succeeds");
+    run_inbox_ack(TOPIC, &[], dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("empty ack succeeds");
     let head_after = repo.head().unwrap().peel_to_commit().unwrap().id();
 
     assert_eq!(

@@ -26,8 +26,10 @@ use std::fs;
 use std::path::Path;
 
 use tempfile::tempdir;
+use wkas::cli::OutputMode;
 use wkas::commands::llm::ask::run_ask;
 use wkas::questions::{parse_questions, QuestionPriority};
+use wkas::ux::color::ColorConfig;
 use wkas::state::{
     auto_flip, AutoFlipEvent, Priority, ReviewCadence, SnapshotLoader, StatusFrontmatter,
     TopicState,
@@ -83,7 +85,7 @@ fn cmd_ask_first_question_mints_q001() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
 
-    run_ask(TOPIC, "what dtype budget?", false, dir.path(), false).expect("ask must succeed");
+    run_ask(TOPIC, "what dtype budget?", false, dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("ask must succeed");
 
     let body = read_questions(dir.path(), TOPIC);
     assert!(
@@ -97,9 +99,9 @@ fn cmd_ask_subsequent_questions_auto_increment() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
 
-    run_ask(TOPIC, "first?", false, dir.path(), false).unwrap();
-    run_ask(TOPIC, "second?", false, dir.path(), false).unwrap();
-    run_ask(TOPIC, "third?", false, dir.path(), false).unwrap();
+    run_ask(TOPIC, "first?", false, dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap();
+    run_ask(TOPIC, "second?", false, dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap();
+    run_ask(TOPIC, "third?", false, dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap();
 
     let body = read_questions(dir.path(), TOPIC);
     assert!(body.contains("## Q-001 first?"));
@@ -113,8 +115,8 @@ fn cmd_ask_round_trips_through_parser() {
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
     add_cycle_dir(dir.path(), TOPIC, 2);
 
-    run_ask(TOPIC, "what dtype budget?", false, dir.path(), false).unwrap();
-    run_ask(TOPIC, "batch size?", false, dir.path(), false).unwrap();
+    run_ask(TOPIC, "what dtype budget?", false, dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap();
+    run_ask(TOPIC, "batch size?", false, dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap();
 
     let qpath = dir
         .path()
@@ -138,7 +140,7 @@ fn cmd_ask_mid_cycle_records_asked_cycle() {
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
     add_cycle_dir(dir.path(), TOPIC, 5);
 
-    run_ask(TOPIC, "blocking?", false, dir.path(), false).unwrap();
+    run_ask(TOPIC, "blocking?", false, dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap();
 
     let body = read_questions(dir.path(), TOPIC);
     assert!(
@@ -153,7 +155,7 @@ fn cmd_ask_pre_cycle_omits_asked_line() {
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
     // No add_cycle_dir — pre-cycle ask.
 
-    run_ask(TOPIC, "early thought?", false, dir.path(), false).unwrap();
+    run_ask(TOPIC, "early thought?", false, dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap();
 
     let body = read_questions(dir.path(), TOPIC);
     assert!(
@@ -171,7 +173,7 @@ fn cmd_ask_unknown_topic_errors() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
 
-    let err = run_ask("ghost", "won't land", false, dir.path(), false)
+    let err = run_ask("ghost", "won't land", false, dir.path(), OutputMode::Human, &ColorConfig::disabled())
         .expect_err("unknown topic must error");
     let msg = err.to_string();
     assert!(msg.contains("ghost"), "expected slug in error, got: {msg}");
@@ -202,7 +204,7 @@ fn ask_default_writes_soft_priority() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
 
-    run_ask(TOPIC, "decision pending?", false, dir.path(), false).expect("ask must succeed");
+    run_ask(TOPIC, "decision pending?", false, dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("ask must succeed");
 
     let body = read_questions(dir.path(), TOPIC);
     assert!(
@@ -219,7 +221,7 @@ fn ask_hard_writes_hard_priority() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
 
-    run_ask(TOPIC, "blocking?", true, dir.path(), false).expect("hard ask must succeed");
+    run_ask(TOPIC, "blocking?", true, dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("hard ask must succeed");
 
     let body = read_questions(dir.path(), TOPIC);
     assert!(
@@ -238,7 +240,7 @@ fn ask_default_does_not_block_active_topic() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
 
-    run_ask(TOPIC, "steering?", false, dir.path(), false).unwrap();
+    run_ask(TOPIC, "steering?", false, dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap();
 
     let mut status = default_status(TOPIC, TopicState::Active);
     let snaps = EmptySnapshots;
@@ -263,7 +265,7 @@ fn ask_hard_blocks_active_topic() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
 
-    run_ask(TOPIC, "blocking?", true, dir.path(), false).unwrap();
+    run_ask(TOPIC, "blocking?", true, dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap();
 
     let mut status = default_status(TOPIC, TopicState::Active);
     let snaps = EmptySnapshots;

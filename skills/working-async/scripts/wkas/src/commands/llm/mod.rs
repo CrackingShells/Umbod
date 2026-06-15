@@ -6,8 +6,13 @@
 //! `wkas` to a cwd-rooted CLI) and delegate to a per-subcommand module
 //! that holds the real logic. Tests bypass this resolver and call each
 //! command's `run_*` entry point with an explicit `project_root`.
+//!
+//! Every shim accepts a resolved [`OutputMode`] and a [`ColorConfig`]
+//! threaded from `dispatch`; the inner `run_*` functions receive these
+//! directly to emit their success summaries via the shared formatter.
 
-use crate::cli::CycleOutcome;
+use crate::cli::{CycleOutcome, OutputMode};
+use crate::ux::color::ColorConfig;
 use anyhow::{Context as _, Result};
 use std::path::{Path, PathBuf};
 
@@ -35,24 +40,32 @@ fn cwd_project_root() -> Result<PathBuf> {
     std::env::current_dir().context("failed to read current working directory")
 }
 
-/// `wkas wake [--dry-run]` shim — see [`wake::run_wake`].
+/// `wkas wake [--dry-run]` shim — see [`wake::run_wake_to`].
 ///
 /// # Errors
 ///
-/// Propagates any error from [`wake::run_wake`].
-pub fn wake(dry_run: bool, json: bool) -> Result<()> {
+/// Propagates any error from [`wake::run_wake_to`].
+pub fn wake(dry_run: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    wake::run_wake(&root, dry_run, json)
+    let mut stdout = std::io::stdout();
+    wake::run_wake_to(&root, dry_run, mode, color, &mut stdout)
 }
 
-/// `wkas diff <topic> [--from N] [--to N]` shim — see [`diff::run_diff`].
+/// `wkas diff <topic> [--from N] [--to N]` shim — see [`diff::run_diff_to`].
 ///
 /// # Errors
 ///
-/// Propagates any error from [`diff::run_diff`].
-pub fn diff(topic: &str, from: Option<u32>, to: Option<u32>, json: bool) -> Result<()> {
+/// Propagates any error from [`diff::run_diff_to`].
+pub fn diff(
+    topic: &str,
+    from: Option<u32>,
+    to: Option<u32>,
+    mode: OutputMode,
+    color: &ColorConfig,
+) -> Result<()> {
     let root = cwd_project_root()?;
-    diff::run_diff(&root, topic, from, to, json)
+    let mut stdout = std::io::stdout();
+    diff::run_diff_to(&root, topic, from, to, mode, color, &mut stdout)
 }
 
 /// `wkas begin-cycle <topic> [--resume] [--abort-prior]` shim — see
@@ -61,9 +74,15 @@ pub fn diff(topic: &str, from: Option<u32>, to: Option<u32>, json: bool) -> Resu
 /// # Errors
 ///
 /// Propagates any error from [`begin_cycle::run_begin_cycle`].
-pub fn begin_cycle(topic: &str, resume: bool, abort_prior: bool, json: bool) -> Result<()> {
+pub fn begin_cycle(
+    topic: &str,
+    resume: bool,
+    abort_prior: bool,
+    mode: OutputMode,
+    color: &ColorConfig,
+) -> Result<()> {
     let root = cwd_project_root()?;
-    begin_cycle::run_begin_cycle(&root, topic, resume, abort_prior, json)
+    begin_cycle::run_begin_cycle(&root, topic, resume, abort_prior, mode, color)
 }
 
 /// `wkas finish-cycle <topic> --outcome ... --next-decision ... ...` shim
@@ -86,7 +105,8 @@ pub fn finish_cycle(
     worklog_file: &Path,
     escalation_reason: Option<&str>,
     no_tag: bool,
-    json: bool,
+    mode: OutputMode,
+    color: &ColorConfig,
 ) -> Result<()> {
     let root = cwd_project_root()?;
     finish_cycle::run_and_print(
@@ -99,7 +119,8 @@ pub fn finish_cycle(
         worklog_file,
         escalation_reason,
         no_tag,
-        json,
+        mode,
+        color,
     )
 }
 
@@ -108,9 +129,9 @@ pub fn finish_cycle(
 /// # Errors
 ///
 /// Propagates any error from [`abort_cycle::run_abort_cycle`].
-pub fn abort_cycle(topic: &str, json: bool) -> Result<()> {
+pub fn abort_cycle(topic: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    abort_cycle::run_and_print(&root, topic, json)
+    abort_cycle::run_and_print(&root, topic, mode, color)
 }
 
 /// `wkas ask <topic> "<question>" [--hard]` shim — see [`ask::run_ask`].
@@ -122,9 +143,15 @@ pub fn abort_cycle(topic: &str, json: bool) -> Result<()> {
 /// # Errors
 ///
 /// Propagates any error from [`ask::run_ask`].
-pub fn ask(topic: &str, question: &str, hard: bool, json: bool) -> Result<()> {
+pub fn ask(
+    topic: &str,
+    question: &str,
+    hard: bool,
+    mode: OutputMode,
+    color: &ColorConfig,
+) -> Result<()> {
     let root = cwd_project_root()?;
-    ask::run_ask(topic, question, hard, &root, json)
+    ask::run_ask(topic, question, hard, &root, mode, color)
 }
 
 /// `wkas inbox-ack <topic> --items i1,i2,...` shim — see
@@ -133,7 +160,12 @@ pub fn ask(topic: &str, question: &str, hard: bool, json: bool) -> Result<()> {
 /// # Errors
 ///
 /// Propagates any error from [`inbox_ack::run_inbox_ack`].
-pub fn inbox_ack(topic: &str, items: &[String], json: bool) -> Result<()> {
+pub fn inbox_ack(
+    topic: &str,
+    items: &[String],
+    mode: OutputMode,
+    color: &ColorConfig,
+) -> Result<()> {
     let root = cwd_project_root()?;
-    inbox_ack::run_inbox_ack(topic, items, &root, json)
+    inbox_ack::run_inbox_ack(topic, items, &root, mode, color)
 }

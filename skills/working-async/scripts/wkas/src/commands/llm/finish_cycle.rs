@@ -57,7 +57,7 @@ use anyhow::{anyhow, Context as _, Result};
 use git2::Repository;
 use serde::Serialize;
 
-use crate::cli::CycleOutcome;
+use crate::cli::{CycleOutcome, OutputMode};
 use crate::commits::{format_message, CommitType};
 use crate::cycles::{
     cycle_dir_path, compute_cycle_dir_hash, latest_cycle, store_cycle_hash, write_cycle_files,
@@ -72,7 +72,9 @@ use crate::state::{
     write_status, ReviewCadence, SignalClass, TopicState, Trigger,
 };
 use crate::topics::{enumerate_topics, Topic};
+use crate::ux::color::ColorConfig;
 use crate::ux::error::WkasError;
+use crate::ux::json::{render_summary, SummaryArgs};
 
 /// CLI-side, owned variant of finish-cycle inputs.
 ///
@@ -955,7 +957,8 @@ pub fn run_and_print(
     worklog_file: &Path,
     escalation_reason: Option<&str>,
     no_tag: bool,
-    json: bool,
+    mode: OutputMode,
+    color: &ColorConfig,
 ) -> Result<()> {
     let args = FinishCycleArgs {
         topic: topic.to_owned(),
@@ -968,17 +971,30 @@ pub fn run_and_print(
         no_tag,
     };
     let out = run_finish_cycle(&args, project_root)?;
-    if json {
+    if matches!(mode, OutputMode::Json) {
         let s = serde_json::to_string_pretty(&out)
             .context("failed to serialize finish-cycle output as JSON")?;
         println!("{s}");
     } else {
-        println!(
-            "✓ finish-cycle: topic=`{topic}` cycle-{cycle:03} outcome={outcome:?} state={state}",
-            topic = out.topic,
+        let verb_object = format!("finish-cycle topic {t}", t = out.topic);
+        let details_human = format!(
+            "cycle-{cycle:03} outcome={outcome:?} state={state}",
             cycle = out.cycle,
             outcome = out.outcome,
             state = out.state,
+        );
+        println!(
+            "{}",
+            render_summary(SummaryArgs {
+                command: "finish-cycle",
+                topic: Some(topic),
+                verb_object: &verb_object,
+                details_human: &details_human,
+                details_json: serde_json::Value::Null,
+                mode,
+                color,
+                transition: None,
+            }),
         );
         if out.stalled {
             println!(

@@ -130,7 +130,7 @@ fn run_wkas(cwd: &Path, args: &[&str]) -> (i32, String, String) {
 }
 
 #[test]
-fn ux_summary_init_prints_one_line_with_check_glyph() {
+fn ux_summary_init_prints_one_line_with_gutter_glyph() {
     if !git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
@@ -142,8 +142,8 @@ fn ux_summary_init_prints_one_line_with_check_glyph() {
     assert_eq!(code, 0, "init should exit 0; stderr={stderr}");
     let line = stdout.lines().last().expect("at least one line");
     assert!(
-        line.contains('\u{2713}'),
-        "summary must contain the ✓ glyph: {line:?}"
+        line.contains('\u{258F}'),
+        "summary must contain the ▏ gutter glyph: {line:?}"
     );
     assert!(
         line.contains("init") || line.contains("topic demo"),
@@ -195,7 +195,7 @@ fn ux_summary_pause_prints_state_change() {
     let (code, stdout, stderr) = run_wkas(dir.path(), &["pause", "demo"]);
     assert_eq!(code, 0, "pause should exit 0; stderr={stderr}");
     let line = stdout.lines().last().expect("at least one line");
-    assert!(line.contains('\u{2713}'), "summary must include ✓: {line:?}");
+    assert!(line.contains('\u{258F}'), "summary must include ▏ gutter glyph: {line:?}");
     assert!(
         line.contains("active") && line.contains("paused"),
         "summary should encode the state transition: {line:?}",
@@ -213,9 +213,46 @@ fn ux_error_format_uses_stable_envelope_for_unknown_topic() {
     // No topic exists — `wkas pause` should fail.
     let (code, _stdout, stderr) = run_wkas(dir.path(), &["pause", "ghost"]);
     assert_ne!(code, 0, "pause on unknown topic must exit non-zero");
+    // Canon form: `▏ error[E_…]: message` — the `error[E_…]` substring
+    // is always present and greppable regardless of colour mode.
     assert!(
-        stderr.contains("wkas: error["),
-        "stderr must use the canonical error prefix: {stderr:?}"
+        stderr.contains("error[E_"),
+        "stderr must contain the greppable error[E_…] substring: {stderr:?}"
+    );
+    // Gutter glyph must be present in human mode.
+    assert!(
+        stderr.contains('\u{258F}'),
+        "stderr must contain the ▏ gutter glyph: {stderr:?}"
+    );
+    // No retired glyphs.
+    for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
+        assert!(!stderr.contains(g), "retired glyph `{g}` must not appear: {stderr:?}");
+    }
+    // When spawned via `Command`, stderr is piped — not a TTY — so no
+    // ANSI escape bytes should appear.
+    assert!(
+        !stderr.contains('\x1b'),
+        "piped stderr must contain no ANSI escape bytes: {stderr:?}"
+    );
+}
+
+#[test]
+fn ux_error_format_no_color_flag_suppresses_escapes() {
+    if !git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    let (code, _stdout, stderr) = run_wkas(dir.path(), &["--no-color", "pause", "ghost"]);
+    assert_ne!(code, 0, "pause on unknown topic must exit non-zero");
+    assert!(
+        stderr.contains("error[E_"),
+        "stderr must contain error[E_…] with --no-color: {stderr:?}"
+    );
+    assert!(
+        !stderr.contains('\x1b'),
+        "--no-color must suppress all ANSI escape bytes: {stderr:?}"
     );
 }
 

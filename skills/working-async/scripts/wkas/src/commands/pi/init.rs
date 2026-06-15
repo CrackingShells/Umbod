@@ -50,10 +50,12 @@ use chrono::Utc;
 use git2::Repository;
 use serde_json::json;
 
+use crate::cli::OutputMode;
 use crate::commits::{format_message, CommitType};
 use crate::git_ops::{install_precommit_hook, HookInstallResult};
 use crate::gitignore::ensure_gitignore_entries;
-use crate::ux::json::render_summary;
+use crate::ux::color::ColorConfig;
+use crate::ux::json::{render_summary, SummaryArgs};
 
 /// The wkas-managed `.gitignore` entries. Currently a single rule:
 /// `.wkas/`, which gitignores the runtime-state directory each topic
@@ -104,7 +106,7 @@ const PI_FILE_NAMES: [&str; 4] = ["STATUS.md", "INTENT.md", "INBOX.md", "QUESTIO
 ///   commit (blob, index, signature, tree, commit);
 /// - the post-commit `topic/<slug>` branch creation (libgit2 ref
 ///   write).
-pub fn run_init(slug: &str, project_root: &Path, json: bool) -> Result<()> {
+pub fn run_init(slug: &str, project_root: &Path, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     validate_slug(slug)?;
 
     let topic_dir = project_root.join("__threads__").join(slug);
@@ -193,7 +195,16 @@ pub fn run_init(slug: &str, project_root: &Path, json: bool) -> Result<()> {
     let verb_object = format!("initialized topic {slug}");
     println!(
         "{}",
-        render_summary("init", Some(slug), &verb_object, &details_human, details_json, json),
+        render_summary(SummaryArgs {
+            command: "init",
+            topic: Some(slug),
+            verb_object: &verb_object,
+            details_human: &details_human,
+            details_json,
+            mode,
+            color,
+            transition: None,
+        }),
     );
     Ok(())
 }

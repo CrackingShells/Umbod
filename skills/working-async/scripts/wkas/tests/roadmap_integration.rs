@@ -20,11 +20,12 @@ use std::process::Command;
 
 use git2::Repository;
 use tempfile::tempdir;
-use wkas::cli::CycleOutcome;
+use wkas::cli::{CycleOutcome, OutputMode};
 use wkas::commands::llm::begin_cycle::run_begin_cycle;
 use wkas::commands::llm::finish_cycle::{run_finish_cycle, FinishCycleArgs};
 use wkas::commands::pi::init::run_init;
 use wkas::integration::roadmap::topic_has_roadmap;
+use wkas::ux::color::ColorConfig;
 
 const TOPIC: &str = "test-topic";
 
@@ -271,7 +272,7 @@ fn finish_cycle_proposed_resolution_marks_leaf_done() {
     let root = dir.path();
 
     let _repo = init_repo_with_main_commit(root);
-    run_init(TOPIC, root, false).expect("wkas init");
+    run_init(TOPIC, root, OutputMode::Human, &ColorConfig::disabled()).expect("wkas init");
     dirtree_init_topic_roadmap(&script, root);
     let leaf_ref = dirtree_add_leaf(&script, root, "leaf-a");
 
@@ -282,7 +283,7 @@ fn finish_cycle_proposed_resolution_marks_leaf_done() {
     // finish-cycle's close commit will pick up any post-gate
     // mutations dirtree-rdm makes during the update step.
     commit_workdir(root, "test: commit roadmap leaf before cycle");
-    run_begin_cycle(root, TOPIC, false, false, false).expect("begin-cycle");
+    run_begin_cycle(root, TOPIC, false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
     let args = finish_args(
         root,
         CycleOutcome::ProposedResolution,
@@ -307,7 +308,7 @@ fn finish_cycle_open_outcome_leaves_roadmap_unchanged() {
     let root = dir.path();
 
     let _repo = init_repo_with_main_commit(root);
-    run_init(TOPIC, root, false).expect("wkas init");
+    run_init(TOPIC, root, OutputMode::Human, &ColorConfig::disabled()).expect("wkas init");
     dirtree_init_topic_roadmap(&script, root);
     let leaf_ref = dirtree_add_leaf(&script, root, "leaf-b");
 
@@ -315,7 +316,7 @@ fn finish_cycle_open_outcome_leaves_roadmap_unchanged() {
 
     checkout_topic_branch(root);
     commit_workdir(root, "test: commit roadmap leaf before cycle");
-    run_begin_cycle(root, TOPIC, false, false, false).expect("begin-cycle");
+    run_begin_cycle(root, TOPIC, false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
     let args = finish_args(root, CycleOutcome::Open, vec![leaf_ref.clone()], None);
     run_finish_cycle(&args, root).expect("finish-cycle");
 
@@ -338,13 +339,13 @@ fn finish_cycle_blocked_on_questions_marks_leaf_blocked() {
     let root = dir.path();
 
     let _repo = init_repo_with_main_commit(root);
-    run_init(TOPIC, root, false).expect("wkas init");
+    run_init(TOPIC, root, OutputMode::Human, &ColorConfig::disabled()).expect("wkas init");
     dirtree_init_topic_roadmap(&script, root);
     let leaf_ref = dirtree_add_leaf(&script, root, "leaf-c");
 
     checkout_topic_branch(root);
     commit_workdir(root, "test: commit roadmap leaf before cycle");
-    run_begin_cycle(root, TOPIC, false, false, false).expect("begin-cycle");
+    run_begin_cycle(root, TOPIC, false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
     let args = finish_args(
         root,
         CycleOutcome::BlockedOnQuestions,

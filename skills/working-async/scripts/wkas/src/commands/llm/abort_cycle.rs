@@ -25,9 +25,12 @@ use anyhow::{anyhow, Context as _, Result};
 use git2::Repository;
 use serde::Serialize;
 
+use crate::cli::OutputMode;
 use crate::cycles::{cycle_dir_path, latest_cycle};
 use crate::git_ops::list_cycle_tags;
 use crate::topics::enumerate_topics;
+use crate::ux::color::ColorConfig;
+use crate::ux::json::{render_summary, SummaryArgs};
 
 /// Structured JSON output of `wkas abort-cycle`.
 #[derive(Debug, Clone, Serialize)]
@@ -159,30 +162,38 @@ fn relax_readonly_recursive(dir: &Path) {
 /// # Errors
 ///
 /// Propagates errors from [`run_abort_cycle`] verbatim.
-pub fn run_and_print(project_root: &Path, topic: &str, json: bool) -> Result<()> {
+pub fn run_and_print(project_root: &Path, topic: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let out = run_abort_cycle(project_root, topic)?;
-    if json {
+    if matches!(mode, OutputMode::Json) {
         let s = serde_json::to_string_pretty(&out)
             .context("failed to serialize abort-cycle output as JSON")?;
         println!("{s}");
     } else {
-        match out.cycle {
+        let verb_object = format!("abort-cycle topic {topic}");
+        let details_human = match out.cycle {
             Some(n) => {
                 let path_str = out
                     .removed_path
                     .as_ref()
                     .map(|p| p.display().to_string())
                     .unwrap_or_default();
-                println!(
-                    "✓ abort-cycle: topic=`{topic}` cycle-{n:03} discarded ({path_str})"
-                );
+                format!("cycle-{n:03} discarded ({path_str})")
             }
-            None => {
-                println!(
-                    "✓ abort-cycle: topic=`{topic}` had no cycle to abort"
-                );
-            }
-        }
+            None => "no cycle to abort".to_owned(),
+        };
+        println!(
+            "{}",
+            render_summary(SummaryArgs {
+                command: "abort-cycle",
+                topic: Some(topic),
+                verb_object: &verb_object,
+                details_human: &details_human,
+                details_json: serde_json::Value::Null,
+                mode,
+                color,
+                transition: None,
+            }),
+        );
     }
     Ok(())
 }

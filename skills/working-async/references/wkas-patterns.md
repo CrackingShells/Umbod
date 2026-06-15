@@ -35,7 +35,7 @@ wkas wake --json
 #                         ".../cycles/cycle-(N-1)/HANDOFF.md",
 #                         ... ],
 #     "inbox": [ { "id": "<sha256>", "preview": "...", "full_text": "..." }, ... ],
-#     "auto_flips_applied": [ ... ] }
+#     "auto_flips": [ ... ] }
 
 # Read the manifest paths IN THE ORDER RETURNED. STATUS first, INTENT
 # second, QUESTIONS third, INBOX fourth — the order is bounded so

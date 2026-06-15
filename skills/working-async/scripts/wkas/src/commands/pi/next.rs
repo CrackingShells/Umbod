@@ -5,15 +5,23 @@
 //! winner. With `--explain` the renderer prints the full ranking trace
 //! (priority bucket, last-cycle mtime, fired auto-flip predicates,
 //! per-candidate inclusion / exclusion rationale).
+//!
+//! ## Architecture
+//!
+//! One [`NextView`] is the single data source for all three output
+//! modes: JSON serialises it directly via `serde`, human and LLM
+//! faces are derived from [`NextView::to_document`] and passed to
+//! [`crate::ux::render::human::HumanRenderer`] /
+//! [`crate::ux::render::llm::LlmRenderer`] respectively.
 
 use std::path::Path;
 use std::time::SystemTime;
 
 use anyhow::{Context as _, Result};
 use git2::Repository;
-use serde_json::json;
+use serde::Serialize;
 
-use crate::commands::pi::style::{Styler, Tier};
+use crate::cli::OutputMode;
 use crate::cycles::last_cycle_mtime as cycles_last_cycle_mtime;
 use crate::git_ops::GitSnapshotLoader;
 use crate::state::{
@@ -21,6 +29,145 @@ use crate::state::{
     TopicState,
 };
 use crate::topics::{enumerate_topics, Topic};
+use crate::ux::color::ColorConfig;
+use crate::ux::render::doc::{Block, Document, Field};
+use crate::ux::render::human::HumanRenderer;
+use crate::ux::render::llm::LlmRenderer;
+
+// ---------------------------------------------------------------------------
+// NextView — single source of truth for all three output modes
+// ---------------------------------------------------------------------------
+
+/// Per-candidate row in the ranking trace (surfaced under `--explain`).
+///
+/// Field names and ordering match the legacy `json!{…}` payload
+/// exactly so the JSON contract stays byte-stable.
+#[derive(Debug, Clone, Serialize)]
+pub struct NextCandidateView {
+    /// Topic slug.
+    pub topic: String,
+    /// FSM state before the preview auto-flip (kebab-case).
+    pub state_before: String,
+    /// FSM state after applying preview auto-flip predicates (kebab-case).
+    pub state_after_preview: String,
+    /// Priority label (`"high"` / `"normal"` / `"low"`).
+    pub priority: String,
+    /// `true` when no cycle directory exists for this topic yet.
+    pub first_cycle: bool,
+    /// Short human-readable labels for each auto-flip predicate that fired.
+    pub fired_flips: Vec<String>,
+    /// Reason the candidate was excluded, `null` when eligible.
+    pub excluded_reason: Option<String>,
+}
+
+/// Complete typed view of a `wkas next` result.
+///
+/// This is the single source of truth for all three output modes:
+/// - `--json` (no `--explain`): serialises only `winner` + `chosen`.
+/// - `--json --explain`: serialises all four fields including the
+///   `trace` and `ranking` arrays.
+/// - `--format human`: [`NextView::to_document`] → [`HumanRenderer`].
+/// - `--format llm`: [`NextView::to_document`] → [`LlmRenderer`].
+#[derive(Debug, Clone, Serialize)]
+pub struct NextView {
+    /// Topic slug of the winning candidate, `null` when no eligible
+    /// Active topics remain after the preview auto-flip.
+    pub winner: Option<String>,
+    /// Alias for `winner` added in the cmd_ux_polish sweep;
+    /// both fields are always populated identically.
+    pub chosen: Option<String>,
+    /// Per-candidate ranking trace; `None` serialises as absent (skipped).
+    ///
+    /// Present only under `--explain`; `serde` skips the field when `None`
+    /// so the no-explain JSON payload stays compact.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace: Option<Vec<NextCandidateView>>,
+    /// Alias for `trace` (cmd_ux_polish alias); skipped when `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ranking: Option<Vec<NextCandidateView>>,
+}
+
+impl NextView {
+    /// Derive the presentation [`Document`] consumed by human and LLM
+    /// renderers. The JSON shape is never altered here — only the view
+    /// data is re-expressed as semantic blocks.
+    #[must_use]
+    pub fn to_document(&self) -> Document {
+        // Document accent is always Active (green): winners are wake-eligible
+        // (Active / PiReviewed) and the green tier signals the PI to proceed.
+        // When there is no winner, Active keeps the gutter colour neutral —
+        // absence of active topics is not an error state.
+        let winner_state = TopicState::Active;
+
+        let title = match &self.winner {
+            Some(w) => format!("next-wake winner: {w}"),
+            None => "next-wake winner: (none — no Active topics after auto-flip preview)"
+                .to_owned(),
+        };
+
+        let mut doc = Document::new(Some(title));
+        // Document accent: winner's state hues the gutter bar via Field::State.
+        // When there is no winner the accent is still Active (green) because
+        // absence of active topics is not an error — the gutter stays neutral.
+        doc.with_accent(Field::State(winner_state));
+
+        // Under --explain: one section per candidate.
+        if let Some(candidates) = &self.trace {
+            let trace_items: Vec<String> = candidates
+                .iter()
+                .map(|c| {
+                    // Use `→` for preview auto-flip transitions (canon-allowed glyph).
+                    let state_line = if c.state_before == c.state_after_preview {
+                        c.state_before.clone()
+                    } else {
+                        format!("{} → preview {}", c.state_before, c.state_after_preview)
+                    };
+                    let flips = if c.fired_flips.is_empty() {
+                        "(none)".to_owned()
+                    } else {
+                        c.fired_flips.join(", ")
+                    };
+                    let selection = match (&self.winner, &c.excluded_reason) {
+                        (Some(w), None) if w == &c.topic => {
+                            "selected: yes (priority + tiebreak winner)".to_owned()
+                        }
+                        (_, None) => {
+                            "selected: no (lower priority / newer cycle than winner)".to_owned()
+                        }
+                        (_, Some(reason)) => format!("excluded: {reason}"),
+                    };
+                    format!(
+                        "{slug} [{state}] priority={prio}  auto-flips: {flips}  {sel}",
+                        slug = c.topic,
+                        state = state_line,
+                        prio = c.priority,
+                        flips = flips,
+                        sel = selection,
+                    )
+                })
+                .collect();
+
+            doc.push(Block::Section {
+                title: "ranking trace".to_owned(),
+                blocks: vec![if trace_items.is_empty() {
+                    Block::Empty("(no topics)".to_owned())
+                } else {
+                    Block::List {
+                        ordered: false,
+                        items: trace_items,
+                    }
+                }],
+                accent: None,
+            });
+        }
+
+        doc
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Internal ranking trace (not serialised)
+// ---------------------------------------------------------------------------
 
 /// Per-candidate ranking trace surfaced under `--explain`.
 #[derive(Debug, Clone)]
@@ -35,6 +182,10 @@ struct CandidateTrace {
     excluded_reason: Option<String>,
 }
 
+// ---------------------------------------------------------------------------
+// Public entry points
+// ---------------------------------------------------------------------------
+
 /// Run `wkas next` against `project_root`, writing to stdout.
 ///
 /// `explain == true` prints the full ranking trace and per-candidate
@@ -47,23 +198,30 @@ struct CandidateTrace {
 pub fn run_next(
     project_root: &Path,
     explain: bool,
-    json_mode: bool,
-    no_color: bool,
+    mode: OutputMode,
+    color: &ColorConfig,
 ) -> Result<()> {
     let mut stdout = std::io::stdout();
-    run_next_to(project_root, explain, json_mode, no_color, &mut stdout)
+    run_next_to(project_root, explain, mode, color, &mut stdout)
 }
 
-/// Same as [`run_next`] but writes into the supplied writer.
+/// Writer-aware implementation of `wkas next`.
+///
+/// Accepts an explicit [`OutputMode`] and [`ColorConfig`] plus any
+/// [`std::io::Write`] sink. This is the single public writer entry
+/// point used by integration tests (all three output modes) and by
+/// [`run_next`] (stdout path).
 ///
 /// # Errors
 ///
-/// See [`run_next`]. Additionally returns I/O errors from `out`.
+/// Returns [`anyhow::Error`] when:
+/// - topic enumeration fails (e.g. `__threads__/` missing);
+/// - writing to `out` fails.
 pub fn run_next_to<W: std::io::Write>(
     project_root: &Path,
     explain: bool,
-    json_mode: bool,
-    no_color: bool,
+    mode: OutputMode,
+    color: &ColorConfig,
     out: &mut W,
 ) -> Result<()> {
     let topics = enumerate_topics(project_root)
@@ -75,20 +233,37 @@ pub fn run_next_to<W: std::io::Write>(
         traces.push(build_trace(topic, repo.as_ref())?);
     }
 
-    // Pick the winner: among traces with no exclusion reason and
-    // state_after_preview == Active, sort by `(priority_rank,
-    // first_cycle_bump, last_cycle_mtime)` and take the first.
+    // Pick the winner: among traces with no exclusion reason, sort by
+    // `(priority_rank, first_cycle_bump, last_cycle_mtime)` and take
+    // the first.
     let winner = pick_winner(&traces);
+    let view = build_next_view(&traces, winner.as_deref(), explain);
 
-    if json_mode {
-        writeln!(out, "{}", render_next_json(&traces, winner.as_deref(), explain))?;
-    } else {
-        let styler = Styler::new(no_color);
-        let rendered = render_next_human(&traces, winner.as_deref(), explain, &styler);
-        write!(out, "{rendered}")?;
+    match mode {
+        OutputMode::Json => {
+            writeln!(
+                out,
+                "{}",
+                serde_json::to_string_pretty(&view).unwrap_or_else(|_| "{}".to_owned()),
+            )?;
+        }
+        OutputMode::Human => {
+            let doc = view.to_document();
+            let rendered = HumanRenderer::new(color).render(&doc);
+            write!(out, "{rendered}")?;
+        }
+        OutputMode::Llm => {
+            let doc = view.to_document();
+            let rendered = LlmRenderer::new().render(&doc);
+            write!(out, "{rendered}")?;
+        }
     }
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// Data gathering
+// ---------------------------------------------------------------------------
 
 /// Build a [`CandidateTrace`] for `topic`, applying auto-flip predicates
 /// without mutating any state.
@@ -193,97 +368,180 @@ fn priority_str(p: Priority) -> &'static str {
     }
 }
 
-fn render_next_human(
-    traces: &[CandidateTrace],
-    winner: Option<&str>,
-    explain: bool,
-    styler: &Styler,
-) -> String {
-    let mut out = String::new();
-    match winner {
-        Some(w) => {
-            let line = format!("next-wake winner: {w}\n");
-            out.push_str(&styler.paint(Tier::Active, &line));
+// ---------------------------------------------------------------------------
+// View builder
+// ---------------------------------------------------------------------------
+
+/// Build a [`NextView`] from the ranking traces.
+///
+/// Field names and the presence / absence of `trace` / `ranking` match
+/// the legacy `json!{…}` payload exactly so existing JSON contract tests
+/// stay green.
+fn build_next_view(traces: &[CandidateTrace], winner: Option<&str>, explain: bool) -> NextView {
+    let winner_owned = winner.map(ToOwned::to_owned);
+    if explain {
+        let candidates: Vec<NextCandidateView> = traces
+            .iter()
+            .map(|t| NextCandidateView {
+                topic: t.slug.clone(),
+                state_before: format!("{}", t.state_before),
+                state_after_preview: format!("{}", t.state_after_preview),
+                priority: priority_str(t.priority).to_owned(),
+                first_cycle: t.is_first_cycle,
+                fired_flips: t.fired_flips.clone(),
+                excluded_reason: t.excluded_reason.clone(),
+            })
+            .collect();
+        // Both `trace` and `ranking` are populated with the same data so
+        // both the original field name and the cmd_ux_polish alias work.
+        NextView {
+            winner: winner_owned.clone(),
+            chosen: winner_owned,
+            trace: Some(candidates.clone()),
+            ranking: Some(candidates),
         }
-        None => {
-            out.push_str(&styler.paint(
-                Tier::Warn,
-                "next-wake winner: (none — no Active topics after auto-flip preview)\n",
-            ));
-        }
-    }
-    if !explain {
-        return out;
-    }
-    out.push_str("\n## ranking trace\n");
-    for t in traces {
-        let header = format!(
-            "- {slug} [{before} → preview {after}] priority={prio}\n",
-            slug = t.slug,
-            before = t.state_before,
-            after = t.state_after_preview,
-            prio = priority_str(t.priority),
-        );
-        out.push_str(&header);
-        out.push_str(&format!(
-            "    last-cycle-mtime: {}\n",
-            t.last_cycle_mtime
-                .map_or("(none)".to_owned(), |st| format!("{st:?}")),
-        ));
-        out.push_str(&format!("    first-cycle: {}\n", t.is_first_cycle));
-        if t.fired_flips.is_empty() {
-            out.push_str("    auto-flips: (none)\n");
-        } else {
-            out.push_str(&format!(
-                "    auto-flips: {}\n",
-                t.fired_flips.join(", "),
-            ));
-        }
-        match (winner, t.excluded_reason.as_deref()) {
-            (Some(w), None) if w == t.slug => {
-                out.push_str("    selected: yes (priority + tiebreak winner)\n");
-            }
-            (_, None) => {
-                out.push_str("    selected: no (lower priority / newer cycle than winner)\n");
-            }
-            (_, Some(reason)) => {
-                out.push_str(&format!("    excluded: {reason}\n"));
-            }
+    } else {
+        NextView {
+            winner: winner_owned.clone(),
+            chosen: winner_owned,
+            trace: None,
+            ranking: None,
         }
     }
-    out
 }
 
-fn render_next_json(traces: &[CandidateTrace], winner: Option<&str>, explain: bool) -> String {
-    let trace_payload: Vec<serde_json::Value> = traces
-        .iter()
-        .map(|t| {
-            json!({
-                "topic": t.slug,
-                "state_before": format!("{}", t.state_before),
-                "state_after_preview": format!("{}", t.state_after_preview),
-                "priority": priority_str(t.priority),
-                "first_cycle": t.is_first_cycle,
-                "fired_flips": t.fired_flips,
-                "excluded_reason": t.excluded_reason,
-            })
-        })
-        .collect();
-    // Aliases `chosen` and `ranking` mirror the cmd_ux_polish leaf
-    // spec; the original `winner` / `trace` fields stay populated so
-    // earlier integration tests keep passing.
-    let payload = if explain {
-        json!({
-            "winner": winner,
-            "chosen": winner,
-            "trace": trace_payload,
-            "ranking": trace_payload,
-        })
-    } else {
-        json!({
-            "winner": winner,
-            "chosen": winner,
-        })
-    };
-    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_owned())
+// ===========================================================================
+// Unit tests
+// ===========================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ux::render::doc::Block;
+
+    fn minimal_view_winner(winner: &str) -> NextView {
+        NextView {
+            winner: Some(winner.to_owned()),
+            chosen: Some(winner.to_owned()),
+            trace: None,
+            ranking: None,
+        }
+    }
+
+    fn minimal_view_no_winner() -> NextView {
+        NextView {
+            winner: None,
+            chosen: None,
+            trace: None,
+            ranking: None,
+        }
+    }
+
+    fn view_with_trace(winner: &str) -> NextView {
+        NextView {
+            winner: Some(winner.to_owned()),
+            chosen: Some(winner.to_owned()),
+            trace: Some(vec![
+                NextCandidateView {
+                    topic: winner.to_owned(),
+                    state_before: "active".to_owned(),
+                    state_after_preview: "active".to_owned(),
+                    priority: "high".to_owned(),
+                    first_cycle: false,
+                    fired_flips: vec![],
+                    excluded_reason: None,
+                },
+                NextCandidateView {
+                    topic: "beta".to_owned(),
+                    state_before: "paused".to_owned(),
+                    state_after_preview: "paused".to_owned(),
+                    priority: "normal".to_owned(),
+                    first_cycle: false,
+                    fired_flips: vec![],
+                    excluded_reason: Some("state paused (run `wkas resume`)".to_owned()),
+                },
+            ]),
+            ranking: None,
+        }
+    }
+
+    #[test]
+    fn to_document_title_contains_winner() {
+        let view = minimal_view_winner("alpha");
+        let doc = view.to_document();
+        assert!(
+            doc.title.as_deref().unwrap_or("").contains("alpha"),
+            "document title must contain winner slug; got: {:?}",
+            doc.title,
+        );
+    }
+
+    #[test]
+    fn to_document_no_winner_title_contains_none() {
+        let view = minimal_view_no_winner();
+        let doc = view.to_document();
+        assert!(
+            doc.title.as_deref().unwrap_or("").contains("none"),
+            "document title must indicate no winner; got: {:?}",
+            doc.title,
+        );
+    }
+
+    #[test]
+    fn to_document_has_state_accent() {
+        let view = minimal_view_winner("alpha");
+        let doc = view.to_document();
+        assert_eq!(
+            doc.accent,
+            Some(Field::State(TopicState::Active)),
+            "document accent must be Field::State(Active)",
+        );
+    }
+
+    #[test]
+    fn to_document_explain_has_trace_section() {
+        let view = view_with_trace("alpha");
+        let doc = view.to_document();
+        let has_trace = doc.blocks.iter().any(|b| {
+            matches!(b, Block::Section { title, .. } if title.contains("ranking trace"))
+        });
+        assert!(has_trace, "explain document must have ranking trace section");
+    }
+
+    #[test]
+    fn to_document_explain_trace_contains_candidates() {
+        let view = view_with_trace("alpha");
+        let doc = view.to_document();
+        if let Some(Block::Section { blocks, .. }) = doc.blocks.iter().find(|b| {
+            matches!(b, Block::Section { title, .. } if title.contains("ranking trace"))
+        }) {
+            if let Some(Block::List { items, .. }) = blocks.first() {
+                assert!(
+                    items.iter().any(|i| i.contains("alpha")),
+                    "trace must contain winner alpha; items: {items:?}",
+                );
+                assert!(
+                    items.iter().any(|i| i.contains("beta")),
+                    "trace must contain beta; items: {items:?}",
+                );
+            } else {
+                panic!("trace section must contain a List block");
+            }
+        } else {
+            panic!("ranking trace section must exist");
+        }
+    }
+
+    #[test]
+    fn to_document_no_retired_glyphs() {
+        let view = view_with_trace("alpha");
+        let doc = view.to_document();
+        let rendered = HumanRenderer::new(&ColorConfig::disabled()).render(&doc);
+        for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
+            assert!(
+                !rendered.contains(g),
+                "retired glyph `{g}` must not appear in human output; got:\n{rendered}",
+            );
+        }
+    }
 }

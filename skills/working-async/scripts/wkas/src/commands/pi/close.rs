@@ -34,9 +34,11 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 use git2::Repository;
 
+use crate::cli::OutputMode;
 use crate::commands::pi::state_change::{apply_state_change, print_state_change_summary};
 use crate::git_ops::assert_head_on_main;
 use crate::state::Trigger;
+use crate::ux::color::ColorConfig;
 
 /// Run the `wkas close <topic>` command inside the topic's worktree.
 ///
@@ -47,12 +49,12 @@ use crate::state::Trigger;
 /// Returns [`anyhow::Error`] when STATUS is missing/malformed, the FSM
 /// rejects the transition (already `closed`), or any libgit2 / I/O
 /// failure surfaces during STATUS write or commit.
-pub fn run_close(topic: &str, worktree_root: &Path, json: bool) -> Result<()> {
+pub fn run_close(topic: &str, worktree_root: &Path, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     // Branch-alignment gate: PI lifecycle mutations land on `main`.
     let repo = Repository::open(worktree_root)
         .with_context(|| format!("failed to open git repo at `{}`", worktree_root.display()))?;
     assert_head_on_main(&repo)?;
     let (from, to) = apply_state_change(worktree_root, topic, Trigger::WkasClose)?;
-    print_state_change_summary("close", topic, from, to, json);
+    print_state_change_summary("close", topic, from, to, mode, color);
     Ok(())
 }

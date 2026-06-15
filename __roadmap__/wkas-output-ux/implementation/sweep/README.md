@@ -1,0 +1,59 @@
+# Per-command sweep
+
+## Context
+<1-2 sentences: where this node fits in the parent campaign, what it depends on, what it produces>
+
+## Goal
+<One-line objective for this level>
+
+## Pre-conditions
+- [ ] <Measurable entry criteria>
+
+## Success Gates
+- ✅ <Measurable completion criteria>
+
+## Status
+```mermaid
+graph TD
+    show[show command]:::done
+    search-reports[search-reports command]:::done
+    log[log command]:::done
+    validate-repair[validate + repair commands]:::done
+    status[status command (off Styler)]:::done
+    questions[questions command (off Styler)]:::done
+    next[next command (off Styler)]:::done
+    diff[diff command]:::done
+    wake[wake command]:::done
+    mutating-summaries[13 mutating-command summaries]:::done
+    errors[error formatter]:::done
+    verification[Consistency + test verification]:::done
+    classDef done       fill:#166534,color:#bbf7d0
+    classDef inprogress fill:#854d0e,color:#fef08a
+    classDef planned    fill:#374151,color:#e5e7eb
+    classDef amendment  fill:#1e3a5f,color:#bfdbfe
+    classDef blocked    fill:#7f1d1d,color:#fecaca
+```
+
+## Nodes
+| Node | Type | Status |
+|:-----|:-----|:-------|
+| `show.md` | 📄 Leaf Task | ✅ Done |
+| `search-reports.md` | 📄 Leaf Task | ✅ Done |
+| `log.md` | 📄 Leaf Task | ✅ Done |
+| `validate-repair.md` | 📄 Leaf Task | ✅ Done |
+| `status.md` | 📄 Leaf Task | ✅ Done |
+| `questions.md` | 📄 Leaf Task | ✅ Done |
+| `next.md` | 📄 Leaf Task | ✅ Done |
+| `diff.md` | 📄 Leaf Task | ✅ Done |
+| `wake.md` | 📄 Leaf Task | ✅ Done |
+| `mutating-summaries.md` | 📄 Leaf Task | ✅ Done |
+| `errors.md` | 📄 Leaf Task | ✅ Done |
+| `verification/` | 📁 Directory | ✅ Done |
+
+## Amendment Log
+| ID | Date | Source | Nodes Added | Rationale |
+|:---|:-----|:-------|:------------|:----------|
+
+## Progress
+| Node | Branch | Commits | Notes |
+|:-----|:-------|:--------|:------|

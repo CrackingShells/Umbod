@@ -20,7 +20,7 @@ use std::path::Path;
 use git2::Repository;
 use regex::Regex;
 use tempfile::tempdir;
-use wkas::cli::{CycleOutcome, PriorityLevel};
+use wkas::cli::{CycleOutcome, OutputMode, PriorityLevel};
 use wkas::commands::llm::begin_cycle::run_begin_cycle;
 use wkas::commands::llm::finish_cycle::{run_finish_cycle, FinishCycleArgs};
 use wkas::commands::pi::init::run_init;
@@ -28,6 +28,7 @@ use wkas::commands::pi::pause::run_pause;
 use wkas::commands::pi::priority::run_priority;
 use wkas::commands::pi::resume::run_resume;
 use wkas::commits::{format_message, CommitType};
+use wkas::ux::color::ColorConfig;
 
 const TOPIC: &str = "test-slug";
 
@@ -169,7 +170,7 @@ fn wkas_authored_commits_conform_to_conventional_commits_regex() {
     let _repo = init_repo_with_main_commit(root);
 
     // 1. init → `feat(test-slug): scaffold topic`
-    run_init(TOPIC, root, false).expect("wkas init");
+    run_init(TOPIC, root, OutputMode::Human, &ColorConfig::disabled()).expect("wkas init");
 
     // PI lifecycle commands (pause / resume / priority) run on `main`
     // per the `pi_branch_alignment` leaf precondition; their
@@ -177,13 +178,13 @@ fn wkas_authored_commits_conform_to_conventional_commits_regex() {
     // on `main` after init.
 
     // 2. pause → `chore(test-slug): state change active → paused`
-    run_pause(TOPIC, root, false).expect("wkas pause");
+    run_pause(TOPIC, root, OutputMode::Human, &ColorConfig::disabled()).expect("wkas pause");
 
     // 3. resume → `chore(test-slug): state change paused → active`
-    run_resume(TOPIC, root, false).expect("wkas resume");
+    run_resume(TOPIC, root, OutputMode::Human, &ColorConfig::disabled()).expect("wkas resume");
 
     // 4. priority high → `chore(test-slug): priority normal → high`
-    run_priority(TOPIC, root, PriorityLevel::High, false).expect("wkas priority");
+    run_priority(TOPIC, root, PriorityLevel::High, OutputMode::Human, &ColorConfig::disabled()).expect("wkas priority");
 
     // Switch onto `topic/test-slug` so begin/finish-cycle satisfy
     // their HEAD-on-`topic/<slug>` precondition. The runtime emulates
@@ -196,7 +197,7 @@ fn wkas_authored_commits_conform_to_conventional_commits_regex() {
     //    check). The scaffold commit on `topic/<TOPIC>` shares the
     //    four PI files with the same commit on `main`, so the
     //    snapshot capture reads the same tree.
-    run_begin_cycle(root, TOPIC, false, false, false).expect("begin-cycle");
+    run_begin_cycle(root, TOPIC, false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
     // The worklog source file must live outside the project tree so
     // the honesty-contract L3 gate does not refuse on it. In
     // production agents follow the same convention (see

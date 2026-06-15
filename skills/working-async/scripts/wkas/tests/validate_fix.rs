@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 use git2::Repository;
 use tempfile::tempdir;
 use wkas::topics::{enumerate_topics, Topic};
+use wkas::commands::pi::validate::ValidateFixView;
+use wkas::ux::color::ColorConfig;
+use wkas::ux::render::human::HumanRenderer;
 use wkas::validate::{
     fix_violations, validate_project, validate_topic, FixApplied, FixSkipped, ValidationReport,
     Violation, ViolationCode,
@@ -308,7 +311,7 @@ fn validate_fix_skips_cycle_dir_hash_drift() {
     );
 }
 
-// --- Combined / render ------------------------------------------------------
+// --- Combined / render (via ValidateFixView + HumanRenderer) ----------------
 
 #[test]
 fn validate_fix_render_describes_dry_run() {
@@ -323,11 +326,15 @@ fn validate_fix_render_describes_dry_run() {
             "missing",
         )],
     );
-    let summary = fix_violations(&[report], false).unwrap();
-    let text = summary.render();
-    assert!(text.contains("dry-run"));
-    assert!(text.contains("would fix"));
-    assert!(text.contains("missing-pi-file"));
+    let reports = [report];
+    let summary = fix_violations(&reports, false).unwrap();
+    let view = ValidateFixView::from_reports_and_summary(&reports, &summary);
+    let doc = view.to_document();
+    let color = ColorConfig::disabled();
+    let text = HumanRenderer::new(&color).render(&doc);
+    assert!(text.contains("dry-run"), "expected dry-run: {text}");
+    assert!(text.contains("would fix"), "expected would-fix verb: {text}");
+    assert!(text.contains("missing-pi-file"), "expected code: {text}");
 }
 
 #[test]
@@ -343,10 +350,14 @@ fn validate_fix_render_describes_live_application() {
             "missing",
         )],
     );
-    let summary = fix_violations(&[report], true).unwrap();
-    let text = summary.render();
-    assert!(!text.contains("dry-run"));
-    assert!(text.contains("fixed"));
+    let reports = [report];
+    let summary = fix_violations(&reports, true).unwrap();
+    let view = ValidateFixView::from_reports_and_summary(&reports, &summary);
+    let doc = view.to_document();
+    let color = ColorConfig::disabled();
+    let text = HumanRenderer::new(&color).render(&doc);
+    assert!(!text.contains("dry-run"), "live mode must not say dry-run: {text}");
+    assert!(text.contains("fixed"), "expected fixed verb: {text}");
 }
 
 // --- End-to-end via validate_project ---------------------------------------

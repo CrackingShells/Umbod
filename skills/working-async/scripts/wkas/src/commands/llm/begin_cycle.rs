@@ -38,13 +38,16 @@ use anyhow::{anyhow, Context as _, Result};
 use git2::Repository;
 use serde::Serialize;
 
+use crate::cli::OutputMode;
 use crate::cycles::{
     create_cycle_dir, cycle_dir_path, detect_orphan_cycle, latest_cycle, next_cycle_number,
 };
 use crate::git_ops::{merge_no_ff, write_pi_snapshot, MergeOptions, MergeOutcome};
 use crate::state::{can_transition, parse_status, write_status, TopicState, Trigger, PI_FILES};
 use crate::topics::{enumerate_topics, Topic};
+use crate::ux::color::ColorConfig;
 use crate::ux::error::WkasError;
+use crate::ux::json::{render_summary, SummaryArgs};
 
 /// JSON output schema for `begin-cycle`.
 ///
@@ -97,7 +100,8 @@ pub fn run_begin_cycle(
     topic: &str,
     resume: bool,
     abort_prior: bool,
-    json: bool,
+    mode: OutputMode,
+    color: &ColorConfig,
 ) -> Result<()> {
     if resume && abort_prior {
         return Err(anyhow!(
@@ -263,16 +267,29 @@ pub fn run_begin_cycle(
         resumed,
     };
 
-    if json {
+    if matches!(mode, OutputMode::Json) {
         let s = serde_json::to_string_pretty(&output)
             .context("failed to serialize begin-cycle output as JSON")?;
         println!("{s}");
     } else {
+        let verb_object = format!("begin-cycle topic {t}", t = output.topic);
         let resumed_label = if output.resumed { " (resumed orphan)" } else { "" };
-        println!(
-            "→ begin-cycle: topic=`{}` cycle-{cycle:03}{resumed_label}",
-            output.topic,
+        let details_human = format!(
+            "cycle-{cycle:03}{resumed_label}",
             cycle = output.cycle,
+        );
+        println!(
+            "{}",
+            render_summary(SummaryArgs {
+                command: "begin-cycle",
+                topic: Some(topic),
+                verb_object: &verb_object,
+                details_human: &details_human,
+                details_json: serde_json::Value::Null,
+                mode,
+                color,
+                transition: None,
+            }),
         );
         println!("  branch: {}", output.branch);
         println!("  cycle dir: {}", output.cycle_dir.display());

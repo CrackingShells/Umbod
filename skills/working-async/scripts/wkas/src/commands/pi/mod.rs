@@ -6,12 +6,13 @@
 //! cwd-rooted CLI) and delegates to a per-subcommand module that does
 //! the real work.
 //!
-//! The PI lifecycle commands (`init`, `pause`, `resume`, `reopen`,
-//! `close`, `priority`) have full implementations in their named
-//! sibling modules. Read-side and signaling shims still print
-//! `not yet implemented: <name>` until later leaves wire them in.
+//! Every shim accepts a resolved [`OutputMode`] and a [`ColorConfig`]
+//! threaded from `dispatch` and forwards them to the inner `run_*`
+//! functions, which now route output through the shared
+//! [`crate::ux::json::render_summary`] formatter.
 
-use crate::cli::{PriorityLevel, ReportType};
+use crate::cli::{OutputMode, PriorityLevel, ReportType};
+use crate::ux::color::ColorConfig;
 use anyhow::{Context as _, Result};
 use std::path::PathBuf;
 
@@ -29,7 +30,6 @@ pub mod search_reports;
 pub mod show;
 mod state_change;
 pub mod status;
-pub(crate) mod style;
 pub mod validate;
 
 /// Resolve the project root for a `wkas` subcommand invocation.
@@ -53,9 +53,9 @@ fn cwd_project_root() -> Result<PathBuf> {
 /// # Errors
 ///
 /// Propagates any error from [`init::run_init`].
-pub fn init(topic_slug: &str, json: bool) -> Result<()> {
+pub fn init(topic_slug: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    init::run_init(topic_slug, &root, json)
+    init::run_init(topic_slug, &root, mode, color)
 }
 
 /// `wkas pause <topic>` shim — see [`pause::run_pause`].
@@ -63,9 +63,9 @@ pub fn init(topic_slug: &str, json: bool) -> Result<()> {
 /// # Errors
 ///
 /// Propagates any error from [`pause::run_pause`].
-pub fn pause(topic: &str, json: bool) -> Result<()> {
+pub fn pause(topic: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    pause::run_pause(topic, &root, json)
+    pause::run_pause(topic, &root, mode, color)
 }
 
 /// `wkas resume <topic>` shim — see [`resume::run_resume`].
@@ -73,9 +73,9 @@ pub fn pause(topic: &str, json: bool) -> Result<()> {
 /// # Errors
 ///
 /// Propagates any error from [`resume::run_resume`].
-pub fn resume(topic: &str, json: bool) -> Result<()> {
+pub fn resume(topic: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    resume::run_resume(topic, &root, json)
+    resume::run_resume(topic, &root, mode, color)
 }
 
 /// `wkas reopen <topic> --confirm` shim — see [`reopen::run_reopen`].
@@ -83,9 +83,9 @@ pub fn resume(topic: &str, json: bool) -> Result<()> {
 /// # Errors
 ///
 /// Propagates any error from [`reopen::run_reopen`].
-pub fn reopen(topic: &str, confirm: bool, json: bool) -> Result<()> {
+pub fn reopen(topic: &str, confirm: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    reopen::run_reopen(topic, &root, confirm, json)
+    reopen::run_reopen(topic, &root, confirm, mode, color)
 }
 
 /// `wkas close <topic>` shim — see [`close::run_close`].
@@ -93,9 +93,9 @@ pub fn reopen(topic: &str, confirm: bool, json: bool) -> Result<()> {
 /// # Errors
 ///
 /// Propagates any error from [`close::run_close`].
-pub fn close(topic: &str, json: bool) -> Result<()> {
+pub fn close(topic: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    close::run_close(topic, &root, json)
+    close::run_close(topic, &root, mode, color)
 }
 
 /// `wkas priority <topic> <level>` shim — see [`priority::run_priority`].
@@ -103,9 +103,14 @@ pub fn close(topic: &str, json: bool) -> Result<()> {
 /// # Errors
 ///
 /// Propagates any error from [`priority::run_priority`].
-pub fn priority(topic: &str, level: PriorityLevel, json: bool) -> Result<()> {
+pub fn priority(
+    topic: &str,
+    level: PriorityLevel,
+    mode: OutputMode,
+    color: &ColorConfig,
+) -> Result<()> {
     let root = cwd_project_root()?;
-    priority::run_priority(topic, &root, level, json)
+    priority::run_priority(topic, &root, level, mode, color)
 }
 
 /// `wkas status [--detailed]` shim — see [`status::run_status`].
@@ -113,9 +118,9 @@ pub fn priority(topic: &str, level: PriorityLevel, json: bool) -> Result<()> {
 /// # Errors
 ///
 /// Propagates any error from [`status::run_status`].
-pub fn status(detailed: bool, json: bool, no_color: bool) -> Result<()> {
+pub fn status(detailed: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    status::run_status(&root, detailed, json, no_color)
+    status::run_status(&root, detailed, mode, color)
 }
 
 /// `wkas show <topic>` shim — see [`show::run_show`].
@@ -123,9 +128,9 @@ pub fn status(detailed: bool, json: bool, no_color: bool) -> Result<()> {
 /// # Errors
 ///
 /// Propagates any error from [`show::run_show`].
-pub fn show(topic: &str, json: bool) -> Result<()> {
+pub fn show(topic: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    show::run_show(&root, topic, json)
+    show::run_show(&root, topic, mode, color)
 }
 
 /// `wkas next [--explain]` shim — see [`next::run_next`].
@@ -133,31 +138,43 @@ pub fn show(topic: &str, json: bool) -> Result<()> {
 /// # Errors
 ///
 /// Propagates any error from [`next::run_next`].
-pub fn next(explain: bool, json: bool, no_color: bool) -> Result<()> {
+pub fn next(explain: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    next::run_next(&root, explain, json, no_color)
+    next::run_next(&root, explain, mode, color)
 }
 
-/// `wkas validate [--fix --confirm]` shim — see [`validate::run_validate`].
+/// `wkas validate [--fix --confirm]` shim — see
+/// [`validate::run_validate_to_with_mode`].
+///
+/// In no-fix mode with violations, [`process::exit(1)`] is called after the
+/// report is flushed to stdout.
 ///
 /// # Errors
 ///
-/// Propagates any error from [`validate::run_validate`]. In no-fix
-/// mode an error indicates that violations remain; the binary's
-/// outer harness translates this into exit code 1.
-pub fn validate(fix: bool, confirm: bool, json: bool) -> Result<()> {
+/// Propagates any error from [`validate::run_validate_to_with_mode`].
+pub fn validate(fix: bool, confirm: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> {
+    use std::io::Write as _;
     let root = cwd_project_root()?;
-    validate::run_validate(&root, fix, confirm, json)
+    let mut stdout = std::io::stdout();
+    let exit_code =
+        validate::run_validate_to_with_mode(&root, fix, confirm, mode, color, &mut stdout)?;
+    if exit_code != 0 {
+        let _ = stdout.flush();
+        std::process::exit(exit_code);
+    }
+    Ok(())
 }
 
-/// `wkas repair <topic> [--confirm]` shim — see [`repair::run_repair`].
+/// `wkas repair <topic> [--confirm]` shim — see
+/// [`repair::run_repair_to_with_mode`].
 ///
 /// # Errors
 ///
-/// Propagates any error from [`repair::run_repair`].
-pub fn repair(topic: &str, confirm: bool, json: bool) -> Result<()> {
+/// Propagates any error from [`repair::run_repair_to_with_mode`].
+pub fn repair(topic: &str, confirm: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    repair::run_repair(&root, topic, confirm, json)
+    let mut stdout = std::io::stdout();
+    repair::run_repair_to_with_mode(&root, topic, confirm, mode, color, &mut stdout)
 }
 
 /// `wkas ack <topic>` shim — see [`ack::run_ack`].
@@ -165,9 +182,9 @@ pub fn repair(topic: &str, confirm: bool, json: bool) -> Result<()> {
 /// # Errors
 ///
 /// Propagates any error from [`ack::run_ack`].
-pub fn ack(topic: &str, json: bool) -> Result<()> {
+pub fn ack(topic: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    ack::run_ack(topic, &root, json)
+    ack::run_ack(topic, &root, mode, color)
 }
 
 /// `wkas inbox <topic> --append "..." [--re-cycle N]` shim — see
@@ -176,9 +193,15 @@ pub fn ack(topic: &str, json: bool) -> Result<()> {
 /// # Errors
 ///
 /// Propagates any error from [`inbox::run_inbox_append`].
-pub fn inbox(topic: &str, append: &str, re_cycle: Option<u32>, json: bool) -> Result<()> {
+pub fn inbox(
+    topic: &str,
+    append: &str,
+    re_cycle: Option<u32>,
+    mode: OutputMode,
+    color: &ColorConfig,
+) -> Result<()> {
     let root = cwd_project_root()?;
-    inbox::run_inbox_append(topic, append, re_cycle, &root, json)
+    inbox::run_inbox_append(topic, append, re_cycle, &root, mode, color)
 }
 
 /// `wkas search-reports <query> [--topic X] [--type T]` shim — see
@@ -191,8 +214,9 @@ pub fn search_reports(
     query: &str,
     topic: Option<&str>,
     report_type: Option<ReportType>,
-    json: bool,
+    mode: OutputMode,
+    color: &ColorConfig,
 ) -> Result<()> {
     let root = cwd_project_root()?;
-    search_reports::run_search_reports(&root, query, topic, report_type, json)
+    search_reports::run_search_reports(&root, query, topic, report_type, mode, color)
 }

@@ -3,8 +3,9 @@
 //! Parses argv via [`cli::Cli`] and dispatches to a per-subcommand
 //! handler. The dispatcher itself is split out from `main` so tests can
 //! call it without spawning a child process; `main` adds the top-level
-//! error formatting (`wkas: error[<code>]: <message>`) and exit-code
-//! mapping defined by the [`ux::error::WkasError`] taxonomy.
+//! error formatting (canon Ch.4: red gutter `▏` + `error[<code>]` in
+//! `c.halted` + message) and exit-code mapping defined by the
+//! [`ux::error::WkasError`] taxonomy.
 
 mod cli;
 mod commands;
@@ -45,11 +46,14 @@ mod questions;
 #[allow(dead_code)]
 mod validate;
 // Cross-cutting UX helpers: colour, JSON envelopes, error taxonomy,
-// glyph constants. The colour subsystem is wired into the read
-// commands directly; the error taxonomy is consumed by the top-level
-// formatter below. Suppress dead-code so the JSON envelope helpers stay
-// available to handlers without warning when a particular code path
-// has not yet adopted them.
+// and the render-from-model layer. The colour subsystem and error
+// taxonomy are consumed directly by the dispatch / format-error paths;
+// `JsonRenderer`, `ColorConfig::enabled`, `detect_for_writer`, the
+// `WkasError` variants (`ConcurrentEdit`, `ValidationFailed`,
+// `Internal`), `Block::List { ordered }`, and `DiffLine::Context` are
+// exposed via `lib.rs` and consumed by integration tests — the binary's
+// dispatch table does not yet reach them. Suppress dead-code here to
+// keep `--release` warning-free until those call-sites are wired in.
 #[allow(dead_code)]
 mod ux;
 // Cross-skill integration adapters (e.g. `dirtree-rdm.sh` shell-out for
@@ -70,16 +74,19 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::Parser;
 
-use crate::cli::{Cli, Command};
+use crate::cli::{Cli, Command, OutputMode};
+use crate::ux::color::{detect, detect_stderr, paint_accent_glyph, ColorConfig, Tier};
 use crate::ux::error::WkasError;
 use crate::ux::json::ErrEnvelope;
+use crate::ux::render::doc::{Field, Severity};
 
 fn main() -> ExitCode {
     let args = Cli::parse();
     let json = args.json;
+    let no_color = args.no_color;
     match dispatch(args) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(err) => format_error(&err, json),
+        Err(err) => format_error(&err, json, no_color),
     }
 }
 
@@ -91,12 +98,17 @@ fn main() -> ExitCode {
 ///    `exit_code()`.
 /// 2. Otherwise fall back to `E_INTERNAL` (exit code 15).
 ///
-/// Human format: `wkas: error[<code>]: <message>`. JSON format:
+/// Human format: red gutter `▏` + `error[<code>]` (code in `c.halted`
+/// red) + `: <message>`. JSON format:
 /// `{"ok":false,"code":"<code>","error":"<message>"}` on a single line.
+///
+/// Colour is decided via [`detect_stderr`] so the decision follows the
+/// actual writer (stderr), not stdout. The `--no-color` / `NO_COLOR` /
+/// isatty(stderr) precedence chain is honoured.
 ///
 /// Always succeeds — even if stderr is closed the [`ExitCode`] still
 /// propagates the failure.
-fn format_error(err: &anyhow::Error, json: bool) -> ExitCode {
+fn format_error(err: &anyhow::Error, json: bool, no_color: bool) -> ExitCode {
     let (code, exit_code) = err
         .chain()
         .find_map(|e| e.downcast_ref::<WkasError>())
@@ -109,7 +121,19 @@ fn format_error(err: &anyhow::Error, json: bool) -> ExitCode {
         let env = ErrEnvelope::new(code, message);
         let _ = writeln!(handle, "{}", env.to_line());
     } else {
-        let _ = writeln!(handle, "wkas: error[{code}]: {message}");
+        // Canon human form (Ch.4): red gutter ▏ + error[CODE] (code in
+        // c.halted red) + message. Colour only via ux::color — no raw
+        // escape bytes here.
+        let color = detect_stderr(no_color);
+        // Red gutter via Severity::Bad accent (colour authority: ux::color).
+        let accent = Field::Severity {
+            text: String::new(),
+            severity: Severity::Bad,
+        };
+        let gutter = paint_accent_glyph(&accent, "▏", &color);
+        // Code in c.halted (red, SGR 31).
+        let code_painted = color.paint_tier(Tier::Bad, code);
+        let _ = writeln!(handle, "{gutter} error[{code_painted}]: {message}");
     }
     let _ = handle.flush();
 
@@ -124,48 +148,52 @@ fn format_error(err: &anyhow::Error, json: bool) -> ExitCode {
 /// Split out from [`main`] so tests can call it directly without
 /// spawning a child process.
 ///
+/// `OutputMode` and `ColorConfig` are resolved exactly once here and
+/// threaded to every handler so no command arm re-derives them.
+/// Existing `--json`/`--no-color` paths continue to work because the
+/// resolved values flow through the same parameters.
+///
 /// # Errors
 ///
 /// Returns the handler's error verbatim. The top-level [`main`]
 /// formats it via [`format_error`] before exiting; tests can inspect
 /// the error chain directly.
 fn dispatch(args: Cli) -> Result<()> {
-    // Global flags surfaced to every handler that needs them. Mutating
-    // commands now also honour `--json` (the cmd_ux_polish leaf
-    // promoted their success summary to a JSON envelope under
-    // `--json`); `--no-color` is read-side only.
-    let json = args.json;
-    let no_color = args.no_color;
+    // Resolve output mode + color config exactly once. Every handler
+    // receives these two values; no arm may inspect `args.json` or
+    // `args.no_color` after this point.
+    let mode: OutputMode = args.output_mode();
+    let color: ColorConfig = detect(args.no_color);
 
     match args.command {
         // PI lifecycle
-        Command::Init { topic_slug } => commands::pi::init(&topic_slug, json),
-        Command::Pause { topic } => commands::pi::pause(&topic, json),
-        Command::Resume { topic } => commands::pi::resume(&topic, json),
-        Command::Reopen { topic, confirm } => commands::pi::reopen(&topic, confirm, json),
-        Command::Close { topic } => commands::pi::close(&topic, json),
-        Command::Priority { topic, level } => commands::pi::priority(&topic, level, json),
+        Command::Init { topic_slug } => commands::pi::init(&topic_slug, mode, &color),
+        Command::Pause { topic } => commands::pi::pause(&topic, mode, &color),
+        Command::Resume { topic } => commands::pi::resume(&topic, mode, &color),
+        Command::Reopen { topic, confirm } => commands::pi::reopen(&topic, confirm, mode, &color),
+        Command::Close { topic } => commands::pi::close(&topic, mode, &color),
+        Command::Priority { topic, level } => commands::pi::priority(&topic, level, mode, &color),
 
         // PI read
-        Command::Status { detailed } => commands::pi::status(detailed, json, no_color),
-        Command::Show { topic } => commands::pi::show(&topic, json),
-        Command::Next { explain } => commands::pi::next(explain, json, no_color),
-        Command::Validate { fix, confirm } => commands::pi::validate(fix, confirm, json),
-        Command::Repair { topic, confirm } => commands::pi::repair(&topic, confirm, json),
-        Command::Log { topic, cycle } => commands::shared::log(&topic, cycle, json),
+        Command::Status { detailed } => commands::pi::status(detailed, mode, &color),
+        Command::Show { topic } => commands::pi::show(&topic, mode, &color),
+        Command::Next { explain } => commands::pi::next(explain, mode, &color),
+        Command::Validate { fix, confirm } => commands::pi::validate(fix, confirm, mode, &color),
+        Command::Repair { topic, confirm } => commands::pi::repair(&topic, confirm, mode, &color),
+        Command::Log { topic, cycle } => commands::shared::log(&topic, cycle, mode, &color),
         Command::SearchReports {
             query,
             topic,
             report_type,
-        } => commands::pi::search_reports(&query, topic.as_deref(), report_type, json),
+        } => commands::pi::search_reports(&query, topic.as_deref(), report_type, mode, &color),
 
         // PI signaling
-        Command::Ack { topic } => commands::pi::ack(&topic, json),
+        Command::Ack { topic } => commands::pi::ack(&topic, mode, &color),
         Command::Inbox {
             topic,
             append,
             re_cycle,
-        } => commands::pi::inbox(&topic, &append, re_cycle, json),
+        } => commands::pi::inbox(&topic, &append, re_cycle, mode, &color),
         Command::Questions {
             all,
             topic,
@@ -184,18 +212,18 @@ fn dispatch(args: Cli) -> Result<()> {
             answer.as_deref(),
             overwrite,
             append,
-            json,
-            no_color,
+            mode,
+            &color,
         ),
 
         // LLM cycle
-        Command::Wake { dry_run } => commands::llm::wake(dry_run, json),
-        Command::Diff { topic, from, to } => commands::llm::diff(&topic, from, to, json),
+        Command::Wake { dry_run } => commands::llm::wake(dry_run, mode, &color),
+        Command::Diff { topic, from, to } => commands::llm::diff(&topic, from, to, mode, &color),
         Command::BeginCycle {
             topic,
             resume,
             abort_prior,
-        } => commands::llm::begin_cycle(&topic, resume, abort_prior, json),
+        } => commands::llm::begin_cycle(&topic, resume, abort_prior, mode, &color),
         Command::FinishCycle {
             topic,
             outcome,
@@ -214,16 +242,19 @@ fn dispatch(args: Cli) -> Result<()> {
             &worklog,
             escalation_reason.as_deref(),
             no_tag,
-            json,
+            mode,
+            &color,
         ),
-        Command::AbortCycle { topic } => commands::llm::abort_cycle(&topic, json),
+        Command::AbortCycle { topic } => commands::llm::abort_cycle(&topic, mode, &color),
 
         // LLM signaling
         Command::Ask {
             topic,
             question,
             hard,
-        } => commands::llm::ask(&topic, &question, hard, json),
-        Command::InboxAck { topic, items } => commands::llm::inbox_ack(&topic, &items, json),
+        } => commands::llm::ask(&topic, &question, hard, mode, &color),
+        Command::InboxAck { topic, items } => {
+            commands::llm::inbox_ack(&topic, &items, mode, &color)
+        }
     }
 }

@@ -56,7 +56,7 @@ The LLM does no filesystem work in this step beyond reading the returned manifes
 | `topic` | The chosen topic slug (or `no_eligible_topic`) |
 | `branch` | The `topic/<slug>` branch the runtime should check out (if it has not already) |
 | `manifest_paths` | Resolved absolute paths for the read order in §3 |
-| `auto_flips_applied` | Which `needs-pi-review → active` or `blocked → active` flips fired |
+| `auto_flips` | Which `needs-pi-review → active` or `blocked → active` flips fired |
 
 If the output is `no_eligible_topic`, exit cleanly — no `begin-cycle`, no
 report. The PI will see the empty wake in their next `wkas status`.

@@ -21,8 +21,10 @@ use std::process::Command;
 
 use git2::{BranchType, Repository};
 use tempfile::tempdir;
+use wkas::cli::OutputMode;
 use wkas::commands::pi::init::run_init;
 use wkas::git_ops::HOOK_SENTINEL;
+use wkas::ux::color::ColorConfig;
 
 /// Initialise a fresh repo at `dir` with one `main` commit.
 fn init_repo_with_main_commit(dir: &Path) -> Repository {
@@ -71,7 +73,7 @@ fn cmd_init_happy_path_writes_templates_and_commits_on_main() {
 
     let gitignore_path = dir.path().join(".gitignore");
 
-    run_init("my-topic", dir.path(), false).expect("init must succeed");
+    run_init("my-topic", dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("init must succeed");
 
     // Four template files exist under the project root's __threads__/<slug>/.
     let topic_root = dir.path().join("__threads__").join("my-topic");
@@ -173,7 +175,7 @@ fn cmd_init_writes_wkas_gitignore_rule() {
         "fixture precondition: .gitignore must not exist before init",
     );
 
-    run_init("alpha", dir.path(), false).expect("init must succeed");
+    run_init("alpha", dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("init must succeed");
 
     let body = fs::read_to_string(&gitignore_path).expect(".gitignore must exist after init");
     let lines: Vec<&str> = body.lines().collect();
@@ -205,8 +207,8 @@ fn cmd_init_gitignore_idempotent() {
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
 
-    run_init("alpha", dir.path(), false).expect("first init must succeed");
-    run_init("bravo", dir.path(), false).expect("second init must succeed");
+    run_init("alpha", dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("first init must succeed");
+    run_init("bravo", dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("second init must succeed");
 
     let body = fs::read_to_string(dir.path().join(".gitignore"))
         .expect(".gitignore must exist after init");
@@ -252,7 +254,7 @@ fn cmd_init_gitignore_preserves_user_rules() {
             .unwrap();
     }
 
-    run_init("alpha", dir.path(), false).expect("init must succeed");
+    run_init("alpha", dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("init must succeed");
 
     let body = fs::read_to_string(&gitignore_path).expect(".gitignore must exist after init");
     assert!(
@@ -287,7 +289,7 @@ fn cmd_init_no_worktree_dir_created() {
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
 
-    run_init("my-topic", dir.path(), false).expect("init must succeed");
+    run_init("my-topic", dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("init must succeed");
 
     let worktrees_dir = dir.path().join(".wkas").join("worktrees");
     assert!(
@@ -324,7 +326,7 @@ fn cmd_init_never_creates_wkas_worktrees_dir() {
         "fixture precondition: `.wkas/worktrees/` must not exist before init",
     );
 
-    run_init("guard-topic", dir.path(), false).expect("init must succeed");
+    run_init("guard-topic", dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("init must succeed");
 
     assert!(
         !Path::new(&worktrees_dir).exists(),
@@ -338,7 +340,7 @@ fn cmd_init_never_creates_wkas_worktrees_dir() {
 fn cmd_init_rejects_invalid_slug_uppercase() {
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
-    let err = run_init("BadSlug", dir.path(), false).unwrap_err();
+    let err = run_init("BadSlug", dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("invalid topic slug"), "unexpected msg: {msg}");
 }
@@ -347,7 +349,7 @@ fn cmd_init_rejects_invalid_slug_uppercase() {
 fn cmd_init_rejects_invalid_slug_leading_digit() {
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
-    let err = run_init("9topic", dir.path(), false).unwrap_err();
+    let err = run_init("9topic", dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     assert!(err.to_string().contains("invalid topic slug"));
 }
 
@@ -355,7 +357,7 @@ fn cmd_init_rejects_invalid_slug_leading_digit() {
 fn cmd_init_rejects_invalid_slug_empty() {
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
-    let err = run_init("", dir.path(), false).unwrap_err();
+    let err = run_init("", dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     assert!(err.to_string().contains("invalid topic slug"));
 }
 
@@ -363,7 +365,7 @@ fn cmd_init_rejects_invalid_slug_empty() {
 fn cmd_init_rejects_invalid_slug_with_spaces() {
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
-    let err = run_init("bad slug", dir.path(), false).unwrap_err();
+    let err = run_init("bad slug", dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     assert!(err.to_string().contains("invalid topic slug"));
 }
 
@@ -380,7 +382,7 @@ fn cmd_init_rejects_collision_with_existing_topic() {
     let main_topic_dir = dir.path().join("__threads__").join("dup");
     fs::create_dir_all(&main_topic_dir).unwrap();
 
-    let err = run_init("dup", dir.path(), false).unwrap_err();
+    let err = run_init("dup", dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     assert!(
         err.to_string().contains("already exists"),
         "unexpected msg: {err}"
@@ -395,7 +397,7 @@ fn cmd_init_rejects_dirty_main_working_tree() {
     // Dirty the tracked README in the main working tree.
     fs::write(dir.path().join("README.md"), "modified\n").unwrap();
 
-    let err = run_init("topic-x", dir.path(), false).unwrap_err();
+    let err = run_init("topic-x", dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     let s = err.to_string();
     assert!(
         s.contains("uncommitted") || s.contains("dirty") || s.contains("commit or stash"),
@@ -412,7 +414,7 @@ fn cmd_init_rejects_existing_topic_branch() {
     let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
     repo.branch("topic/existing", &head_commit, false).unwrap();
 
-    let err = run_init("existing", dir.path(), false).unwrap_err();
+    let err = run_init("existing", dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     assert!(
         err.to_string().contains("already exists"),
         "unexpected msg: {err}"
@@ -428,14 +430,14 @@ fn cmd_init_is_idempotent_for_hook_across_topics() {
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
 
-    run_init("topic-a", dir.path(), false).expect("first init");
+    run_init("topic-a", dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("first init");
 
     // Hook installed once.
     let hook = dir.path().join(".git").join("hooks").join("pre-commit");
     let body_a = fs::read_to_string(&hook).unwrap();
     assert!(body_a.contains(HOOK_SENTINEL));
 
-    run_init("topic-b", dir.path(), false).expect("second init");
+    run_init("topic-b", dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("second init");
 
     let body_b = fs::read_to_string(&hook).unwrap();
     assert_eq!(body_a, body_b, "hook must not be rewritten on second init");

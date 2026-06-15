@@ -3,10 +3,16 @@
 //! Read-side commands routed through this module are also re-surfaced under
 //! the PI heading in [`crate::cli`] for discoverability; the canonical
 //! implementations will live here once they exist.
+//!
+//! Every shim accepts a resolved [`OutputMode`] and a [`ColorConfig`]
+//! threaded from `dispatch`; the inner `run_*` functions receive those
+//! values directly.
 
 use anyhow::{Context as _, Result};
 
+use crate::cli::OutputMode;
 use crate::questions::QuestionsError;
+use crate::ux::color::ColorConfig;
 use crate::ux::error::WkasError;
 
 pub mod log;
@@ -57,9 +63,9 @@ pub fn map_questions_error(topic: &str, err: QuestionsError) -> WkasError {
 /// # Errors
 ///
 /// Propagates any error from [`log::run_log`].
-pub fn log(topic: &str, cycle: Option<u32>, json: bool) -> Result<()> {
+pub fn log(topic: &str, cycle: Option<u32>, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    log::run_log(&root, topic, cycle, json)
+    log::run_log(&root, topic, cycle, mode, color)
 }
 
 /// `wkas questions [--all | --topic X] [--open | --answered]
@@ -79,9 +85,21 @@ pub fn questions(
     answer: Option<&str>,
     overwrite: bool,
     append: bool,
-    json: bool,
-    no_color: bool,
+    mode: OutputMode,
+    color: &ColorConfig,
 ) -> Result<()> {
     let root = cwd_project_root()?;
-    questions::run_questions(&root, all, topic, open, answered, id, answer, overwrite, append, json, no_color)
+    questions::run_questions(
+        &root,
+        all,
+        topic,
+        open,
+        answered,
+        id,
+        answer,
+        overwrite,
+        append,
+        mode,
+        color,
+    )
 }

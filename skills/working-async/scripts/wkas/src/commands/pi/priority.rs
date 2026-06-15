@@ -20,11 +20,13 @@ use std::path::Path;
 use anyhow::{anyhow, Context as _, Result};
 use git2::Repository;
 
-use crate::cli::PriorityLevel;
+use crate::cli::{OutputMode, PriorityLevel};
 use crate::commits::{format_message, CommitType};
 use crate::git_ops::assert_head_on_main;
 use crate::state::{parse_status, write_status, Priority, TopicState};
-use crate::ux::json::{from_to_value, render_summary};
+use crate::ux::color::ColorConfig;
+use crate::ux::json::{from_to_value, render_summary, SummaryArgs};
+use crate::ux::render::doc::Field;
 
 /// Run the `wkas priority <topic> <level>` command inside the topic's
 /// worktree.
@@ -42,7 +44,8 @@ pub fn run_priority(
     topic: &str,
     worktree_root: &Path,
     level: PriorityLevel,
-    json: bool,
+    mode: OutputMode,
+    color: &ColorConfig,
 ) -> Result<()> {
     // Branch-alignment gate: PI lifecycle mutations land on `main`.
     let repo = Repository::open(worktree_root)
@@ -66,7 +69,7 @@ pub fn run_priority(
         // and committing anyway would create a noise commit; refusing
         // would surprise scripts that re-set priority idempotently.
         // Print a no-op summary so callers see the unchanged state.
-        print_priority_summary(topic, old, new, json);
+        print_priority_summary(topic, old, new, mode, color);
         return Ok(());
     }
     status.priority = new;
@@ -75,20 +78,32 @@ pub fn run_priority(
         .with_context(|| format!("failed to write STATUS for topic `{topic}`"))?;
 
     commit_priority_change(worktree_root, topic, &status_path, old, new)?;
-    print_priority_summary(topic, old, new, json);
+    print_priority_summary(topic, old, new, mode, color);
     Ok(())
 }
 
 /// Print the canonical priority-change success summary.
-fn print_priority_summary(slug: &str, old: Priority, new: Priority, json: bool) {
+fn print_priority_summary(slug: &str, old: Priority, new: Priority, mode: OutputMode, color: &ColorConfig) {
     let from = priority_kebab(old);
     let to = priority_kebab(new);
     let verb_object = format!("priority topic {slug}");
     let details_human = format!("{from} → {to}");
     let details_json = from_to_value(from, to);
+    // Typed transition lets the human renderer colour the priority words.
+    let from_field = Field::Priority(old);
+    let to_field = Field::Priority(new);
     println!(
         "{}",
-        render_summary("priority", Some(slug), &verb_object, &details_human, details_json, json),
+        render_summary(SummaryArgs {
+            command: "priority",
+            topic: Some(slug),
+            verb_object: &verb_object,
+            details_human: &details_human,
+            details_json,
+            mode,
+            color,
+            transition: Some((&from_field, &to_field)),
+        }),
     );
 }
 

@@ -30,7 +30,9 @@ use wkas::commands::pi::init::run_init;
 use wkas::commands::pi::pause::run_pause;
 use wkas::commands::pi::priority::run_priority;
 use wkas::commands::pi::reopen::run_reopen;
-use wkas::commands::pi::repair::run_repair_to;
+use wkas::cli::OutputMode;
+use wkas::commands::pi::repair::run_repair_to_with_mode;
+use wkas::ux::color::ColorConfig;
 use wkas::commands::pi::resume::run_resume;
 use wkas::ux::error::WkasError;
 
@@ -99,7 +101,7 @@ fn setup_topic_on_branch(slug: &str) -> Option<(tempfile::TempDir, PathBuf)> {
     }
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
-    run_init(slug, dir.path(), false).expect("init");
+    run_init(slug, dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("init");
     checkout_topic_branch(dir.path(), slug);
     let project_root = dir.path().to_path_buf();
     Some((dir, project_root))
@@ -140,14 +142,14 @@ fn assert_refused_on_main(err: &anyhow::Error, subcommand: &str) {
 #[test]
 fn pi_ack_refuses_on_topic_branch() {
     let Some((_dir, wt)) = setup_topic_on_branch(TOPIC) else { return };
-    let err = run_ack(TOPIC, &wt, false).expect_err("ack must refuse off main");
+    let err = run_ack(TOPIC, &wt, OutputMode::Human, &ColorConfig::disabled()).expect_err("ack must refuse off main");
     assert_refused_on_main(&err, "ack");
 }
 
 #[test]
 fn pi_inbox_refuses_on_topic_branch() {
     let Some((_dir, wt)) = setup_topic_on_branch(TOPIC) else { return };
-    let err = run_inbox_append(TOPIC, "note", None, &wt, false)
+    let err = run_inbox_append(TOPIC, "note", None, &wt, OutputMode::Human, &ColorConfig::disabled())
         .expect_err("inbox must refuse off main");
     assert_refused_on_main(&err, "inbox");
 }
@@ -155,7 +157,7 @@ fn pi_inbox_refuses_on_topic_branch() {
 #[test]
 fn pi_pause_refuses_on_topic_branch() {
     let Some((_dir, wt)) = setup_topic_on_branch(TOPIC) else { return };
-    let err = run_pause(TOPIC, &wt, false).expect_err("pause must refuse off main");
+    let err = run_pause(TOPIC, &wt, OutputMode::Human, &ColorConfig::disabled()).expect_err("pause must refuse off main");
     assert_refused_on_main(&err, "pause");
 }
 
@@ -165,7 +167,7 @@ fn pi_resume_refuses_on_topic_branch() {
     // `resume` would normally also reject because the topic is `active`
     // (FSM rejects), but the branch-alignment refusal must fire first
     // and surface as `Refused` with the main-on-HEAD diagnostic.
-    let err = run_resume(TOPIC, &wt, false).expect_err("resume must refuse off main");
+    let err = run_resume(TOPIC, &wt, OutputMode::Human, &ColorConfig::disabled()).expect_err("resume must refuse off main");
     assert_refused_on_main(&err, "resume");
 }
 
@@ -174,21 +176,21 @@ fn pi_reopen_refuses_on_topic_branch() {
     let Some((_dir, wt)) = setup_topic_on_branch(TOPIC) else { return };
     // Pass --confirm so the missing-flag refusal does not pre-empt the
     // branch-alignment check.
-    let err = run_reopen(TOPIC, &wt, true, false).expect_err("reopen must refuse off main");
+    let err = run_reopen(TOPIC, &wt, true, OutputMode::Human, &ColorConfig::disabled()).expect_err("reopen must refuse off main");
     assert_refused_on_main(&err, "reopen");
 }
 
 #[test]
 fn pi_close_refuses_on_topic_branch() {
     let Some((_dir, wt)) = setup_topic_on_branch(TOPIC) else { return };
-    let err = run_close(TOPIC, &wt, false).expect_err("close must refuse off main");
+    let err = run_close(TOPIC, &wt, OutputMode::Human, &ColorConfig::disabled()).expect_err("close must refuse off main");
     assert_refused_on_main(&err, "close");
 }
 
 #[test]
 fn pi_priority_refuses_on_topic_branch() {
     let Some((_dir, wt)) = setup_topic_on_branch(TOPIC) else { return };
-    let err = run_priority(TOPIC, &wt, PriorityLevel::High, false)
+    let err = run_priority(TOPIC, &wt, PriorityLevel::High, OutputMode::Human, &ColorConfig::disabled())
         .expect_err("priority must refuse off main");
     assert_refused_on_main(&err, "priority");
 }
@@ -196,11 +198,12 @@ fn pi_priority_refuses_on_topic_branch() {
 #[test]
 fn pi_repair_refuses_on_topic_branch() {
     let Some((_dir, wt)) = setup_topic_on_branch(TOPIC) else { return };
-    // Drive `run_repair_to` rather than `run_repair` so the test does
-    // not depend on global stdout. `--confirm == true` ensures the
+    // Drive `run_repair_to_with_mode` rather than spawning a binary so the
+    // test does not depend on global stdout. `--confirm == true` ensures the
     // branch-alignment refusal fires before any dry-run early return.
+    let color = ColorConfig::disabled();
     let mut sink: Vec<u8> = Vec::new();
-    let err = run_repair_to(&wt, TOPIC, true, false, &mut sink)
+    let err = run_repair_to_with_mode(&wt, TOPIC, true, OutputMode::Human, &color, &mut sink)
         .expect_err("repair must refuse off main");
     assert_refused_on_main(&err, "repair");
 }

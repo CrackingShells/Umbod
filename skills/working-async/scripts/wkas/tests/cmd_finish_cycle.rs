@@ -11,13 +11,14 @@ use std::path::Path;
 
 use git2::Repository;
 use tempfile::tempdir;
-use wkas::cli::CycleOutcome;
+use wkas::cli::{CycleOutcome, OutputMode};
 use wkas::commands::llm::begin_cycle::run_begin_cycle;
 use wkas::commands::llm::finish_cycle::{run_finish_cycle, FinishCycleArgs};
 use wkas::cycles::cycle_dir_path;
 use wkas::git_ops::cycle_tag_name;
 use wkas::state::{parse_status, read_stall_counter, write_status, ReviewCadence, TopicState};
 use wkas::topics::enumerate_topics;
+use wkas::ux::color::ColorConfig;
 
 // --- fixtures ---------------------------------------------------------------
 
@@ -166,7 +167,7 @@ fn cmd_finish_cycle_per_cycle_open_flips_needs_pi_review() {
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     let worklog = write_worklog(dir.path());
     let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
@@ -205,7 +206,7 @@ fn cmd_finish_cycle_proposed_resolution_sets_flag() {
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     let worklog = write_worklog(dir.path());
     let args = finish_args(
@@ -236,7 +237,7 @@ fn cmd_finish_cycle_blocked_on_questions_flips_to_review() {
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     let worklog = write_worklog(dir.path());
     let args = finish_args(
@@ -258,7 +259,7 @@ fn cmd_finish_cycle_escalated_requires_escalation_reason() {
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     let worklog = write_worklog(dir.path());
     let args = finish_args("alpha", CycleOutcome::Escalated, &worklog, None, false);
@@ -275,7 +276,7 @@ fn cmd_finish_cycle_escalated_records_reason_in_status() {
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     let worklog = write_worklog(dir.path());
     let args = finish_args(
@@ -308,7 +309,7 @@ fn cmd_finish_cycle_on_milestones_open_keeps_active() {
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "on-milestones", 99);
     checkout_topic_branch(&repo, "alpha");
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     let worklog = write_worklog(dir.path());
     let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
@@ -326,7 +327,7 @@ fn cmd_finish_cycle_on_milestones_escalated_flips_to_review() {
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "on-milestones", 99);
     checkout_topic_branch(&repo, "alpha");
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     let worklog = write_worklog(dir.path());
     let args = finish_args(
@@ -348,7 +349,7 @@ fn cmd_finish_cycle_stall_counter_increments_on_open_no_signal() {
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "on-milestones", 99);
     checkout_topic_branch(&repo, "alpha");
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     let worklog = write_worklog(dir.path());
     let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
@@ -373,7 +374,7 @@ fn cmd_finish_cycle_stall_counter_resets_on_resolution_signal_then_increments_ag
     let topic_root = dir.path().join("__threads__").join("alpha");
 
     // Cycle 0: Open + no signal → counter=1.
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle 0");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle 0");
     let worklog = write_worklog(dir.path());
     let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
     let out0 = run_finish_cycle(&args, dir.path()).expect("finish-cycle 0");
@@ -383,7 +384,7 @@ fn cmd_finish_cycle_stall_counter_resets_on_resolution_signal_then_increments_ag
     // the begin-cycle snapshot) must reset the counter to 0. The edit is
     // committed so the finish-cycle clean-tree guard passes while the
     // content still differs from the begin-cycle snapshot.
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle 1");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle 1");
     fs::write(topic_root.join("INTENT.md"), "# Brief\n\nrevised direction\n").unwrap();
     commit_workdir(dir.path(), "pi: revise INTENT");
     let args1 = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
@@ -398,7 +399,7 @@ fn cmd_finish_cycle_stall_counter_resets_on_resolution_signal_then_increments_ag
     // so once written it reset the counter on EVERY subsequent cycle and the
     // brake could never fire. With the marker retired, a one-time resolution
     // signal does not linger.
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle 2");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle 2");
     let args2 = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
     let out2 = run_finish_cycle(&args2, dir.path()).expect("finish-cycle 2");
     assert_eq!(
@@ -414,7 +415,7 @@ fn cmd_finish_cycle_from_non_active_state_refuses() {
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
 
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
     // Hand-corrupt STATUS to a non-active state, then attempt to finish.
     // Routing through `can_transition` must refuse rather than silently
     // force-assign — a cycle is only ever finished from `active`. Commit
@@ -447,7 +448,7 @@ fn cmd_finish_cycle_counter_threshold_flips_to_stalled() {
     let worklog = write_worklog(dir.path());
 
     // Cycle 0: Open → counter=1, threshold=2 not yet reached, state stays Active.
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle 0");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle 0");
     let args0 = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
     let out0 = run_finish_cycle(&args0, dir.path()).expect("finish-cycle 0");
     assert_eq!(out0.stall_counter, 1);
@@ -455,7 +456,7 @@ fn cmd_finish_cycle_counter_threshold_flips_to_stalled() {
     assert_eq!(out0.state, TopicState::Active);
 
     // Cycle 1: Open → counter=2 ≥ threshold=2, flip to Stalled.
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle 1");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle 1");
     let args1 = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
     let out1 = run_finish_cycle(&args1, dir.path()).expect("finish-cycle 1");
     assert_eq!(out1.stall_counter, 2);
@@ -471,7 +472,7 @@ fn cmd_finish_cycle_no_tag_skips_cycle_tag() {
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     let worklog = write_worklog(dir.path());
     let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, true);
@@ -495,7 +496,7 @@ fn cmd_finish_cycle_records_artifacts_in_pointer_file() {
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     // Write a report under `__reports__/alpha/` AND a draft at the
     // project root, then commit them — so the L3 gate is satisfied
@@ -543,7 +544,7 @@ fn cmd_finish_cycle_replay_from_git_via_tag() {
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     let worklog = write_worklog(dir.path());
     let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
@@ -585,7 +586,7 @@ fn finish_cycle_refuses_with_uncommitted_files() {
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     // Untraced file at the project root. Not gitignored → must trip
     // the gate.
@@ -613,7 +614,7 @@ fn finish_cycle_refuses_with_uncommitted_under_reports_prefix() {
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     // Untraced report under `__reports__/<slug>/`. The prior exemption
     // set carved this prefix out, but the honesty-strict model removes
@@ -638,7 +639,7 @@ fn finish_cycle_refuses_with_uncommitted_under_roadmap_prefix() {
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     // Untraced roadmap leaf under `__roadmap__/<slug>/`. The prior
     // exemption (carved out for the planned-but-now-superseded
@@ -664,7 +665,7 @@ fn finish_cycle_allows_gitignored_files() {
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     // `wl.md` is in the test fixture's `.gitignore` (see
     // `write_test_gitignore`). git status with `include_ignored(false)`
@@ -745,7 +746,7 @@ fn finish_cycle_merges_open_outcome_to_main() {
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     let main_before = main_tip(&repo);
 
@@ -776,7 +777,7 @@ fn finish_cycle_merges_proposed_resolution_to_main() {
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     let main_before = main_tip(&repo);
     let worklog = write_worklog(dir.path());
@@ -804,7 +805,7 @@ fn finish_cycle_merges_escalated_to_main() {
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     let main_before = main_tip(&repo);
     let worklog = write_worklog(dir.path());
@@ -828,7 +829,7 @@ fn finish_cycle_merges_blocked_on_questions_to_main() {
     let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     let main_before = main_tip(&repo);
     let worklog = write_worklog(dir.path());
@@ -860,7 +861,7 @@ fn finish_cycle_refuses_on_merge_conflict_and_preserves_topic_state() {
     fs::write(dir.path().join("data/shared.txt"), "topic baseline\n").unwrap();
     commit_workdir(dir.path(), "test: topic baseline shared.txt");
 
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     // Plant a CONFLICTING edit on `main` against the file the topic
     // close commit will also touch. We rewrite `data/shared.txt`
@@ -913,7 +914,7 @@ fn finish_cycle_resumes_merge_after_pi_resolves_conflict() {
     fs::create_dir_all(dir.path().join("data")).unwrap();
     fs::write(dir.path().join("data/shared.txt"), "topic baseline\n").unwrap();
     commit_workdir(dir.path(), "test: topic baseline shared.txt");
-    run_begin_cycle(dir.path(), "alpha", false, false, false).expect("begin-cycle");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
     plant_conflict_on_main(&repo, dir.path(), "alpha", "data/shared.txt", "main-side\n");
     fs::write(dir.path().join("data/shared.txt"), "topic-side\n").unwrap();
     commit_workdir(dir.path(), "test: topic-side edit");

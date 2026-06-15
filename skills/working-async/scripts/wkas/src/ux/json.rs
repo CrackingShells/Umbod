@@ -23,7 +23,9 @@
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::ux::symbols::OK;
+use crate::cli::OutputMode;
+use crate::ux::color::{paint_accent_glyph, paint_field, ColorConfig};
+use crate::ux::render::doc::{Field, Severity};
 
 /// Mutating-command success envelope.
 ///
@@ -111,37 +113,93 @@ impl<'a> ErrEnvelope<'a> {
     }
 }
 
+/// The gutter bar glyph (U+258F LEFT ONE EIGHTH BLOCK), matching the
+/// human renderer's `GUTTER_GLYPH` constant.
+const GUTTER_GLYPH: &str = "▏";
+
+/// Arguments bundle for [`render_summary`].
+///
+/// Grouping the per-call arguments into a struct keeps the call-site
+/// readable and stays within Clippy's `too_many_arguments` limit.
+pub struct SummaryArgs<'a> {
+    /// Subcommand name (kebab-case), forwarded to [`OkEnvelope::command`].
+    pub command: &'a str,
+    /// Topic slug, forwarded to [`OkEnvelope::topic`]. `None` for
+    /// cross-topic commands.
+    pub topic: Option<&'a str>,
+    /// Short human/LLM label: `"<verb> <object>"`, e.g. `"init topic foo"`.
+    pub verb_object: &'a str,
+    /// Human/LLM-form details string rendered after the colon.
+    pub details_human: &'a str,
+    /// Structured JSON payload for the [`OkEnvelope::details`] field.
+    pub details_json: Value,
+    /// Output mode, determines which branch of the formatter fires.
+    pub mode: OutputMode,
+    /// Colour configuration. Pass [`ColorConfig::disabled()`] in tests.
+    pub color: &'a ColorConfig,
+    /// Optional typed `(from, to)` pair for state/priority transitions.
+    /// When `Some`, the human branch paints each endpoint via [`paint_field`]
+    /// and joins them with ` → `. Ignored by the JSON and LLM branches.
+    pub transition: Option<(&'a Field, &'a Field)>,
+}
+
 /// Format a mutating-command success summary as a single line.
 ///
-/// `json == true` returns the [`OkEnvelope`] form (single-line compact
-/// JSON). `json == false` returns the human form
-/// `"✓ <verb> <object>: <details>"` exactly per the leaf spec.
-///
-/// `details_human` is the human-form details string (whatever the
-/// handler wants to surface after the colon — e.g. `"branch
-/// topic/foo, worktree .wkas/worktrees/foo"`). `details_json` is the
-/// structured payload that goes into [`OkEnvelope::details`]. Keeping
-/// the two formats separate lets the human form stay visually compact
-/// while the JSON form preserves rich structure.
+/// - [`OutputMode::Json`] → single-line compact [`OkEnvelope`] (UNCHANGED).
+/// - [`OutputMode::Human`] → green gutter `▏ ` (via `Severity::Ok` accent)
+///   followed by `<verb_object>: <details_human>` (no `✓` glyph).
+///   When [`SummaryArgs::transition`] is `Some((from, to))` the details are
+///   replaced by `<from_coloured> → <to_coloured>`.
+/// - [`OutputMode::Llm`] → terse plain `<verb_object>: <details_human>`
+///   (no gutter, no colour).
 #[must_use]
-pub fn render_summary(
-    command: &str,
-    topic: Option<&str>,
-    verb_object: &str,
-    details_human: &str,
-    details_json: Value,
-    json: bool,
-) -> String {
-    if json {
-        let env = match topic {
-            Some(t) => OkEnvelope::new(command, t, details_json),
-            None => OkEnvelope::for_global(command, details_json),
-        };
-        env.to_line()
-    } else if details_human.is_empty() {
-        format!("{OK} {verb_object}")
-    } else {
-        format!("{OK} {verb_object}: {details_human}")
+pub fn render_summary(args: SummaryArgs<'_>) -> String {
+    let SummaryArgs {
+        command,
+        topic,
+        verb_object,
+        details_human,
+        details_json,
+        mode,
+        color,
+        transition,
+    } = args;
+    match mode {
+        OutputMode::Json => {
+            let env = match topic {
+                Some(t) => OkEnvelope::new(command, t, details_json),
+                None => OkEnvelope::for_global(command, details_json),
+            };
+            env.to_line()
+        }
+        OutputMode::Human => {
+            // Green gutter via Severity::Ok accent (colour authority: ux::color).
+            let accent = Field::Severity {
+                text: String::new(),
+                severity: Severity::Ok,
+            };
+            let gutter = paint_accent_glyph(&accent, GUTTER_GLYPH, color);
+            // When a typed transition is provided, colour the endpoints.
+            let details = if let Some((from, to)) = transition {
+                format!("{} → {}", paint_field(from, color), paint_field(to, color))
+            } else {
+                details_human.to_owned()
+            };
+            if details.is_empty() {
+                format!("{gutter} {verb_object}")
+            } else {
+                format!("{gutter} {verb_object}: {details}")
+            }
+        }
+        OutputMode::Llm => {
+            // Terse plain — no gutter, no colour. LLM consumers parse
+            // structured output; the gutter and ANSI escapes waste tokens.
+            if details_human.is_empty() {
+                verb_object.to_owned()
+            } else {
+                format!("{verb_object}: {details_human}")
+            }
+        }
     }
 }
 
