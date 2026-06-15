@@ -20,7 +20,7 @@ graph TD
     log[log command]:::done
     validate-repair[validate + repair commands]:::planned
     status[status command (off Styler)]:::done
-    questions[questions command (off Styler)]:::planned
+    questions[questions command (off Styler)]:::inprogress
     next[next command (off Styler)]:::planned
     diff[diff command]:::done
     wake[wake command]:::done
@@ -42,7 +42,7 @@ graph TD
 | `log.md` | 📄 Leaf Task | ✅ Done |
 | `validate-repair.md` | 📄 Leaf Task | ⬜ Planned |
 | `status.md` | 📄 Leaf Task | ✅ Done |
-| `questions.md` | 📄 Leaf Task | ⬜ Planned |
+| `questions.md` | 📄 Leaf Task | 🔄 In Progress |
 | `next.md` | 📄 Leaf Task | ⬜ Planned |
 | `diff.md` | 📄 Leaf Task | ✅ Done |
 | `wake.md` | 📄 Leaf Task | ✅ Done |
