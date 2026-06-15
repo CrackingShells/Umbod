@@ -160,7 +160,7 @@ pub enum Severity {
 /// a string; the LLM renderer uses the canonical label.
 // EXHAUSTIVE: the field type set is the presentation contract for all
 // three renderers; adding a new variant is a deliberate schema change.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Field {
     /// A [`TopicState`] value.
     State(TopicState),
