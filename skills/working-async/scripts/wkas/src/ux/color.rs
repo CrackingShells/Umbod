@@ -25,15 +25,13 @@
 //! is wired in for the upcoming `wkas log` / `wkas search-reports`
 //! polish work.
 //!
-//! ## Relationship to [`crate::commands::pi::style`]
+//! ## Single colour authority
 //!
-//! `commands::pi::style` carries the original [`crate::commands::pi::style::Styler`]
-//! used by the dashboard row renderer. It still works and is still called
-//! from [`crate::commands::pi::status::run_status_to`]. This module is
-//! the cross-cutting *authority*: it decides whether colour is on, parses
-//! `LS_COLORS`, and exposes [`ColorConfig::paint_tier`] with the same
-//! canon SGR codes. Consumers migrate to [`ColorConfig::paint_tier`]
-//! during the sweep; `style::Styler` is deleted in the verification node.
+//! This module is the cross-cutting *authority*: it decides whether colour
+//! is on, parses `LS_COLORS`, and exposes [`ColorConfig::paint_tier`] with
+//! the canon SGR codes (`active=green32, warn=yellow33, bad=red31,
+//! muted=grey90`). All commands use [`ColorConfig::paint_tier`] or the
+//! semantic helpers below; no raw ANSI escape bytes elsewhere in `src/`.
 
 use std::collections::HashMap;
 use std::env;
@@ -116,9 +114,7 @@ impl ColorConfig {
 
 /// Semantic colour tier used by [`ColorConfig::paint_tier`].
 ///
-/// Mirrors [`crate::commands::pi::style::Tier`] so renderers can migrate
-/// to the single-authority API without a breaking name change. The
-/// per-tier SGR codes are the canon colour roles from the output canon
+/// The per-tier SGR codes are the canon colour roles from the output canon
 /// (`active=green32, warn=yellow33, bad=red31, muted=grey90`).
 // EXHAUSTIVE: tier names are the public colour contract for all renderers;
 // adding a tier is a deliberate canon change, not a silent extension.

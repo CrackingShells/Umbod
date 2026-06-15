@@ -30,7 +30,6 @@ pub mod search_reports;
 pub mod show;
 mod state_change;
 pub mod status;
-pub(crate) mod style;
 pub mod validate;
 
 /// Resolve the project root for a `wkas` subcommand invocation.
