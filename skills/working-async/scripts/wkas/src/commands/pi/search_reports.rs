@@ -210,38 +210,6 @@ pub fn run_search_reports_to<W: std::io::Write>(
     )
 }
 
-/// Same as [`run_search_reports`] but writes into the supplied writer
-/// and accepts an explicit [`OutputMode`] and [`ColorConfig`].
-///
-/// This is the primary entry point for tests that need to control the
-/// output mode (e.g. LLM mode tests).
-///
-/// # Errors
-///
-/// See [`run_search_reports`]. Additionally returns I/O errors from `out`.
-// Exposed as `pub` for integration tests that need all three modes;
-// the binary shim uses `run_search_reports` (stdout path) directly.
-#[allow(dead_code)]
-pub fn run_search_reports_with_mode<W: std::io::Write>(
-    project_root: &Path,
-    query: &str,
-    topic_filter: Option<&str>,
-    type_filter: Option<ReportType>,
-    mode: OutputMode,
-    color: &ColorConfig,
-    out: &mut W,
-) -> Result<()> {
-    run_search_reports_to_writer(
-        project_root,
-        query,
-        topic_filter,
-        type_filter,
-        mode,
-        color,
-        out,
-    )
-}
-
 /// Internal implementation shared by all public entry points.
 fn run_search_reports_to_writer<W: std::io::Write>(
     project_root: &Path,
