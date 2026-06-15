@@ -30,22 +30,36 @@ use crate::state::{Priority, TopicState};
 /// `title` is an optional banner used by the human renderer as a section
 /// heading and by the LLM renderer as a Markdown `#` heading. `blocks`
 /// is an ordered sequence of content blocks.
+///
+/// The optional `accent` field is used by the human renderer to paint a
+/// coloured left-gutter bar (`▏`) alongside every emitted line.  Set it
+/// to `Field::State(…)` for `show`-style output or `Field::Severity(…)`
+/// for summary / error blocks.  When `None` no gutter is emitted.
 #[derive(Debug, Clone)]
 pub struct Document {
     /// Optional document-level title / banner.
     pub title: Option<String>,
     /// Ordered content blocks.
     pub blocks: Vec<Block>,
+    /// Optional accent for the left gutter bar.  `None` = no gutter.
+    pub accent: Option<Field>,
 }
 
 impl Document {
-    /// Create an empty document with an optional title.
+    /// Create an empty document with an optional title and no accent.
     #[must_use]
     pub fn new(title: Option<String>) -> Self {
         Self {
             title,
             blocks: Vec::new(),
+            accent: None,
         }
+    }
+
+    /// Set the document-level accent and return `&mut self` for chaining.
+    pub fn with_accent(&mut self, accent: Field) -> &mut Self {
+        self.accent = Some(accent);
+        self
     }
 
     /// Append `block` to the document and return `&mut self` for chaining.
@@ -77,6 +91,9 @@ pub enum Block {
         title: String,
         /// Child blocks.
         blocks: Vec<Block>,
+        /// Optional accent for the left gutter bar within this section.
+        /// Overrides the document-level accent for child blocks.
+        accent: Option<Field>,
     },
     /// A single paragraph of free-form text.
     Paragraph(String),

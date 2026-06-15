@@ -307,6 +307,54 @@ fn lookup_path_sgr(p: &Path, cfg: &ColorConfig) -> Option<String> {
     palette.get(key).cloned()
 }
 
+/// Paint `text` with the `t.h1` emphasis: bold + accent blue (SGR `1;34`).
+///
+/// Returns `text` unchanged when [`ColorConfig::enabled`] is `false`.
+#[must_use]
+pub fn paint_h1(text: &str, cfg: &ColorConfig) -> String {
+    if !cfg.enabled {
+        // BORROW: return an owned `String` so the return type is uniform.
+        return text.to_owned();
+    }
+    format!("\x1b[1;34m{text}\x1b[0m")
+}
+
+/// Paint `text` with the `t.h2` emphasis: bold (SGR `1`).
+///
+/// Returns `text` unchanged when [`ColorConfig::enabled`] is `false`.
+#[must_use]
+pub fn paint_h2(text: &str, cfg: &ColorConfig) -> String {
+    if !cfg.enabled {
+        // BORROW: return an owned `String` so the return type is uniform.
+        return text.to_owned();
+    }
+    format!("\x1b[1m{text}\x1b[0m")
+}
+
+/// Paint `text` with the `t.label` / `c.label` emphasis: dim (SGR `2`).
+///
+/// Returns `text` unchanged when [`ColorConfig::enabled`] is `false`.
+#[must_use]
+pub fn paint_label(text: &str, cfg: &ColorConfig) -> String {
+    if !cfg.enabled {
+        // BORROW: return an owned `String` so the return type is uniform.
+        return text.to_owned();
+    }
+    format!("\x1b[2m{text}\x1b[0m")
+}
+
+/// Paint `text` with the `t.muted` emphasis: dim + grey (SGR `2;90`).
+///
+/// Returns `text` unchanged when [`ColorConfig::enabled`] is `false`.
+#[must_use]
+pub fn paint_muted(text: &str, cfg: &ColorConfig) -> String {
+    if !cfg.enabled {
+        // BORROW: return an owned `String` so the return type is uniform.
+        return text.to_owned();
+    }
+    format!("\x1b[2;90m{text}\x1b[0m")
+}
+
 // ===========================================================================
 // Unit tests
 // ===========================================================================

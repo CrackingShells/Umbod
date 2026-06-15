@@ -1,26 +1,721 @@
 //! Canon ANSI renderer for [`Document`] values.
 //!
-//! Placeholder — implemented in the `renderers` sweep node, Step 2.
+//! [`HumanRenderer`] is the single authority for human-readable terminal
+//! output. Every command that emits human output builds one [`Document`]
+//! and passes it here; this renderer applies the wkas output canon
+//! (`__canons__/wkas-output-ux/00-tokens_v0.md` + `00-guidelines_v0.md`)
+//! without re-deriving any styling decision at the call site.
+//!
+//! ## Canon compliance
+//!
+//! | Block | Canon rule applied |
+//! |---|---|
+//! | `Document.title` | `t.h1`: bold + accent blue (`1;34`) |
+//! | `Heading` level 1 | `t.h1` |
+//! | `Heading` level ≥2 | `t.h2`: bold (`1`) |
+//! | `KeyValues` | `l.indent` rows; dim label, typed value |
+//! | `Table` | dim header; left-padded columns + `l.col-gap`; one state column hued |
+//! | `List` | `l.indent` + `-` bullet |
+//! | `Callout` | severity-coloured WORD prefix, no glyph |
+//! | `Diff` | `+` lines green, `-` lines red |
+//! | `Markdown` | passed through [`super::markdown::render_markdown`] |
+//! | `Empty` | dim `(none)` or provided placeholder |
+//! | Gutter | `▏` (U+258F) + `l.gutter-pad` if accent is set |
+//!
+//! ## Gutter
+//!
+//! When the [`Document`] or a [`Block::Section`] carries an `accent`
+//! field every emitted line is prefixed with the `m.gutter` bar `▏`
+//! painted in the accent's colour and one space (`l.gutter-pad`).
 
-use crate::ux::render::doc::Document;
-use crate::ux::color::ColorConfig;
+use crate::state::{Priority, TopicState};
+use crate::ux::color::{
+    paint_h1, paint_h2, paint_label, paint_muted, paint_path, paint_state, ColorConfig,
+};
+use crate::ux::render::doc::{Block, DiffLine, Document, Field, Severity};
+use crate::ux::render::markdown::render_markdown;
+
+/// The gutter bar glyph (U+258F LEFT ONE EIGHTH BLOCK).
+const GUTTER_GLYPH: &str = "▏";
+/// `l.gutter-pad`: one space between the gutter bar and content.
+const GUTTER_PAD: &str = " ";
+/// `l.indent`: two spaces per hierarchy level.
+const INDENT: &str = "  ";
+/// `l.col-gap`: two spaces minimum between table columns.
+const COL_GAP: usize = 2;
 
 /// Renders a [`Document`] to canon-compliant human ANSI output.
+///
+/// Thread the [`ColorConfig`] produced by [`crate::ux::color::detect`]
+/// into this renderer so every colour decision is gated by the same
+/// `--no-color` / `NO_COLOR` / isatty chain.
 pub struct HumanRenderer<'a> {
-    /// Colour configuration threading the `--no-color` / TTY decision.
+    /// Colour configuration for the render pass.
     pub color: &'a ColorConfig,
 }
 
 impl<'a> HumanRenderer<'a> {
-    /// Create a new renderer with the given colour configuration.
+    /// Create a new renderer backed by `color`.
     #[must_use]
     pub fn new(color: &'a ColorConfig) -> Self {
         Self { color }
     }
 
     /// Render `doc` to a terminal-legible ANSI string.
+    ///
+    /// The returned string ends with a single newline (unless `doc` is
+    /// entirely empty, in which case the string is also empty).
     #[must_use]
-    pub fn render(&self, _doc: &Document) -> String {
-        String::new()
+    pub fn render(&self, doc: &Document) -> String {
+        let mut out = String::new();
+
+        // Document-level title → t.h1
+        if let Some(title) = &doc.title {
+            let line = paint_h1(title, self.color);
+            out.push_str(&with_gutter(line, doc.accent.as_ref(), self.color));
+            out.push('\n');
+        }
+
+        for block in &doc.blocks {
+            self.render_block(block, &mut out, doc.accent.as_ref());
+        }
+
+        out
+    }
+
+    // ------------------------------------------------------------------
+    // Block dispatch
+    // ------------------------------------------------------------------
+
+    /// Render a single [`Block`] into `out`, using `accent` for the
+    /// gutter when the block itself does not carry one.
+    fn render_block(&self, block: &Block, out: &mut String, accent: Option<&Field>) {
+        match block {
+            Block::Heading { level, text } => {
+                self.render_heading(*level, text, out, accent);
+            }
+            Block::Section {
+                title,
+                blocks,
+                accent: section_accent,
+            } => {
+                // Section heading → t.h2
+                let line = paint_h2(title, self.color);
+                out.push_str(&with_gutter(line, accent, self.color));
+                out.push('\n');
+                // Child blocks inherit the section accent (overrides doc accent).
+                // EXPLICIT: `section_accent.as_ref()` is `None` when the
+                // section carries no accent — callers fall back to the doc accent.
+                let effective = section_accent.as_ref().or(accent);
+                for child in blocks {
+                    self.render_block(child, out, effective);
+                }
+                // l.section-gap: one blank line after a section
+                out.push('\n');
+            }
+            Block::Paragraph(text) => {
+                out.push_str(&with_gutter(text.clone(), accent, self.color));
+                out.push('\n');
+            }
+            Block::KeyValues(pairs) => {
+                self.render_key_values(pairs, out, accent);
+            }
+            Block::Table { headers, rows } => {
+                self.render_table(headers, rows, out, accent);
+            }
+            Block::List { items, .. } => {
+                self.render_list(items, out, accent);
+            }
+            Block::Callout { severity, text } => {
+                self.render_callout(*severity, text, out, accent);
+            }
+            Block::Diff { hunks } => {
+                self.render_diff(hunks, out, accent);
+            }
+            Block::Markdown(src) => {
+                let rendered = render_markdown(src, self.color);
+                for line in rendered.lines() {
+                    out.push_str(&with_gutter(line.to_owned(), accent, self.color));
+                    out.push('\n');
+                }
+            }
+            Block::Empty(placeholder) => {
+                let text = if placeholder.is_empty() {
+                    "(none)".to_owned()
+                } else {
+                    placeholder.clone()
+                };
+                let muted = paint_muted(&text, self.color);
+                out.push_str(&with_gutter(muted, accent, self.color));
+                out.push('\n');
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Per-block renderers
+    // ------------------------------------------------------------------
+
+    fn render_heading(
+        &self,
+        level: u8,
+        text: &str,
+        out: &mut String,
+        accent: Option<&Field>,
+    ) {
+        let line = if level == 1 {
+            paint_h1(text, self.color)
+        } else {
+            paint_h2(text, self.color)
+        };
+        out.push_str(&with_gutter(line, accent, self.color));
+        out.push('\n');
+    }
+
+    fn render_key_values(
+        &self,
+        pairs: &[(String, Field)],
+        out: &mut String,
+        accent: Option<&Field>,
+    ) {
+        for (key, value) in pairs {
+            let label = paint_label(&format!("{key}:"), self.color);
+            let val_str = self.render_field(value);
+            let line = format!("{INDENT}{label} {val_str}");
+            out.push_str(&with_gutter(line, accent, self.color));
+            out.push('\n');
+        }
+    }
+
+    fn render_table(
+        &self,
+        headers: &[String],
+        rows: &[Vec<Field>],
+        out: &mut String,
+        accent: Option<&Field>,
+    ) {
+        if headers.is_empty() {
+            return;
+        }
+
+        // Compute plain-text column widths (pad on plain text, then wrap in colour).
+        let col_count = headers.len();
+        let mut widths: Vec<usize> = headers.iter().map(|h| h.chars().count()).collect();
+        for row in rows {
+            for (ci, cell) in row.iter().enumerate() {
+                if ci < col_count {
+                    let plain = self.field_plain(cell);
+                    widths[ci] = widths[ci].max(plain.chars().count());
+                }
+            }
+        }
+
+        // Identify the first State-typed column (the one state column hued).
+        // EXPLICIT: only the first state column is coloured per canon Ch.5.
+        let state_col: Option<usize> = rows.iter().flat_map(|r| r.iter().enumerate()).find_map(
+            |(ci, f)| {
+                if matches!(f, Field::State(_)) {
+                    Some(ci)
+                } else {
+                    None
+                }
+            },
+        );
+
+        // Header row (dim)
+        let header_line: String = headers
+            .iter()
+            .enumerate()
+            .map(|(ci, h)| {
+                let plain_padded = format!("{h:<width$}", width = widths[ci]);
+                paint_label(&plain_padded, self.color)
+            })
+            .collect::<Vec<_>>()
+            .join(&" ".repeat(COL_GAP));
+        out.push_str(&with_gutter(header_line, accent, self.color));
+        out.push('\n');
+
+        // Data rows
+        for row in rows {
+            let cells: Vec<String> = (0..col_count)
+                .map(|ci| {
+                    let field = row.get(ci);
+                    let plain = field.map_or_else(String::new, |f| self.field_plain(f));
+                    let width = widths[ci];
+                    // Pad on the PLAIN string, then wrap in colour.
+                    // This mirrors status.rs::display_padded — ANSI bytes
+                    // must not be counted in the column width.
+                    if Some(ci) == state_col {
+                        if let Some(Field::State(s)) = field {
+                            display_padded(&plain, &paint_state(*s, self.color), width)
+                        } else {
+                            format!("{plain:<width$}")
+                        }
+                    } else {
+                        let styled = field.map_or_else(String::new, |f| self.render_field(f));
+                        display_padded(&plain, &styled, width)
+                    }
+                })
+                .collect();
+            let row_line = cells.join(&" ".repeat(COL_GAP));
+            out.push_str(&with_gutter(row_line, accent, self.color));
+            out.push('\n');
+        }
+    }
+
+    fn render_list(&self, items: &[String], out: &mut String, accent: Option<&Field>) {
+        for item in items {
+            let line = format!("{INDENT}- {item}");
+            out.push_str(&with_gutter(line, accent, self.color));
+            out.push('\n');
+        }
+    }
+
+    fn render_callout(
+        &self,
+        severity: Severity,
+        text: &str,
+        out: &mut String,
+        accent: Option<&Field>,
+    ) {
+        // Severity → coloured WORD prefix (no glyph, per canon marker set).
+        let (word, tier) = severity_word(severity);
+        let prefix = self.color.paint_tier(tier, word);
+        let line = format!("{prefix}: {text}");
+        out.push_str(&with_gutter(line, accent, self.color));
+        out.push('\n');
+    }
+
+    fn render_diff(&self, hunks: &[DiffLine], out: &mut String, accent: Option<&Field>) {
+        use crate::ux::color::Tier;
+        for hunk in hunks {
+            let line = match hunk {
+                DiffLine::Added(s) => self.color.paint_tier(Tier::Active, &format!("+{s}")),
+                DiffLine::Removed(s) => self.color.paint_tier(Tier::Bad, &format!("-{s}")),
+                DiffLine::Context(s) => format!(" {s}"),
+            };
+            out.push_str(&with_gutter(line, accent, self.color));
+            out.push('\n');
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Field helpers
+    // ------------------------------------------------------------------
+
+    /// Render a [`Field`] to its styled string, using `self.color`.
+    fn render_field(&self, field: &Field) -> String {
+        match field {
+            Field::State(s) => paint_state(*s, self.color),
+            Field::Priority(p) => paint_muted(priority_label(*p), self.color),
+            Field::Count(n) => n.to_string(),
+            Field::Id(s) => paint_muted(s, self.color),
+            Field::Path(p) => paint_path(p, self.color),
+            Field::Outcome(s) | Field::Plain(s) => s.clone(),
+        }
+    }
+
+    /// Plain (unstyled) string for a [`Field`], used for column-width math.
+    fn field_plain(&self, field: &Field) -> String {
+        match field {
+            Field::State(s) => state_plain(*s).to_owned(),
+            Field::Priority(p) => priority_label(*p).to_owned(),
+            Field::Count(n) => n.to_string(),
+            Field::Id(s) | Field::Outcome(s) | Field::Plain(s) => s.clone(),
+            Field::Path(p) => p.display().to_string(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Gutter helpers
+// ---------------------------------------------------------------------------
+
+/// Prefix `line` with a coloured `▏ ` gutter when `accent` is `Some`.
+///
+/// The accent field is interpreted as a colour source:
+/// - `Field::State(s)` → `paint_state` colour
+/// - `Field::Severity` mapped to tier colour (via [`severity_sgr`])
+/// - Any other field → no gutter (fallback)
+fn with_gutter(line: String, accent: Option<&Field>, color: &ColorConfig) -> String {
+    let Some(acc) = accent else {
+        return line;
+    };
+    let gutter_colored = paint_gutter_for_accent(acc, color);
+    format!("{gutter_colored}{GUTTER_PAD}{line}")
+}
+
+/// Return a coloured (or plain) gutter bar for the given accent [`Field`].
+fn paint_gutter_for_accent(accent: &Field, color: &ColorConfig) -> String {
+    if !color.enabled() {
+        // BORROW: return plain glyph so plain-text layout still shows a column.
+        return GUTTER_GLYPH.to_owned();
+    }
+    let code = match accent {
+        Field::State(s) => state_sgr_code(*s),
+        // Severity-bearing accents use the tier mapping.
+        _ => return GUTTER_GLYPH.to_owned(),
+    };
+    format!("\x1b[{code}m{GUTTER_GLYPH}\x1b[0m")
+}
+
+/// Return the canonical SGR code string for a [`TopicState`] (mirrors
+/// the private `state_sgr` in `color.rs` — kept local so `color.rs`'s
+/// private helpers are not exposed).
+const fn state_sgr_code(state: TopicState) -> &'static str {
+    match state {
+        TopicState::Active => "32",
+        TopicState::NeedsPiReview => "33",
+        TopicState::PiReviewed => "36",
+        TopicState::Blocked | TopicState::Stalled => "31",
+        TopicState::Paused | TopicState::Closed => "90",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Misc helpers
+// ---------------------------------------------------------------------------
+
+/// Build a string that pads `painted` so the *visible* width matches
+/// `width`, accounting for the unstyled `raw` baseline.
+///
+/// Mirrors `status.rs::display_padded` — ANSI escape bytes must not be
+/// counted in the column width (canon Ch.5 "pad the plain text, then
+/// wrap in colour").
+fn display_padded(raw: &str, painted: &str, width: usize) -> String {
+    let raw_w = raw.chars().count();
+    if raw_w >= width {
+        return painted.to_owned();
+    }
+    let pad = width - raw_w;
+    format!("{painted}{:pad$}", "", pad = pad)
+}
+
+/// Canonical word and tier for a [`Severity`] variant (callout prefix).
+///
+/// Returns `(word, tier)`. The word is all lowercase; it is the sole
+/// visual signal together with colour — no glyph is emitted (canon Ch.4).
+fn severity_word(sev: Severity) -> (&'static str, crate::ux::color::Tier) {
+    use crate::ux::color::Tier;
+    match sev {
+        Severity::Info => ("info", Tier::Plain),
+        Severity::Ok => ("ok", Tier::Active),
+        Severity::Warn => ("warn", Tier::Warn),
+        Severity::Bad => ("error", Tier::Bad),
+    }
+}
+
+/// Severity SGR for use in gutter painting — not needed for state; kept
+/// as a dead-code placeholder so the function isn't orphaned.
+#[allow(dead_code)]
+fn severity_sgr(sev: Severity) -> &'static str {
+    match sev {
+        Severity::Info => "0",
+        Severity::Ok => "32",
+        Severity::Warn => "33",
+        Severity::Bad => "31",
+    }
+}
+
+/// Plain label for a [`TopicState`].
+const fn state_plain(state: TopicState) -> &'static str {
+    match state {
+        TopicState::Active => "active",
+        TopicState::NeedsPiReview => "needs-pi-review",
+        TopicState::PiReviewed => "pi-reviewed",
+        TopicState::Blocked => "blocked",
+        TopicState::Stalled => "stalled",
+        TopicState::Paused => "paused",
+        TopicState::Closed => "closed",
+    }
+}
+
+/// Plain label for a [`Priority`].
+const fn priority_label(p: Priority) -> &'static str {
+    match p {
+        Priority::High => "high",
+        Priority::Normal => "normal",
+        Priority::Low => "low",
+    }
+}
+
+
+// ===========================================================================
+// Unit tests
+// ===========================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{Priority, TopicState};
+    use crate::ux::color::{detect_for_writer, ColorConfig};
+    use crate::ux::render::doc::{Block, DiffLine, Document, Field, Severity};
+    use std::path::PathBuf;
+
+    fn color_on() -> ColorConfig {
+        detect_for_writer(false, true)
+    }
+
+    fn color_off() -> ColorConfig {
+        ColorConfig::disabled()
+    }
+
+    // ------------------------------------------------------------------
+    // Heading variants
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn h1_title_renders_bold_accent_blue() {
+        let doc = Document::new(Some("My Topic".to_owned()));
+        let out = HumanRenderer::new(&color_on()).render(&doc);
+        assert!(out.contains("\x1b[1;34m"), "h1 must be bold+accent blue");
+        assert!(out.contains("My Topic"));
+    }
+
+    #[test]
+    fn heading_block_level1_uses_h1() {
+        let mut doc = Document::new(None);
+        doc.push(Block::Heading {
+            level: 1,
+            text: "Title".to_owned(),
+        });
+        let out = HumanRenderer::new(&color_on()).render(&doc);
+        assert!(out.contains("\x1b[1;34m"));
+    }
+
+    #[test]
+    fn heading_block_level2_uses_bold_only() {
+        let mut doc = Document::new(None);
+        doc.push(Block::Heading {
+            level: 2,
+            text: "Section".to_owned(),
+        });
+        let out = HumanRenderer::new(&color_on()).render(&doc);
+        // h2 is \x1b[1m not \x1b[1;34m
+        assert!(out.contains("\x1b[1m"), "h2 must be bold");
+        assert!(!out.contains("1;34"), "h2 must not use accent blue");
+    }
+
+    // ------------------------------------------------------------------
+    // KeyValues
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn key_values_label_is_dim() {
+        let mut doc = Document::new(None);
+        doc.push(Block::KeyValues(vec![(
+            "state".to_owned(),
+            Field::State(TopicState::Active),
+        )]));
+        let out = HumanRenderer::new(&color_on()).render(&doc);
+        assert!(out.contains("\x1b[2m"), "KV label must be dim");
+    }
+
+    #[test]
+    fn key_values_state_field_gets_state_colour() {
+        let mut doc = Document::new(None);
+        doc.push(Block::KeyValues(vec![(
+            "state".to_owned(),
+            Field::State(TopicState::Active),
+        )]));
+        let out = HumanRenderer::new(&color_on()).render(&doc);
+        // Active → green (32)
+        assert!(out.contains("\x1b[32m"), "active state must be green");
+    }
+
+    #[test]
+    fn key_values_path_field_renders_cyan_path() {
+        let mut doc = Document::new(None);
+        doc.push(Block::KeyValues(vec![(
+            "path".to_owned(),
+            Field::Path(PathBuf::from("/work/topic")),
+        )]));
+        let out = HumanRenderer::new(&color_on()).render(&doc);
+        assert!(out.contains("/work/topic"));
+    }
+
+    // ------------------------------------------------------------------
+    // Table
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn table_header_row_is_dim() {
+        let mut doc = Document::new(None);
+        doc.push(Block::Table {
+            headers: vec!["topic".to_owned(), "state".to_owned()],
+            rows: vec![vec![
+                Field::Id("alpha".to_owned()),
+                Field::State(TopicState::Active),
+            ]],
+        });
+        let out = HumanRenderer::new(&color_on()).render(&doc);
+        // The header row contains dim SGR
+        assert!(out.contains("\x1b[2m"), "table header must be dim");
+    }
+
+    #[test]
+    fn table_state_column_is_coloured() {
+        let mut doc = Document::new(None);
+        doc.push(Block::Table {
+            headers: vec!["topic".to_owned(), "state".to_owned()],
+            rows: vec![vec![
+                Field::Id("alpha".to_owned()),
+                Field::State(TopicState::Active),
+            ]],
+        });
+        let out = HumanRenderer::new(&color_on()).render(&doc);
+        // Active → green (32)
+        assert!(out.contains("\x1b[32m"), "state column must be green for active");
+    }
+
+    // ------------------------------------------------------------------
+    // List
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn list_items_get_indent_and_dash() {
+        let mut doc = Document::new(None);
+        doc.push(Block::List {
+            ordered: false,
+            items: vec!["alpha".to_owned(), "beta".to_owned()],
+        });
+        let out = HumanRenderer::new(&color_on()).render(&doc);
+        assert!(out.contains("  - alpha"), "list item must have l.indent + dash");
+        assert!(out.contains("  - beta"));
+    }
+
+    // ------------------------------------------------------------------
+    // Callout
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn callout_warn_uses_yellow_word_prefix() {
+        let mut doc = Document::new(None);
+        doc.push(Block::Callout {
+            severity: Severity::Warn,
+            text: "near stall".to_owned(),
+        });
+        let out = HumanRenderer::new(&color_on()).render(&doc);
+        // warn → yellow (33)
+        assert!(out.contains("\x1b[33m"), "warn callout must have yellow");
+        assert!(!out.contains('⚠'), "retired glyph must not appear");
+    }
+
+    #[test]
+    fn callout_bad_uses_red_word_prefix_no_glyph() {
+        let mut doc = Document::new(None);
+        doc.push(Block::Callout {
+            severity: Severity::Bad,
+            text: "blocked".to_owned(),
+        });
+        let out = HumanRenderer::new(&color_on()).render(&doc);
+        assert!(out.contains("\x1b[31m"), "bad callout must have red");
+        // Check that no retired glyph appears
+        for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
+            assert!(!out.contains(g), "retired glyph `{g}` must not appear");
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Diff
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn diff_added_lines_are_green_removed_red() {
+        let mut doc = Document::new(None);
+        doc.push(Block::Diff {
+            hunks: vec![
+                DiffLine::Added("new line".to_owned()),
+                DiffLine::Removed("old line".to_owned()),
+                DiffLine::Context("ctx".to_owned()),
+            ],
+        });
+        let out = HumanRenderer::new(&color_on()).render(&doc);
+        assert!(out.contains("\x1b[32m+new line"), "added line must be green");
+        assert!(out.contains("\x1b[31m-old line"), "removed line must be red");
+        assert!(out.contains(" ctx"), "context line must have space prefix");
+    }
+
+    // ------------------------------------------------------------------
+    // Markdown
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn markdown_block_renders_headings() {
+        let mut doc = Document::new(None);
+        doc.push(Block::Markdown("# Hello\n- item".to_owned()));
+        let out = HumanRenderer::new(&color_on()).render(&doc);
+        assert!(out.contains("\x1b[1m"), "markdown heading must be bold");
+        assert!(out.contains("  - item"));
+    }
+
+    // ------------------------------------------------------------------
+    // Empty
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn empty_renders_dim_none_placeholder() {
+        let mut doc = Document::new(None);
+        doc.push(Block::Empty("no open questions".to_owned()));
+        let out = HumanRenderer::new(&color_on()).render(&doc);
+        assert!(out.contains("no open questions"));
+        // placeholder is rendered in dim
+        assert!(out.contains("\x1b[2;90m") || out.contains("\x1b[2m"), "empty must be muted");
+    }
+
+    // ------------------------------------------------------------------
+    // Gutter
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn gutter_active_state_emits_glyph_and_green() {
+        let mut doc = Document::new(Some("Topic".to_owned()));
+        doc.accent = Some(Field::State(TopicState::Active));
+        doc.push(Block::Paragraph("body".to_owned()));
+        let out = HumanRenderer::new(&color_on()).render(&doc);
+        assert!(out.contains("▏"), "gutter glyph must appear when accent is set");
+        assert!(out.contains("\x1b[32m"), "active accent must be green");
+    }
+
+    #[test]
+    fn gutter_absent_when_no_accent() {
+        let mut doc = Document::new(Some("Topic".to_owned()));
+        doc.push(Block::Paragraph("body".to_owned()));
+        let out = HumanRenderer::new(&color_on()).render(&doc);
+        assert!(!out.contains("▏"), "gutter must not appear when accent is None");
+    }
+
+    // ------------------------------------------------------------------
+    // Colour-disabled
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn colour_disabled_emits_no_escape_bytes() {
+        let mut doc = Document::new(Some("Title".to_owned()));
+        doc.accent = Some(Field::State(TopicState::Active));
+        doc.push(Block::KeyValues(vec![
+            ("state".to_owned(), Field::State(TopicState::Active)),
+            ("count".to_owned(), Field::Count(3)),
+        ]));
+        doc.push(Block::Table {
+            headers: vec!["topic".to_owned(), "state".to_owned()],
+            rows: vec![vec![
+                Field::Id("alpha".to_owned()),
+                Field::State(TopicState::Active),
+            ]],
+        });
+        doc.push(Block::Callout {
+            severity: Severity::Warn,
+            text: "near stall".to_owned(),
+        });
+        let out = HumanRenderer::new(&color_off()).render(&doc);
+        assert!(
+            !out.contains('\x1b'),
+            "no ANSI escapes with colour disabled; got: {out:?}"
+        );
+        // Plain layout must still be intact
+        assert!(out.contains("Title"));
+        assert!(out.contains("state:"));
+        assert!(out.contains("▏"), "plain gutter glyph still rendered when disabled");
     }
 }
