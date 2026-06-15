@@ -205,9 +205,6 @@ pub struct WakeView {
     pub orphan_advisories: Vec<String>,
 }
 
-/// Backward-compat alias: integration tests import this name.
-pub type WakeOutput = WakeView;
-
 impl WakeView {
     /// Derive the presentation [`Document`] consumed by human and LLM
     /// renderers. The JSON shape is never altered here — only the view
