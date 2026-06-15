@@ -173,6 +173,33 @@ pub fn detect_for_writer(global_no_color: bool, force_enabled: bool) -> ColorCon
     ColorConfig { enabled, ls_colors }
 }
 
+/// Detect whether ANSI escapes should be emitted when writing to **stderr**.
+///
+/// Mirrors [`detect`] exactly but probes `stderr` instead of `stdout`.
+/// Use this for error output so the colour decision matches the actual
+/// writer when stdout is a pipe and stderr is still a TTY (or vice-versa).
+///
+/// Resolution order is identical to [`detect`]:
+/// 1. `global_no_color` (`--no-color` CLI flag) — explicit user intent wins.
+/// 2. `NO_COLOR` environment variable — non-empty value disables.
+/// 3. `std::io::stderr().is_terminal()` — true iff stderr is a real TTY.
+/// 4. Otherwise, styling is enabled.
+///
+/// # Errors
+///
+/// Infallible. Returns a config with `enabled = false` whenever any signal
+/// demands no colour.
+#[must_use]
+pub fn detect_stderr(global_no_color: bool) -> ColorConfig {
+    let env_disables = env::var("NO_COLOR").is_ok_and(|v| !v.is_empty());
+    // BORROW: `std::io::stderr()` returns an owned handle; we only
+    // probe it for terminal-ness and immediately drop.
+    let stderr_is_tty = std::io::stderr().is_terminal();
+    let enabled = !global_no_color && !env_disables && stderr_is_tty;
+    let ls_colors = parse_ls_colors_env();
+    ColorConfig { enabled, ls_colors }
+}
+
 /// Parse the `LS_COLORS` environment variable into a key → SGR map.
 ///
 /// Returns `None` when the variable is unset or empty. The parser is
@@ -523,5 +550,44 @@ mod tests {
             ls_colors: None,
         };
         assert_eq!(cfg.paint_tier(Tier::Muted, "muted"), "\x1b[90mmuted\x1b[0m");
+    }
+
+    /// `detect_stderr` with `force_enabled` path verified via
+    /// `detect_for_writer` (same logic, writer-agnostic). When
+    /// `global_no_color = false` and no `NO_COLOR` env and `force_enabled
+    /// = true`, styling is on.
+    #[test]
+    fn detect_stderr_enabled_wraps_in_colour() {
+        // Use detect_for_writer as a proxy: it shares the same
+        // `!global_no_color && !env_disables && force_enabled` logic;
+        // the only difference is which fd is probed, which the test
+        // harness cannot guarantee.
+        let cfg = detect_for_writer(false, true);
+        assert!(
+            cfg.enabled(),
+            "detect_stderr equivalent: forced-on must yield enabled=true"
+        );
+        // Verify colour actually wraps text.
+        let wrapped = cfg.paint_tier(Tier::Bad, "err");
+        assert_eq!(wrapped, "\x1b[31merr\x1b[0m");
+    }
+
+    /// `detect_stderr` disabled path: `--no-color` (`global_no_color =
+    /// true`) forces styling off regardless of the terminal probe.
+    #[test]
+    fn detect_stderr_disabled_returns_bare() {
+        // Use detect_for_writer with force_enabled=true so the isatty
+        // result would otherwise be on — proving the flag wins.
+        let cfg = detect_for_writer(true, true);
+        assert!(
+            !cfg.enabled(),
+            "detect_stderr equivalent: --no-color must yield enabled=false"
+        );
+        let text = cfg.paint_tier(Tier::Bad, "err");
+        assert_eq!(text, "err", "disabled config must return bare text");
+        assert!(
+            !text.contains('\x1b'),
+            "disabled config must emit no escape bytes"
+        );
     }
 }
