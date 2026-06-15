@@ -447,7 +447,7 @@ const fn priority_label(p: Priority) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{Priority, TopicState};
+    use crate::state::TopicState;
     use crate::ux::color::{detect_for_writer, ColorConfig};
     use crate::ux::render::doc::{Block, DiffLine, Document, Field, Severity};
     use std::path::PathBuf;
