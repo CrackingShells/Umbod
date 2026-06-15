@@ -548,7 +548,6 @@ pub fn run_questions_to<W: std::io::Write>(
     color: &ColorConfig,
     out: &mut W,
 ) -> Result<()> {
-    let json_mode = matches!(mode, OutputMode::Json);
 
     // -----------------------------------------------------------------------
     // Write mode: --answer present → answer the question in place BEFORE
@@ -630,7 +629,7 @@ pub fn run_questions_to<W: std::io::Write>(
         writeln!(
             out,
             "{}",
-            render_summary("questions", Some(topic_slug), &verb_object, &details_human, details_json, json_mode),
+            render_summary("questions", Some(topic_slug), &verb_object, &details_human, details_json, mode, color),
         )?;
         return Ok(());
     }

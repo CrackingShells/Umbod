@@ -22,9 +22,11 @@ use std::process::Command;
 
 use git2::Repository;
 use tempfile::{tempdir, TempDir};
+use wkas::cli::OutputMode;
 use wkas::commands::pi::init::run_init;
 use wkas::cycles::{compute_cycle_dir_hash, store_cycle_hash};
 use wkas::git_ops::{tag_cycle, HOOK_SENTINEL};
+use wkas::ux::color::ColorConfig;
 
 // ---------------------------------------------------------------------------
 // Shared fixture helpers
@@ -155,7 +157,7 @@ fn run_git(cwd: &Path, shim: &WkasShim, args: &[&str]) -> std::process::Output {
 fn setup_initialised(slug: &str) -> (TempDir, PathBuf, WkasShim) {
     let dir = tempdir().expect("tempdir for project");
     init_repo_with_main_commit(dir.path());
-    run_init(slug, dir.path(), false).expect("wkas init must succeed");
+    run_init(slug, dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("wkas init must succeed");
     let project_root = dir.path().to_path_buf();
     let shim = WkasShim::new();
 
@@ -713,7 +715,7 @@ fn staging_intent_modification_on_main_passes() {
     // must pass — that is the PI's legitimate write path.
     let dir = tempdir().expect("tempdir for project");
     init_repo_with_main_commit(dir.path());
-    run_init("test-topic", dir.path(), false).expect("wkas init must succeed");
+    run_init("test-topic", dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("wkas init must succeed");
     let wt = dir.path().to_path_buf();
     let shim = WkasShim::new();
 
@@ -778,7 +780,7 @@ fn staging_other_topic_intent_from_topic_branch_rejects() {
         String::from_utf8_lossy(&checkout_main.stderr)
     );
 
-    run_init("other-topic", &wt, false).expect("wkas init other-topic");
+    run_init("other-topic", &wt, OutputMode::Human, &ColorConfig::disabled()).expect("wkas init other-topic");
 
     let other_intent = wt
         .join("__threads__")

@@ -23,11 +23,13 @@ use std::path::{Path, PathBuf};
 
 use git2::Repository;
 use tempfile::tempdir;
+use wkas::cli::OutputMode;
 use wkas::commands::pi::ack::run_ack;
 use wkas::state::{
     parse_status, read_stall_counter, write_stall_counter, Priority, ReviewCadence,
     StatusFrontmatter, TopicState,
 };
+use wkas::ux::color::ColorConfig;
 
 const TOPIC: &str = "alpha";
 
@@ -68,7 +70,7 @@ fn cmd_ack_sets_state_pi_reviewed_from_needs_pi_review() {
     // Seed a non-zero stall counter so we can prove ack resets it.
     write_stall_counter(&topic_root, 2).unwrap();
 
-    run_ack(TOPIC, dir.path(), false).expect("ack must succeed from needs-pi-review");
+    run_ack(TOPIC, dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("ack must succeed from needs-pi-review");
 
     let (status, _body) = parse_status(&topic_root.join("STATUS.md")).expect("parse STATUS");
     assert_eq!(
@@ -96,7 +98,7 @@ fn cmd_ack_on_pi_reviewed_is_idempotent() {
 
     // A second ack on an already-pi-reviewed topic is a no-op on state and
     // must not error.
-    run_ack(TOPIC, dir.path(), false).expect("ack on pi-reviewed must succeed");
+    run_ack(TOPIC, dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("ack on pi-reviewed must succeed");
 
     let (status, _body) = parse_status(&topic_root.join("STATUS.md")).expect("parse STATUS");
     assert_eq!(status.state, TopicState::PiReviewed);
@@ -107,7 +109,7 @@ fn cmd_ack_refuses_when_paused() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Paused));
 
-    let err = run_ack(TOPIC, dir.path(), false).expect_err("ack must refuse paused");
+    let err = run_ack(TOPIC, dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect_err("ack must refuse paused");
     let msg = err.to_string();
     assert!(msg.contains("paused"), "expected paused-refusal, got: {msg}");
     assert!(
@@ -126,7 +128,7 @@ fn cmd_ack_refuses_when_closed() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Closed));
 
-    let err = run_ack(TOPIC, dir.path(), false).expect_err("ack must refuse closed");
+    let err = run_ack(TOPIC, dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect_err("ack must refuse closed");
     let msg = err.to_string();
     assert!(msg.contains("closed"), "expected closed-refusal, got: {msg}");
     assert!(
@@ -142,7 +144,7 @@ fn cmd_ack_errors_when_status_missing() {
     fs::create_dir_all(&topic_dir).unwrap();
     // STATUS.md intentionally absent.
 
-    let err = run_ack(TOPIC, dir.path(), false).expect_err("must surface missing STATUS");
+    let err = run_ack(TOPIC, dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect_err("must surface missing STATUS");
     let msg = err.to_string();
     assert!(msg.contains("STATUS"), "expected STATUS in error, got: {msg}");
 }
@@ -290,7 +292,7 @@ fn cmd_ack_commits_pi_edits_when_changed() {
     .unwrap();
 
     let baseline = head_oid_hex(&repo);
-    run_ack(TOPIC, project_root, false).expect("ack must succeed");
+    run_ack(TOPIC, project_root, OutputMode::Human, &ColorConfig::disabled()).expect("ack must succeed");
 
     let new_head = head_oid_hex(&repo);
     assert_ne!(
@@ -334,8 +336,8 @@ fn cmd_ack_no_commit_when_no_changes() {
     let baseline = head_oid_hex(&repo);
 
     // Two acks back-to-back without any PI-file edits between.
-    run_ack(TOPIC, project_root, false).expect("first ack");
-    run_ack(TOPIC, project_root, false).expect("second ack");
+    run_ack(TOPIC, project_root, OutputMode::Human, &ColorConfig::disabled()).expect("first ack");
+    run_ack(TOPIC, project_root, OutputMode::Human, &ColorConfig::disabled()).expect("second ack");
 
     let after = head_oid_hex(&repo);
     assert_eq!(
@@ -369,7 +371,7 @@ fn cmd_ack_ignores_unrelated_staged_changes() {
         idx.write().unwrap();
     }
 
-    run_ack(TOPIC, project_root, false).expect("ack must succeed");
+    run_ack(TOPIC, project_root, OutputMode::Human, &ColorConfig::disabled()).expect("ack must succeed");
 
     let new_head = head_oid_hex(&repo);
     let paths = tree_paths(&repo, &new_head);
@@ -406,9 +408,9 @@ fn cmd_ack_multiple_runs_idempotent() {
     let baseline = head_oid_hex(&repo);
 
     // Three runs back-to-back with no edits between.
-    run_ack(TOPIC, project_root, false).expect("ack #1");
-    run_ack(TOPIC, project_root, false).expect("ack #2");
-    run_ack(TOPIC, project_root, false).expect("ack #3");
+    run_ack(TOPIC, project_root, OutputMode::Human, &ColorConfig::disabled()).expect("ack #1");
+    run_ack(TOPIC, project_root, OutputMode::Human, &ColorConfig::disabled()).expect("ack #2");
+    run_ack(TOPIC, project_root, OutputMode::Human, &ColorConfig::disabled()).expect("ack #3");
 
     let after = head_oid_hex(&repo);
     assert_eq!(

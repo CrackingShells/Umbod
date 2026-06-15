@@ -130,7 +130,7 @@ fn run_wkas(cwd: &Path, args: &[&str]) -> (i32, String, String) {
 }
 
 #[test]
-fn ux_summary_init_prints_one_line_with_check_glyph() {
+fn ux_summary_init_prints_one_line_with_gutter_glyph() {
     if !git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
@@ -142,8 +142,8 @@ fn ux_summary_init_prints_one_line_with_check_glyph() {
     assert_eq!(code, 0, "init should exit 0; stderr={stderr}");
     let line = stdout.lines().last().expect("at least one line");
     assert!(
-        line.contains('\u{2713}'),
-        "summary must contain the ✓ glyph: {line:?}"
+        line.contains('\u{258F}'),
+        "summary must contain the ▏ gutter glyph: {line:?}"
     );
     assert!(
         line.contains("init") || line.contains("topic demo"),
@@ -195,7 +195,7 @@ fn ux_summary_pause_prints_state_change() {
     let (code, stdout, stderr) = run_wkas(dir.path(), &["pause", "demo"]);
     assert_eq!(code, 0, "pause should exit 0; stderr={stderr}");
     let line = stdout.lines().last().expect("at least one line");
-    assert!(line.contains('\u{2713}'), "summary must include ✓: {line:?}");
+    assert!(line.contains('\u{258F}'), "summary must include ▏ gutter glyph: {line:?}");
     assert!(
         line.contains("active") && line.contains("paused"),
         "summary should encode the state transition: {line:?}",

@@ -46,8 +46,10 @@ use chrono::Utc;
 use git2::Repository;
 use serde_json::json;
 
+use crate::cli::OutputMode;
 use crate::git_ops::assert_head_on_main;
 use crate::topics::{append_inbox, enumerate_topics, Topic};
+use crate::ux::color::ColorConfig;
 use crate::ux::json::render_summary;
 
 /// Run the `wkas inbox <topic> --append <text> [--re-cycle N]`
@@ -72,7 +74,8 @@ pub fn run_inbox_append(
     text: &str,
     re_cycle: Option<u32>,
     worktree_root: &Path,
-    json: bool,
+    mode: OutputMode,
+    color: &ColorConfig,
 ) -> Result<()> {
     // Branch-alignment gate: PI signaling lands on `main`. Run before
     // any I/O so a misplaced invocation never partially mutates state.
@@ -103,7 +106,7 @@ pub fn run_inbox_append(
     });
     println!(
         "{}",
-        render_summary("inbox", Some(topic), &verb_object, &details_human, details_json, json),
+        render_summary("inbox", Some(topic), &verb_object, &details_human, details_json, mode, color),
     );
     Ok(())
 }

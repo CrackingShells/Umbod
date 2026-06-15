@@ -6,10 +6,10 @@
 //! cwd-rooted CLI) and delegates to a per-subcommand module that does
 //! the real work.
 //!
-//! Every shim now accepts a resolved [`OutputMode`] and a [`ColorConfig`]
-//! threaded from `dispatch`; the inner `run_*` functions continue to
-//! receive `json: bool` and `no_color: bool` derived from those values,
-//! so their call sites and tests do not change.
+//! Every shim accepts a resolved [`OutputMode`] and a [`ColorConfig`]
+//! threaded from `dispatch` and forwards them to the inner `run_*`
+//! functions, which now route output through the shared
+//! [`crate::ux::json::render_summary`] formatter.
 
 use crate::cli::{OutputMode, PriorityLevel, ReportType};
 use crate::ux::color::ColorConfig;
@@ -48,24 +48,14 @@ fn cwd_project_root() -> Result<PathBuf> {
     std::env::current_dir().context("failed to read current working directory")
 }
 
-/// Derive `json: bool` from the resolved [`OutputMode`].
-///
-/// `Json` mode → `true`; all other modes → `false`. Used to bridge the
-/// new `OutputMode`-based dispatch into the existing `json: bool`
-/// handler parameters until the sweep leaves migrate fully.
-#[inline]
-fn is_json(mode: OutputMode) -> bool {
-    matches!(mode, OutputMode::Json)
-}
-
 /// `wkas init <topic-slug>` shim — see [`init::run_init`].
 ///
 /// # Errors
 ///
 /// Propagates any error from [`init::run_init`].
-pub fn init(topic_slug: &str, mode: OutputMode, _color: &ColorConfig) -> Result<()> {
+pub fn init(topic_slug: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    init::run_init(topic_slug, &root, is_json(mode))
+    init::run_init(topic_slug, &root, mode, color)
 }
 
 /// `wkas pause <topic>` shim — see [`pause::run_pause`].
@@ -73,9 +63,9 @@ pub fn init(topic_slug: &str, mode: OutputMode, _color: &ColorConfig) -> Result<
 /// # Errors
 ///
 /// Propagates any error from [`pause::run_pause`].
-pub fn pause(topic: &str, mode: OutputMode, _color: &ColorConfig) -> Result<()> {
+pub fn pause(topic: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    pause::run_pause(topic, &root, is_json(mode))
+    pause::run_pause(topic, &root, mode, color)
 }
 
 /// `wkas resume <topic>` shim — see [`resume::run_resume`].
@@ -83,9 +73,9 @@ pub fn pause(topic: &str, mode: OutputMode, _color: &ColorConfig) -> Result<()> 
 /// # Errors
 ///
 /// Propagates any error from [`resume::run_resume`].
-pub fn resume(topic: &str, mode: OutputMode, _color: &ColorConfig) -> Result<()> {
+pub fn resume(topic: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    resume::run_resume(topic, &root, is_json(mode))
+    resume::run_resume(topic, &root, mode, color)
 }
 
 /// `wkas reopen <topic> --confirm` shim — see [`reopen::run_reopen`].
@@ -93,9 +83,9 @@ pub fn resume(topic: &str, mode: OutputMode, _color: &ColorConfig) -> Result<()>
 /// # Errors
 ///
 /// Propagates any error from [`reopen::run_reopen`].
-pub fn reopen(topic: &str, confirm: bool, mode: OutputMode, _color: &ColorConfig) -> Result<()> {
+pub fn reopen(topic: &str, confirm: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    reopen::run_reopen(topic, &root, confirm, is_json(mode))
+    reopen::run_reopen(topic, &root, confirm, mode, color)
 }
 
 /// `wkas close <topic>` shim — see [`close::run_close`].
@@ -103,9 +93,9 @@ pub fn reopen(topic: &str, confirm: bool, mode: OutputMode, _color: &ColorConfig
 /// # Errors
 ///
 /// Propagates any error from [`close::run_close`].
-pub fn close(topic: &str, mode: OutputMode, _color: &ColorConfig) -> Result<()> {
+pub fn close(topic: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    close::run_close(topic, &root, is_json(mode))
+    close::run_close(topic, &root, mode, color)
 }
 
 /// `wkas priority <topic> <level>` shim — see [`priority::run_priority`].
@@ -117,10 +107,10 @@ pub fn priority(
     topic: &str,
     level: PriorityLevel,
     mode: OutputMode,
-    _color: &ColorConfig,
+    color: &ColorConfig,
 ) -> Result<()> {
     let root = cwd_project_root()?;
-    priority::run_priority(topic, &root, level, is_json(mode))
+    priority::run_priority(topic, &root, level, mode, color)
 }
 
 /// `wkas status [--detailed]` shim — see [`status::run_status`].
@@ -192,9 +182,9 @@ pub fn repair(topic: &str, confirm: bool, mode: OutputMode, color: &ColorConfig)
 /// # Errors
 ///
 /// Propagates any error from [`ack::run_ack`].
-pub fn ack(topic: &str, mode: OutputMode, _color: &ColorConfig) -> Result<()> {
+pub fn ack(topic: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let root = cwd_project_root()?;
-    ack::run_ack(topic, &root, is_json(mode))
+    ack::run_ack(topic, &root, mode, color)
 }
 
 /// `wkas inbox <topic> --append "..." [--re-cycle N]` shim — see
@@ -208,10 +198,10 @@ pub fn inbox(
     append: &str,
     re_cycle: Option<u32>,
     mode: OutputMode,
-    _color: &ColorConfig,
+    color: &ColorConfig,
 ) -> Result<()> {
     let root = cwd_project_root()?;
-    inbox::run_inbox_append(topic, append, re_cycle, &root, is_json(mode))
+    inbox::run_inbox_append(topic, append, re_cycle, &root, mode, color)
 }
 
 /// `wkas search-reports <query> [--topic X] [--type T]` shim — see

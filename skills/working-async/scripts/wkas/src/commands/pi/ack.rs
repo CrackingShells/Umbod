@@ -57,6 +57,8 @@ use crate::commits::{format_message, CommitType};
 use crate::state::{
     can_transition, parse_status, reset_stall_counter, write_status, TopicState, Trigger,
 };
+use crate::cli::OutputMode;
+use crate::ux::color::ColorConfig;
 use crate::ux::json::render_summary;
 
 /// Short label for each of the four PI-mailbox files. The `(stem,
@@ -105,7 +107,7 @@ const PI_FILES: [(&str, &str); 4] = [
 ///   index, tree, commit). The STATUS write in step 3 is preserved on
 ///   commit-step failure — it remains on disk so the next ack can retry
 ///   the commit step against the same filesystem state.
-pub fn run_ack(topic: &str, project_root: &Path, json: bool) -> Result<()> {
+pub fn run_ack(topic: &str, project_root: &Path, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     // Branch-alignment gate: PI mutations land on `main` per protocol.
     // Opening the repo is opportunistic — synthetic-topic tests use a
     // non-git tempdir, so a failure here means "no repo, no gate to
@@ -181,7 +183,7 @@ pub fn run_ack(topic: &str, project_root: &Path, json: bool) -> Result<()> {
         Err(_) => CommitOutcome::NoRepo,
     };
 
-    print_ack_summary(topic, new_state, &commit_outcome, json);
+    print_ack_summary(topic, new_state, &commit_outcome, mode, color);
     Ok(())
 }
 
@@ -380,8 +382,8 @@ fn build_ack_summary(stems: &[&'static str]) -> String {
     }
 }
 
-/// Print the success summary in human or JSON form.
-fn print_ack_summary(topic: &str, state: TopicState, outcome: &CommitOutcome, json: bool) {
+/// Print the success summary in human, LLM, or JSON form.
+fn print_ack_summary(topic: &str, state: TopicState, outcome: &CommitOutcome, mode: OutputMode, color: &ColorConfig) {
     let verb_object = format!("ack topic {topic}");
     let state_str = state.to_string();
     let (details_human, details_json) = match outcome {
@@ -412,6 +414,6 @@ fn print_ack_summary(topic: &str, state: TopicState, outcome: &CommitOutcome, js
     };
     println!(
         "{}",
-        render_summary("ack", Some(topic), &verb_object, &details_human, details_json, json),
+        render_summary("ack", Some(topic), &verb_object, &details_human, details_json, mode, color),
     );
 }

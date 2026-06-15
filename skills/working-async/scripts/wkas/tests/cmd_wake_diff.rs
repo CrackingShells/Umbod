@@ -130,7 +130,7 @@ fn cmd_wake_dry_run_does_not_persist_auto_flip() {
     }
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
-    run_init("alpha", dir.path(), false).unwrap();
+    run_init("alpha", dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap();
 
     // Mirror to main root so enumerate_topics finds it from the project root.
     scaffold_topic_in_main(dir.path(), "alpha");

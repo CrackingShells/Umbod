@@ -23,7 +23,9 @@
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::ux::symbols::OK;
+use crate::cli::OutputMode;
+use crate::ux::color::{paint_accent_glyph, ColorConfig};
+use crate::ux::render::doc::{Field, Severity};
 
 /// Mutating-command success envelope.
 ///
@@ -111,15 +113,20 @@ impl<'a> ErrEnvelope<'a> {
     }
 }
 
+/// The gutter bar glyph (U+258F LEFT ONE EIGHTH BLOCK), matching the
+/// human renderer's `GUTTER_GLYPH` constant.
+const GUTTER_GLYPH: &str = "▏";
+
 /// Format a mutating-command success summary as a single line.
 ///
-/// `json == true` returns the [`OkEnvelope`] form (single-line compact
-/// JSON). `json == false` returns the human form
-/// `"✓ <verb> <object>: <details>"` exactly per the leaf spec.
+/// - [`OutputMode::Json`] → single-line compact [`OkEnvelope`] (UNCHANGED).
+/// - [`OutputMode::Human`] → green gutter `▏ ` (via `Severity::Ok` accent)
+///   followed by `<verb_object>: <details_human>` (no `✓` glyph).
+/// - [`OutputMode::Llm`] → terse plain `<verb_object>: <details_human>`
+///   (no gutter, no colour).
 ///
-/// `details_human` is the human-form details string (whatever the
-/// handler wants to surface after the colon — e.g. `"branch
-/// topic/foo, worktree .wkas/worktrees/foo"`). `details_json` is the
+/// `details_human` is the human/LLM-form details string (whatever the
+/// handler wants to surface after the colon). `details_json` is the
 /// structured payload that goes into [`OkEnvelope::details`]. Keeping
 /// the two formats separate lets the human form stay visually compact
 /// while the JSON form preserves rich structure.
@@ -130,18 +137,39 @@ pub fn render_summary(
     verb_object: &str,
     details_human: &str,
     details_json: Value,
-    json: bool,
+    mode: OutputMode,
+    color: &ColorConfig,
 ) -> String {
-    if json {
-        let env = match topic {
-            Some(t) => OkEnvelope::new(command, t, details_json),
-            None => OkEnvelope::for_global(command, details_json),
-        };
-        env.to_line()
-    } else if details_human.is_empty() {
-        format!("{OK} {verb_object}")
-    } else {
-        format!("{OK} {verb_object}: {details_human}")
+    match mode {
+        OutputMode::Json => {
+            let env = match topic {
+                Some(t) => OkEnvelope::new(command, t, details_json),
+                None => OkEnvelope::for_global(command, details_json),
+            };
+            env.to_line()
+        }
+        OutputMode::Human => {
+            // Green gutter via Severity::Ok accent (colour authority: ux::color).
+            let accent = Field::Severity {
+                text: String::new(),
+                severity: Severity::Ok,
+            };
+            let gutter = paint_accent_glyph(&accent, GUTTER_GLYPH, color);
+            if details_human.is_empty() {
+                format!("{gutter} {verb_object}")
+            } else {
+                format!("{gutter} {verb_object}: {details_human}")
+            }
+        }
+        OutputMode::Llm => {
+            // Terse plain — no gutter, no colour. LLM consumers parse
+            // structured output; the gutter and ANSI escapes waste tokens.
+            if details_human.is_empty() {
+                verb_object.to_owned()
+            } else {
+                format!("{verb_object}: {details_human}")
+            }
+        }
     }
 }
 
