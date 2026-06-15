@@ -24,7 +24,7 @@ graph TD
     next[next command (off Styler)]:::done
     diff[diff command]:::done
     wake[wake command]:::done
-    mutating-summaries[13 mutating-command summaries]:::inprogress
+    mutating-summaries[13 mutating-command summaries]:::done
     errors[error formatter]:::planned
     verification[Consistency + test verification]:::planned
     classDef done       fill:#166534,color:#bbf7d0
@@ -46,7 +46,7 @@ graph TD
 | `next.md` | 📄 Leaf Task | ✅ Done |
 | `diff.md` | 📄 Leaf Task | ✅ Done |
 | `wake.md` | 📄 Leaf Task | ✅ Done |
-| `mutating-summaries.md` | 📄 Leaf Task | 🔄 In Progress |
+| `mutating-summaries.md` | 📄 Leaf Task | ✅ Done |
 | `errors.md` | 📄 Leaf Task | ⬜ Planned |
 | `verification/` | 📁 Directory | ⬜ Planned |
 
