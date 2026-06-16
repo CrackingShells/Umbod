@@ -302,8 +302,9 @@ fn dispatch(args: Cli) -> Result<()> {
             question,
             hard,
         } => commands::llm::ask(&topic, &question, hard, mode, &color),
-        Command::InboxAck { topic, items } => {
-            commands::llm::inbox_ack(&topic, &items, mode, &color)
+        Command::InboxAck { topic, items, author } => {
+            let author = parse_author(author)?;
+            commands::llm::inbox_ack(&topic, &items, author.as_ref(), mode, &color)
         }
     }
 }

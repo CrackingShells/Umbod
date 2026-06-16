@@ -432,7 +432,7 @@ fn inbox_ack_accepts_space_separated_items() {
     // Space-separated form — the LLM-friendly shape.
     let cli =
         Cli::try_parse_from(["wkas", "inbox-ack", "alpha", "--items", &id1, &id2]).expect("parses");
-    let Command::InboxAck { topic, items } = cli.command else {
+    let Command::InboxAck { topic, items, .. } = cli.command else {
         panic!("expected InboxAck variant, got {:?}", cli.command);
     };
     assert_eq!(topic, "alpha");

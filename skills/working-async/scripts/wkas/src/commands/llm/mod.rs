@@ -159,18 +159,19 @@ pub fn ask(
     ask::run_ask(topic, question, hard, &root, mode, color)
 }
 
-/// `wkas inbox-ack <topic> --items i1,i2,...` shim — see
-/// [`inbox_ack::run_inbox_ack`].
+/// `wkas inbox-ack <topic> --items i1,i2,... [--author]` shim — see
+/// [`inbox_ack::run_inbox_ack_as`].
 ///
 /// # Errors
 ///
-/// Propagates any error from [`inbox_ack::run_inbox_ack`].
+/// Propagates any error from [`inbox_ack::run_inbox_ack_as`].
 pub fn inbox_ack(
     topic: &str,
     items: &[String],
+    author: Option<&AuthorOverride>,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
     let root = cwd_project_root()?;
-    inbox_ack::run_inbox_ack(topic, items, &root, mode, color)
+    inbox_ack::run_inbox_ack_as(topic, items, &root, author, mode, color)
 }

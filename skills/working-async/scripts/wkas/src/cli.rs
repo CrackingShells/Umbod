@@ -540,6 +540,9 @@ pub enum Command {
         /// single comma-separated value (`--items id1,id2,id3`).
         #[arg(long, num_args = 1.., value_delimiter = ',')]
         items: Vec<String>,
+        /// Override the commit author as "Name <email>" (default: git wkas.agent.*).
+        #[arg(long)]
+        author: Option<String>,
     },
 }
 
