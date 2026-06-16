@@ -20,7 +20,7 @@ graph TD
     pi_commands[PI command authorship]:::done
     llm_cycle[LLM cycle authorship]:::done
     llm_inbox_ack[LLM inbox-ack authorship]:::done
-    integration[Integration]:::inprogress
+    integration[Integration]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -34,7 +34,7 @@ graph TD
 | `pi_commands.md` | 📄 Leaf Task | ✅ Done |
 | `llm_cycle.md` | 📄 Leaf Task | ✅ Done |
 | `llm_inbox_ack.md` | 📄 Leaf Task | ✅ Done |
-| `integration/` | 📁 Directory | 🔄 In Progress |
+| `integration/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

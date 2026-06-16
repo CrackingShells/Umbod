@@ -19,7 +19,7 @@ Attribute every `wkas`-made commit to the role of the command that created it (P
 ```mermaid
 graph TD
     identity_module[Identity module]:::done
-    wiring[Identity wiring]:::planned
+    wiring[Identity wiring]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -31,7 +31,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `identity_module.md` | 📄 Leaf Task | ✅ Done |
-| `wiring/` | 📁 Directory | ⬜ Planned |
+| `wiring/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
