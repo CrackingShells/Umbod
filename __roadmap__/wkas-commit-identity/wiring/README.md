@@ -18,8 +18,8 @@ Replace every hardcoded `Signature::now("wkas", …)` with a role-resolved signa
 ```mermaid
 graph TD
     pi_commands[PI command authorship]:::done
-    llm_cycle[LLM cycle authorship]:::inprogress
-    llm_inbox_ack[LLM inbox-ack authorship]:::planned
+    llm_cycle[LLM cycle authorship]:::done
+    llm_inbox_ack[LLM inbox-ack authorship]:::inprogress
     integration[Integration]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -32,8 +32,8 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `pi_commands.md` | 📄 Leaf Task | ✅ Done |
-| `llm_cycle.md` | 📄 Leaf Task | 🔄 In Progress |
-| `llm_inbox_ack.md` | 📄 Leaf Task | ⬜ Planned |
+| `llm_cycle.md` | 📄 Leaf Task | ✅ Done |
+| `llm_inbox_ack.md` | 📄 Leaf Task | 🔄 In Progress |
 | `integration/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
