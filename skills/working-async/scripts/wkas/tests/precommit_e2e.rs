@@ -24,7 +24,7 @@ use git2::Repository;
 use tempfile::{tempdir, TempDir};
 use wkas::cli::OutputMode;
 use wkas::commands::pi::init::run_init;
-use wkas::cycles::{compute_cycle_dir_hash, store_cycle_hash};
+use wkas::cycles::{compute_cycle_dir_hash, store_cycle_hash_compat as store_cycle_hash};
 use wkas::git_ops::{tag_cycle, HOOK_SENTINEL};
 use wkas::ux::color::ColorConfig;
 

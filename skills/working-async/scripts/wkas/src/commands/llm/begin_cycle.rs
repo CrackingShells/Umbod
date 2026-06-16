@@ -43,6 +43,7 @@ use crate::cycles::{
     create_cycle_dir, cycle_dir_path, detect_orphan_cycle, latest_cycle, next_cycle_number,
 };
 use crate::git_ops::{merge_no_ff, write_pi_snapshot, MergeOptions, MergeOutcome};
+use crate::identity::agent_signature;
 use crate::state::{can_transition, parse_status, write_status, TopicState, Trigger, PI_FILES};
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
@@ -128,6 +129,10 @@ pub fn run_begin_cycle(
     // where it misfired on every legitimate PI commit from `main`.
     assert_head_on_topic_branch(&repo, &resolved.slug)?;
 
+    // Resolve the agent identity once — shared across merge + snapshot.
+    let sig = agent_signature(&repo, None)
+        .with_context(|| "begin-cycle: failed to resolve agent commit signature")?;
+
     // ---- Cycle-boundary sync: pull main into topic ------------------------
     //
     // Symmetric counterpart to the merge-back step in `finish-cycle`:
@@ -153,6 +158,7 @@ pub fn run_begin_cycle(
                 "Merge main into {topic_branch} (begin-cycle sync)"
             )),
         },
+        &sig,
     )
     .with_context(|| format!("begin-cycle: failed to sync main into `{topic_branch}`"))?
     {
@@ -232,7 +238,7 @@ pub fn run_begin_cycle(
     };
 
     // ---- PI snapshot ref --------------------------------------------------
-    write_topic_pi_snapshot(&repo, resolved, cycle_n)
+    write_topic_pi_snapshot(&repo, resolved, cycle_n, &sig)
         .with_context(|| format!("failed to write PI snapshot for topic `{topic}` cycle-{cycle_n:03}"))?;
 
     // ---- Consume pi-reviewed ----------------------------------------------
@@ -408,7 +414,15 @@ fn find_topic<'a>(topics: &'a [Topic], slug: &str) -> Result<&'a Topic> {
 
 /// Read the four PI files from `topic.root` and write them to the
 /// snapshot ref `refs/wkas/snapshots/<slug>/<NNN>`.
-fn write_topic_pi_snapshot(repo: &Repository, topic: &Topic, cycle: u32) -> Result<()> {
+///
+/// `sig` is forwarded to [`write_pi_snapshot`] as both author and committer
+/// on the snapshot commit.
+fn write_topic_pi_snapshot(
+    repo: &Repository,
+    topic: &Topic,
+    cycle: u32,
+    sig: &git2::Signature<'_>,
+) -> Result<()> {
     let mut entries: Vec<(PathBuf, Vec<u8>)> = Vec::with_capacity(PI_FILES.len());
     for name in PI_FILES {
         let p = topic.root.join(name);
@@ -428,7 +442,7 @@ fn write_topic_pi_snapshot(repo: &Repository, topic: &Topic, cycle: u32) -> Resu
         .iter()
         .map(|(p, b)| (p.as_path(), b.clone()))
         .collect();
-    write_pi_snapshot(repo, &topic.slug, cycle, &refs)
+    write_pi_snapshot(repo, &topic.slug, cycle, &refs, sig)
         .map_err(|e| anyhow!("snapshot ref write failed: {e}"))?;
     Ok(())
 }

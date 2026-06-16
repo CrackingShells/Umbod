@@ -10,7 +10,8 @@ use std::path::Path;
 use git2::Repository;
 use tempfile::tempdir;
 use wkas::cycles::{
-    create_cycle_dir, store_cycle_hash, write_cycle_files, FinishCycleArgs, Outcome,
+    create_cycle_dir, store_cycle_hash_compat as store_cycle_hash, write_cycle_files, FinishCycleArgs,
+    Outcome,
 };
 use wkas::topics::{enumerate_topics, Topic};
 use wkas::validate::{

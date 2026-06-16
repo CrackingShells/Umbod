@@ -17,7 +17,7 @@ use wkas::commands::llm::wake::run_wake_to;
 use wkas::commands::pi::init::run_init;
 use wkas::ux::color::ColorConfig;
 use wkas::cycles::create_cycle_dir;
-use wkas::git_ops::{tag_cycle, write_pi_snapshot};
+use wkas::git_ops::{tag_cycle, write_pi_snapshot_compat as write_pi_snapshot};
 use wkas::state::{parse_status, write_status, TopicState};
 use wkas::topics::enumerate_topics;
 

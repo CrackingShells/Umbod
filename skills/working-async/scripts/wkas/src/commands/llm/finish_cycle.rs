@@ -66,6 +66,7 @@ use crate::cycles::{
 use crate::git_ops::{
     cycle_tag_name, merge_no_ff, tag_cycle, GitSnapshotLoader, MergeOptions, MergeOutcome,
 };
+use crate::identity::agent_signature;
 use crate::integration::roadmap::{topic_has_roadmap, update_roadmap_node, RoadmapError};
 use crate::state::{
     can_transition, classify_signal, increment_stall_counter, parse_status, reset_stall_counter,
@@ -170,6 +171,11 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
             project_root.display()
         )
     })?;
+
+    // Resolve the agent identity once — shared across hash, close-commit,
+    // and merge-back so all cycle-path commits share the same attribution.
+    let sig = agent_signature(&repo, None)
+        .with_context(|| "finish-cycle: failed to resolve agent commit signature")?;
 
     // Resolve the cycle number — must equal the latest on-disk cycle
     // (begin-cycle created it; finish-cycle finalizes the same number).
@@ -292,12 +298,12 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
     let cycle_dir = cycle_dir_path(topic, cycle_n);
     let hash = compute_cycle_dir_hash(&cycle_dir)
         .with_context(|| format!("failed to compute cycle hash for cycle {cycle_n:03}"))?;
-    store_cycle_hash(&repo, &topic.slug, cycle_n, &hash)
+    store_cycle_hash(&repo, &topic.slug, cycle_n, &hash, &sig)
         .with_context(|| format!("failed to store cycle hash for cycle {cycle_n:03}"))?;
 
     // -- 7. Final commit `chore(<slug>): close cycle-NNN` -------------------
     let commit_oid =
-        commit_close_cycle(&repo, project_root, topic, cycle_n, args.roadmap_refs.as_slice())
+        commit_close_cycle(&repo, project_root, topic, cycle_n, args.roadmap_refs.as_slice(), &sig)
             .with_context(|| format!("failed to commit close of cycle {cycle_n:03}"))?;
 
     // -- 8. Lightweight tag `cycle/<slug>/NNN` ------------------------------
@@ -323,7 +329,7 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
     // remain on topic; the merge is not retried until the PI resolves
     // on `main` and re-runs `wkas finish-cycle`. Re-run safety is
     // engaged at the top of this function.
-    merge_back_to_main_or_refuse(&repo, &topic.slug, cycle_n)?;
+    merge_back_to_main_or_refuse(&repo, &topic.slug, cycle_n, &sig)?;
 
     // -- 10. Drop flock guard (implicit at function exit) -------------------
     drop(_lock_guard);
@@ -378,7 +384,9 @@ fn resume_merge_back_after_conflict(
     cycle: u32,
     outcome: CycleOutcome,
 ) -> Result<FinishCycleOutput> {
-    merge_back_to_main_or_refuse(repo, &topic.slug, cycle)?;
+    let sig = agent_signature(repo, None)
+        .with_context(|| "finish-cycle (resume): failed to resolve agent commit signature")?;
+    merge_back_to_main_or_refuse(repo, &topic.slug, cycle, &sig)?;
     let (status, _) = parse_status(&topic.status_path)
         .with_context(|| format!("failed to re-read STATUS.md at `{}`", topic.status_path.display()))?;
     let stall_counter = crate::state::read_stall_counter(&topic.root).unwrap_or(0);
@@ -403,12 +411,20 @@ fn resume_merge_back_after_conflict(
 /// diagnostic naming the offending paths and the recovery hint
 /// (resolve on `main`, re-run `wkas finish-cycle`).
 ///
+/// `sig` is forwarded to [`merge_no_ff`] as both the author and
+/// committer on any merge commit produced.
+///
 /// # Errors
 ///
 /// - [`WkasError::Conflict`] (`E_CONFLICT == 3`) when the merge
 ///   conflicts;
 /// - [`anyhow::Error`] for any libgit2 failure walking the refs.
-fn merge_back_to_main_or_refuse(repo: &Repository, slug: &str, cycle: u32) -> Result<()> {
+fn merge_back_to_main_or_refuse(
+    repo: &Repository,
+    slug: &str,
+    cycle: u32,
+    sig: &git2::Signature<'_>,
+) -> Result<()> {
     let topic_branch = format!("topic/{slug}");
     let template = format!("Merge {topic_branch} into main (close cycle-{cycle:03})");
     match merge_no_ff(
@@ -419,6 +435,7 @@ fn merge_back_to_main_or_refuse(repo: &Repository, slug: &str, cycle: u32) -> Re
             ff_when_possible: false,
             commit_message_template: Some(template),
         },
+        sig,
     )
     .with_context(|| format!("finish-cycle: failed to merge `{topic_branch}` into `main`"))?
     {
@@ -792,6 +809,7 @@ fn commit_close_cycle(
     topic: &Topic,
     cycle_n: u32,
     roadmap_refs: &[String],
+    sig: &git2::Signature<'_>,
 ) -> Result<git2::Oid> {
     // Stage paths relative to the project root. The repository may have
     // been opened against the main worktree's path, so we re-open at
@@ -837,9 +855,6 @@ fn commit_close_cycle(
         .find_tree(tree_oid)
         .context("failed to look up tree for close-cycle commit")?;
 
-    let sig = git2::Signature::now("wkas", "wkas@invalid.local")
-        .context("failed to build commit signature")?;
-
     let parent_commit = scoped
         .head()
         .ok()
@@ -851,7 +866,7 @@ fn commit_close_cycle(
     let summary = format!("close cycle-{cycle_n:03}");
     let message = format_message(CommitType::Chore, &topic.slug, &summary);
     let oid = scoped
-        .commit(Some("HEAD"), &sig, &sig, &message, &tree, &parents)
+        .commit(Some("HEAD"), sig, sig, &message, &tree, &parents)
         .context("failed to create close-cycle commit")?;
     Ok(oid)
 }

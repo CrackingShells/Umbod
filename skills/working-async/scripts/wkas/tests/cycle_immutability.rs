@@ -12,7 +12,8 @@ use git2::Repository;
 use tempfile::tempdir;
 use wkas::cycles::{
     check_cycle_immutability, compute_cycle_dir_hash, create_cycle_dir, cycle_hash_ref_name,
-    load_cycle_hash, store_cycle_hash, write_cycle_files, CyclesError, FinishCycleArgs, Outcome,
+    load_cycle_hash, store_cycle_hash_compat as store_cycle_hash, write_cycle_files, CyclesError,
+    FinishCycleArgs, Outcome,
 };
 use wkas::topics::{enumerate_topics, Topic};
 
