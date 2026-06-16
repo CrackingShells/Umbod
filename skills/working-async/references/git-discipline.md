@@ -107,8 +107,8 @@ identity so PI authorship is never misattributed. All 10 commands accept
 
 See `../scripts/wkas/docs/cli.md` ("Commit authorship") for the full
 resolution precedence table and the `git config wkas.agent.*` setup
-snippet. For the one-time agent setup incantation see `wkas-patterns.md`
-§0 (Agent identity setup).
+snippet. For the per-session agent identity setup incantation see
+`wkas-patterns.md` §0 (Agent identity setup).
 
 ### Mid-cycle commits
 
