@@ -408,6 +408,9 @@ pub enum Command {
         /// Discard the prior cycle dir before starting (crash recovery).
         #[arg(long)]
         abort_prior: bool,
+        /// Override the commit author as "Name <email>" (default: git wkas.agent.*).
+        #[arg(long)]
+        author: Option<String>,
     },
 
     /// Atomic end-of-turn artifact write + STATUS update + tag.
@@ -444,6 +447,9 @@ pub enum Command {
         /// Skip the cycle/<topic>/NNN tag (rare; use only for crash recovery).
         #[arg(long)]
         no_tag: bool,
+        /// Override the commit author as "Name <email>" (default: git wkas.agent.*).
+        #[arg(long)]
+        author: Option<String>,
     },
 
     /// Discard a partially-written cycle directory before tagging.

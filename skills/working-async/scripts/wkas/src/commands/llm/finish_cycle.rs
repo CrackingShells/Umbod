@@ -66,7 +66,7 @@ use crate::cycles::{
 use crate::git_ops::{
     cycle_tag_name, merge_no_ff, tag_cycle, GitSnapshotLoader, MergeOptions, MergeOutcome,
 };
-use crate::identity::agent_signature;
+use crate::identity::{agent_signature, AuthorOverride};
 use crate::integration::roadmap::{topic_has_roadmap, update_roadmap_node, RoadmapError};
 use crate::state::{
     can_transition, classify_signal, increment_stall_counter, parse_status, reset_stall_counter,
@@ -128,26 +128,52 @@ pub struct FinishCycleOutput {
     pub tagged: bool,
 }
 
-/// Run `wkas finish-cycle` end-to-end.
+/// Run the `wkas finish-cycle` command end-to-end (no author override).
 ///
-/// `project_root` is the project's git root (the working tree where
-/// `__threads__/<slug>/` lives). Tests pass a `tempdir()` here.
+/// Back-compat shim for tests: delegates to [`run_finish_cycle_as`] with
+/// `author = None` so existing test call sites and struct literals stay
+/// unchanged.
+///
+/// # Errors
+///
+/// Propagates any error from [`run_finish_cycle_as`].
+#[allow(dead_code)]
+pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<FinishCycleOutput> {
+    run_finish_cycle_as(args, project_root, None)
+}
+
+/// Run the `wkas finish-cycle` command end-to-end with an optional author
+/// override.
+///
+/// `author` overrides the commit author for all cycle-path commits (cycle
+/// hash ref, close-cycle commit, merge-back commit). When `None`, the
+/// identity is resolved from `wkas.agent.*` git config, falling back to
+/// the synthetic wkas identity.
 ///
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] when:
+/// - `outcome == Escalated` but `escalation_reason` is `None`;
 /// - the topic is not present under `__threads__/`;
 /// - opening the git repository fails;
+/// - resolving the agent commit signature fails (bad git config or
+///   `author` override contains an invalid name/email);
+/// - no cycle has been opened (begin-cycle was never run);
 /// - the L3 honesty-contract gate refuses on an untraced working tree
 ///   — surfaces as [`WkasError::Refused`] (`E_REFUSED`, exit 7); see
 ///   [`assert_clean_working_tree`];
 /// - acquiring the per-topic flock fails;
-/// - no cycle has been opened (begin-cycle was never run);
-/// - `outcome == Escalated` but `escalation_reason` is `None`;
 /// - any of the cycle-file writes, STATUS write, immutability-hash
-///   store, final commit, or tag-creation steps fails.
+///   store, final commit, or tag-creation steps fails;
+/// - the topic→main merge-back conflicts — surfaces as
+///   [`WkasError::Conflict`] (`E_CONFLICT`, exit 3); re-run after
+///   resolving on `main`.
 #[allow(clippy::too_many_lines)]
-pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<FinishCycleOutput> {
+pub fn run_finish_cycle_as(
+    args: &FinishCycleArgs,
+    project_root: &Path,
+    author: Option<&AuthorOverride>,
+) -> Result<FinishCycleOutput> {
     if matches!(args.outcome, CycleOutcome::Escalated) && args.escalation_reason.is_none() {
         return Err(anyhow!(
             "--outcome escalated requires --escalation-reason"
@@ -174,7 +200,7 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
 
     // Resolve the agent identity once — shared across hash, close-commit,
     // and merge-back so all cycle-path commits share the same attribution.
-    let sig = agent_signature(&repo, None)
+    let sig = agent_signature(&repo, author)
         .with_context(|| "finish-cycle: failed to resolve agent commit signature")?;
 
     // Resolve the cycle number — must equal the latest on-disk cycle
@@ -211,7 +237,7 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
     // proper recovery there is a retry of the tag step, which today
     // requires deleting the partial on-disk state by hand.
     if re_run_safety_engaged(&repo, &topic.slug, cycle_n)? {
-        return resume_merge_back_after_conflict(&repo, topic, cycle_n, args.outcome);
+        return resume_merge_back_after_conflict(&repo, topic, cycle_n, args.outcome, author);
     }
 
     // -- L3 gate: refuse on any untraced (non-gitignored) working-tree state
@@ -383,8 +409,9 @@ fn resume_merge_back_after_conflict(
     topic: &Topic,
     cycle: u32,
     outcome: CycleOutcome,
+    author: Option<&AuthorOverride>,
 ) -> Result<FinishCycleOutput> {
-    let sig = agent_signature(repo, None)
+    let sig = agent_signature(repo, author)
         .with_context(|| "finish-cycle (resume): failed to resolve agent commit signature")?;
     merge_back_to_main_or_refuse(repo, &topic.slug, cycle, &sig)?;
     let (status, _) = parse_status(&topic.status_path)
@@ -953,15 +980,17 @@ fn stage_roadmap_ref_mutations(
     Ok(())
 }
 
-/// Handler called from [`crate::commands::llm::finish_cycle`] (the shim).
+/// Handler called from [`crate::commands::llm::finish_cycle`] (the shim),
+/// with no author override.
 ///
-/// Distilled to printing structured output / pretty text. Real work is
-/// in [`run_finish_cycle`].
+/// Back-compat entry point; delegates to [`run_and_print_as`] with
+/// `author = None`.
 ///
 /// # Errors
 ///
-/// Propagates errors from [`run_finish_cycle`] verbatim.
+/// Propagates errors from [`run_and_print_as`] verbatim.
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 pub fn run_and_print(
     project_root: &Path,
     topic: &str,
@@ -975,6 +1004,49 @@ pub fn run_and_print(
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
+    run_and_print_as(
+        project_root,
+        topic,
+        outcome,
+        next_decision,
+        artifacts,
+        roadmap_refs,
+        worklog_file,
+        escalation_reason,
+        no_tag,
+        None,
+        mode,
+        color,
+    )
+}
+
+/// Handler called from [`mod@crate::commands::llm::finish_cycle`] (the shim),
+/// with an optional author override.
+///
+/// Distilled to printing structured output / pretty text. Real work is
+/// in [`run_finish_cycle_as`].
+///
+/// `author` is forwarded to [`run_finish_cycle_as`] and applied to all
+/// cycle-path commits produced during finalization.
+///
+/// # Errors
+///
+/// Propagates errors from [`run_finish_cycle_as`] verbatim.
+#[allow(clippy::too_many_arguments)]
+pub fn run_and_print_as(
+    project_root: &Path,
+    topic: &str,
+    outcome: CycleOutcome,
+    next_decision: &str,
+    artifacts: &[String],
+    roadmap_refs: &[String],
+    worklog_file: &Path,
+    escalation_reason: Option<&str>,
+    no_tag: bool,
+    author: Option<&AuthorOverride>,
+    mode: OutputMode,
+    color: &ColorConfig,
+) -> Result<()> {
     let args = FinishCycleArgs {
         topic: topic.to_owned(),
         outcome,
@@ -985,7 +1057,7 @@ pub fn run_and_print(
         escalation_reason: escalation_reason.map(str::to_owned),
         no_tag,
     };
-    let out = run_finish_cycle(&args, project_root)?;
+    let out = run_finish_cycle_as(&args, project_root, author)?;
     if matches!(mode, OutputMode::Json) {
         let s = serde_json::to_string_pretty(&out)
             .context("failed to serialize finish-cycle output as JSON")?;

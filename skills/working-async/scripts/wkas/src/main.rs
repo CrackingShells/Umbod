@@ -263,7 +263,11 @@ fn dispatch(args: Cli) -> Result<()> {
             topic,
             resume,
             abort_prior,
-        } => commands::llm::begin_cycle(&topic, resume, abort_prior, mode, &color),
+            author,
+        } => {
+            let author = parse_author(author)?;
+            commands::llm::begin_cycle(&topic, resume, abort_prior, author.as_ref(), mode, &color)
+        }
         Command::FinishCycle {
             topic,
             outcome,
@@ -273,18 +277,23 @@ fn dispatch(args: Cli) -> Result<()> {
             worklog,
             escalation_reason,
             no_tag,
-        } => commands::llm::finish_cycle(
-            &topic,
-            outcome,
-            &next_decision,
-            &artifacts,
-            &roadmap_refs,
-            &worklog,
-            escalation_reason.as_deref(),
-            no_tag,
-            mode,
-            &color,
-        ),
+            author,
+        } => {
+            let author = parse_author(author)?;
+            commands::llm::finish_cycle(
+                &topic,
+                outcome,
+                &next_decision,
+                &artifacts,
+                &roadmap_refs,
+                &worklog,
+                escalation_reason.as_deref(),
+                no_tag,
+                author.as_ref(),
+                mode,
+                &color,
+            )
+        }
         Command::AbortCycle { topic } => commands::llm::abort_cycle(&topic, mode, &color),
 
         // LLM signaling
