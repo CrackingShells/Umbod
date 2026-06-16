@@ -110,13 +110,63 @@ The format on stderr is always `wkas: error[<code>]: <message>`. With
 `--json`, the same information is emitted as the
 `crate::ux::json::ErrEnvelope` shape.
 
-### Commit conventions
+### Commit authorship
 
-`wkas` writes commits on the PI's behalf in three places: `init`
-(scaffold), `ack` (PI acknowledgement of cycle review), and
-`finish-cycle` (cycle boundary). Every message follows Conventional
-Commits and the `committing-changes` skill's WHY-focused-body rule. The
-legal commit-type list `wkas` itself emits is:
+`wkas` writes commits on behalf of two distinct roles — the human PI and
+the LLM agent — and each commit is attributed to the role of the command
+that produced it.
+
+#### Role-to-identity model
+
+| Role | Commands | Identity source |
+|------|----------|-----------------|
+| **PI** | `init`, `pause`, `resume`, `reopen`, `close`, `priority`, `ack` (7) | `--author` → git `user.name`/`user.email` → synthetic `wkas <wkas@invalid.local>` |
+| **LLM agent** | `begin-cycle`, `finish-cycle`, `inbox-ack` (3) | `--author` → git `wkas.agent.name`/`wkas.agent.email` → synthetic `wkas <wkas@invalid.local>` |
+
+The agent resolution chain **never falls back to `user.*`**: an unconfigured
+agent degrades to the neutral `wkas` identity rather than being
+misattributed to the human PI.
+
+The cycle-boundary `--no-ff` merges (from `begin-cycle` and `finish-cycle`)
+and the hidden `refs/wkas/*` snapshot commits carry the agent identity,
+since they are produced by LLM cycle commands.
+
+#### Resolution precedence
+
+Both roles share the same three-tier precedence chain:
+
+1. **`--author "Name <email>"`** (command-line override, highest precedence) —
+   parsed from the git-standard `"A U Thor <author@example.com>"` form.
+   Returns `E_ARGUMENT` (exit 8) when the string is malformed.
+2. **Role-specific git config** — PI resolves `user.name`/`user.email`;
+   the agent resolves `wkas.agent.name`/`wkas.agent.email`. Both-or-nothing:
+   a half-configured pair is treated as unset and resolution falls through.
+3. **Synthetic fallback** — `wkas <wkas@invalid.local>` so commits never
+   fail on an unconfigured repo (test repos carry no identity by default).
+
+#### Setting the agent identity
+
+```bash
+git config --local wkas.agent.name  "Claude Opus 4.5"
+git config --local wkas.agent.email "noreply@anthropic.com"
+```
+
+Use `--local` so the config persists per-repo across the runtime's
+ephemeral worktrees. Endpoints other than Anthropic/Claude should supply
+their own `wkas.agent.email`.
+
+#### The `--author` flag
+
+All 10 committing commands accept `--author "Name <email>"` as a
+command-line override with highest precedence:
+
+- PI commands: `init`, `pause`, `resume`, `reopen`, `close`, `priority`, `ack`
+- LLM commands: `begin-cycle`, `finish-cycle`, `inbox-ack`
+
+#### Commit message shapes
+
+Every message follows Conventional Commits and the `committing-changes`
+skill's WHY-focused-body rule. The commit types `wkas` itself emits are:
 
 | Type | Emitted by | Shape |
 |------|------------|-------|
@@ -173,8 +223,10 @@ visible to the PI directly; on `topic/<slug>` (and any worktree of it
 the runtime spawns), the same files are inherited from the scaffold
 commit.
 
-**Flags**: none on the CLI surface. (`force_hook` exists as a library-API
-parameter on the in-process handler for test/bootstrap callers; it is not
+**Flags**:
+- `--author "Name <email>"`: override the commit author (default: git `user.*`). See "Commit authorship" above.
+
+(`force_hook` exists as a library-API parameter on the in-process handler for test/bootstrap callers; it is not
 a flag on the current `wkas init` command line.)
 
 **Exit codes**:
