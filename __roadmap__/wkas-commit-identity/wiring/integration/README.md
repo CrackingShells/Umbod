@@ -16,8 +16,8 @@ Lock the role-aware authorship behavior with tests and document it for users.
 ## Status
 ```mermaid
 graph TD
-    identity_tests[Identity attribution tests]:::inprogress
-    docs_update[Authorship docs]:::planned
+    identity_tests[Identity attribution tests]:::done
+    docs_update[Authorship docs]:::inprogress
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -28,8 +28,8 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `identity_tests.md` | 📄 Leaf Task | 🔄 In Progress |
-| `docs_update.md` | 📄 Leaf Task | ⬜ Planned |
+| `identity_tests.md` | 📄 Leaf Task | ✅ Done |
+| `docs_update.md` | 📄 Leaf Task | 🔄 In Progress |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
