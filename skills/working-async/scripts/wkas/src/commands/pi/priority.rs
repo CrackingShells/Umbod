@@ -23,16 +23,38 @@ use git2::Repository;
 use crate::cli::{OutputMode, PriorityLevel};
 use crate::commits::{format_message, CommitType};
 use crate::git_ops::assert_head_on_main;
+use crate::identity::AuthorOverride;
 use crate::state::{parse_status, write_status, Priority, TopicState};
 use crate::ux::color::ColorConfig;
 use crate::ux::json::{from_to_value, render_summary, SummaryArgs};
 use crate::ux::render::doc::Field;
 
+/// Run the `wkas priority` command with no author override.
+///
+/// Back-compat shim used by tests; delegates to [`run_priority_as`]
+/// with `author = None` so existing call sites stay unchanged.
+///
+/// # Errors
+///
+/// Propagates any error from [`run_priority_as`].
+#[allow(dead_code)]
+pub fn run_priority(
+    topic: &str,
+    worktree_root: &Path,
+    level: PriorityLevel,
+    mode: OutputMode,
+    color: &ColorConfig,
+) -> Result<()> {
+    run_priority_as(topic, worktree_root, level, None, mode, color)
+}
+
 /// Run the `wkas priority <topic> <level>` command inside the topic's
 /// worktree.
 ///
 /// `worktree_root` is the per-topic worktree path; `level` is the new
-/// priority drawn from the CLI's [`PriorityLevel`] enum.
+/// priority drawn from the CLI's [`PriorityLevel`] enum. `author`
+/// overrides the resolved PI identity on the priority-change commit;
+/// `None` falls back to `user.*` (or the synthetic `wkas` fallback).
 ///
 /// # Errors
 ///
@@ -40,10 +62,11 @@ use crate::ux::render::doc::Field;
 /// - STATUS is missing or fails to parse;
 /// - the topic is in state `Closed` (priority is meaningless there);
 /// - any libgit2 / I/O failure during STATUS write or commit.
-pub fn run_priority(
+pub fn run_priority_as(
     topic: &str,
     worktree_root: &Path,
     level: PriorityLevel,
+    author: Option<&AuthorOverride>,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
@@ -77,7 +100,7 @@ pub fn run_priority(
     write_status(&status_path, &status, &body)
         .with_context(|| format!("failed to write STATUS for topic `{topic}`"))?;
 
-    commit_priority_change(worktree_root, topic, &status_path, old, new)?;
+    commit_priority_change(worktree_root, topic, &status_path, old, new, author)?;
     print_priority_summary(topic, old, new, mode, color);
     Ok(())
 }
@@ -129,6 +152,7 @@ fn commit_priority_change(
     status_path: &Path,
     old: Priority,
     new: Priority,
+    author: Option<&AuthorOverride>,
 ) -> Result<()> {
     let repo = Repository::open(worktree_root).with_context(|| {
         format!(
@@ -153,7 +177,7 @@ fn commit_priority_change(
     let tree_oid = index.write_tree().context("failed to write tree")?;
     let tree = repo.find_tree(tree_oid).context("failed to look up tree")?;
 
-    let sig = crate::identity::pi_signature(&repo, None)?;
+    let sig = crate::identity::pi_signature(&repo, author)?;
 
     let parent_commit = repo
         .head()

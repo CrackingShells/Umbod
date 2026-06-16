@@ -148,6 +148,20 @@ fn format_error(err: &anyhow::Error, json: bool, no_color: bool) -> ExitCode {
     ExitCode::from(exit_code as u8)
 }
 
+/// Parse an optional `--author` override, surfacing `E_ARGUMENT` on
+/// malformed input.
+///
+/// # Errors
+///
+/// Returns [`WkasError::InvalidArgument`](crate::ux::error::WkasError::InvalidArgument) (exit `E_ARGUMENT`) when the string
+/// does not match `"Name <email>"`.
+fn parse_author(
+    arg: Option<String>,
+) -> Result<Option<crate::identity::AuthorOverride>> {
+    arg.map(|s| crate::identity::AuthorOverride::parse(&s))
+        .transpose()
+}
+
 /// Dispatch a parsed [`Cli`] to its handler.
 ///
 /// Split out from [`main`] so tests can call it directly without
@@ -172,12 +186,30 @@ fn dispatch(args: Cli) -> Result<()> {
 
     match args.command {
         // PI lifecycle
-        Command::Init { topic_slug } => commands::pi::init(&topic_slug, mode, &color),
-        Command::Pause { topic } => commands::pi::pause(&topic, mode, &color),
-        Command::Resume { topic } => commands::pi::resume(&topic, mode, &color),
-        Command::Reopen { topic, confirm } => commands::pi::reopen(&topic, confirm, mode, &color),
-        Command::Close { topic } => commands::pi::close(&topic, mode, &color),
-        Command::Priority { topic, level } => commands::pi::priority(&topic, level, mode, &color),
+        Command::Init { topic_slug, author } => {
+            let author = parse_author(author)?;
+            commands::pi::init(&topic_slug, author.as_ref(), mode, &color)
+        }
+        Command::Pause { topic, author } => {
+            let author = parse_author(author)?;
+            commands::pi::pause(&topic, author.as_ref(), mode, &color)
+        }
+        Command::Resume { topic, author } => {
+            let author = parse_author(author)?;
+            commands::pi::resume(&topic, author.as_ref(), mode, &color)
+        }
+        Command::Reopen { topic, confirm, author } => {
+            let author = parse_author(author)?;
+            commands::pi::reopen(&topic, confirm, author.as_ref(), mode, &color)
+        }
+        Command::Close { topic, author } => {
+            let author = parse_author(author)?;
+            commands::pi::close(&topic, author.as_ref(), mode, &color)
+        }
+        Command::Priority { topic, level, author } => {
+            let author = parse_author(author)?;
+            commands::pi::priority(&topic, level, author.as_ref(), mode, &color)
+        }
 
         // PI read
         Command::Status { detailed } => commands::pi::status(detailed, mode, &color),
@@ -193,7 +225,10 @@ fn dispatch(args: Cli) -> Result<()> {
         } => commands::pi::search_reports(&query, topic.as_deref(), report_type, mode, &color),
 
         // PI signaling
-        Command::Ack { topic } => commands::pi::ack(&topic, mode, &color),
+        Command::Ack { topic, author } => {
+            let author = parse_author(author)?;
+            commands::pi::ack(&topic, author.as_ref(), mode, &color)
+        }
         Command::Inbox {
             topic,
             append,

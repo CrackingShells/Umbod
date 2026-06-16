@@ -179,15 +179,28 @@ pub enum Command {
     Init {
         /// Topic slug (kebab-case, used for branch and worktree names).
         topic_slug: String,
+        /// Override the commit author as `"Name <email>"` (default: git `user.*`).
+        #[arg(long)]
+        author: Option<String>,
     },
 
     /// Pause an active topic so it is skipped on `wake`.
     #[command(next_help_heading = "PI lifecycle", about = "[PI] Pause a topic")]
-    Pause { topic: String },
+    Pause {
+        topic: String,
+        /// Override the commit author as `"Name <email>"` (default: git `user.*`).
+        #[arg(long)]
+        author: Option<String>,
+    },
 
     /// Resume a paused or stalled topic.
     #[command(next_help_heading = "PI lifecycle", about = "[PI] Resume paused/stalled")]
-    Resume { topic: String },
+    Resume {
+        topic: String,
+        /// Override the commit author as `"Name <email>"` (default: git `user.*`).
+        #[arg(long)]
+        author: Option<String>,
+    },
 
     /// Reopen a closed topic; `--confirm` is required to prevent accidents.
     #[command(next_help_heading = "PI lifecycle", about = "[PI] Reopen a closed topic")]
@@ -196,11 +209,19 @@ pub enum Command {
         /// Required acknowledgement that reopen is intentional.
         #[arg(long)]
         confirm: bool,
+        /// Override the commit author as `"Name <email>"` (default: git `user.*`).
+        #[arg(long)]
+        author: Option<String>,
     },
 
     /// Close a topic; prompts if the topic was recently active.
     #[command(next_help_heading = "PI lifecycle", about = "[PI] Close a topic")]
-    Close { topic: String },
+    Close {
+        topic: String,
+        /// Override the commit author as `"Name <email>"` (default: git `user.*`).
+        #[arg(long)]
+        author: Option<String>,
+    },
 
     /// Update a topic's priority (`high` / `normal` / `low`).
     #[command(next_help_heading = "PI lifecycle", about = "[PI] Set topic priority")]
@@ -208,6 +229,9 @@ pub enum Command {
         topic: String,
         #[arg(value_enum)]
         level: PriorityLevel,
+        /// Override the commit author as `"Name <email>"` (default: git `user.*`).
+        #[arg(long)]
+        author: Option<String>,
     },
 
     // ----- PI read -----
@@ -273,7 +297,12 @@ pub enum Command {
     // ----- PI signaling -----
     /// "I reviewed, looks good, continue" — auto-flips needs-pi-review → active.
     #[command(next_help_heading = "PI signaling", about = "[PI] Acknowledge a cycle")]
-    Ack { topic: String },
+    Ack {
+        topic: String,
+        /// Override the commit author as `"Name <email>"` (default: git `user.*`).
+        #[arg(long)]
+        author: Option<String>,
+    },
 
     /// Atomic append to INBOX.md; optional re-cycle pointer for context.
     #[command(next_help_heading = "PI signaling", about = "[PI] Append to INBOX")]

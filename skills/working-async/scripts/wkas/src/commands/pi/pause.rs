@@ -13,30 +13,47 @@ use git2::Repository;
 use crate::cli::OutputMode;
 use crate::commands::pi::state_change::{apply_state_change, print_state_change_summary};
 use crate::git_ops::assert_head_on_main;
+use crate::identity::AuthorOverride;
 use crate::state::Trigger;
 use crate::ux::color::ColorConfig;
 
-/// Run the `wkas pause <topic>` command inside the topic's worktree.
+/// Run the `wkas pause <topic>` command with no author override.
 ///
-/// `worktree_root` is the path to the per-topic worktree
-/// (`<project>/.wkas/worktrees/<topic>/`) — that is where the
-/// `topic/<topic>` branch is checked out and where the state-change
-/// commit lands. On success a one-line summary is printed (human form
-/// or JSON envelope depending on `mode`).
+/// Back-compat shim used by tests; delegates to [`run_pause_as`] with
+/// `author = None` so existing call sites stay unchanged.
+///
+/// # Errors
+///
+/// Propagates any error from [`run_pause_as`].
+#[allow(dead_code)]
+pub fn run_pause(topic: &str, worktree_root: &Path, mode: OutputMode, color: &ColorConfig) -> Result<()> {
+    run_pause_as(topic, worktree_root, None, mode, color)
+}
+
+/// Run the `wkas pause <topic>` command with an optional author
+/// override.
+///
+/// `worktree_root` is the path to the per-topic worktree. `author`
+/// overrides the resolved PI identity on the state-change commit;
+/// `None` falls back to `user.*` (or the synthetic `wkas` fallback).
 ///
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] when STATUS is missing/malformed, the FSM
 /// rejects the transition, or any libgit2 / I/O failure surfaces during
-/// STATUS write or commit. See
-/// [`crate::commands::pi::state_change::apply_state_change`] for the
-/// full error taxonomy.
-pub fn run_pause(topic: &str, worktree_root: &Path, mode: OutputMode, color: &ColorConfig) -> Result<()> {
+/// STATUS write or commit.
+pub fn run_pause_as(
+    topic: &str,
+    worktree_root: &Path,
+    author: Option<&AuthorOverride>,
+    mode: OutputMode,
+    color: &ColorConfig,
+) -> Result<()> {
     // Branch-alignment gate: PI lifecycle mutations land on `main`.
     let repo = Repository::open(worktree_root)
         .with_context(|| format!("failed to open git repo at `{}`", worktree_root.display()))?;
     assert_head_on_main(&repo)?;
-    let (from, to) = apply_state_change(worktree_root, topic, Trigger::WkasPause)?;
+    let (from, to) = apply_state_change(worktree_root, topic, Trigger::WkasPause, author)?;
     print_state_change_summary("pause", topic, from, to, mode, color);
     Ok(())
 }
