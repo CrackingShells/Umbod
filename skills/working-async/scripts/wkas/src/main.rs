@@ -67,6 +67,11 @@ mod integration;
 // binary's dispatch table only references it transitively.
 #[allow(dead_code)]
 mod commits;
+// Commit-author identity resolution. Exposed via `lib.rs` and consumed
+// by the command handlers; `dead_code` is suppressed until the wiring
+// leaves replace the hardcoded signatures at every commit site.
+#[allow(dead_code)]
+mod identity;
 
 use std::io::Write as _;
 use std::process::ExitCode;
