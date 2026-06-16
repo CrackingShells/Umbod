@@ -327,10 +327,10 @@ fn commit_pending_pi_edits(repo: &Repository, topic: &str) -> Result<CommitOutco
         .context("failed to write tree from scratch index")?;
     let tree = repo.find_tree(tree_oid).context("failed to look up tree")?;
 
-    // Synthesize a stable signature so ack does not depend on
-    // user.name / user.email being set. Mirrors `commands::pi::init`.
-    let sig = git2::Signature::now("wkas", "wkas@invalid.local")
-        .context("failed to build commit signature")?;
+    // Attribute the pi-ack commit to the PI's git identity (`user.*`),
+    // falling back to the synthetic `wkas` identity when unset. Mirrors
+    // `commands::pi::init`.
+    let sig = crate::identity::pi_signature(repo, None)?;
 
     let parent_commit = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
     let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();

@@ -440,11 +440,10 @@ fn commit_scaffold_on_main(
         .find_tree(tree_oid)
         .context("failed to look up tree for scaffold commit")?;
 
-    // Synthesize a stable signature so init does not depend on
-    // user.name / user.email being set in the repo or globally — tests
-    // run in temp repos that may not have a git identity configured.
-    let sig = git2::Signature::now("wkas", "wkas@invalid.local")
-        .context("failed to build commit signature")?;
+    // Attribute the scaffold commit to the PI's git identity (`user.*`),
+    // falling back to the synthetic `wkas` identity when unset so init
+    // never fails in a repo without a configured git identity.
+    let sig = crate::identity::pi_signature(repo, None)?;
 
     let parent_commit = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
     let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();

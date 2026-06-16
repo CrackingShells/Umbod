@@ -107,8 +107,7 @@ fn commit_state_change(
     let tree_oid = index.write_tree().context("failed to write tree")?;
     let tree = repo.find_tree(tree_oid).context("failed to look up tree")?;
 
-    let sig = git2::Signature::now("wkas", "wkas@invalid.local")
-        .context("failed to build commit signature")?;
+    let sig = crate::identity::pi_signature(&repo, None)?;
 
     let parent_commit = repo
         .head()
