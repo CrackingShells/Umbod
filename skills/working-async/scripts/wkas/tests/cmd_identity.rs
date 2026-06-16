@@ -35,6 +35,7 @@ use wkas::identity::AuthorOverride;
 use wkas::topics::append_inbox;
 use wkas::topics::enumerate_topics;
 use wkas::ux::color::ColorConfig;
+use wkas::ux::error::WkasError;
 
 // ---------------------------------------------------------------------------
 // Shared fixtures
@@ -597,4 +598,53 @@ fn agent_fallback_is_wkas_not_user() {
         close_email, "wkas@invalid.local",
         "close-cycle commit must fall back to synthetic wkas email"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Step 3: Malformed --author rejection
+// ---------------------------------------------------------------------------
+
+/// Assert that a malformed `--author` string (no `<email>` bracket pair)
+/// surfaces `WkasError::InvalidArgument` (code `E_ARGUMENT`, exit code 8).
+///
+/// `AuthorOverride::parse` is the single parse gateway shared by both the
+/// lib and binary surfaces; testing it directly is sufficient and avoids the
+/// overhead of a full topic scaffold for each shape.
+#[test]
+fn malformed_author_is_e_argument() {
+    let err = AuthorOverride::parse("no-brackets")
+        .expect_err("malformed --author must return Err");
+
+    // The error chain must carry a WkasError::InvalidArgument.
+    let wkas_err = err
+        .downcast_ref::<WkasError>()
+        .expect("error must downcast to WkasError; got a plain anyhow");
+    assert_eq!(
+        wkas_err.code(),
+        "E_ARGUMENT",
+        "malformed --author must map to E_ARGUMENT, got: {}",
+        wkas_err.code()
+    );
+    assert_eq!(
+        wkas_err.exit_code(),
+        8,
+        "E_ARGUMENT exit code must be 8, got: {}",
+        wkas_err.exit_code()
+    );
+
+    // Verify a representative sample of other malformed shapes all map
+    // to E_ARGUMENT consistently.
+    for bad in ["", "<no-name@example.com>", "Name <>", "Name <"] {
+        let parse_result = AuthorOverride::parse(bad);
+        let e = parse_result
+            .expect_err(&format!("expected Err for malformed input {bad:?}"));
+        let w = e
+            .downcast_ref::<WkasError>()
+            .unwrap_or_else(|| panic!("expected WkasError for input {bad:?}"));
+        assert_eq!(
+            w.code(),
+            "E_ARGUMENT",
+            "malformed input {bad:?} must map to E_ARGUMENT"
+        );
+    }
 }
