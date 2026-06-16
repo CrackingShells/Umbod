@@ -10,6 +10,7 @@ verb), see `../scripts/wkas/docs/cli.md`. For ordering rationale see
 
 ## Contents
 
+- 0. Agent identity setup (declare who you are, each session)
 - 1. I just woke up
 - 2. I have a question for the PI
 - 3. I am consuming PI signals (INBOX-ack)
@@ -18,6 +19,35 @@ verb), see `../scripts/wkas/docs/cli.md`. For ordering rationale see
 - 6. Crash / abort recovery
 - 7. The PI ecosystem (brief awareness map)
 - See also
+
+## 0. Agent identity setup (declare who you are, each session)
+
+`wkas` records LLM cycle commits (`begin-cycle`, `finish-cycle`,
+`inbox-ack`) under the agent identity from git config. The agent chain
+never falls back to `user.*`, so without this setup the commits land
+under the neutral synthetic `wkas <wkas@invalid.local>` identity.
+
+**At the start of every session, set this to your own identity:**
+
+```bash
+# Always set — do not check first, do not skip if already set.
+git config --local wkas.agent.name  "<your own model/agent name>"   # e.g. Claude Opus 4.8
+git config --local wkas.agent.email "<your endpoint's no-reply>"    # Claude → noreply@anthropic.com
+```
+
+`git config` overwrites whatever was there before, so re-asserting it
+is self-correcting when the model changes between sessions. A different
+LLM may have worked this repo in a prior session; skip the re-assertion
+and that model's identity stays in place, mislabeling your commits.
+
+`--local` ensures the config persists in this repo's `.git/config`
+across the runtime's ephemeral worktrees. Endpoints other than
+Anthropic/Claude should supply their own `wkas.agent.email` (e.g.
+the model provider's designated no-reply address).
+
+See `git-discipline.md` §3 and `../scripts/wkas/docs/cli.md`
+("Commit authorship") for the full resolution precedence and the
+`--author` override flag.
 
 ## 1. I just woke up
 

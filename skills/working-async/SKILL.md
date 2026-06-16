@@ -62,6 +62,27 @@ skills/working-async/scripts/wkas && cargo build --release && export
 PATH=$PWD/target/release:$PATH`. The user must have a Rust toolchain
 available; if `cargo` is missing, escalate before doing anything else.
 
+## Identity bootstrap — declare who you are
+
+Your cycle commits (`begin-cycle`, `finish-cycle`, `inbox-ack`, and the
+cycle-boundary merges) are attributed to **you**, the LLM agent — not the
+PI. So the research trace can tell your work apart from the human's,
+declare your identity **at the start of each session**, before any cycle
+work:
+
+```bash
+git config --local wkas.agent.name  "<your own model/agent name>"          # e.g. Claude Opus 4.8
+git config --local wkas.agent.email "<your endpoint's no-reply address>"   # Claude → noreply@anthropic.com
+```
+
+Set this **every time you start, always to your own identity — not only
+when it's unset.** A different model may have worked this repo before;
+`git config` overwrites, so re-asserting it keeps each commit matched to
+whoever is committing now. Skip it entirely and commits fall back to a
+neutral `wkas` identity (never the PI's, who signs with git `user.*`).
+Full model + the `--author` override: `references/wkas-patterns.md` §0
+and `scripts/wkas/docs/cli.md` ("Commit authorship").
+
 ## Navigation
 
 References are organised by *when to read*. Operational refs are read on

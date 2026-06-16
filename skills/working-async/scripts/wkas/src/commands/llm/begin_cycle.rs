@@ -43,6 +43,7 @@ use crate::cycles::{
     create_cycle_dir, cycle_dir_path, detect_orphan_cycle, latest_cycle, next_cycle_number,
 };
 use crate::git_ops::{merge_no_ff, write_pi_snapshot, MergeOptions, MergeOutcome};
+use crate::identity::{agent_signature, AuthorOverride};
 use crate::state::{can_transition, parse_status, write_status, TopicState, Trigger, PI_FILES};
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
@@ -74,7 +75,28 @@ pub struct BeginCycleOutput {
     pub resumed: bool,
 }
 
-/// Run the `wkas begin-cycle` command end-to-end.
+/// Run the `wkas begin-cycle` command end-to-end (no author override).
+///
+/// Back-compat shim for tests: delegates to [`run_begin_cycle_as`] with
+/// `author = None` so existing test call sites stay unchanged.
+///
+/// # Errors
+///
+/// Propagates any error from [`run_begin_cycle_as`].
+#[allow(dead_code)]
+pub fn run_begin_cycle(
+    project_root: &Path,
+    topic: &str,
+    resume: bool,
+    abort_prior: bool,
+    mode: OutputMode,
+    color: &ColorConfig,
+) -> Result<()> {
+    run_begin_cycle_as(project_root, topic, resume, abort_prior, None, mode, color)
+}
+
+/// Run the `wkas begin-cycle` command end-to-end with an optional author
+/// override.
 ///
 /// `project_root` is the project's git root; `topic` is the slug. The
 /// handler enumerates topics, picks the matching one, asserts HEAD is
@@ -82,6 +104,11 @@ pub struct BeginCycleOutput {
 /// resume / fresh path. The PI snapshot ref is written before the
 /// function returns so a finish-cycle drift check has something to
 /// compare against.
+///
+/// `author` overrides the commit author for all cycle-path commits
+/// (merge commit, snapshot ref). When `None`, the identity is resolved
+/// from `wkas.agent.*` git config, falling back to the synthetic wkas
+/// identity.
 ///
 /// # Errors
 ///
@@ -95,11 +122,12 @@ pub struct BeginCycleOutput {
 /// - an orphan exists and neither `--resume` nor `--abort-prior` was
 ///   passed (the structured-refusal path);
 /// - directory creation, file enumeration, or snapshot ref write fails.
-pub fn run_begin_cycle(
+pub fn run_begin_cycle_as(
     project_root: &Path,
     topic: &str,
     resume: bool,
     abort_prior: bool,
+    author: Option<&AuthorOverride>,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
@@ -128,6 +156,10 @@ pub fn run_begin_cycle(
     // where it misfired on every legitimate PI commit from `main`.
     assert_head_on_topic_branch(&repo, &resolved.slug)?;
 
+    // Resolve the agent identity once — shared across merge + snapshot.
+    let sig = agent_signature(&repo, author)
+        .with_context(|| "begin-cycle: failed to resolve agent commit signature")?;
+
     // ---- Cycle-boundary sync: pull main into topic ------------------------
     //
     // Symmetric counterpart to the merge-back step in `finish-cycle`:
@@ -153,6 +185,7 @@ pub fn run_begin_cycle(
                 "Merge main into {topic_branch} (begin-cycle sync)"
             )),
         },
+        &sig,
     )
     .with_context(|| format!("begin-cycle: failed to sync main into `{topic_branch}`"))?
     {
@@ -232,7 +265,7 @@ pub fn run_begin_cycle(
     };
 
     // ---- PI snapshot ref --------------------------------------------------
-    write_topic_pi_snapshot(&repo, resolved, cycle_n)
+    write_topic_pi_snapshot(&repo, resolved, cycle_n, &sig)
         .with_context(|| format!("failed to write PI snapshot for topic `{topic}` cycle-{cycle_n:03}"))?;
 
     // ---- Consume pi-reviewed ----------------------------------------------
@@ -408,7 +441,15 @@ fn find_topic<'a>(topics: &'a [Topic], slug: &str) -> Result<&'a Topic> {
 
 /// Read the four PI files from `topic.root` and write them to the
 /// snapshot ref `refs/wkas/snapshots/<slug>/<NNN>`.
-fn write_topic_pi_snapshot(repo: &Repository, topic: &Topic, cycle: u32) -> Result<()> {
+///
+/// `sig` is forwarded to [`write_pi_snapshot`] as both author and committer
+/// on the snapshot commit.
+fn write_topic_pi_snapshot(
+    repo: &Repository,
+    topic: &Topic,
+    cycle: u32,
+    sig: &git2::Signature<'_>,
+) -> Result<()> {
     let mut entries: Vec<(PathBuf, Vec<u8>)> = Vec::with_capacity(PI_FILES.len());
     for name in PI_FILES {
         let p = topic.root.join(name);
@@ -428,7 +469,7 @@ fn write_topic_pi_snapshot(repo: &Repository, topic: &Topic, cycle: u32) -> Resu
         .iter()
         .map(|(p, b)| (p.as_path(), b.clone()))
         .collect();
-    write_pi_snapshot(repo, &topic.slug, cycle, &refs)
+    write_pi_snapshot(repo, &topic.slug, cycle, &refs, sig)
         .map_err(|e| anyhow!("snapshot ref write failed: {e}"))?;
     Ok(())
 }

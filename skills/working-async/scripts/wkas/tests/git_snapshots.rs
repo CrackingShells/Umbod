@@ -10,7 +10,8 @@ use std::path::Path;
 use git2::Repository;
 use tempfile::tempdir;
 use wkas::git_ops::{
-    diff_pi_snapshot, read_pi_snapshot, snapshot_ref_name, write_pi_snapshot, GitSnapshotLoader,
+    diff_pi_snapshot, read_pi_snapshot, snapshot_ref_name, write_pi_snapshot_compat as write_pi_snapshot,
+    GitSnapshotLoader,
 };
 use wkas::state::SnapshotLoader;
 

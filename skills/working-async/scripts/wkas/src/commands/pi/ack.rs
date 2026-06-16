@@ -54,6 +54,7 @@ use git2::{Repository, Status};
 use serde_json::{json, Value};
 
 use crate::commits::{format_message, CommitType};
+use crate::identity::AuthorOverride;
 use crate::state::{
     can_transition, parse_status, reset_stall_counter, write_status, TopicState, Trigger,
 };
@@ -74,6 +75,19 @@ const PI_FILES: [(&str, &str); 4] = [
     ("QUESTIONS", "QUESTIONS.md"),
 ];
 
+/// Run the `wkas ack <topic>` command with no author override.
+///
+/// Back-compat shim used by tests; delegates to [`run_ack_as`] with
+/// `author = None` so the existing call sites stay unchanged.
+///
+/// # Errors
+///
+/// Propagates any error from [`run_ack_as`].
+#[allow(dead_code)]
+pub fn run_ack(topic: &str, project_root: &Path, mode: OutputMode, color: &ColorConfig) -> Result<()> {
+    run_ack_as(topic, project_root, None, mode, color)
+}
+
 /// Run the `wkas ack <topic>` command against a project root.
 ///
 /// `project_root` is the project's main checkout — the same path
@@ -82,19 +96,8 @@ const PI_FILES: [(&str, &str); 4] = [
 /// on `main` (no per-topic worktree), so the STATUS write and any
 /// `pi-ack(<topic>): ...` commit both land in the same repository.
 ///
-/// Steps:
-/// 1. Read `STATUS.md` to obtain the current state.
-/// 2. Refuse if the topic is `paused` or `closed`.
-/// 3. If the topic is `needs-pi-review`, transition it to `pi-reviewed`
-///    (FSM edge [`Trigger::PiAck`]), persist STATUS, and reset the stall
-///    counter. Other accepted states leave the state unchanged.
-/// 4. If `project_root` is a git repository, diff the four PI files
-///    against `HEAD`. If at least one shows pending changes (including the
-///    STATUS state write from step 3), stage just those four (selectively
-///    — never `add_all`) and create a `pi-ack(<topic>): <summary>` commit
-///    via libgit2. If none differ, skip the commit entirely (no
-///    `--allow-empty`).
-/// 5. Print the confirmation line.
+/// `author` overrides the resolved PI identity on the pi-ack commit;
+/// `None` falls back to `user.*` (or the synthetic `wkas` fallback).
 ///
 /// # Errors
 ///
@@ -107,7 +110,7 @@ const PI_FILES: [(&str, &str); 4] = [
 ///   index, tree, commit). The STATUS write in step 3 is preserved on
 ///   commit-step failure — it remains on disk so the next ack can retry
 ///   the commit step against the same filesystem state.
-pub fn run_ack(topic: &str, project_root: &Path, mode: OutputMode, color: &ColorConfig) -> Result<()> {
+pub fn run_ack_as(topic: &str, project_root: &Path, author: Option<&AuthorOverride>, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     // Branch-alignment gate: PI mutations land on `main` per protocol.
     // Opening the repo is opportunistic — synthetic-topic tests use a
     // non-git tempdir, so a failure here means "no repo, no gate to
@@ -179,7 +182,7 @@ pub fn run_ack(topic: &str, project_root: &Path, mode: OutputMode, color: &Color
     // without `git init`), skip the commit cleanly. The STATUS state
     // change (when any) is one of the staged PI-file edits.
     let commit_outcome = match Repository::open(project_root) {
-        Ok(repo) => commit_pending_pi_edits(&repo, topic)?,
+        Ok(repo) => commit_pending_pi_edits(&repo, topic, author)?,
         Err(_) => CommitOutcome::NoRepo,
     };
 
@@ -218,7 +221,7 @@ enum CommitOutcome {
 /// differ via `index.add_path` and creates a single
 /// `pi-ack(<topic>): <summary>` commit on the current branch via
 /// libgit2.
-fn commit_pending_pi_edits(repo: &Repository, topic: &str) -> Result<CommitOutcome> {
+fn commit_pending_pi_edits(repo: &Repository, topic: &str, author: Option<&AuthorOverride>) -> Result<CommitOutcome> {
     // The four PI-file paths relative to the project root. Used
     // both for `status_file` (diff probe) and `index.add_path`
     // (selective stage).
@@ -327,10 +330,10 @@ fn commit_pending_pi_edits(repo: &Repository, topic: &str) -> Result<CommitOutco
         .context("failed to write tree from scratch index")?;
     let tree = repo.find_tree(tree_oid).context("failed to look up tree")?;
 
-    // Synthesize a stable signature so ack does not depend on
-    // user.name / user.email being set. Mirrors `commands::pi::init`.
-    let sig = git2::Signature::now("wkas", "wkas@invalid.local")
-        .context("failed to build commit signature")?;
+    // Attribute the pi-ack commit to the PI's git identity (`user.*`),
+    // falling back to the synthetic `wkas` identity when unset. Mirrors
+    // `commands::pi::init`.
+    let sig = crate::identity::pi_signature(repo, author)?;
 
     let parent_commit = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
     let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();

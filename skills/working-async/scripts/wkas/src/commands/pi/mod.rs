@@ -12,6 +12,7 @@
 //! [`crate::ux::json::render_summary`] formatter.
 
 use crate::cli::{OutputMode, PriorityLevel, ReportType};
+use crate::identity::AuthorOverride;
 use crate::ux::color::ColorConfig;
 use anyhow::{Context as _, Result};
 use std::path::PathBuf;
@@ -52,65 +53,92 @@ fn cwd_project_root() -> Result<PathBuf> {
 ///
 /// # Errors
 ///
-/// Propagates any error from [`init::run_init`].
-pub fn init(topic_slug: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
+/// Propagates any error from [`init::run_init_as`].
+pub fn init(
+    topic_slug: &str,
+    author: Option<&AuthorOverride>,
+    mode: OutputMode,
+    color: &ColorConfig,
+) -> Result<()> {
     let root = cwd_project_root()?;
-    init::run_init(topic_slug, &root, mode, color)
+    init::run_init_as(topic_slug, &root, author, mode, color)
 }
 
 /// `wkas pause <topic>` shim — see [`pause::run_pause`].
 ///
 /// # Errors
 ///
-/// Propagates any error from [`pause::run_pause`].
-pub fn pause(topic: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
+/// Propagates any error from [`pause::run_pause_as`].
+pub fn pause(
+    topic: &str,
+    author: Option<&AuthorOverride>,
+    mode: OutputMode,
+    color: &ColorConfig,
+) -> Result<()> {
     let root = cwd_project_root()?;
-    pause::run_pause(topic, &root, mode, color)
+    pause::run_pause_as(topic, &root, author, mode, color)
 }
 
 /// `wkas resume <topic>` shim — see [`resume::run_resume`].
 ///
 /// # Errors
 ///
-/// Propagates any error from [`resume::run_resume`].
-pub fn resume(topic: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
+/// Propagates any error from [`resume::run_resume_as`].
+pub fn resume(
+    topic: &str,
+    author: Option<&AuthorOverride>,
+    mode: OutputMode,
+    color: &ColorConfig,
+) -> Result<()> {
     let root = cwd_project_root()?;
-    resume::run_resume(topic, &root, mode, color)
+    resume::run_resume_as(topic, &root, author, mode, color)
 }
 
 /// `wkas reopen <topic> --confirm` shim — see [`reopen::run_reopen`].
 ///
 /// # Errors
 ///
-/// Propagates any error from [`reopen::run_reopen`].
-pub fn reopen(topic: &str, confirm: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> {
+/// Propagates any error from [`reopen::run_reopen_as`].
+pub fn reopen(
+    topic: &str,
+    confirm: bool,
+    author: Option<&AuthorOverride>,
+    mode: OutputMode,
+    color: &ColorConfig,
+) -> Result<()> {
     let root = cwd_project_root()?;
-    reopen::run_reopen(topic, &root, confirm, mode, color)
+    reopen::run_reopen_as(topic, &root, confirm, author, mode, color)
 }
 
 /// `wkas close <topic>` shim — see [`close::run_close`].
 ///
 /// # Errors
 ///
-/// Propagates any error from [`close::run_close`].
-pub fn close(topic: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
+/// Propagates any error from [`close::run_close_as`].
+pub fn close(
+    topic: &str,
+    author: Option<&AuthorOverride>,
+    mode: OutputMode,
+    color: &ColorConfig,
+) -> Result<()> {
     let root = cwd_project_root()?;
-    close::run_close(topic, &root, mode, color)
+    close::run_close_as(topic, &root, author, mode, color)
 }
 
 /// `wkas priority <topic> <level>` shim — see [`priority::run_priority`].
 ///
 /// # Errors
 ///
-/// Propagates any error from [`priority::run_priority`].
+/// Propagates any error from [`priority::run_priority_as`].
 pub fn priority(
     topic: &str,
     level: PriorityLevel,
+    author: Option<&AuthorOverride>,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
     let root = cwd_project_root()?;
-    priority::run_priority(topic, &root, level, mode, color)
+    priority::run_priority_as(topic, &root, level, author, mode, color)
 }
 
 /// `wkas status [--detailed]` shim — see [`status::run_status`].
@@ -181,10 +209,15 @@ pub fn repair(topic: &str, confirm: bool, mode: OutputMode, color: &ColorConfig)
 ///
 /// # Errors
 ///
-/// Propagates any error from [`ack::run_ack`].
-pub fn ack(topic: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
+/// Propagates any error from [`ack::run_ack_as`].
+pub fn ack(
+    topic: &str,
+    author: Option<&AuthorOverride>,
+    mode: OutputMode,
+    color: &ColorConfig,
+) -> Result<()> {
     let root = cwd_project_root()?;
-    ack::run_ack(topic, &root, mode, color)
+    ack::run_ack_as(topic, &root, author, mode, color)
 }
 
 /// `wkas inbox <topic> --append "..." [--re-cycle N]` shim — see

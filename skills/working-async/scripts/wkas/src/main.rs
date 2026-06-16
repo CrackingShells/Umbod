@@ -67,6 +67,11 @@ mod integration;
 // binary's dispatch table only references it transitively.
 #[allow(dead_code)]
 mod commits;
+// Commit-author identity resolution. Exposed via `lib.rs` and consumed
+// by the command handlers; `dead_code` is suppressed until the wiring
+// leaves replace the hardcoded signatures at every commit site.
+#[allow(dead_code)]
+mod identity;
 
 use std::io::Write as _;
 use std::process::ExitCode;
@@ -143,6 +148,20 @@ fn format_error(err: &anyhow::Error, json: bool, no_color: bool) -> ExitCode {
     ExitCode::from(exit_code as u8)
 }
 
+/// Parse an optional `--author` override, surfacing `E_ARGUMENT` on
+/// malformed input.
+///
+/// # Errors
+///
+/// Returns [`WkasError::InvalidArgument`](crate::ux::error::WkasError::InvalidArgument) (exit `E_ARGUMENT`) when the string
+/// does not match `"Name <email>"`.
+fn parse_author(
+    arg: Option<String>,
+) -> Result<Option<crate::identity::AuthorOverride>> {
+    arg.map(|s| crate::identity::AuthorOverride::parse(&s))
+        .transpose()
+}
+
 /// Dispatch a parsed [`Cli`] to its handler.
 ///
 /// Split out from [`main`] so tests can call it directly without
@@ -167,12 +186,30 @@ fn dispatch(args: Cli) -> Result<()> {
 
     match args.command {
         // PI lifecycle
-        Command::Init { topic_slug } => commands::pi::init(&topic_slug, mode, &color),
-        Command::Pause { topic } => commands::pi::pause(&topic, mode, &color),
-        Command::Resume { topic } => commands::pi::resume(&topic, mode, &color),
-        Command::Reopen { topic, confirm } => commands::pi::reopen(&topic, confirm, mode, &color),
-        Command::Close { topic } => commands::pi::close(&topic, mode, &color),
-        Command::Priority { topic, level } => commands::pi::priority(&topic, level, mode, &color),
+        Command::Init { topic_slug, author } => {
+            let author = parse_author(author)?;
+            commands::pi::init(&topic_slug, author.as_ref(), mode, &color)
+        }
+        Command::Pause { topic, author } => {
+            let author = parse_author(author)?;
+            commands::pi::pause(&topic, author.as_ref(), mode, &color)
+        }
+        Command::Resume { topic, author } => {
+            let author = parse_author(author)?;
+            commands::pi::resume(&topic, author.as_ref(), mode, &color)
+        }
+        Command::Reopen { topic, confirm, author } => {
+            let author = parse_author(author)?;
+            commands::pi::reopen(&topic, confirm, author.as_ref(), mode, &color)
+        }
+        Command::Close { topic, author } => {
+            let author = parse_author(author)?;
+            commands::pi::close(&topic, author.as_ref(), mode, &color)
+        }
+        Command::Priority { topic, level, author } => {
+            let author = parse_author(author)?;
+            commands::pi::priority(&topic, level, author.as_ref(), mode, &color)
+        }
 
         // PI read
         Command::Status { detailed } => commands::pi::status(detailed, mode, &color),
@@ -188,7 +225,10 @@ fn dispatch(args: Cli) -> Result<()> {
         } => commands::pi::search_reports(&query, topic.as_deref(), report_type, mode, &color),
 
         // PI signaling
-        Command::Ack { topic } => commands::pi::ack(&topic, mode, &color),
+        Command::Ack { topic, author } => {
+            let author = parse_author(author)?;
+            commands::pi::ack(&topic, author.as_ref(), mode, &color)
+        }
         Command::Inbox {
             topic,
             append,
@@ -223,7 +263,11 @@ fn dispatch(args: Cli) -> Result<()> {
             topic,
             resume,
             abort_prior,
-        } => commands::llm::begin_cycle(&topic, resume, abort_prior, mode, &color),
+            author,
+        } => {
+            let author = parse_author(author)?;
+            commands::llm::begin_cycle(&topic, resume, abort_prior, author.as_ref(), mode, &color)
+        }
         Command::FinishCycle {
             topic,
             outcome,
@@ -233,18 +277,23 @@ fn dispatch(args: Cli) -> Result<()> {
             worklog,
             escalation_reason,
             no_tag,
-        } => commands::llm::finish_cycle(
-            &topic,
-            outcome,
-            &next_decision,
-            &artifacts,
-            &roadmap_refs,
-            &worklog,
-            escalation_reason.as_deref(),
-            no_tag,
-            mode,
-            &color,
-        ),
+            author,
+        } => {
+            let author = parse_author(author)?;
+            commands::llm::finish_cycle(
+                &topic,
+                outcome,
+                &next_decision,
+                &artifacts,
+                &roadmap_refs,
+                &worklog,
+                escalation_reason.as_deref(),
+                no_tag,
+                author.as_ref(),
+                mode,
+                &color,
+            )
+        }
         Command::AbortCycle { topic } => commands::llm::abort_cycle(&topic, mode, &color),
 
         // LLM signaling
@@ -253,8 +302,9 @@ fn dispatch(args: Cli) -> Result<()> {
             question,
             hard,
         } => commands::llm::ask(&topic, &question, hard, mode, &color),
-        Command::InboxAck { topic, items } => {
-            commands::llm::inbox_ack(&topic, &items, mode, &color)
+        Command::InboxAck { topic, items, author } => {
+            let author = parse_author(author)?;
+            commands::llm::inbox_ack(&topic, &items, author.as_ref(), mode, &color)
         }
     }
 }

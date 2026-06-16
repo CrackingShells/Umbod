@@ -12,6 +12,7 @@
 //! directly to emit their success summaries via the shared formatter.
 
 use crate::cli::{CycleOutcome, OutputMode};
+use crate::identity::AuthorOverride;
 use crate::ux::color::ColorConfig;
 use anyhow::{Context as _, Result};
 use std::path::{Path, PathBuf};
@@ -68,33 +69,35 @@ pub fn diff(
     diff::run_diff_to(&root, topic, from, to, mode, color, &mut stdout)
 }
 
-/// `wkas begin-cycle <topic> [--resume] [--abort-prior]` shim — see
-/// [`begin_cycle::run_begin_cycle`].
+/// `wkas begin-cycle <topic> [--resume] [--abort-prior] [--author]` shim
+/// — see [`begin_cycle::run_begin_cycle_as`].
 ///
 /// # Errors
 ///
-/// Propagates any error from [`begin_cycle::run_begin_cycle`].
+/// Propagates any error from [`begin_cycle::run_begin_cycle_as`].
 pub fn begin_cycle(
     topic: &str,
     resume: bool,
     abort_prior: bool,
+    author: Option<&AuthorOverride>,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
     let root = cwd_project_root()?;
-    begin_cycle::run_begin_cycle(&root, topic, resume, abort_prior, mode, color)
+    begin_cycle::run_begin_cycle_as(&root, topic, resume, abort_prior, author, mode, color)
 }
 
 /// `wkas finish-cycle <topic> --outcome ... --next-decision ... ...` shim
-/// — see [`finish_cycle::run_finish_cycle`].
+/// — see [`finish_cycle::run_and_print_as`].
 ///
 /// Argument list mirrors the design plan's `wkas finish-cycle` invocation:
 /// outcome, next-decision pointer, artifacts, roadmap refs, worklog file,
 /// optional escalation reason, and the `--no-tag` crash-recovery escape.
+/// `author` overrides the commit author for all cycle-path commits.
 ///
 /// # Errors
 ///
-/// Propagates any error from [`finish_cycle::run_finish_cycle`].
+/// Propagates any error from [`finish_cycle::run_and_print_as`].
 #[allow(clippy::too_many_arguments)] // CLI surface mirrors design-plan signature 1:1.
 pub fn finish_cycle(
     topic: &str,
@@ -105,11 +108,12 @@ pub fn finish_cycle(
     worklog_file: &Path,
     escalation_reason: Option<&str>,
     no_tag: bool,
+    author: Option<&AuthorOverride>,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
     let root = cwd_project_root()?;
-    finish_cycle::run_and_print(
+    finish_cycle::run_and_print_as(
         &root,
         topic,
         outcome,
@@ -119,6 +123,7 @@ pub fn finish_cycle(
         worklog_file,
         escalation_reason,
         no_tag,
+        author,
         mode,
         color,
     )
@@ -154,18 +159,19 @@ pub fn ask(
     ask::run_ask(topic, question, hard, &root, mode, color)
 }
 
-/// `wkas inbox-ack <topic> --items i1,i2,...` shim — see
-/// [`inbox_ack::run_inbox_ack`].
+/// `wkas inbox-ack <topic> --items i1,i2,... [--author]` shim — see
+/// [`inbox_ack::run_inbox_ack_as`].
 ///
 /// # Errors
 ///
-/// Propagates any error from [`inbox_ack::run_inbox_ack`].
+/// Propagates any error from [`inbox_ack::run_inbox_ack_as`].
 pub fn inbox_ack(
     topic: &str,
     items: &[String],
+    author: Option<&AuthorOverride>,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
     let root = cwd_project_root()?;
-    inbox_ack::run_inbox_ack(topic, items, &root, mode, color)
+    inbox_ack::run_inbox_ack_as(topic, items, &root, author, mode, color)
 }

@@ -744,15 +744,20 @@ pub fn cycle_hash_ref_name(slug: &str, cycle: u32) -> String {
 /// [`crate::git_ops::write_pi_snapshot`]'s tree-only-commit idiom so the
 /// two ref namespaces share storage shape.
 ///
+/// `sig` is used as both author and committer on the hash commit.
+/// Callers resolve this once — typically via
+/// [`crate::identity::agent_signature`] — and pass a shared borrow.
+///
 /// # Errors
 ///
 /// - [`CyclesError::GitOps`] for any libgit2 failure (commit creation,
-///   ref update, signature lookup).
+///   ref update).
 pub fn store_cycle_hash(
     repo: &Repository,
     slug: &str,
     cycle: u32,
     hash: &[u8; 32],
+    sig: &git2::Signature<'_>,
 ) -> CyclesResult<()> {
     let treebuilder = repo
         .treebuilder(None)
@@ -760,18 +765,38 @@ pub fn store_cycle_hash(
     let tree_oid = treebuilder.write().map_err(|e| CyclesError::GitOps(e.into()))?;
     let tree = repo.find_tree(tree_oid).map_err(|e| CyclesError::GitOps(e.into()))?;
 
-    let sig = git2::Signature::now("wkas", "wkas@invalid.local")
-        .map_err(|e| CyclesError::GitOps(e.into()))?;
     let hex = hex_lower(hash);
     let message = format!("wkas cycle-hash: topic={slug} cycle={cycle:03}\n\n{hex}\n");
     let commit_oid = repo
-        .commit(None, &sig, &sig, &message, &tree, &[])
+        .commit(None, sig, sig, &message, &tree, &[])
         .map_err(|e| CyclesError::GitOps(e.into()))?;
 
     let ref_name = cycle_hash_ref_name(slug, cycle);
     repo.reference(&ref_name, commit_oid, true, "wkas: store_cycle_hash")
         .map_err(|e| CyclesError::GitOps(e.into()))?;
     Ok(())
+}
+
+/// Persist the cycle hash using a synthetic wkas identity.
+///
+/// Back-compat shim for tests: delegates to [`store_cycle_hash`] with
+/// a `Signature::now("wkas", "wkas@invalid.local")` so the many existing
+/// test call sites stay unchanged.
+///
+/// # Errors
+///
+/// Propagates any error from [`store_cycle_hash`] plus a [`CyclesError::GitOps`]
+/// failure if the fallback signature cannot be built.
+#[allow(dead_code)]
+pub fn store_cycle_hash_compat(
+    repo: &Repository,
+    slug: &str,
+    cycle: u32,
+    hash: &[u8; 32],
+) -> CyclesResult<()> {
+    let sig = git2::Signature::now("wkas", "wkas@invalid.local")
+        .map_err(|e| CyclesError::GitOps(e.into()))?;
+    store_cycle_hash(repo, slug, cycle, hash, &sig)
 }
 
 /// Load the previously-stored hash for `(slug, cycle)`.

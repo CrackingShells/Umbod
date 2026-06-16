@@ -115,6 +115,7 @@ fn merge_no_ff_ff_only() {
     co.force();
     repo.checkout_head(Some(&mut co)).unwrap();
 
+    let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
     let outcome = merge_no_ff(
         &repo,
         "main",
@@ -123,6 +124,7 @@ fn merge_no_ff_ff_only() {
             ff_when_possible: true,
             commit_message_template: None,
         },
+        &sig,
     )
     .expect("merge_no_ff must not fail outright")
     .expect("must not conflict");
@@ -165,6 +167,7 @@ fn merge_no_ff_makes_merge_commit() {
     co.force();
     repo.checkout_head(Some(&mut co)).unwrap();
 
+    let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
     let outcome = merge_no_ff(
         &repo,
         "main",
@@ -173,6 +176,7 @@ fn merge_no_ff_makes_merge_commit() {
             ff_when_possible: false,
             commit_message_template: Some("wkas: merge main into topic/foo".to_owned()),
         },
+        &sig,
     )
     .expect("must not error outright")
     .expect("must not conflict");
@@ -214,6 +218,7 @@ fn merge_no_ff_noop_when_already_merged() {
     commit_file(&repo, dir.path(), "topic.txt", "topic\n", "topic: add");
 
     // main is unchanged — its tip is the merge base of itself and topic.
+    let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
     let outcome = merge_no_ff(
         &repo,
         "main",
@@ -222,6 +227,7 @@ fn merge_no_ff_noop_when_already_merged() {
             ff_when_possible: true,
             commit_message_template: None,
         },
+        &sig,
     )
     .expect("no error")
     .expect("no conflict");
@@ -262,6 +268,7 @@ fn merge_no_ff_conflict_returns_paths() {
         .unwrap()
         .id();
 
+    let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
     let conflict = merge_no_ff(
         &repo,
         "main",
@@ -270,6 +277,7 @@ fn merge_no_ff_conflict_returns_paths() {
             ff_when_possible: true,
             commit_message_template: None,
         },
+        &sig,
     )
     .expect("outer Result must not be Err")
     .expect_err("inner Result must be MergeConflict");

@@ -218,16 +218,21 @@ pub struct DiffEntry {
 /// (notably `git diff <ref> <ref>`) operates on commit-ish refs more
 /// reliably; the cost is one extra small commit object per snapshot.
 ///
+/// `sig` is used as both author and committer on the snapshot commit.
+/// Callers resolve this once — typically via
+/// [`crate::identity::agent_signature`] — and pass a shared borrow.
+///
 /// # Errors
 ///
 /// - [`GitOpsError::Git`] for any libgit2 failure (blob/tree/commit
-///   creation, ref update, signature lookup).
+///   creation, ref update).
 /// - [`GitOpsError::Invalid`] when a path argument is not a UTF-8 basename.
 pub fn write_pi_snapshot(
     repo: &Repository,
     slug: &str,
     cycle: u32,
     files: &[(&Path, Vec<u8>)],
+    sig: &git2::Signature<'_>,
 ) -> GitOpsResult<Oid> {
     let mut treebuilder = repo.treebuilder(None)?;
     for (path, bytes) in files {
@@ -252,16 +257,33 @@ pub fn write_pi_snapshot(
     let tree_oid = treebuilder.write()?;
     let tree = repo.find_tree(tree_oid)?;
 
-    // Synthesize a fixed signature so snapshot commits do not depend on
-    // user.name/user.email config (tests run in temp repos where those
-    // may be unset).
-    let sig = git2::Signature::now("wkas", "wkas@invalid.local")?;
     let message = format!("wkas snapshot: topic={slug} cycle={cycle:03}");
-    let commit_oid = repo.commit(None, &sig, &sig, &message, &tree, &[])?;
+    let commit_oid = repo.commit(None, sig, sig, &message, &tree, &[])?;
 
     let ref_name = snapshot_ref_name(slug, cycle);
     repo.reference(&ref_name, commit_oid, true, "wkas: write_pi_snapshot")?;
     Ok(commit_oid)
+}
+
+/// Write a snapshot commit using a synthetic wkas identity.
+///
+/// Back-compat shim for tests: delegates to [`write_pi_snapshot`] with
+/// a `Signature::now("wkas", "wkas@invalid.local")` so the many existing
+/// test call sites stay unchanged.
+///
+/// # Errors
+///
+/// Propagates any error from [`write_pi_snapshot`] plus a libgit2 failure
+/// if the fallback signature cannot be built.
+#[allow(dead_code)]
+pub fn write_pi_snapshot_compat(
+    repo: &Repository,
+    slug: &str,
+    cycle: u32,
+    files: &[(&Path, Vec<u8>)],
+) -> GitOpsResult<Oid> {
+    let sig = git2::Signature::now("wkas", "wkas@invalid.local")?;
+    write_pi_snapshot(repo, slug, cycle, files, &sig)
 }
 
 /// Read the snapshot for `(slug, cycle)` and return the file contents.
@@ -634,6 +656,12 @@ pub type MergeNoFfResult = std::result::Result<MergeOutcome, MergeConflict>;
 /// it with `ff_when_possible = false` (forcing a merge commit on
 /// `main`).
 ///
+/// `sig` is used as both the author and committer on any merge commit
+/// produced. Callers resolve this once — typically via
+/// [`crate::identity::agent_signature`] — and pass a shared borrow so
+/// the attribution is consistent across all commit sites in a single
+/// command invocation.
+///
 /// # Errors
 ///
 /// - [`anyhow::Error`] when a branch ref cannot be resolved, `HEAD`
@@ -645,6 +673,7 @@ pub fn merge_no_ff(
     from_ref: &str,
     into_branch: &str,
     options: MergeOptions,
+    sig: &git2::Signature<'_>,
 ) -> Result<MergeNoFfResult> {
     let from_commit = repo
         .revparse_single(from_ref)
@@ -753,8 +782,6 @@ pub fn merge_no_ff(
         .find_tree(tree_oid)
         .with_context(|| "failed to look up merged tree")?;
 
-    let sig = git2::Signature::now("wkas", "wkas@invalid.local")
-        .context("failed to build merge commit signature")?;
     let summary = options
         .commit_message_template
         .clone()
@@ -762,8 +789,8 @@ pub fn merge_no_ff(
     let commit_oid = repo
         .commit(
             None, // We update the ref explicitly below to bypass HEAD races.
-            &sig,
-            &sig,
+            sig,
+            sig,
             &summary,
             &tree,
             &[&into_commit, &from_commit],

@@ -54,6 +54,7 @@ use crate::cli::OutputMode;
 use crate::commits::{format_message, CommitType};
 use crate::git_ops::{install_precommit_hook, HookInstallResult};
 use crate::gitignore::ensure_gitignore_entries;
+use crate::identity::AuthorOverride;
 use crate::ux::color::ColorConfig;
 use crate::ux::json::{render_summary, SummaryArgs};
 
@@ -77,6 +78,19 @@ const SLUG_PATTERN: &str = r"^[a-z][a-z0-9_-]*$";
 /// else in the codebase.
 const PI_FILE_NAMES: [&str; 4] = ["STATUS.md", "INTENT.md", "INBOX.md", "QUESTIONS.md"];
 
+/// Run the `wkas init <slug>` command with no author override.
+///
+/// Back-compat shim used by tests; delegates to [`run_init_as`] with
+/// `author = None` so the 67 existing call sites stay unchanged.
+///
+/// # Errors
+///
+/// Propagates any error from [`run_init_as`].
+#[allow(dead_code)]
+pub fn run_init(slug: &str, project_root: &Path, mode: OutputMode, color: &ColorConfig) -> Result<()> {
+    run_init_as(slug, project_root, None, mode, color)
+}
+
 /// Run the `wkas init <slug>` command end-to-end.
 ///
 /// Validates the slug, refuses on collision or dirty main, installs
@@ -84,6 +98,9 @@ const PI_FILE_NAMES: [&str; 4] = ["STATUS.md", "INTENT.md", "INBOX.md", "QUESTIO
 /// `<project_root>/__threads__/<slug>/`, commits them on `main` via
 /// libgit2, and finally creates `topic/<slug>` from the just-created
 /// scaffold commit. See the module-level doc for the full flow.
+///
+/// `author` overrides the resolved PI identity on the scaffold commit;
+/// `None` falls back to `user.*` (or the synthetic `wkas` fallback).
 ///
 /// # Errors
 ///
@@ -106,7 +123,13 @@ const PI_FILE_NAMES: [&str; 4] = ["STATUS.md", "INTENT.md", "INBOX.md", "QUESTIO
 ///   commit (blob, index, signature, tree, commit);
 /// - the post-commit `topic/<slug>` branch creation (libgit2 ref
 ///   write).
-pub fn run_init(slug: &str, project_root: &Path, mode: OutputMode, color: &ColorConfig) -> Result<()> {
+pub fn run_init_as(
+    slug: &str,
+    project_root: &Path,
+    author: Option<&AuthorOverride>,
+    mode: OutputMode,
+    color: &ColorConfig,
+) -> Result<()> {
     validate_slug(slug)?;
 
     let topic_dir = project_root.join("__threads__").join(slug);
@@ -166,7 +189,7 @@ pub fn run_init(slug: &str, project_root: &Path, mode: OutputMode, color: &Color
 
     write_topic_templates(&topic_dir, slug)?;
 
-    let commit_oid = commit_scaffold_on_main(&repo, slug, gitignore_modified)?;
+    let commit_oid = commit_scaffold_on_main(&repo, slug, gitignore_modified, author)?;
 
     // Create the branch directly from the scaffold commit OID. We
     // bypass `git_ops::create_topic_branch` here because that helper
@@ -399,6 +422,7 @@ fn commit_scaffold_on_main(
     repo: &Repository,
     slug: &str,
     include_gitignore: bool,
+    author: Option<&AuthorOverride>,
 ) -> Result<git2::Oid> {
     // The four PI-file paths, relative to the project root. These are
     // the only entries we overlay onto the scratch index.
@@ -440,11 +464,10 @@ fn commit_scaffold_on_main(
         .find_tree(tree_oid)
         .context("failed to look up tree for scaffold commit")?;
 
-    // Synthesize a stable signature so init does not depend on
-    // user.name / user.email being set in the repo or globally — tests
-    // run in temp repos that may not have a git identity configured.
-    let sig = git2::Signature::now("wkas", "wkas@invalid.local")
-        .context("failed to build commit signature")?;
+    // Attribute the scaffold commit to the PI's git identity (`user.*`),
+    // falling back to the synthetic `wkas` identity when unset so init
+    // never fails in a repo without a configured git identity.
+    let sig = crate::identity::pi_signature(repo, author)?;
 
     let parent_commit = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
     let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();

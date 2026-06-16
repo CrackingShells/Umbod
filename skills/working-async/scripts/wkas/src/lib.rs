@@ -55,3 +55,10 @@ pub mod integration;
 /// through [`commits::format_message`].
 #[path = "commits.rs"]
 pub mod commits;
+
+/// Commit-author identity resolution — the single source of role-aware
+/// `pi_signature` / `agent_signature` resolution for every
+/// `wkas`-authored commit. Re-exposed so integration tests can assert on
+/// the resolution precedence directly.
+#[path = "identity.rs"]
+pub mod identity;

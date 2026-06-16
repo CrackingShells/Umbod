@@ -22,6 +22,7 @@ use git2::Repository;
 
 use crate::cli::OutputMode;
 use crate::commits::{format_message, CommitType};
+use crate::identity::AuthorOverride;
 use crate::state::{can_transition, parse_status, write_status, TopicState, Trigger};
 use crate::ux::color::ColorConfig;
 use crate::ux::json::{from_to_value, render_summary, SummaryArgs};
@@ -50,6 +51,7 @@ pub fn apply_state_change(
     worktree_root: &Path,
     slug: &str,
     trigger: Trigger,
+    author: Option<&AuthorOverride>,
 ) -> Result<(TopicState, TopicState)> {
     let topic_root = worktree_root.join("__threads__").join(slug);
     let status_path = topic_root.join("STATUS.md");
@@ -66,7 +68,7 @@ pub fn apply_state_change(
     write_status(&status_path, &status, &body)
         .with_context(|| format!("failed to write STATUS for topic `{slug}`"))?;
 
-    commit_state_change(worktree_root, slug, &status_path, from, to)?;
+    commit_state_change(worktree_root, slug, &status_path, from, to, author)?;
     Ok((from, to))
 }
 
@@ -82,6 +84,7 @@ fn commit_state_change(
     status_path: &Path,
     from: TopicState,
     to: TopicState,
+    author: Option<&AuthorOverride>,
 ) -> Result<()> {
     let repo = Repository::open(worktree_root).with_context(|| {
         format!(
@@ -107,8 +110,7 @@ fn commit_state_change(
     let tree_oid = index.write_tree().context("failed to write tree")?;
     let tree = repo.find_tree(tree_oid).context("failed to look up tree")?;
 
-    let sig = git2::Signature::now("wkas", "wkas@invalid.local")
-        .context("failed to build commit signature")?;
+    let sig = crate::identity::pi_signature(&repo, author)?;
 
     let parent_commit = repo
         .head()

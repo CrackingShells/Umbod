@@ -88,6 +88,7 @@ use sha2::{Digest as _, Sha256};
 use crate::cli::OutputMode;
 use crate::commits::{format_message, CommitType};
 use crate::cycles::{cycle_dir_path, latest_cycle, next_cycle_number};
+use crate::identity::AuthorOverride;
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
 use crate::ux::json::{render_summary, SummaryArgs};
@@ -118,7 +119,27 @@ pub struct InboxAckOutput {
     pub commit_files: Vec<String>,
 }
 
-/// Run the `wkas inbox-ack` command end-to-end.
+/// Run the `wkas inbox-ack` command end-to-end (no author override).
+///
+/// Back-compat shim for tests: delegates to [`run_inbox_ack_as`] with
+/// `author = None` so existing test call sites stay unchanged.
+///
+/// # Errors
+///
+/// Propagates any error from [`run_inbox_ack_as`].
+#[allow(dead_code)]
+pub fn run_inbox_ack(
+    topic: &str,
+    items: &[String],
+    project_root: &Path,
+    mode: OutputMode,
+    color: &ColorConfig,
+) -> Result<()> {
+    run_inbox_ack_as(topic, items, project_root, None, mode, color)
+}
+
+/// Run the `wkas inbox-ack` command end-to-end with an optional author
+/// override.
 ///
 /// `project_root` is the project / worktree root; tests bypass the
 /// cwd resolver in [`crate::commands::llm::inbox_ack`] and pass an
@@ -128,6 +149,10 @@ pub struct InboxAckOutput {
 /// 64-char SHA-256 hex digests of normalized entry text). Empty
 /// `items` is treated as a no-op — the handler returns success
 /// without touching the filesystem.
+///
+/// `author` overrides the audit-trail commit author. When `None`, the
+/// identity is resolved from `wkas.agent.*` git config, falling back
+/// to the synthetic wkas identity.
 ///
 /// # Errors
 ///
@@ -146,10 +171,11 @@ pub struct InboxAckOutput {
 ///   post-commit on-disk index refresh);
 /// - JSON serialization fails when `json` is `true` (essentially
 ///   impossible for the closed schema).
-pub fn run_inbox_ack(
+pub fn run_inbox_ack_as(
     topic: &str,
     items: &[String],
     project_root: &Path,
+    author: Option<&AuthorOverride>,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
@@ -177,7 +203,7 @@ pub fn run_inbox_ack(
     // `.git/` and rely on the filesystem state alone.
     let (commit_sha, commit_files) = if acked > 0 {
         match Repository::open(project_root) {
-            Ok(repo) => commit_inbox_ack(&repo, resolved, cycle_n, acked)
+            Ok(repo) => commit_inbox_ack(&repo, resolved, cycle_n, acked, author)
                 .with_context(|| format!("failed to commit inbox-ack for topic `{topic}`"))?,
             Err(_) => (None, Vec::new()),
         }
@@ -576,6 +602,7 @@ fn commit_inbox_ack(
     topic: &Topic,
     cycle_n: u32,
     acked: usize,
+    author: Option<&AuthorOverride>,
 ) -> Result<(Option<String>, Vec<String>)> {
     // Sanity check: the repo must have a workdir (we read files from
     // the topic root via absolute paths anchored at `topic.inbox_path`,
@@ -632,7 +659,7 @@ fn commit_inbox_ack(
         .find_tree(tree_oid)
         .context("failed to look up tree for inbox-ack commit")?;
 
-    let sig = git2::Signature::now("wkas", "wkas@invalid.local")
+    let sig = crate::identity::agent_signature(repo, author)
         .context("failed to build inbox-ack commit signature")?;
 
     let parent_commit = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
