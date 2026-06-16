@@ -94,6 +94,24 @@ files were committed on `main` and inherited by `topic/<slug>`.
 
 ## 3. Commits within a cycle
 
+### Commit authorship
+
+`wkas` attributes commits to the role of the command that writes them.
+PI commands (`init`, `pause`, `resume`, `reopen`, `close`, `priority`,
+`ack`) resolve identity from `user.name`/`user.email`. LLM cycle commands
+(`begin-cycle`, `finish-cycle`, `inbox-ack`) resolve identity from
+`wkas.agent.name`/`wkas.agent.email`. The agent chain never falls back
+to `user.*` — an unconfigured agent degrades to the neutral `wkas`
+identity so PI authorship is never misattributed. All 10 commands accept
+`--author "Name <email>"` as an override with highest precedence.
+
+See `../scripts/wkas/docs/cli.md` ("Commit authorship") for the full
+resolution precedence table and the `git config wkas.agent.*` setup
+snippet. For the one-time agent setup incantation see `wkas-patterns.md`
+§0 (Agent identity setup).
+
+### Mid-cycle commits
+
 Multiple commits per cycle is the norm, not the exception. A cycle that
 drafts a report, adds a roadmap leaf, and updates a script will produce
 three or more commits — each a self-contained, conventional-commit-shaped
@@ -242,7 +260,7 @@ the existing skill stack. It does NOT modify any sibling skill.
 | Skill | Overlap | Resolution |
 |-------|---------|------------|
 | `managing-roadmaps` | silent on branching — owns `__roadmap__/` content, not git topology | no conflict; `topic/<slug>/roadmap/<r>` is a `working-async` invention layered above it |
-| `committing-changes` | governs commit message *content* (Conventional Commits, scope, WHY-focus, sensitive-file rules) | `wkas` only generates messages compatible with that discipline; the commit-message skill is authoritative for content shape |
+| `committing-changes` | governs commit message *content* (Conventional Commits, scope, WHY-focus, sensitive-file rules) and authorship identity for mid-cycle commits | `wkas`-generated boundary commits (`feat`, `pi-ack`, `chore`) are compatible with that discipline; the commit-message skill is authoritative for mid-cycle content and identity shape; `wkas.agent.*` provides the LLM author identity those commits carry |
 | `writing-reports` | governs `__reports__/<topic>/` artifacts | unchanged; `wkas finish-cycle` records report paths in `ARTIFACTS.md` but never edits report content |
 
 **Sensitive-file and secret-scan rules from `committing-changes` apply

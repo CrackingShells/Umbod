@@ -4,8 +4,9 @@ The per-cycle script the LLM runs on every wake. Six steps, each delegating
 all structural concerns to a single `wkas` invocation. For the substrate
 schema (STATUS fields, FSM, auto-flip semantics) see `folder-spec.md`. For
 the verifier prompt template see `verifier-mandate.md`. For LLM-side use-case
-clusters and command incantations see `wkas-patterns.md`. For the `cycle-NNN`
-tag mechanics see `git-discipline.md`. For canonical per-command CLI detail
+clusters and command incantations (including the one-time agent identity
+setup) see `wkas-patterns.md` §0. For the `cycle-NNN`
+tag mechanics and the commit authorship model see `git-discipline.md`. For canonical per-command CLI detail
 beyond `wkas <cmd> --help`, see `../scripts/wkas/docs/cli.md`.
 
 ## Contents
