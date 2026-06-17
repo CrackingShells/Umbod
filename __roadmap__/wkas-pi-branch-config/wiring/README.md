@@ -19,7 +19,7 @@ Resolve the working branch at `init` gating and at both cycle-boundary merges in
 graph TD
     init_gating[Init gating]:::done
     cycle_merges[Cycle-boundary merges]:::done
-    integration[Integration]:::inprogress
+    integration[Integration]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -32,7 +32,7 @@ graph TD
 |:-----|:-----|:-------|
 | `init_gating.md` | 📄 Leaf Task | ✅ Done |
 | `cycle_merges.md` | 📄 Leaf Task | ✅ Done |
-| `integration/` | 📁 Directory | 🔄 In Progress |
+| `integration/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
