@@ -10,6 +10,7 @@ UX observations and enhancement notices for the `wkas` CLI surfaced during the V
 | 03 | [03-cycle_004_redesign_validation_v0.md](03-cycle_004_redesign_validation_v0.md) | notice | 2026-05-18 | **open** |
 | 04 | [04-output_ux_architecture_v0.md](04-output_ux_architecture_v0.md) | architecture | 2026-06-15 | **open** (R01 for `__roadmap__/wkas-output-ux/`) |
 | 05 | [05-output_ux_verification_v0.md](05-output_ux_verification_v0.md) | verification | 2026-06-16 | **open** (campaign close — all gates green) |
+| 06 | [06-begin_cycle_auto_checkout_v0.md](06-begin_cycle_auto_checkout_v0.md) | observation | 2026-06-17 | **open** |
 
 ## Status
 
