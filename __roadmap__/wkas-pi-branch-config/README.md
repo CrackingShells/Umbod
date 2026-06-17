@@ -20,7 +20,7 @@ Resolve the PI working branch from git config `wkas.pi.branch` (default `main`) 
 ## Status
 ```mermaid
 graph TD
-    resolver[Resolver and gate]:::planned
+    resolver[Resolver and gate]:::done
     wiring[Branch wiring]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -32,7 +32,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `resolver.md` | 📄 Leaf Task | ⬜ Planned |
+| `resolver.md` | 📄 Leaf Task | ✅ Done |
 | `wiring/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
