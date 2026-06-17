@@ -251,11 +251,11 @@ documentation. For canonical detail see `../scripts/wkas/docs/cli.md`.
 
 | Command | Audience | Why it exists |
 |---|---|---|
-| `wkas init <slug>` | PI | Scaffolds a new topic, cuts `topic/<slug>` from `main`. |
+| `wkas init <slug>` | PI | Scaffolds a new topic, cuts `topic/<slug>` from the PI working branch (default `main`; configurable via `wkas.pi.branch`). |
 | `wkas pause <slug>` | PI | Parks an active topic so it is skipped on `wake`. |
 | `wkas resume <slug>` | PI | Re-enters a `paused` or `stalled` topic. |
 | `wkas reopen <slug> --confirm` | PI | Re-enters a `closed` topic; `--confirm` gates accidents. |
-| `wkas close <slug>` | PI | Marks done; merges `topic/<slug>` `--no-ff` into `main`. |
+| `wkas close <slug>` | PI | Marks done; merges `topic/<slug>` `--no-ff` into the PI working branch. |
 | `wkas priority <slug> <high\|normal\|low>` | PI | Adjusts wake-time ranking. |
 | `wkas ack <slug>` | PI | "I reviewed, looks good, continue" — sets `needs-pi-review → pi-reviewed` (wake-eligible like `active`, consumed back to `active` at `begin-cycle`) without forcing a content edit. |
 | `wkas inbox <slug> --append "..."` | PI | Atomic append to INBOX.md. |

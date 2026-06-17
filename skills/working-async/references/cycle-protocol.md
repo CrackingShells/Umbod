@@ -185,7 +185,7 @@ does not stage, commit, or tag by hand.
 
 `finish-cycle` does not touch worktrees: it leaves the cycle agent's
 checkout intact for the runtime to clean up. End-of-topic close
-(`wkas close`) merges `topic/<slug>` `--no-ff` into `main` and ends the
+(`wkas close`) merges `topic/<slug>` `--no-ff` into the PI working branch (default `main`; configurable via `wkas.pi.branch`) and ends the
 branch's life, but does not remove any worktree either — that is the
 runtime's responsibility, since the runtime is what created the
 worktree in the first place (see `git-discipline.md` §2).
