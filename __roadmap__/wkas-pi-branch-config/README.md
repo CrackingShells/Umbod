@@ -21,7 +21,7 @@ Resolve the PI working branch from git config `wkas.pi.branch` (default `main`) 
 ```mermaid
 graph TD
     resolver[Resolver and gate]:::done
-    wiring[Branch wiring]:::planned
+    wiring[Branch wiring]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -33,7 +33,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `resolver.md` | 📄 Leaf Task | ✅ Done |
-| `wiring/` | 📁 Directory | ⬜ Planned |
+| `wiring/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

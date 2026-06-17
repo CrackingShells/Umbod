@@ -17,8 +17,8 @@ Prove the configured branch flows through gate, init, and both merges; document 
 ## Status
 ```mermaid
 graph TD
-    branch_config_tests[Branch-config tests]:::planned
-    docs_update[Docs update]:::planned
+    branch_config_tests[Branch-config tests]:::done
+    docs_update[Docs update]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -29,8 +29,8 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `branch_config_tests.md` | 📄 Leaf Task | ⬜ Planned |
-| `docs_update.md` | 📄 Leaf Task | ⬜ Planned |
+| `branch_config_tests.md` | 📄 Leaf Task | ✅ Done |
+| `docs_update.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
