@@ -25,6 +25,7 @@ use wkas::cli::OutputMode;
 use wkas::commands::pi::init::run_init;
 use wkas::git_ops::HOOK_SENTINEL;
 use wkas::ux::color::ColorConfig;
+use wkas::ux::error::WkasError;
 
 /// Initialise a fresh repo at `dir` with one `main` commit.
 fn init_repo_with_main_commit(dir: &Path) -> Repository {
@@ -441,4 +442,52 @@ fn cmd_init_is_idempotent_for_hook_across_topics() {
 
     let body_b = fs::read_to_string(&hook).unwrap();
     assert_eq!(body_a, body_b, "hook must not be rewritten on second init");
+}
+
+// ---------------------------------------------------------------------------
+// Step 1 addition: init gate respects configured working branch
+// ---------------------------------------------------------------------------
+
+/// `wkas init` must refuse (exit 7 / [`WkasError::Refused`]) when HEAD is
+/// NOT on the configured working branch.
+///
+/// Setup: `wkas.pi.branch = dev`, HEAD checked out on a non-`dev` branch.
+/// Asserts: the error chain contains [`WkasError::Refused`] naming `dev`.
+#[test]
+fn init_refused_off_working_branch() {
+    if !git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+
+    // Configure working branch to `dev`.
+    repo.config()
+        .expect("config")
+        .set_str("wkas.pi.branch", "dev")
+        .expect("set wkas.pi.branch");
+
+    // HEAD is on `main` (default after init_repo_with_main_commit). `wkas
+    // init` must refuse because the configured working branch is `dev`, not
+    // `main`. We do NOT create or check out `dev` — the test exercises the
+    // case where the operator is on the wrong branch entirely.
+    let err = run_init("init-gate-topic", dir.path(), OutputMode::Human, &ColorConfig::disabled())
+        .expect_err("init must refuse when HEAD is not on the configured working branch");
+
+    let refused = err
+        .chain()
+        .find_map(|e| e.downcast_ref::<WkasError>())
+        .unwrap_or_else(|| panic!("expected WkasError in chain, got: {err}"));
+    assert!(
+        matches!(refused, WkasError::Refused(_)),
+        "expected WkasError::Refused, got variant: {refused:?}"
+    );
+    let msg = refused.to_string();
+    assert!(
+        msg.contains("dev"),
+        "refusal must name the configured working branch `dev`; got: {msg}"
+    );
+
+    drop(repo);
 }
