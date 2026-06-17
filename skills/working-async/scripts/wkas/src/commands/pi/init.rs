@@ -1,4 +1,4 @@
-//! `wkas init <slug>` — scaffold a new topic on `main`.
+//! `wkas init <slug>` — scaffold a new topic on the configured working branch (default `main`).
 //!
 //! Post-amendment-A1 semantics. `wkas init` performs every protocol
 //! action against the project's main checkout in a single pass:
@@ -52,7 +52,7 @@ use serde_json::json;
 
 use crate::cli::OutputMode;
 use crate::commits::{format_message, CommitType};
-use crate::git_ops::{install_precommit_hook, HookInstallResult};
+use crate::git_ops::{assert_head_on_working_branch, install_precommit_hook, HookInstallResult};
 use crate::gitignore::ensure_gitignore_entries;
 use crate::identity::AuthorOverride;
 use crate::ux::color::ColorConfig;
@@ -108,6 +108,8 @@ pub fn run_init(slug: &str, project_root: &Path, mode: OutputMode, color: &Color
 /// - slug failing [`SLUG_PATTERN`];
 /// - topic-directory collision under `__threads__/`;
 /// - opening the project repository (no `.git/`, corrupt repo);
+/// - [`WkasError::Refused`](crate::ux::error::WkasError::Refused) when HEAD is not on the
+///   configured working branch (default `main`, overridable via `wkas.pi.branch`);
 /// - dirty main working tree (uncommitted tracked changes);
 /// - hook installation conflict — surfaces
 ///   [`HookInstallResult::ConflictRequiresForce`] as an error so the
@@ -147,6 +149,7 @@ pub fn run_init_as(
         )
     })?;
 
+    assert_head_on_working_branch(&repo)?;
     refuse_on_dirty_main(&repo)?;
 
     // Refuse on existing `topic/<slug>` BEFORE any filesystem write
