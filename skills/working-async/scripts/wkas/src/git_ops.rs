@@ -123,19 +123,22 @@ pub fn create_topic_branch(repo: &Repository, slug: &str) -> GitOpsResult<()> {
     Ok(())
 }
 
-/// Refuse if HEAD of `repo` is not on `refs/heads/main`.
+/// Refuse if HEAD of `repo` is not on the configured working branch.
 ///
 /// PI mutating subcommands (`ack`, `inbox`, `pause`, `resume`,
 /// `reopen`, `close`, `priority`, `repair`) edit the four
 /// protocol-canonical PI files under `__threads__/<slug>/`, which
-/// live on `main` post-amendment-A1. Running any of them while HEAD
-/// points elsewhere (typically a runtime-spawned `topic/<slug>`
-/// worktree) would land the mutation on the wrong branch silently.
+/// live on the working branch post-amendment-A1. Running any of them
+/// while HEAD points elsewhere (typically a runtime-spawned
+/// `topic/<slug>` worktree) would land the mutation on the wrong
+/// branch silently.
 ///
 /// The check reads HEAD's shorthand and compares it against the
-/// literal `main`. Detached HEAD surfaces as `<detached>` in the
-/// diagnostic, with the same recovery hint — `git checkout main`
-/// from the project root realigns either case. Mirrors
+/// configured working branch (resolved via [`working_branch`],
+/// defaulting to `main`). Detached HEAD surfaces as `<detached>` in
+/// the diagnostic, with the same recovery hint —
+/// `git checkout <branch>` from the project root realigns either
+/// case. Mirrors
 /// [`commands::llm::begin_cycle::assert_head_on_topic_branch`] in
 /// shape; refusal carries [`WkasError::Refused`] (`E_REFUSED`, exit
 /// code 7) so the CLI surface maps it onto the documented exit code
@@ -146,27 +149,56 @@ pub fn create_topic_branch(repo: &Repository, slug: &str) -> GitOpsResult<()> {
 /// - [`anyhow::Error`] when HEAD cannot be resolved at all (the repo
 ///   has no commits yet — pre-`wkas init` state);
 /// - [`WkasError::Refused`] (wrapped in `anyhow::Error`) when HEAD
-///   is detached or on any branch other than `main`. The diagnostic
-///   names both the expected branch (`main`) and the actual HEAD so
-///   the PI can choose between `git checkout main` and re-invocation
-///   from the project root.
-pub fn assert_head_on_main(repo: &Repository) -> Result<()> {
+///   is detached or on any branch other than the configured working
+///   branch (default `main`, overridable via `wkas.pi.branch`). The
+///   diagnostic names both the expected branch and the actual HEAD so
+///   the PI can choose between `git checkout <branch>` and
+///   re-invocation from the project root.
+pub fn assert_head_on_working_branch(repo: &Repository) -> Result<()> {
+    let expected = working_branch(repo);
     let head = repo
         .head()
-        .context("could not read HEAD; expected branch `main`")?;
+        .with_context(|| format!("could not read HEAD; expected branch `{expected}`"))?;
     // BORROW: `shorthand` returns a borrowed view of the ref name
     // owned by `head`; we copy into a String for the diagnostic.
     let actual: String = head
         .shorthand()
         .map_or_else(|| "<detached>".to_owned(), str::to_owned);
-    if actual == "main" {
+    if actual == expected {
         return Ok(());
     }
     Err(WkasError::Refused(format!(
-        "wkas subcommand must run on `main` (current: `{actual}`). \
-         Run `git checkout main` from the project root and retry."
+        "wkas subcommand must run on `{expected}` (current: `{actual}`). \
+         Run `git checkout {expected}` from the project root and retry."
     ))
     .into())
+}
+
+/// Read `wkas.pi.branch` from git config. Returns `None` when the key is
+/// absent, the config cannot be opened, the value is not valid UTF-8,
+/// or the trimmed value is empty.
+fn working_branch_config(repo: &Repository) -> Option<String> {
+    let cfg = repo.config().ok()?;
+    let raw = cfg.get_string("wkas.pi.branch").ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // BORROW: `trimmed` is a borrowed slice of `raw`; we allocate an
+    // owned String to return an independent value whose lifetime is not
+    // tied to `raw`.
+    Some(trimmed.to_owned())
+}
+
+/// Resolve the PI working branch from git config, defaulting to `main`.
+///
+/// Reads the git config key `wkas.pi.branch` (trimmed). A missing key,
+/// empty or whitespace-only value, or any config-read error all resolve
+/// to `"main"`. The default covers the most common single-branch workflow
+/// so callers never need to handle an absent config entry explicitly.
+#[must_use]
+pub fn working_branch(repo: &Repository) -> String {
+    working_branch_config(repo).unwrap_or_else(|| "main".to_owned())
 }
 
 // ===========================================================================
@@ -986,4 +1018,57 @@ fn set_executable(_path: &Path) -> GitOpsResult<()> {
     // bit to set. Surfacing this as a NotSupported error would block
     // Windows users from installing the hook at all.
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use git2::Repository;
+    use tempfile::tempdir;
+
+    use super::working_branch;
+
+    /// Initialise a fresh git repo in `dir` with one commit. Configures
+    /// local `user.name`/`user.email` so libgit2 `commit()` succeeds without
+    /// relying on the host's global git config.
+    fn init_bare_repo(dir: &Path) -> Repository {
+        let repo = Repository::init(dir).expect("init");
+        let mut cfg = repo.config().expect("config");
+        cfg.set_str("user.name", "wkas-test").unwrap();
+        cfg.set_str("user.email", "wkas-test@invalid.local").unwrap();
+        drop(cfg);
+        // Plant an initial commit so HEAD is born (required for branch ops).
+        // Scope the tree/index borrows so they drop before `repo` is moved.
+        {
+            fs::write(dir.join("README.md"), "init\n").unwrap();
+            let mut idx = repo.index().expect("index");
+            idx.add_path(Path::new("README.md")).unwrap();
+            idx.write().unwrap();
+            let tree_oid = idx.write_tree().unwrap();
+            let tree = repo.find_tree(tree_oid).unwrap();
+            let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
+            repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[]).unwrap();
+        }
+        repo
+    }
+
+    #[test]
+    fn working_branch_defaults_to_main() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+        assert_eq!(working_branch(&repo), "main");
+    }
+
+    #[test]
+    fn working_branch_reads_config() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+        repo.config()
+            .unwrap()
+            .set_str("wkas.pi.branch", "dev")
+            .unwrap();
+        assert_eq!(working_branch(&repo), "dev");
+    }
 }

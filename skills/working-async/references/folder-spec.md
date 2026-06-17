@@ -52,11 +52,11 @@ itself — drafts, source files, datasets, manuscripts — lives at project
 root. `cycles/cycle-NNN/ARTIFACTS.md` references those project paths;
 threads never duplicate project content. See §10 for the boundary.
 
-**`__threads__/<topic>/` lives at project root on `main`**, exactly like
+**`__threads__/<topic>/` lives at project root on the PI working branch (default `main`; configurable via `wkas.pi.branch`)**, exactly like
 `__roadmap__/` and `__reports__/`. The four PI files (`STATUS.md`,
-`INTENT.md`, `INBOX.md`, `QUESTIONS.md`) are committed on `main` by
+`INTENT.md`, `INBOX.md`, `QUESTIONS.md`) are committed on the PI working branch by
 `wkas init`, so they are visible from any branch checkout — the PI's
-own working tree on `main`, or any worktree of `topic/<slug>` the
+own working tree on the PI working branch, or any worktree of `topic/<slug>` the
 runtime spawns to fire a cycle agent. There is no `.wkas/worktrees/`
 indirection: worktrees are runtime-owned, not `wkas`-owned (see
 [`git-discipline.md` §2 — Worktrees are runtime-owned](git-discipline.md#2-worktrees--runtime-owned-not-wkas-owned)).
@@ -66,13 +66,13 @@ indirection: worktrees are runtime-owned, not `wkas`-owned (see
 Each file has one canonical writer. Crossing the line silently corrupts
 state — the pre-commit hook will refuse such commits.
 
-PI edits happen at the project-root path on `main` (e.g.
+PI edits happen at the project-root path on the PI working branch (e.g.
 `<project>/__threads__/<slug>/INTENT.md`), in the PI's normal working
 tree. The PI never enters a worktree of `topic/<slug>`. The LLM cycle
 agent, by contrast, runs inside a worktree of `topic/<slug>` that the
 runtime spawned for the cycle (see `git-discipline.md` §2). Both sides
 see the same `__threads__/<slug>/` files because they are committed on
-`main` and inherited by `topic/<slug>`.
+the PI working branch and inherited by `topic/<slug>`.
 
 | File | PI writes | LLM writes |
 |------|-----------|------------|
@@ -89,7 +89,7 @@ INTENT.md is PI-write-only and the pre-commit hook enforces it on
 topic branches: any staged modification to
 `__threads__/<slug>/INTENT.md` from a `topic/*` HEAD is rejected with
 the `intent-write-on-topic` code. The LLM mutates intent only via
-`wkas ack` (signal classification on `main`) or escalates via `wkas
+`wkas ack` (signal classification on the PI working branch) or escalates via `wkas
 ask`; direct LLM edits would silently overwrite the resolution-shaped
 signal trail that `IntentRevised` keys off.
 

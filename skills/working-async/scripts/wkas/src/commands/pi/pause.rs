@@ -12,7 +12,7 @@ use git2::Repository;
 
 use crate::cli::OutputMode;
 use crate::commands::pi::state_change::{apply_state_change, print_state_change_summary};
-use crate::git_ops::assert_head_on_main;
+use crate::git_ops::assert_head_on_working_branch;
 use crate::identity::AuthorOverride;
 use crate::state::Trigger;
 use crate::ux::color::ColorConfig;
@@ -52,7 +52,7 @@ pub fn run_pause_as(
     // Branch-alignment gate: PI lifecycle mutations land on `main`.
     let repo = Repository::open(worktree_root)
         .with_context(|| format!("failed to open git repo at `{}`", worktree_root.display()))?;
-    assert_head_on_main(&repo)?;
+    assert_head_on_working_branch(&repo)?;
     let (from, to) = apply_state_change(worktree_root, topic, Trigger::WkasPause, author)?;
     print_state_change_summary("pause", topic, from, to, mode, color);
     Ok(())

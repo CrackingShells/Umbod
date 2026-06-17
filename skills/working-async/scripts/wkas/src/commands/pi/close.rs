@@ -10,7 +10,7 @@
 //! Earlier design sketches paired this handler with a `--no-ff` merge
 //! of `topic/<slug>` back into `main` at topic shutdown. That merge
 //! never landed: post-amendment-A1 the PI is already on `main` when
-//! invoking `wkas close` (see [`assert_head_on_main`]) and there is no
+//! invoking `wkas close` (see [`assert_head_on_working_branch`]) and there is no
 //! per-topic branch to fold in here — the cycle-boundary merge pair
 //! (`begin-cycle` pulls main, `finish-cycle` merges back) handles all
 //! topic↔main propagation. The shared
@@ -36,7 +36,7 @@ use git2::Repository;
 
 use crate::cli::OutputMode;
 use crate::commands::pi::state_change::{apply_state_change, print_state_change_summary};
-use crate::git_ops::assert_head_on_main;
+use crate::git_ops::assert_head_on_working_branch;
 use crate::identity::AuthorOverride;
 use crate::state::Trigger;
 use crate::ux::color::ColorConfig;
@@ -76,7 +76,7 @@ pub fn run_close_as(
     // Branch-alignment gate: PI lifecycle mutations land on `main`.
     let repo = Repository::open(worktree_root)
         .with_context(|| format!("failed to open git repo at `{}`", worktree_root.display()))?;
-    assert_head_on_main(&repo)?;
+    assert_head_on_working_branch(&repo)?;
     let (from, to) = apply_state_change(worktree_root, topic, Trigger::WkasClose, author)?;
     print_state_change_summary("close", topic, from, to, mode, color);
     Ok(())

@@ -545,3 +545,107 @@ fn begin_cycle_refuses_on_merge_conflict() {
         "diagnostic must name conflicting path; got: {msg}",
     );
 }
+
+// ---------------------------------------------------------------------------
+// Step 2 additions: configurable working branch for cycle merges
+// ---------------------------------------------------------------------------
+
+/// Set `wkas.pi.branch` in the repo's local git config.
+fn set_pi_branch_for_repo(dir: &std::path::Path, branch: &str) {
+    let repo = git2::Repository::open(dir).expect("open repo for config");
+    repo.config()
+        .expect("config")
+        .set_str("wkas.pi.branch", branch)
+        .expect("set wkas.pi.branch");
+}
+
+/// With `wkas.pi.branch = dev`, `begin-cycle` syncs FROM `dev` (not `main`)
+/// into `topic/<slug>`.
+///
+/// Setup:
+/// 1. Repo with initial commit. `wkas.pi.branch = dev`.
+/// 2. Scaffold topic on `main`, commit. Create both `dev` and `topic/alpha`
+///    from the same tip.
+/// 3. Advance `dev` with a new PI artefact commit AFTER the topic branch
+///    was cut.
+/// 4. Switch HEAD to `topic/alpha` and run `begin-cycle`.
+///
+/// Assert: `topic/alpha`'s tip is a descendant of `dev`'s tip (the PI
+/// artefact landed on the topic branch via the sync step, not from `main`).
+#[test]
+fn begin_cycle_syncs_from_configured_branch() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+    commit_workdir_for_sync(dir.path(), "test: scaffold topic alpha");
+
+    // Configure working branch to `dev` and create the `dev` branch at the
+    // current `main` tip (same state as `main` right now).
+    set_pi_branch_for_repo(dir.path(), "dev");
+    {
+        let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
+        repo.branch("dev", &head_commit, false).unwrap();
+    }
+
+    // Create `topic/alpha` from the current tip (same as `main` and `dev`).
+    checkout_topic_branch(&repo, "alpha");
+
+    // Switch HEAD to `dev` and commit a new PI artefact there.
+    repo.set_head("refs/heads/dev").unwrap();
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.force();
+    repo.checkout_head(Some(&mut co)).unwrap();
+    commit_one_file(
+        dir.path(),
+        "__threads__/alpha/INBOX.md",
+        "PI activity on dev branch\n",
+        "test: PI activity on dev",
+    );
+    let dev_tip = repo
+        .find_reference("refs/heads/dev")
+        .unwrap()
+        .peel_to_commit()
+        .unwrap()
+        .id();
+
+    // Switch HEAD back to `topic/alpha` and run begin-cycle.
+    repo.set_head("refs/heads/topic/alpha").unwrap();
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.force();
+    repo.checkout_head(Some(&mut co)).unwrap();
+
+    run_begin_cycle(
+        dir.path(),
+        "alpha",
+        false,
+        false,
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .expect("begin-cycle must succeed when syncing from configured dev branch");
+
+    // `topic/alpha` must be a descendant of `dev_tip` (the sync step pulled
+    // from `dev`, not from `main`).
+    let topic_tip = repo
+        .find_reference("refs/heads/topic/alpha")
+        .unwrap()
+        .peel_to_commit()
+        .unwrap()
+        .id();
+    let topic_descends =
+        topic_tip == dev_tip || repo.graph_descendant_of(topic_tip, dev_tip).unwrap_or(false);
+    assert!(
+        topic_descends,
+        "topic/alpha tip {topic_tip} must be a descendant of dev tip {dev_tip} \
+         (begin-cycle must sync from the configured working branch, not main)",
+    );
+
+    // The PI artefact from `dev` is visible in the working tree.
+    let inbox_after =
+        std::fs::read_to_string(dir.path().join("__threads__/alpha/INBOX.md"))
+            .expect("inbox must exist after begin-cycle sync");
+    assert!(
+        inbox_after.contains("PI activity on dev branch"),
+        "expected dev PI activity in topic worktree; got: {inbox_after}",
+    );
+}

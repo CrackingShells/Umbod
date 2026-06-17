@@ -20,7 +20,7 @@ see `wkas-patterns.md`. For canonical per-command CLI detail beyond
 
 ## 1. Branch hierarchy
 
-Three layers, narrowest scope wins. `main` is never modified by an LLM
+Three layers, narrowest scope wins. The PI working branch (default `main`; see `wkas.pi.branch`) is never modified by an LLM
 cycle directly; cycle work flows up via `--no-ff` merge so the
 research-narrative history is preserved.
 
@@ -38,13 +38,13 @@ gitGraph
 
 | Branch | Lifetime | Created by | Merged how |
 |--------|----------|------------|------------|
-| `main` | permanent | repo init | receives `--no-ff` merges from `topic/<slug>` on `wkas close` |
-| `topic/<slug>` | per topic | `wkas init <slug>` (off `main`) at first `begin-cycle` | merged `--no-ff` into `main` on `wkas close <slug>` |
+| `main` | permanent | repo init | receives `--no-ff` merges from `topic/<slug>` on `wkas close`; this is the default PI working branch — override per repo via `git config wkas.pi.branch <branch>` |
+| `topic/<slug>` | per topic | `wkas init <slug>` (off the PI working branch, default `main`) at first `begin-cycle` | merged `--no-ff` into the PI working branch on `wkas close <slug>` |
 | `topic/<slug>/roadmap/<roadmap-slug>` | optional, per roadmap | manual or `wkas roadmap branch` when a roadmap warrants isolation (e.g., parallel leaf execution) | merged `--no-ff` back into `topic/<slug>` |
 
 **`--no-ff` is non-negotiable.** A fast-forward erases the cycle topology;
 a `--no-ff` merge keeps the cycle tags discoverable as ancestors of a
-single merge commit on `main`. `wkas close` always passes `--no-ff`.
+single merge commit on the PI working branch. `wkas close` always passes `--no-ff`.
 
 ## 2. Worktrees — runtime-owned, not `wkas`-owned
 
@@ -58,7 +58,7 @@ carries `__threads__/<slug>/` directly — `wkas` does not maintain any
 worktree path under the project root.
 
 The topic branch's purpose is to isolate cycle commits in git history;
-`wkas close` merges `--no-ff` to main to fold the cycle history back into
+`wkas close` merges `--no-ff` to the PI working branch (default `main`; see `wkas.pi.branch`) to fold the cycle history back into
 the project narrative. Branch lifecycle is the only thing `wkas` owns
 about topology; tree provisioning is delegated to the runtime.
 
@@ -80,17 +80,17 @@ Responsibility split:
 
 | Concern | Owner |
 |---------|-------|
-| Create `topic/<slug>` branch off `main` | `wkas init` |
-| Scaffold `__threads__/<slug>/` on `main` and commit it | `wkas init` |
+| Create `topic/<slug>` branch off the PI working branch | `wkas init` |
+| Scaffold `__threads__/<slug>/` on the PI working branch and commit it | `wkas init` |
 | Create a worktree of `topic/<slug>` and `cd` the agent into it | runtime (Cowork / `claude --print` / cron) |
 | Tear down the runtime's worktree after the cycle | runtime |
-| Merge `topic/<slug>` `--no-ff` into `main` at close | `wkas close` |
+| Merge `topic/<slug>` `--no-ff` into the PI working branch at close | `wkas close` |
 | Delete the topic branch when fully merged | `wkas close` |
 
 If a future tool wants to manage worktrees on top of this, it can — but
 that is its concern, not `wkas`'s. The PI never enters a topic worktree;
-they edit on `main` and the runtime sees those edits because the four
-files were committed on `main` and inherited by `topic/<slug>`.
+they edit on the PI working branch and the runtime sees those edits because the four
+files were committed on the PI working branch and inherited by `topic/<slug>`.
 
 ## 3. Commits within a cycle
 
@@ -181,31 +181,32 @@ boundary marker.
 
 ## 4b. Cycle-boundary sync (`main ⇄ topic`)
 
-Cycles synchronize at their boundaries, symmetrically: `wkas
-begin-cycle` merges `main into topic/<slug>` before opening the cycle
-dir, and `wkas finish-cycle` merges `topic back to main` after the
-close commit + tag are stamped. Together these two steps guarantee
-every closed cycle propagates to `main` and every cycle the worker
+`main` here is the PI working branch (default `main`; configurable per repo
+via `git config wkas.pi.branch <branch>`). Cycles synchronize at their
+boundaries, symmetrically: `wkas begin-cycle` merges `<pi-branch> into
+topic/<slug>` before opening the cycle dir, and `wkas finish-cycle` merges
+`topic back to <pi-branch>` after the close commit + tag are stamped. Together these two steps guarantee
+every closed cycle propagates to `<pi-branch>` and every cycle the worker
 opens sees the freshest PI activity. Both call into the single shared
 `--no-ff` helper (`git_ops::merge_no_ff`), so the `--no-ff` discipline
 is one implementation, not two.
 
-| Boundary | Direction | Helper options | Outcome on `main`/`topic` |
+| Boundary | Direction | Helper options | Outcome on `<pi-branch>`/`topic` |
 |----------|-----------|----------------|---------------------------|
-| `wkas begin-cycle` | `main → topic/<slug>` | `ff_when_possible: true` | fast-forward when topic was strictly behind; merge commit on `topic` when divergent; no-op when `main` unchanged |
-| `wkas finish-cycle` | `topic/<slug> → main` | `ff_when_possible: false` | always a 2-parent merge commit on `main` — never a fast-forward, so each cycle is one inspectable merge in `main`'s log |
+| `wkas begin-cycle` | `<pi-branch> → topic/<slug>` | `ff_when_possible: true` | fast-forward when topic was strictly behind; merge commit on `topic` when divergent; no-op when `<pi-branch>` unchanged |
+| `wkas finish-cycle` | `topic/<slug> → <pi-branch>` | `ff_when_possible: false` | always a 2-parent merge commit on `<pi-branch>` — never a fast-forward, so each cycle is one inspectable merge in `<pi-branch>`'s log |
 
 **Refuse-on-conflict, no auto-resolution.** Both steps surface true
 content conflicts as `WkasError::Conflict` (`E_CONFLICT == 3`) with a
 diagnostic naming the offending paths. `begin-cycle` instructs the
 worker to resolve manually on `topic/<slug>` then re-run. `finish-cycle`
-instructs the PI to resolve manually on `main` then re-run; the close
+instructs the PI to resolve manually on the PI working branch then re-run; the close
 commit and cycle tag remain on `topic` while the conflict is
-outstanding, so `main` is never left in a half-merged state.
+outstanding, so the PI working branch is never left in a half-merged state.
 
 **Re-run safety for `finish-cycle`.** After a merge-back refusal, the
 cycle is final on `topic` (close commit stamped, tag attached). Re-running
-`wkas finish-cycle` after the PI resolves the conflict on `main` detects
+`wkas finish-cycle` after the PI resolves the conflict on the PI working branch detects
 the close-commit-plus-tag pair already exists for `cycle-NNN` and skips
 the L3 honesty-contract gate, the close commit, and the tag step — going
 straight to the merge-back retry. The cycle tag pointer is never

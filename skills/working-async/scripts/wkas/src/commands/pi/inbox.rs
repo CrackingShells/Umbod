@@ -47,7 +47,7 @@ use git2::Repository;
 use serde_json::json;
 
 use crate::cli::OutputMode;
-use crate::git_ops::assert_head_on_main;
+use crate::git_ops::assert_head_on_working_branch;
 use crate::topics::{append_inbox, enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
 use crate::ux::json::{render_summary, SummaryArgs};
@@ -81,7 +81,7 @@ pub fn run_inbox_append(
     // any I/O so a misplaced invocation never partially mutates state.
     let repo = Repository::open(worktree_root)
         .with_context(|| format!("failed to open git repo at `{}`", worktree_root.display()))?;
-    assert_head_on_main(&repo)?;
+    assert_head_on_working_branch(&repo)?;
 
     let topics = enumerate_topics(worktree_root).with_context(|| {
         format!(

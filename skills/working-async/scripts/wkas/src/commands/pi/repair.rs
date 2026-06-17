@@ -22,7 +22,7 @@ use git2::Repository;
 use serde::Serialize;
 
 use crate::cli::OutputMode;
-use crate::git_ops::assert_head_on_main;
+use crate::git_ops::assert_head_on_working_branch;
 use crate::ux::color::ColorConfig;
 use crate::ux::render::doc::{Block, Document, Field, Severity};
 use crate::ux::render::human::HumanRenderer;
@@ -182,7 +182,7 @@ pub fn run_repair_to_with_mode<W: std::io::Write>(
     // "nothing to repair" no-op.
     let repo = Repository::open(project_root)
         .with_context(|| format!("failed to open git repo at `{}`", project_root.display()))?;
-    assert_head_on_main(&repo)?;
+    assert_head_on_working_branch(&repo)?;
     let reports = validate_project(project_root)
         .with_context(|| format!("validation failed at `{}`", project_root.display()))?;
     let report = reports

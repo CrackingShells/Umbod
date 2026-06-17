@@ -207,3 +207,165 @@ fn pi_repair_refuses_on_topic_branch() {
         .expect_err("repair must refuse off main");
     assert_refused_on_main(&err, "repair");
 }
+
+// ---------------------------------------------------------------------------
+// Step 1 additions: configurable working branch
+// ---------------------------------------------------------------------------
+
+/// Set `wkas.pi.branch` in the repo's git config.
+fn set_pi_branch(dir: &Path, branch: &str) {
+    let repo = Repository::open(dir).expect("open repo for config");
+    repo.config()
+        .expect("config")
+        .set_str("wkas.pi.branch", branch)
+        .expect("set wkas.pi.branch");
+}
+
+/// Create the named branch at the current HEAD and check it out.
+fn create_and_checkout_branch(dir: &Path, branch: &str) {
+    let repo = Repository::open(dir).expect("open repo");
+    let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
+    if repo.find_branch(branch, git2::BranchType::Local).is_err() {
+        repo.branch(branch, &head_commit, false).unwrap();
+    }
+    let branch_ref = format!("refs/heads/{branch}");
+    repo.set_head(&branch_ref).expect("set HEAD to branch");
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.force();
+    repo.checkout_head(Some(&mut co))
+        .expect("checkout branch HEAD");
+}
+
+/// When `wkas.pi.branch = dev`, an `inbox` command succeeds on `dev` and
+/// is `E_REFUSED` (exit 7 / [`WkasError::Refused`]) on `main`.
+///
+/// Asserts:
+/// - HEAD on `dev` → `run_inbox_append` returns `Ok`.
+/// - HEAD on `main` → returns `Err(WkasError::Refused)` naming `dev`.
+#[test]
+fn gate_honors_configured_branch() {
+    if !git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+
+    // Scaffold a topic on `main` so the PI files exist.
+    run_init(
+        "cfg-topic",
+        dir.path(),
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .expect("init on main must succeed");
+
+    // Configure working branch to `dev`.
+    set_pi_branch(dir.path(), "dev");
+
+    // Create and check out `dev` from the current HEAD (post-init main tip).
+    create_and_checkout_branch(dir.path(), "dev");
+
+    // On `dev` → must succeed.
+    run_inbox_append(
+        "cfg-topic",
+        "test note",
+        None,
+        dir.path(),
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .expect("inbox must succeed on the configured working branch (dev)");
+
+    // Check out `main` — PI command must now be refused because the
+    // working branch is `dev`, not `main`.
+    create_and_checkout_branch(dir.path(), "main");
+    // Ensure HEAD is actually on main now.
+    {
+        let r = repo.head().unwrap();
+        assert_eq!(
+            r.shorthand(),
+            Some("main"),
+            "HEAD must be on main before the refusal check"
+        );
+    }
+
+    let err = run_inbox_append(
+        "cfg-topic",
+        "second note",
+        None,
+        dir.path(),
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .expect_err("inbox must refuse on main when working branch is dev");
+
+    // Refusal must name the configured branch (`dev`), not `main`.
+    let refused = err
+        .chain()
+        .find_map(|e| e.downcast_ref::<WkasError>())
+        .unwrap_or_else(|| panic!("expected WkasError in chain, got: {err}"));
+    assert!(
+        matches!(refused, WkasError::Refused(_)),
+        "expected WkasError::Refused, got: {refused:?}"
+    );
+    let msg = refused.to_string();
+    assert!(
+        msg.contains("dev"),
+        "refusal must name the configured branch `dev`; got: {msg}"
+    );
+
+    // Drop the repo borrow so the `tempdir` does not assert on cleanup.
+    drop(repo);
+}
+
+/// When `wkas.pi.branch` is NOT set, PI commands succeed on `main` and
+/// are refused on `topic/<slug>` — the default-`main` behaviour is
+/// preserved exactly.
+///
+/// Asserts:
+/// - No git config key set → `run_inbox_append` succeeds on `main`.
+/// - HEAD on `topic/<slug>` → refused, diagnostic names `main`.
+#[test]
+fn gate_defaults_to_main_when_unset() {
+    if !git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+
+    run_init(
+        "default-topic",
+        dir.path(),
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .expect("init must succeed");
+
+    // No `wkas.pi.branch` set — HEAD is on `main` after init → must succeed.
+    run_inbox_append(
+        "default-topic",
+        "note on main",
+        None,
+        dir.path(),
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .expect("inbox must succeed on main when wkas.pi.branch is unset");
+
+    // Check out `topic/<slug>` — must be refused naming `main`.
+    checkout_topic_branch(dir.path(), "default-topic");
+
+    let err = run_inbox_append(
+        "default-topic",
+        "note on topic",
+        None,
+        dir.path(),
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .expect_err("inbox must refuse on topic branch when working branch defaults to main");
+
+    assert_refused_on_main(&err, "inbox");
+}

@@ -83,6 +83,11 @@ neutral `wkas` identity (never the PI's, who signs with git `user.*`).
 Full model + the `--author` override: `references/wkas-patterns.md` §0
 and `scripts/wkas/docs/cli.md` ("Commit authorship").
 
+If the repo's PI integration branch is not `main`, set `wkas.pi.branch`
+once: `git config --local wkas.pi.branch dev`. This governs the PI HEAD
+gate on every PI command, `wkas init`, and the cycle-boundary merges.
+Default is `main`; see `scripts/wkas/docs/cli.md` ("PI working branch").
+
 ## Navigation
 
 References are organised by *when to read*. Operational refs are read on
