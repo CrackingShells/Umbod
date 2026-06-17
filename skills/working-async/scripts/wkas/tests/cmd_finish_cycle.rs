@@ -1005,3 +1005,96 @@ fn finish_cycle_resumes_merge_after_pi_resolves_conflict() {
         "merge-back must be a no-op when topic is already on main"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Step 2 addition: configurable working branch for cycle merge-back
+// ---------------------------------------------------------------------------
+
+/// Resolve the tip OID of a named local branch.
+fn branch_tip(repo: &Repository, branch: &str) -> git2::Oid {
+    repo.find_reference(&format!("refs/heads/{branch}"))
+        .unwrap_or_else(|_| panic!("branch `{branch}` must exist"))
+        .peel_to_commit()
+        .unwrap()
+        .id()
+}
+
+/// With `wkas.pi.branch = dev`, `finish-cycle` merges the topic BACK INTO
+/// `dev` (not `main`).
+///
+/// Setup:
+/// 1. Repo with initial commit. `wkas.pi.branch = dev`.
+/// 2. Create `dev` branch at the initial tip.
+/// 3. Scaffold topic and commit the scaffold ON `dev`.
+/// 4. Create `topic/alpha` from `dev`'s tip, switch HEAD to it.
+/// 5. Run `begin-cycle` (which syncs from `dev`).
+/// 6. Run `finish-cycle`.
+///
+/// Asserts:
+/// - `dev`'s tip advanced (a merge commit was made on `dev`).
+/// - `dev`'s new tip is a 2-parent merge commit.
+/// - `main` is UNCHANGED (the merge went to `dev`, not `main`).
+#[test]
+fn finish_cycle_merges_back_to_configured_branch() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+
+    // Configure working branch to `dev` and create the `dev` branch from the
+    // initial commit so we can scaffold the topic there.
+    repo.config()
+        .expect("config")
+        .set_str("wkas.pi.branch", "dev")
+        .expect("set wkas.pi.branch");
+    {
+        let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
+        repo.branch("dev", &head_commit, false).unwrap();
+    }
+
+    // Switch HEAD to `dev` and scaffold the topic there (scaffold_topic_in_main
+    // uses `dir.path()` as the worktree root; the branch HEAD is what matters).
+    repo.set_head("refs/heads/dev").unwrap();
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.force();
+    repo.checkout_head(Some(&mut co)).unwrap();
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+
+    // `scaffold_topic_in_main` commits the scaffold; after it, `dev` has
+    // the topic files. Create `topic/alpha` from `dev`'s current tip and
+    // switch to it.
+    checkout_topic_branch(&repo, "alpha");
+
+    let main_before = branch_tip(&repo, "main");
+    let dev_before = branch_tip(&repo, "dev");
+
+    // Drive the full begin → finish pipeline.
+    run_begin_cycle(
+        dir.path(),
+        "alpha",
+        false,
+        false,
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .expect("begin-cycle must succeed");
+
+    let worklog = write_worklog(dir.path());
+    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    run_finish_cycle(&args, dir.path()).expect("finish-cycle must succeed");
+
+    // `dev` must have advanced to a 2-parent merge commit.
+    let dev_after = branch_tip(&repo, "dev");
+    assert_ne!(dev_before, dev_after, "dev must have advanced via merge-back");
+    let merge_commit = repo.find_commit(dev_after).unwrap();
+    assert_eq!(
+        merge_commit.parent_count(),
+        2,
+        "dev tip must be a 2-parent merge commit after finish-cycle"
+    );
+
+    // `main` must be UNCHANGED — the merge went to `dev`, not `main`.
+    assert_eq!(
+        main_before,
+        branch_tip(&repo, "main"),
+        "main must not move when wkas.pi.branch = dev and finish-cycle merges to dev"
+    );
+}
