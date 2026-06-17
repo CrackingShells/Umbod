@@ -160,49 +160,53 @@ pub fn run_begin_cycle_as(
     let sig = agent_signature(&repo, author)
         .with_context(|| "begin-cycle: failed to resolve agent commit signature")?;
 
-    // ---- Cycle-boundary sync: pull main into topic ------------------------
+    // Resolve the configured PI branch once — used as the merge SOURCE
+    // and in every advisory/diagnostic below.
+    let pi_branch = crate::git_ops::working_branch(&repo);
+
+    // ---- Cycle-boundary sync: pull PI branch into topic ------------------
     //
     // Symmetric counterpart to the merge-back step in `finish-cycle`:
     // before any cycle-dir mutation, fast-forward (or merge-commit)
-    // any PI activity that landed on `main` since the last cycle into
-    // the topic branch. The worker sees its current cycle on top of
+    // any PI activity that landed on the PI branch since the last cycle
+    // into the topic branch. The worker sees its current cycle on top of
     // the freshest PI state.
     //
     // `ff_when_possible: true` because the typical shape is "PI
-    // committed once on main, topic has done nothing yet" — strictly
-    // ff-able. On real divergence the helper materialises a merge
-    // commit. Conflicts surface as a typed `MergeConflict { paths }`
+    // committed once on the PI branch, topic has done nothing yet" —
+    // strictly ff-able. On real divergence the helper materialises a
+    // merge commit. Conflicts surface as a typed `MergeConflict { paths }`
     // which we render into a `WkasError::Conflict` diagnostic that
     // names the offending paths so the PI can resolve and re-run.
     let topic_branch = format!("topic/{slug}", slug = resolved.slug);
     match merge_no_ff(
         &repo,
-        "main",
+        &pi_branch,
         &topic_branch,
         MergeOptions {
             ff_when_possible: true,
             commit_message_template: Some(format!(
-                "Merge main into {topic_branch} (begin-cycle sync)"
+                "Merge {pi_branch} into {topic_branch} (begin-cycle sync)"
             )),
         },
         &sig,
     )
-    .with_context(|| format!("begin-cycle: failed to sync main into `{topic_branch}`"))?
+    .with_context(|| format!("begin-cycle: failed to sync `{pi_branch}` into `{topic_branch}`"))?
     {
         Ok(MergeOutcome::FastForwarded) => {
             eprintln!(
                 "wkas: begin-cycle: fast-forwarded `{topic_branch}` with new \
-                 PI activity from `main`"
+                 PI activity from `{pi_branch}`"
             );
         }
         Ok(MergeOutcome::MergeCommitMade { oid }) => {
             eprintln!(
-                "wkas: begin-cycle: merged `main` into `{topic_branch}` ({oid})"
+                "wkas: begin-cycle: merged `{pi_branch}` into `{topic_branch}` ({oid})"
             );
         }
         Ok(MergeOutcome::NoOp) => {
-            // EXPLICIT: silent continuation — `main` hasn't moved since
-            // the last cycle synced it; nothing to advertise.
+            // EXPLICIT: silent continuation — `{pi_branch}` hasn't moved
+            // since the last cycle synced it; nothing to advertise.
         }
         Err(conflict) => {
             let paths_joined = conflict
@@ -212,7 +216,7 @@ pub fn run_begin_cycle_as(
                 .collect::<Vec<_>>()
                 .join(", ");
             return Err(WkasError::Conflict(format!(
-                "begin-cycle: `main` has diverged from `{topic_branch}` in \
+                "begin-cycle: `{pi_branch}` has diverged from `{topic_branch}` in \
                  conflicting ways on {paths_joined} — resolve manually, \
                  then re-run `wkas begin-cycle`"
             ))
