@@ -169,6 +169,33 @@ pub fn assert_head_on_main(repo: &Repository) -> Result<()> {
     .into())
 }
 
+/// Read `wkas.pi.branch` from git config. Returns `None` when the key is
+/// absent, the config cannot be opened, the value is not valid UTF-8,
+/// or the trimmed value is empty.
+fn working_branch_config(repo: &Repository) -> Option<String> {
+    let cfg = repo.config().ok()?;
+    let raw = cfg.get_string("wkas.pi.branch").ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // BORROW: `trimmed` is a borrowed slice of `raw`; we allocate an
+    // owned String to return an independent value whose lifetime is not
+    // tied to `raw`.
+    Some(trimmed.to_owned())
+}
+
+/// Resolve the PI working branch from git config, defaulting to `main`.
+///
+/// Reads the git config key `wkas.pi.branch` (trimmed). A missing key,
+/// empty or whitespace-only value, or any config-read error all resolve
+/// to `"main"`. The default covers the most common single-branch workflow
+/// so callers never need to handle an absent config entry explicitly.
+#[must_use]
+pub fn working_branch(repo: &Repository) -> String {
+    working_branch_config(repo).unwrap_or_else(|| "main".to_owned())
+}
+
 // ===========================================================================
 // Step 2: Snapshot refs for `wkas diff`
 // ===========================================================================
@@ -986,4 +1013,57 @@ fn set_executable(_path: &Path) -> GitOpsResult<()> {
     // bit to set. Surfacing this as a NotSupported error would block
     // Windows users from installing the hook at all.
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use git2::Repository;
+    use tempfile::tempdir;
+
+    use super::working_branch;
+
+    /// Initialise a fresh git repo in `dir` with one commit. Configures
+    /// local `user.name`/`user.email` so libgit2 `commit()` succeeds without
+    /// relying on the host's global git config.
+    fn init_bare_repo(dir: &Path) -> Repository {
+        let repo = Repository::init(dir).expect("init");
+        let mut cfg = repo.config().expect("config");
+        cfg.set_str("user.name", "wkas-test").unwrap();
+        cfg.set_str("user.email", "wkas-test@invalid.local").unwrap();
+        drop(cfg);
+        // Plant an initial commit so HEAD is born (required for branch ops).
+        // Scope the tree/index borrows so they drop before `repo` is moved.
+        {
+            fs::write(dir.join("README.md"), "init\n").unwrap();
+            let mut idx = repo.index().expect("index");
+            idx.add_path(Path::new("README.md")).unwrap();
+            idx.write().unwrap();
+            let tree_oid = idx.write_tree().unwrap();
+            let tree = repo.find_tree(tree_oid).unwrap();
+            let sig = git2::Signature::now("wkas-test", "wkas-test@invalid.local").unwrap();
+            repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[]).unwrap();
+        }
+        repo
+    }
+
+    #[test]
+    fn working_branch_defaults_to_main() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+        assert_eq!(working_branch(&repo), "main");
+    }
+
+    #[test]
+    fn working_branch_reads_config() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+        repo.config()
+            .unwrap()
+            .set_str("wkas.pi.branch", "dev")
+            .unwrap();
+        assert_eq!(working_branch(&repo), "dev");
+    }
 }
