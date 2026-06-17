@@ -452,39 +452,42 @@ fn merge_back_to_main_or_refuse(
     cycle: u32,
     sig: &git2::Signature<'_>,
 ) -> Result<()> {
+    // Resolve the configured PI branch once — used as the merge TARGET
+    // and in every advisory/diagnostic below.
+    let branch = crate::git_ops::working_branch(repo);
     let topic_branch = format!("topic/{slug}");
-    let template = format!("Merge {topic_branch} into main (close cycle-{cycle:03})");
+    let template = format!("Merge {topic_branch} into {branch} (close cycle-{cycle:03})");
     match merge_no_ff(
         repo,
         &topic_branch,
-        "main",
+        &branch,
         MergeOptions {
             ff_when_possible: false,
             commit_message_template: Some(template),
         },
         sig,
     )
-    .with_context(|| format!("finish-cycle: failed to merge `{topic_branch}` into `main`"))?
+    .with_context(|| format!("finish-cycle: failed to merge `{topic_branch}` into `{branch}`"))?
     {
         Ok(MergeOutcome::FastForwarded) => {
             // UNREACHABLE in practice: `ff_when_possible: false` forces
             // a merge commit. We log defensively so a future relaxation
             // surfaces in stderr rather than going unnoticed.
             eprintln!(
-                "wkas: finish-cycle: fast-forwarded `main` to `{topic_branch}` \
+                "wkas: finish-cycle: fast-forwarded `{branch}` to `{topic_branch}` \
                  (unexpected — ff was not requested)"
             );
             Ok(())
         }
         Ok(MergeOutcome::MergeCommitMade { oid }) => {
             eprintln!(
-                "wkas: finish-cycle: merged `{topic_branch}` into `main` ({oid})"
+                "wkas: finish-cycle: merged `{topic_branch}` into `{branch}` ({oid})"
             );
             Ok(())
         }
         Ok(MergeOutcome::NoOp) => {
-            // `main` is already a descendant of topic — typical only
-            // when the close commit produced no new content (a rare
+            // The PI branch is already a descendant of topic — typical
+            // only when the close commit produced no new content (a rare
             // shape with `--no-tag` retries). Silent continuation.
             Ok(())
         }
@@ -496,9 +499,9 @@ fn merge_back_to_main_or_refuse(
                 .collect::<Vec<_>>()
                 .join(", ");
             Err(WkasError::Conflict(format!(
-                "finish-cycle: merge of `{topic_branch}` into `main` conflicts on \
+                "finish-cycle: merge of `{topic_branch}` into `{branch}` conflicts on \
                  {paths_joined}; close commit + tag remain on `{topic_branch}`. \
-                 Resolve on `main` manually, then re-run `wkas finish-cycle` to \
+                 Resolve on `{branch}` manually, then re-run `wkas finish-cycle` to \
                  complete the merge"
             ))
             .into())
