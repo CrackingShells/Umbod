@@ -38,8 +38,8 @@ gitGraph
 
 | Branch | Lifetime | Created by | Merged how |
 |--------|----------|------------|------------|
-| `main` | permanent | repo init | receives `--no-ff` merges from `topic/<slug>` on `wkas close` |
-| `topic/<slug>` | per topic | `wkas init <slug>` (off `main`) at first `begin-cycle` | merged `--no-ff` into `main` on `wkas close <slug>` |
+| `main` | permanent | repo init | receives `--no-ff` merges from `topic/<slug>` on `wkas close`; this is the default PI working branch — override per repo via `git config wkas.pi.branch <branch>` |
+| `topic/<slug>` | per topic | `wkas init <slug>` (off the PI working branch, default `main`) at first `begin-cycle` | merged `--no-ff` into the PI working branch on `wkas close <slug>` |
 | `topic/<slug>/roadmap/<roadmap-slug>` | optional, per roadmap | manual or `wkas roadmap branch` when a roadmap warrants isolation (e.g., parallel leaf execution) | merged `--no-ff` back into `topic/<slug>` |
 
 **`--no-ff` is non-negotiable.** A fast-forward erases the cycle topology;
@@ -181,10 +181,11 @@ boundary marker.
 
 ## 4b. Cycle-boundary sync (`main ⇄ topic`)
 
-Cycles synchronize at their boundaries, symmetrically: `wkas
-begin-cycle` merges `main into topic/<slug>` before opening the cycle
-dir, and `wkas finish-cycle` merges `topic back to main` after the
-close commit + tag are stamped. Together these two steps guarantee
+`main` here is the PI working branch (default `main`; configurable per repo
+via `git config wkas.pi.branch <branch>`). Cycles synchronize at their
+boundaries, symmetrically: `wkas begin-cycle` merges `<pi-branch> into
+topic/<slug>` before opening the cycle dir, and `wkas finish-cycle` merges
+`topic back to <pi-branch>` after the close commit + tag are stamped. Together these two steps guarantee
 every closed cycle propagates to `main` and every cycle the worker
 opens sees the freshest PI activity. Both call into the single shared
 `--no-ff` helper (`git_ops::merge_no_ff`), so the `--no-ff` discipline

@@ -22,6 +22,23 @@ useful from either side (`validate`, `log`, `search-reports`, `questions`,
 `status`, `show`); each is listed under its primary clap heading and
 marked `Shared` in the quick-reference table below.
 
+## PI working branch (`wkas.pi.branch`)
+
+The branch that `wkas` treats as the PI's canonical checkout is configurable
+per repo via the git config key `wkas.pi.branch` (default: `main`). Set it
+with `git config wkas.pi.branch dev` to switch a repo whose integration
+branch is `dev` rather than `main`. This mirrors the `wkas.agent.*`
+per-repo pattern for agent identity. The setting governs:
+
+- **PI HEAD gate**: `ack`, `inbox`, `pause`, `resume`, `reopen`, `close`,
+  `priority`, `repair`, and `questions` (write mode) all require HEAD to be
+  on the PI working branch; invoking from a `topic/<slug>` worktree is
+  refused.
+- **`wkas init`**: scaffolds the topic files on the PI working branch and
+  cuts `topic/<slug>` from it.
+- **Cycle-boundary merges**: `begin-cycle` syncs `<pi-branch> → topic/<slug>`;
+  `finish-cycle` merges `topic/<slug> → <pi-branch>`.
+
 ## Contents
 
 - 1. Quick reference
@@ -40,7 +57,7 @@ tagged Shared are intended to be useful to both.
 
 | Command | Audience | Purpose |
 |---|---|---|
-| `init` | PI | Scaffold a new topic dir on `main` and cut `topic/<slug>`. |
+| `init` | PI | Scaffold a new topic dir on the PI working branch (default `main`) and cut `topic/<slug>`. |
 | `pause` | PI | Park an active topic so it is skipped on `wake`. |
 | `resume` | PI | Re-enter from `paused` or `stalled`. |
 | `reopen` | PI | Re-enter a `closed` topic (requires `--confirm`). |
@@ -251,8 +268,8 @@ a flag on the current `wkas init` command line.)
 
 **Behavior**: Sets `state: paused` in `STATUS.md`. The next `wkas wake`
 will skip the topic entirely. PI intent only — no cycle-time effects on
-the substrate. Must run on `main` (the protocol-canonical PI files
-live there); invoking from a `topic/<slug>` worktree is refused.
+the substrate. Must run on the PI working branch (default `main`; see
+`wkas.pi.branch`); invoking from a `topic/<slug>` worktree is refused.
 
 **Flags**: none.
 
@@ -277,8 +294,9 @@ live there); invoking from a `topic/<slug>` worktree is refused.
 **Behavior**: Flips `state: paused → active` or `state: stalled → active`.
 This is the *only* exit from `stalled` — there is no auto-flip out of
 stalled, by design (the deferred-decision brake; see `../../../references/folder-spec.md` §5).
-Resets the per-topic stall counter. Must run on `main`; invoking from
-a `topic/<slug>` worktree is refused.
+Resets the per-topic stall counter. Must run on the PI working branch
+(default `main`; see `wkas.pi.branch`); invoking from a `topic/<slug>`
+worktree is refused.
 
 **Flags**: none.
 
@@ -302,11 +320,12 @@ a `topic/<slug>` worktree is refused.
 
 **Behavior**: Flips `state: closed → active`. `--confirm` is required
 because reopening a closed topic crosses a deliberate boundary (the topic
-branch was already merged into `main` at close). If the topic branch was
-deleted at close, `wkas reopen` re-creates `topic/<slug>` off `main` so
-future cycle commits have a place to land. Worktree provisioning, as
-elsewhere, is the runtime's concern. Must run on `main`; invoking
-from a `topic/<slug>` worktree is refused.
+branch was already merged into the PI working branch at close). If the topic
+branch was deleted at close, `wkas reopen` re-creates `topic/<slug>` off the
+PI working branch so future cycle commits have a place to land. Worktree
+provisioning, as elsewhere, is the runtime's concern. Must run on the PI
+working branch (default `main`; see `wkas.pi.branch`); invoking from a
+`topic/<slug>` worktree is refused.
 
 **Flags**:
 - `--confirm`: required acknowledgement that reopen is intentional.
@@ -330,12 +349,13 @@ from a `topic/<slug>` worktree is refused.
 **Synopsis**: `wkas close <topic>`
 
 **Behavior**: Sets `state: closed`; runs a `--no-ff` merge of
-`topic/<slug>` into `main` (preserving the cycle topology); on a clean
-merge, deletes the topic branch. The runtime is responsible for
+`topic/<slug>` into the PI working branch (preserving the cycle topology);
+on a clean merge, deletes the topic branch. The runtime is responsible for
 cleaning up its own worktree of `topic/<slug>` if it created one;
 `wkas close` does not remove worktrees. Prompts (or refuses, in
-`--json` mode) if the topic was very recently active. Must run on
-`main`; invoking from a `topic/<slug>` worktree is refused.
+`--json` mode) if the topic was very recently active. Must run on the
+PI working branch (default `main`; see `wkas.pi.branch`); invoking from
+a `topic/<slug>` worktree is refused.
 
 **Flags**: none on the current surface.
 
