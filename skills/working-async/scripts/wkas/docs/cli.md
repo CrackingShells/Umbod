@@ -61,7 +61,7 @@ tagged Shared are intended to be useful to both.
 | `pause` | PI | Park an active topic so it is skipped on `wake`. |
 | `resume` | PI | Re-enter from `paused` or `stalled`. |
 | `reopen` | PI | Re-enter a `closed` topic (requires `--confirm`). |
-| `close` | PI | Mark a topic done; merge `topic/<slug>` into `main`. |
+| `close` | PI | Mark a topic done; merge `topic/<slug>` into the PI working branch. |
 | `priority` | PI | Set `priority: high|normal|low` in STATUS. |
 | `status` | PI | Per-topic dashboard ("morning-coffee command"). |
 | `show` | PI | Full STATUS, latest cycle outcome, open Qs, recent commits. |
@@ -225,20 +225,21 @@ directly and use whatever Conventional Commits type fits the change
 
 **Behavior**: Scaffolds the four PI files (`STATUS.md`, `INTENT.md`,
 `INBOX.md`, `QUESTIONS.md`) into `<project>/__threads__/<slug>/` on
-`main`, alongside an empty `cycles/` directory; commits them on `main`
-with `feat(<slug>): scaffold topic`; creates `topic/<slug>` from `main`
-HEAD; on first project use installs the pre-commit hook and pins the
-snapshot ref namespace via
+the PI working branch (default `main`; see `wkas.pi.branch`), alongside
+an empty `cycles/` directory; commits them on the PI working branch with
+`feat(<slug>): scaffold topic`; creates `topic/<slug>` from the PI
+working branch HEAD; on first project use installs the pre-commit hook
+and pins the snapshot ref namespace via
 `gc.reflogExpireUnreachable.refs/wkas/snapshots = never`. The slug must
 be kebab-case and unique under `__threads__/`.
 
 `wkas init` does **not** provision a worktree of `topic/<slug>`. The
 runtime that fires the cycle agent (Cowork / `claude --print` / cron)
 provisions its own worktree at a path of its choosing when it
-dispatches the agent (see `../../../references/git-discipline.md` §2). On `main`, the four files are
-visible to the PI directly; on `topic/<slug>` (and any worktree of it
-the runtime spawns), the same files are inherited from the scaffold
-commit.
+dispatches the agent (see `../../../references/git-discipline.md` §2). On the PI working branch,
+the four files are visible to the PI directly; on `topic/<slug>` (and
+any worktree of it the runtime spawns), the same files are inherited
+from the scaffold commit.
 
 **Flags**:
 - `--author "Name <email>"`: override the commit author (default: git `user.*`). See "Commit authorship" above.
@@ -276,7 +277,7 @@ the substrate. Must run on the PI working branch (default `main`; see
 **Exit codes**:
 - 0: paused.
 - 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): topic is `closed` (use `wkas reopen --confirm` first), or invoked off `main`.
+- 7 (`E_REFUSED`): topic is `closed` (use `wkas reopen --confirm` first), or invoked off the PI working branch.
 
 **Examples**:
 
@@ -303,7 +304,7 @@ worktree is refused.
 **Exit codes**:
 - 0: resumed.
 - 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): topic is not in `paused` or `stalled` (would be a no-op), or invoked off `main`.
+- 7 (`E_REFUSED`): topic is not in `paused` or `stalled` (would be a no-op), or invoked off the PI working branch.
 
 **Examples**:
 
@@ -333,7 +334,7 @@ working branch (default `main`; see `wkas.pi.branch`); invoking from a
 **Exit codes**:
 - 0: reopened.
 - 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): `--confirm` missing, topic is not `closed`, or invoked off `main`.
+- 7 (`E_REFUSED`): `--confirm` missing, topic is not `closed`, or invoked off the PI working branch.
 
 **Examples**:
 
@@ -361,9 +362,9 @@ a `topic/<slug>` worktree is refused.
 
 **Exit codes**:
 - 0: closed and merged.
-- 3 (`E_CONFLICT`): merge conflict on `--no-ff` into `main`.
+- 3 (`E_CONFLICT`): merge conflict on `--no-ff` into the PI working branch.
 - 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): topic was already closed, `main` is dirty, or invoked off `main`.
+- 7 (`E_REFUSED`): topic was already closed, the PI working branch is dirty, or invoked off the PI working branch.
 
 **Examples**:
 
@@ -381,15 +382,16 @@ ownership: runtime, not `wkas`).
 
 **Behavior**: Updates `priority:` in `STATUS.md`. The new value drives
 topic-selection ranking on the next `wkas wake` — there is no in-flight
-rebalance of an active cycle. Must run on `main`; invoking from a
-`topic/<slug>` worktree is refused.
+rebalance of an active cycle. Must run on the PI working branch (default
+`main`; see `wkas.pi.branch`); invoking from a `topic/<slug>` worktree is
+refused.
 
 **Flags**: none. The level is a positional `value_enum`.
 
 **Exit codes**:
 - 0: priority updated.
 - 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): invoked off `main`.
+- 7 (`E_REFUSED`): invoked off the PI working branch.
 - 8 (`E_ARGUMENT`): level not one of `high`/`normal`/`low`.
 
 **Examples**:
@@ -502,7 +504,7 @@ staging guard, and the post-hoc cycle immutability digest:
   (`tagged-cycle-staged`) — finalized cycles are append-only
 - **NEW**: INTENT.md staged on a `topic/*` branch
   (`intent-write-on-topic`) — INTENT.md is PI-write-only; mutate via
-  `wkas ack` on `main`, or escalate via `wkas ask`
+  `wkas ack` on the PI working branch, or escalate via `wkas ask`
 
 Read-only by default. With `--fix --confirm` performs *narrow*
 schema-level repairs: missing `*answer:*` line, drifted `topic` field,
@@ -517,7 +519,7 @@ and at `wkas begin-cycle` (refuse-to-overwrite path); recovery from an
 interrupted finalize uses `wkas begin-cycle --resume` or `wkas
 abort-cycle`. Branch alignment is also *not* checked here — that
 precondition lives in `wkas begin-cycle` (the moment misalignment
-matters), so PI commits from `main` no longer trip the pre-commit hook.
+matters), so PI commits from the PI working branch no longer trip the pre-commit hook.
 
 **Flags**:
 - `--fix`: apply schema-level repairs (requires `--confirm`).
@@ -546,8 +548,9 @@ matters), so PI commits from `main` no longer trip the pre-commit hook.
 
 **Behavior**: Last-resort, per-topic schema repair. Runs the same narrow
 fixes as `validate --fix` but scoped to one topic. Dry-run by default —
-prints the planned changes. `--confirm` applies them. Must run on
-`main`; invoking from a `topic/<slug>` worktree is refused.
+prints the planned changes. `--confirm` applies them. Must run on the PI
+working branch (default `main`; see `wkas.pi.branch`); invoking from a
+`topic/<slug>` worktree is refused.
 
 **Flags**:
 - `--confirm`: apply the repair (without it, prints the plan and exits 0).
@@ -555,7 +558,7 @@ prints the planned changes. `--confirm` applies them. Must run on
 **Exit codes**:
 - 0: dry-run printed, or repair applied.
 - 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): nothing to repair, violation outside repair scope, or invoked off `main`.
+- 7 (`E_REFUSED`): nothing to repair, violation outside repair scope, or invoked off the PI working branch.
 
 **Examples**:
 
@@ -646,20 +649,21 @@ If any of `STATUS.md` / `INTENT.md` / `INBOX.md` / `QUESTIONS.md` differs
 from `HEAD` (because the PI revised intent or appended to the inbox in the
 same edit pass that produced the ack — and, for a `needs-pi-review` topic,
 the `→ pi-reviewed` STATUS write itself), `wkas ack` commits those four
-files on `main` with an auto-generated `pi-ack(<slug>): <summary>`
-Conventional Commits message. The commit step is idempotent: multiple
-back-to-back runs without intervening edits create at most one commit.
+files on the PI working branch (default `main`; see `wkas.pi.branch`) with
+an auto-generated `pi-ack(<slug>): <summary>` Conventional Commits message.
+The commit step is idempotent: multiple back-to-back runs without intervening
+edits create at most one commit.
 
 `pi-ack` commits are searchable with `git log --grep='^pi-ack' --oneline`
 (see the Commit conventions section above) so the PI's review trail is
-discoverable from git history alone. Must run on `main`; invoking from
-a `topic/<slug>` worktree is refused.
+discoverable from git history alone. Must run on the PI working branch;
+invoking from a `topic/<slug>` worktree is refused.
 
 **Exit codes**:
 - 0: acked (and committed if PI files changed).
 - 4 (`E_NOTFOUND`): topic not found.
 - 7 (`E_REFUSED`): topic is `paused` or `closed` (use `wkas resume` /
-  `wkas reopen` first), or invoked off `main`.
+  `wkas reopen` first), or invoked off the PI working branch.
 
 **Examples**:
 
@@ -680,7 +684,8 @@ the `pi-ack` type.
 PI editing the file by hand, but safe under concurrent writes. With
 `--re-cycle <N>`, the entry is prefixed `re: cycle-NNN` automatically
 (so the LLM's auto-flip parser counts it as resolution-shaped). Must
-run on `main`; invoking from a `topic/<slug>` worktree is refused.
+run on the PI working branch (default `main`; see `wkas.pi.branch`);
+invoking from a `topic/<slug>` worktree is refused.
 
 **Flags**:
 - `--append <text>`: text to append (required).
@@ -691,7 +696,7 @@ run on `main`; invoking from a `topic/<slug>` worktree is refused.
 - 0: appended.
 - 3 (`E_CONFLICT`): two writers raced and the second was rejected.
 - 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): invoked off `main`.
+- 7 (`E_REFUSED`): invoked off the PI working branch.
 
 **Examples**:
 
@@ -737,7 +742,8 @@ ask --hard` for the soft/hard semantics.
 **Write mode (--answer present)**: `--topic` and `--id` are both
 required when `--answer` is passed. The text `"<answer> — PI,
 <UTC-date>"` is written atomically into the `*answer:*` block of the
-named question. Requires HEAD to be on `main` (PI-signaling gate).
+named question. Requires HEAD to be on the PI working branch (default
+`main`; see `wkas.pi.branch`) (PI-signaling gate).
 By default refuses if the question is already answered; use
 `--overwrite` to replace or `--append` to add a follow-up line below
 the existing answer. The handler does **not** commit — like `wkas
@@ -772,7 +778,7 @@ Write mode:
 - 2 (`E_SCHEMA`): QUESTIONS.md is malformed (missing answer line, duplicate ID, …). Run `wkas validate <t>` then `wkas repair <t>`.
 - 4 (`E_NOTFOUND`): topic or question ID not found.
 - 6 (`E_IO`): I/O failure writing QUESTIONS.md.
-- 7 (`E_REFUSED`): question already answered (pass `--overwrite` or `--append`), or HEAD is not on `main`.
+- 7 (`E_REFUSED`): question already answered (pass `--overwrite` or `--append`), or HEAD is not on the PI working branch.
 - 8 (`E_ARGUMENT`): `--id` not shaped as Q-NNN; or empty `--answer` text — handler-level validation that runs after the argument parser.
 
 **Examples**:
@@ -895,12 +901,12 @@ content-hashed, not mtime-based).
 `topic/<slug>` before any state mutation (precondition relocated from
 the former `wkas validate` branch-alignment check) and refuses with a
 clear diagnostic naming the actual and expected branch on mismatch.
-Then runs the cycle-boundary sync: merges `main into topic/<slug>` via
-the shared `--no-ff` helper (`git_ops::merge_no_ff`) with the
-fast-forward path enabled, so PI activity that landed on `main` since
-the last cycle is visible to the worker as soon as the cycle opens.
-Fast-forwards and merge commits emit a one-line stderr advisory; a
-no-op (main unchanged) continues silently; a true content conflict
+Then runs the cycle-boundary sync: merges the PI working branch into
+`topic/<slug>` via the shared `--no-ff` helper (`git_ops::merge_no_ff`)
+with the fast-forward path enabled, so PI activity that landed on the PI
+working branch since the last cycle is visible to the worker as soon as
+the cycle opens. Fast-forwards and merge commits emit a one-line stderr
+advisory; a no-op (PI working branch unchanged) continues silently; a true content conflict
 refuses with `E_CONFLICT` and a diagnostic naming the offending paths
 plus the recovery hint to resolve manually then re-run. Auto-checks
 the open-Q hard-block (refuses to start if any Q has an empty
@@ -919,9 +925,9 @@ into it) or `--abort-prior` (delete and start fresh) is passed.
 
 **Exit codes**:
 - 0: cycle opened.
-- 3 (`E_CONFLICT`): the cycle-boundary `main into topic` sync produced
-  a content conflict the helper could not auto-resolve. Diagnostic on
-  stderr names the offending paths; resolve manually on `topic/<slug>`
+- 3 (`E_CONFLICT`): the cycle-boundary PI-working-branch-into-topic sync
+  produced a content conflict the helper could not auto-resolve. Diagnostic
+  on stderr names the offending paths; resolve manually on `topic/<slug>`
   then re-run `wkas begin-cycle`.
 - 4 (`E_NOTFOUND`): topic not found.
 - 7 (`E_REFUSED`): hard-block fired (open Q exists), or HEAD is not on
@@ -962,25 +968,26 @@ ARTIFACTS}.md`; updates `STATUS.md` per the cadence policy
 (`per-cycle` → `needs-pi-review`, `on-milestones` → stay `active`);
 optionally updates `__roadmap__/` via the `dirtree-rdm` integration;
 emits the boundary commit `chore(<slug>): close cycle-NNN`; tags
-`cycle/<slug>/NNN`; merges `topic back to main` via the shared
-`--no-ff` helper (`git_ops::merge_no_ff` with the fast-forward path
-disabled) so every closed cycle — regardless of outcome (`open`,
-`proposed-resolution`, `blocked-on-questions`, `escalated`) — folds
-into `main` as one inspectable merge commit. The LLM does not stage
+`cycle/<slug>/NNN`; merges topic back to the PI working branch (default
+`main`; see `wkas.pi.branch`) via the shared `--no-ff` helper
+(`git_ops::merge_no_ff` with the fast-forward path disabled) so every
+closed cycle — regardless of outcome (`open`, `proposed-resolution`,
+`blocked-on-questions`, `escalated`) — folds into the PI working branch
+as one inspectable merge commit. The LLM does not stage
 the boundary commit by hand — but it MUST commit its own intra-cycle
 work before invoking this command (the L3 gate refuses otherwise).
 The agent must also dispatch the verifier sub-agent (per
 `../../../references/verifier-mandate.md`) before invoking.
 
-**Re-run semantic** (conflict recovery). When the topic→main
+**Re-run semantic** (conflict recovery). When the topic-to-PI-working-branch
 merge-back step refuses on a content conflict the helper cannot
 auto-resolve, the close commit + cycle tag remain on
-`topic/<slug>` but `main` is untouched. After the PI resolves the
-conflict on `main` (typically by a manual merge of `topic/<slug>` with
-hand-picked content), re-running `wkas finish-cycle` with the same
-arguments detects the prior close commit + tag and skips the L3 gate,
-the close commit, the tag — jumping straight to the merge-back retry.
-The cycle tag pointer is never re-stamped.
+`topic/<slug>` but the PI working branch is untouched. After the PI resolves
+the conflict on the PI working branch (typically by a manual merge of
+`topic/<slug>` with hand-picked content), re-running `wkas finish-cycle`
+with the same arguments detects the prior close commit + tag and skips the
+L3 gate, the close commit, the tag — jumping straight to the merge-back
+retry. The cycle tag pointer is never re-stamped.
 
 **Flags**:
 - `--outcome <…>`: required; one of `open`, `proposed-resolution`,
@@ -1002,15 +1009,16 @@ The cycle tag pointer is never re-stamped.
 
 **Exit codes**:
 - 0: cycle finalized; tag pushed (unless `--no-tag`); merge-back to
-  `main` committed (or was a no-op when `main` already saw the cycle).
+  the PI working branch committed (or was a no-op when the PI working
+  branch already saw the cycle).
 - 3 (`E_CONFLICT`): the boundary commit raced another writer, OR the
-  cycle-boundary `topic back to main` merge-back refused on a content
-  conflict. In the latter case the close commit + cycle tag remain on
-  `topic/<slug>` and `main` is untouched; the diagnostic names the
-  offending paths and instructs the PI to resolve on `main` manually
-  then re-run `wkas finish-cycle` to complete the merge — re-run
-  safety skips the L3 gate / close commit / tag steps when both the
-  close commit AND tag for cycle-NNN are already present.
+  cycle-boundary topic-back-to-PI-working-branch merge-back refused on a
+  content conflict. In the latter case the close commit + cycle tag remain
+  on `topic/<slug>` and the PI working branch is untouched; the diagnostic
+  names the offending paths and instructs the PI to resolve on the PI
+  working branch manually then re-run `wkas finish-cycle` to complete the
+  merge — re-run safety skips the L3 gate / close commit / tag steps when
+  both the close commit AND tag for cycle-NNN are already present.
 - 4 (`E_NOTFOUND`): topic / cycle / worklog file not found.
 - 5 (`E_CONCURRENT`): drift detected — a PI file's content hash changed
   versus the `begin-cycle` snapshot. The LLM should re-read the PI
