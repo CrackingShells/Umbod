@@ -19,6 +19,7 @@ Prove the configured branch flows through gate, init, and both merges; document 
 graph TD
     branch_config_tests[Branch-config tests]:::done
     docs_update[Docs update]:::done
+    docs_alignment[Docs alignment (A1)]:::amendment
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -31,10 +32,12 @@ graph TD
 |:-----|:-----|:-------|
 | `branch_config_tests.md` | 📄 Leaf Task | ✅ Done |
 | `docs_update.md` | 📄 Leaf Task | ✅ Done |
+| `docs_alignment.md` | 📄 Leaf Task | 🔵 Amendment |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
 |:---|:-----|:-------|:------------|:----------|
+| A1 | 2026-06-18 | `__reports__/wkas-pi-branch-config/A1-docs-alignment-gap.md` | `["docs_alignment"]` | Align all PI-working-branch `main` mentions across the docs with the new `wkas.pi.branch` config |
 
 ## Progress
 | Node | Branch | Commits | Notes |
