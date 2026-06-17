@@ -18,7 +18,7 @@ Resolve the working branch at `init` gating and at both cycle-boundary merges in
 ```mermaid
 graph TD
     init_gating[Init gating]:::done
-    cycle_merges[Cycle-boundary merges]:::planned
+    cycle_merges[Cycle-boundary merges]:::done
     integration[Integration]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -31,7 +31,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `init_gating.md` | 📄 Leaf Task | ✅ Done |
-| `cycle_merges.md` | 📄 Leaf Task | ⬜ Planned |
+| `cycle_merges.md` | 📄 Leaf Task | ✅ Done |
 | `integration/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
