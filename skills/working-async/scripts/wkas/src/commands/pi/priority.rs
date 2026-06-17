@@ -22,7 +22,7 @@ use git2::Repository;
 
 use crate::cli::{OutputMode, PriorityLevel};
 use crate::commits::{format_message, CommitType};
-use crate::git_ops::assert_head_on_main;
+use crate::git_ops::assert_head_on_working_branch;
 use crate::identity::AuthorOverride;
 use crate::state::{parse_status, write_status, Priority, TopicState};
 use crate::ux::color::ColorConfig;
@@ -73,7 +73,7 @@ pub fn run_priority_as(
     // Branch-alignment gate: PI lifecycle mutations land on `main`.
     let repo = Repository::open(worktree_root)
         .with_context(|| format!("failed to open git repo at `{}`", worktree_root.display()))?;
-    assert_head_on_main(&repo)?;
+    assert_head_on_working_branch(&repo)?;
     let topic_root = worktree_root.join("__threads__").join(topic);
     let status_path = topic_root.join("STATUS.md");
     let (mut status, body) = parse_status(&status_path)

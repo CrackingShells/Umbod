@@ -116,7 +116,7 @@ pub fn run_ack_as(topic: &str, project_root: &Path, author: Option<&AuthorOverri
     // non-git tempdir, so a failure here means "no repo, no gate to
     // enforce" rather than a hard error. See cmd_ack tests.
     if let Ok(repo) = Repository::open(project_root) {
-        crate::git_ops::assert_head_on_main(&repo)?;
+        crate::git_ops::assert_head_on_working_branch(&repo)?;
     }
     let topic_root = project_root.join("__threads__").join(topic);
     let status_path = topic_root.join("STATUS.md");

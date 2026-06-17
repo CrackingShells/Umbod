@@ -123,19 +123,22 @@ pub fn create_topic_branch(repo: &Repository, slug: &str) -> GitOpsResult<()> {
     Ok(())
 }
 
-/// Refuse if HEAD of `repo` is not on `refs/heads/main`.
+/// Refuse if HEAD of `repo` is not on the configured working branch.
 ///
 /// PI mutating subcommands (`ack`, `inbox`, `pause`, `resume`,
 /// `reopen`, `close`, `priority`, `repair`) edit the four
 /// protocol-canonical PI files under `__threads__/<slug>/`, which
-/// live on `main` post-amendment-A1. Running any of them while HEAD
-/// points elsewhere (typically a runtime-spawned `topic/<slug>`
-/// worktree) would land the mutation on the wrong branch silently.
+/// live on the working branch post-amendment-A1. Running any of them
+/// while HEAD points elsewhere (typically a runtime-spawned
+/// `topic/<slug>` worktree) would land the mutation on the wrong
+/// branch silently.
 ///
 /// The check reads HEAD's shorthand and compares it against the
-/// literal `main`. Detached HEAD surfaces as `<detached>` in the
-/// diagnostic, with the same recovery hint — `git checkout main`
-/// from the project root realigns either case. Mirrors
+/// configured working branch (resolved via [`working_branch`],
+/// defaulting to `main`). Detached HEAD surfaces as `<detached>` in
+/// the diagnostic, with the same recovery hint —
+/// `git checkout <branch>` from the project root realigns either
+/// case. Mirrors
 /// [`commands::llm::begin_cycle::assert_head_on_topic_branch`] in
 /// shape; refusal carries [`WkasError::Refused`] (`E_REFUSED`, exit
 /// code 7) so the CLI surface maps it onto the documented exit code
@@ -146,25 +149,27 @@ pub fn create_topic_branch(repo: &Repository, slug: &str) -> GitOpsResult<()> {
 /// - [`anyhow::Error`] when HEAD cannot be resolved at all (the repo
 ///   has no commits yet — pre-`wkas init` state);
 /// - [`WkasError::Refused`] (wrapped in `anyhow::Error`) when HEAD
-///   is detached or on any branch other than `main`. The diagnostic
-///   names both the expected branch (`main`) and the actual HEAD so
-///   the PI can choose between `git checkout main` and re-invocation
-///   from the project root.
-pub fn assert_head_on_main(repo: &Repository) -> Result<()> {
+///   is detached or on any branch other than the configured working
+///   branch (default `main`, overridable via `wkas.pi.branch`). The
+///   diagnostic names both the expected branch and the actual HEAD so
+///   the PI can choose between `git checkout <branch>` and
+///   re-invocation from the project root.
+pub fn assert_head_on_working_branch(repo: &Repository) -> Result<()> {
+    let expected = working_branch(repo);
     let head = repo
         .head()
-        .context("could not read HEAD; expected branch `main`")?;
+        .with_context(|| format!("could not read HEAD; expected branch `{expected}`"))?;
     // BORROW: `shorthand` returns a borrowed view of the ref name
     // owned by `head`; we copy into a String for the diagnostic.
     let actual: String = head
         .shorthand()
         .map_or_else(|| "<detached>".to_owned(), str::to_owned);
-    if actual == "main" {
+    if actual == expected {
         return Ok(());
     }
     Err(WkasError::Refused(format!(
-        "wkas subcommand must run on `main` (current: `{actual}`). \
-         Run `git checkout main` from the project root and retry."
+        "wkas subcommand must run on `{expected}` (current: `{actual}`). \
+         Run `git checkout {expected}` from the project root and retry."
     ))
     .into())
 }

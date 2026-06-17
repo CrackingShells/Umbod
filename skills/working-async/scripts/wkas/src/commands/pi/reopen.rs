@@ -12,7 +12,7 @@ use git2::Repository;
 
 use crate::cli::OutputMode;
 use crate::commands::pi::state_change::{apply_state_change, print_state_change_summary};
-use crate::git_ops::assert_head_on_main;
+use crate::git_ops::assert_head_on_working_branch;
 use crate::identity::AuthorOverride;
 use crate::state::Trigger;
 use crate::ux::color::ColorConfig;
@@ -57,7 +57,7 @@ pub fn run_reopen_as(
     // diagnosed by `main`-vs-current branch, not by a missing flag.
     let repo = Repository::open(worktree_root)
         .with_context(|| format!("failed to open git repo at `{}`", worktree_root.display()))?;
-    assert_head_on_main(&repo)?;
+    assert_head_on_working_branch(&repo)?;
     if !confirm {
         return Err(anyhow!("wkas reopen requires --confirm"));
     }

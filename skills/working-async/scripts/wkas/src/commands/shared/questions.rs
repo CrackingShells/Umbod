@@ -51,7 +51,7 @@ use serde::Serialize;
 use crate::cli::OutputMode;
 use crate::commands::shared::map_questions_error;
 use crate::cycles::{cycle_dir_path, latest_cycle, validate_handoff, HandoffFrontmatter};
-use crate::git_ops::assert_head_on_main;
+use crate::git_ops::assert_head_on_working_branch;
 use crate::questions::{parse_questions, set_answer, AnswerMode, Question, QuestionPriority};
 use crate::state::TopicState;
 use crate::topics::{enumerate_topics, Topic};
@@ -580,7 +580,7 @@ pub fn run_questions_to<W: std::io::Write>(
         let repo = Repository::open(project_root).with_context(|| {
             format!("failed to open git repo at `{}`", project_root.display())
         })?;
-        assert_head_on_main(&repo)?;
+        assert_head_on_working_branch(&repo)?;
 
         // Resolve the topic via enumerate_topics.
         let topics = enumerate_topics(project_root).with_context(|| {
