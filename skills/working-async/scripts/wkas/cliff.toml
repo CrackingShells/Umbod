@@ -1,0 +1,77 @@
+# git-cliff ~ configuration file for wkas crate
+# Crate-scoped semver: only commits touching skills/working-async/scripts/wkas/**
+# bump policy: feat -> minor, fix -> patch, breaking -> major
+# non-bumping types (skip = true): report, rdm, design, chore, docs, style, test, refactor
+#
+# Always invoke with path filtering:
+#   cd skills/working-async/scripts/wkas && git cliff --bumped-version
+# or from repo root:
+#   git cliff --bumped-version --include-path "skills/working-async/scripts/wkas/**"
+
+[changelog]
+# Header section for the changelog file.
+header = """
+# Changelog\n
+All notable changes to the `wkas` binary are documented here.
+Only commits that touch `skills/working-async/scripts/wkas/` are included.\n
+"""
+# A Tera template rendered for each release.
+body = """
+{% if version %}\
+    ## [{{ version | trim_start_matches(pat="v") }}] - {{ timestamp | date(format="%Y-%m-%d") }}
+{% else %}\
+    ## [unreleased]
+{% endif %}\
+{% for group, commits in commits | group_by(attribute="group") %}
+    ### {{ group | striptags | trim | upper_first }}
+    {% for commit in commits %}
+        - {% if commit.scope %}*({{ commit.scope }})* {% endif %}\
+            {% if commit.breaking %}[**breaking**] {% endif %}\
+            {{ commit.message | upper_first }}\
+    {% endfor %}
+{% endfor %}
+"""
+# Remove leading and trailing whitespace from the changelog body.
+trim = true
+
+[git]
+# Parse commits according to the Conventional Commits specification.
+conventional_commits = true
+# Exclude commits that do not match the conventional commits spec.
+filter_unconventional = true
+# Prevent breaking commits from being excluded by parsers.
+protect_breaking_commits = true
+
+# Commit parsers: order matters — first match wins.
+# Bumping types (feat -> minor, fix -> patch, breaking -> major):
+# Non-bumping types (skip = true — excluded from both bump and changelog):
+commit_parsers = [
+    # Repo-specific non-bumping types — must come before the generic feat/fix catch
+    { message = "^report", skip = true },
+    { message = "^rdm", skip = true },
+    { message = "^design", skip = true },
+    # Conventional housekeeping non-bumping types
+    { message = "^chore", skip = true },
+    { message = "^docs", skip = true },
+    { message = "^style", skip = true },
+    { message = "^test", skip = true },
+    { message = "^refactor", skip = true },
+    { message = "^build", skip = true },
+    { message = "^ci", skip = true },
+    # Bumping types (minor)
+    { message = "^feat", group = "Features" },
+    # Bumping types (patch)
+    { message = "^fix", group = "Bug Fixes" },
+    # Bumping types (patch) — performance is a user-visible fix-class change
+    { message = "^perf", group = "Performance" },
+]
+
+# Exclude commits that are not matched by any parser.
+filter_commits = true
+
+[bump]
+# Derive the next version from the commit parsers above.
+# feat -> minor, fix/perf -> patch, breaking change footer/! -> major.
+features_always_bump_minor = true
+breaking_always_bump_major = true
+initial_tag = "v0.1.0"

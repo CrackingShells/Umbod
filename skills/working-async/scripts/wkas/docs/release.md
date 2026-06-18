@@ -1,0 +1,116 @@
+# wkas Release Runbook
+
+This document describes the complete, locked release procedure for the `wkas` binary.
+Tooling is `git-cliff` + plain `git tag`. `cargo-release` is intentionally not used
+(see rationale below).
+
+## Prerequisites
+
+- `git-cliff` 2.x installed and on `PATH`
+- Working copy on the campaign working branch (`main` or configured `wkas.pi.branch`)
+- All leaf tasks for the release merged
+
+## Release steps
+
+All commands are run from **inside the crate directory** so git-cliff auto-detects the
+`cliff.toml` and applies crate-scoped path filtering.
+
+```sh
+cd skills/working-async/scripts/wkas
+```
+
+### 1. Compute the next version
+
+```sh
+NEXT=$(git cliff --bumped-version --include-path "skills/working-async/scripts/wkas/**")
+echo "Next version: $NEXT"
+```
+
+`--bumped-version` consults the `cliff.toml` `commit_parsers` and `[bump]` config to
+derive the correct SemVer increment from commits since the last `v*` tag that touch
+the crate path.  `--include-path` scopes the commit window to the crate only, so
+`feat:` commits outside this directory do NOT advance the binary version.
+
+If there are no bumping commits since the last tag, `git cliff --bumped-version` exits
+non-zero and prints nothing — do not release in that case.
+
+### 2. Regenerate the changelog
+
+```sh
+git cliff --output CHANGELOG.md --include-path "skills/working-async/scripts/wkas/**"
+```
+
+This overwrites `CHANGELOG.md` with the full history since `v0.1.0`, grouped by
+release. Run from the crate root so `cliff.toml` is picked up automatically.
+
+### 3. Bump the version in Cargo.toml
+
+```sh
+python3 -c "
+import re, pathlib
+p = pathlib.Path('Cargo.toml')
+t = p.read_text()
+t = re.sub(r'^version = \"[^\"]+\"', f'version = \"{NEXT.lstrip(\"v\")}\"', t, count=1, flags=re.MULTILINE)
+p.write_text(t)
+"
+```
+
+Or with `sed` (macOS/BSD compatible):
+
+```sh
+sed -i '' "s/^version = \"[^\"]*\"/version = \"${NEXT#v}\"/" Cargo.toml
+```
+
+Verify the edit:
+
+```sh
+grep '^version' Cargo.toml
+```
+
+### 4. Commit the changelog and version bump
+
+```sh
+git add CHANGELOG.md Cargo.toml
+git commit -m "chore(wkas-semver): bump to $NEXT"
+```
+
+### 5. Tag the release commit
+
+```sh
+git tag -a "$NEXT" -m "release: $NEXT"
+```
+
+The tag must be annotated (`-a`) so `git cliff` finds it correctly as a release
+boundary in future runs.
+
+### 6. Verify the build
+
+```sh
+cargo build 2>&1 | tail -5
+```
+
+Confirm the binary compiles at the new version before pushing.
+
+---
+
+## Rationale: why not cargo-release?
+
+`cargo-release` adds a crates.io network call (`cargo publish` dry-run) and a
+`git commit -am` footgun that stages all tracked files, both with zero benefit for a
+crate marked `publish = false`.  The replacement — a one-liner `sed`/`python` to set
+`version` in `Cargo.toml` plus `git tag -a v<NEXT>` — is simpler, auditable, and
+requires no extra tooling dependency.
+
+## Rationale: why `--include-path`?
+
+The repository is a monorepo. Without `--include-path`, git-cliff counts every
+`feat:` commit across the entire repo history, which inflates the crate version and
+breaks the principle that the binary version tracks crate-touching changes only.
+
+## Baseline tag: v0.1.0
+
+The `v0.1.0` tag is anchored on commit `a327bcf`
+(`feat(working-async): migrate cargo scaffold and state module from playbook`) — the
+commit that introduced the crate.  The repo started with roadmap documentation commits;
+using the repo's first commit as the baseline would inflate the commit window and make
+pre-crate history count toward the version.
