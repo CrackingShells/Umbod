@@ -63,11 +63,20 @@ fn emit_provenance_vars() {
     let version = std::env::var("CARGO_PKG_VERSION")
         .unwrap_or_else(|_| "0.0.0".to_owned());
 
+    // Assemble the full version string consumed by `--version`.
+    // Shape: `0.1.0 (sha date)` or `0.1.0 (sha date, dirty)`.
+    // The SHA is followed by a space (not a comma) so that the
+    // consistency-check regex `[0-9a-f]{7,} ` matches cleanly.
+    let dirty_tag = if dirty == "true" { ", dirty" } else { "" };
+    let wkas_version =
+        format!("{version} ({sha} {timestamp}{dirty_tag})");
+
     println!("cargo:rustc-env=BUILD_GIT_SHA={sha}");
     println!("cargo:rustc-env=BUILD_GIT_DIRTY={dirty}");
     println!("cargo:rustc-env=BUILD_SOURCE_DIR={source_dir}");
     println!("cargo:rustc-env=BUILD_TIMESTAMP={timestamp}");
     println!("cargo:rustc-env=CRATE_VERSION={version}");
+    println!("cargo:rustc-env=WKAS_VERSION={wkas_version}");
 
     // Trigger a rebuild when the HEAD pointer or checked-out ref changes.
     println!("cargo:rerun-if-changed=.git/HEAD");

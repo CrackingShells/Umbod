@@ -56,6 +56,16 @@ pub enum OutputMode {
     Llm,
 }
 
+/// Full provenance version string baked in at compile time.
+///
+/// Shape: `0.1.0 (sha, date)` for a clean tree, or
+/// `0.1.0 (sha, date, dirty)` when there were uncommitted changes at
+/// build time.  `WKAS_VERSION` is emitted by `build.rs` so it carries
+/// the git SHA and ISO-8601 timestamp alongside the crate semver.
+/// This constant is used as the clap `long_version` so `wkas --version`
+/// always surfaces the commit the binary was built from.
+const WKAS_VERSION: &str = env!("WKAS_VERSION");
+
 /// Top-level `wkas` argument parser.
 ///
 /// Carries global flags shared by every subcommand:
@@ -68,6 +78,7 @@ pub enum OutputMode {
 #[command(
     name = "wkas",
     version,
+    long_version = WKAS_VERSION,
     about = "working-async CLI: enforces the topic FSM and folder protocol",
     long_about = "wkas algorithmically enforces the working-async state machine, \
                   folder protocol, and cycle invariants so the LLM does not \
