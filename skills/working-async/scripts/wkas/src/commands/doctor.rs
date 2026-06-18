@@ -1,0 +1,456 @@
+//! `wkas doctor` — binary staleness and environment-sanity diagnostics.
+//!
+//! Runs two checks against compile-time provenance data embedded by
+//! `build.rs` and live git state, then returns a [`DoctorReport`] that
+//! the three output-mode renderers (human / json / llm) derive from.
+//!
+//! ## Check procedure (from A-2 spec)
+//!
+//! **Check 1 — staleness**: compares the compile-time `BUILD_GIT_SHA` with
+//! `git -C BUILD_SOURCE_DIR rev-parse HEAD` at runtime.
+//!
+//! | Condition | Result |
+//! |---|---|
+//! | Source dir absent or not a git repo | `Staleness::Unknown` |
+//! | Current HEAD ≠ build SHA | `Staleness::Stale` |
+//! | `BUILD_GIT_DIRTY == "true"` | `Staleness::Warn` |
+//! | Otherwise | `Staleness::Ok` |
+//!
+//! **Check 2 — environment sanity**: reads `wkas.pi.branch` and the
+//! presence of `wkas.agent.name` / `wkas.agent.email` from git config,
+//! and compares the current HEAD branch against the configured PI branch.
+//!
+//! ## Exit-code mapping
+//!
+//! | Staleness | Exit code |
+//! |---|---|
+//! | `Ok` / `Warn` | 0 (healthy; `Warn` is advisory only) |
+//! | `Stale` / `Unknown` | non-zero via [`WkasError::Refused`] |
+//!
+//! The `Warn` case emits a coloured warning word and exits 0, matching
+//! the existing convention where `WkasError::Refused` is reserved for
+//! states that require action before the tool can proceed.
+
+use std::path::Path;
+use std::process::Command;
+
+use anyhow::Result;
+use serde::Serialize;
+
+use crate::cli::OutputMode;
+use crate::ux::color::{paint_accent_glyph, paint_h2, paint_label, ColorConfig, Tier};
+use crate::ux::error::WkasError;
+use crate::ux::render::doc::{Field, Severity};
+use crate::ux::render::json::JsonRenderer;
+use crate::ux::render::llm::LlmRenderer;
+
+// ---------------------------------------------------------------------------
+// Compile-time provenance constants (embedded by build.rs)
+// ---------------------------------------------------------------------------
+
+/// SHA of the HEAD commit at build time (7-char short form).
+const BUILD_GIT_SHA: &str = env!("BUILD_GIT_SHA");
+
+/// `"true"` when the working tree was dirty at build time, else `"false"` or `"unknown"`.
+const BUILD_GIT_DIRTY: &str = env!("BUILD_GIT_DIRTY");
+
+/// Absolute path to the crate source directory at build time (`CARGO_MANIFEST_DIR`).
+const BUILD_SOURCE_DIR: &str = env!("BUILD_SOURCE_DIR");
+
+// ---------------------------------------------------------------------------
+// Public model
+// ---------------------------------------------------------------------------
+
+/// Staleness severity for Check 1.
+///
+/// The ordinal maps directly to the exit-code policy: `Ok` and `Warn`
+/// resolve to exit 0; `Stale` and `Unknown` resolve to non-zero.
+// EXHAUSTIVE: four states cover the full staleness decision space; a new
+// variant would require a new exit-code policy decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Staleness {
+    /// Binary is up-to-date with its source tree.
+    Ok,
+    /// Binary was built from a dirty tree; provenance is unreliable.
+    Warn,
+    /// Binary SHA differs from the current HEAD at `BUILD_SOURCE_DIR`.
+    Stale,
+    /// Source directory is absent or is not a git repository.
+    Unknown,
+}
+
+/// Environment-sanity result for Check 2.
+#[derive(Debug, Clone, Serialize)]
+pub struct EnvReport {
+    /// Value of `wkas.pi.branch` from git config, or `"main"` if unset.
+    pub pi_branch: String,
+    /// `true` when both `wkas.agent.name` and `wkas.agent.email` are set.
+    pub agent_identity_set: bool,
+    /// Current HEAD branch shorthand, or `"<detached>"` when HEAD is detached.
+    pub current_branch: String,
+    /// `true` when the current branch matches `pi_branch`.
+    pub on_pi_branch: bool,
+}
+
+/// The single ViewModel returned by [`run`] and consumed by all three renderers.
+#[derive(Debug, Clone, Serialize)]
+pub struct DoctorReport {
+    /// Result of Check 1 (staleness probe).
+    pub staleness: Staleness,
+    /// Human-readable staleness message (e.g. the `cargo install` hint on STALE).
+    pub staleness_message: String,
+    /// Result of Check 2 (environment sanity).
+    pub env: EnvReport,
+}
+
+// ---------------------------------------------------------------------------
+// Check procedure
+// ---------------------------------------------------------------------------
+
+/// Run the doctor check procedure and return a [`DoctorReport`].
+///
+/// Never prints inline — callers render the report via the three mode
+/// renderers.
+///
+/// # Errors
+///
+/// Returns [`WkasError::Refused`] (exit `E_REFUSED`, code 7) when
+/// staleness is `Stale` or `Unknown`, signalling to `main.rs` that the
+/// process should exit non-zero.
+pub fn run(mode: OutputMode, color: &ColorConfig) -> Result<()> {
+    let report = build_report()?;
+    let output = render(&report, mode, color);
+    print!("{output}");
+    // Exit-code mapping: Ok/Warn → 0, Stale/Unknown → non-zero.
+    match report.staleness {
+        Staleness::Ok | Staleness::Warn => Ok(()),
+        Staleness::Stale => Err(WkasError::Refused(report.staleness_message.clone()).into()),
+        Staleness::Unknown => Err(WkasError::Refused(report.staleness_message.clone()).into()),
+    }
+}
+
+/// Build the report without rendering it.
+///
+/// Public so integration tests can inspect the model without I/O.
+///
+/// # Errors
+///
+/// Infallible in the current implementation — errors inside git calls
+/// are absorbed into the `Unknown` sentinel.
+pub fn build_report() -> Result<DoctorReport> {
+    let (staleness, staleness_message) = check_staleness();
+    let env = check_env();
+    Ok(DoctorReport {
+        staleness,
+        staleness_message,
+        env,
+    })
+}
+
+/// Check 1: compare `BUILD_GIT_SHA` against the live HEAD of `BUILD_SOURCE_DIR`.
+fn check_staleness() -> (Staleness, String) {
+    let source_dir = Path::new(BUILD_SOURCE_DIR);
+
+    // Source directory must exist and be a git repo.
+    if !source_dir.exists() || !source_dir.join(".git").exists() {
+        return (
+            Staleness::Unknown,
+            format!("source not at {BUILD_SOURCE_DIR}"),
+        );
+    }
+
+    // Shell out to git to get the current HEAD SHA.
+    let git_out = Command::new("git")
+        .args(["-C", BUILD_SOURCE_DIR, "rev-parse", "HEAD"])
+        .output();
+
+    let current_sha = match git_out {
+        Err(_) => {
+            return (
+                Staleness::Unknown,
+                format!("source not at {BUILD_SOURCE_DIR}"),
+            );
+        }
+        Ok(ref o) if !o.status.success() => {
+            return (
+                Staleness::Unknown,
+                format!("source not at {BUILD_SOURCE_DIR}"),
+            );
+        }
+        Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_owned(),
+    };
+
+    // Compare SHA. BUILD_GIT_SHA is a 7-char short form; current_sha
+    // from `rev-parse HEAD` is the full 40-char form. Compare against
+    // the prefix so both short and full SHAs work.
+    let sha_matches = current_sha.starts_with(BUILD_GIT_SHA)
+        || BUILD_GIT_SHA.starts_with(&current_sha[..current_sha.len().min(7)]);
+
+    if !sha_matches {
+        let hint = format!(
+            "rebuild: cargo install --path {BUILD_SOURCE_DIR}"
+        );
+        return (Staleness::Stale, hint);
+    }
+
+    // SHA matches — check dirty flag.
+    if BUILD_GIT_DIRTY == "true" {
+        return (
+            Staleness::Warn,
+            "built from dirty tree; provenance unreliable".to_owned(),
+        );
+    }
+
+    (Staleness::Ok, "binary is up to date".to_owned())
+}
+
+/// Check 2: read git config and the current branch.
+fn check_env() -> EnvReport {
+    // Try to open the repository from the current working directory.
+    let repo = git2::Repository::discover(".").ok();
+
+    let pi_branch = repo
+        .as_ref()
+        .map(|r| crate::git_ops::working_branch(r))
+        .unwrap_or_else(|| "main".to_owned());
+
+    let agent_identity_set = repo.as_ref().is_some_and(|r| agent_identity_configured(r));
+
+    let current_branch = repo
+        .as_ref()
+        .and_then(|r| r.head().ok())
+        .and_then(|h| {
+            h.shorthand()
+                // BORROW: shorthand() returns &str borrowed from head; copy
+                // it to an owned String so it outlives the temporary.
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| "<detached>".to_owned());
+
+    let on_pi_branch = current_branch == pi_branch;
+
+    EnvReport {
+        pi_branch,
+        agent_identity_set,
+        current_branch,
+        on_pi_branch,
+    }
+}
+
+/// Return `true` when both `wkas.agent.name` and `wkas.agent.email` are set.
+fn agent_identity_configured(repo: &git2::Repository) -> bool {
+    let Ok(cfg) = repo.config() else { return false };
+    let name = cfg.get_string("wkas.agent.name").unwrap_or_default();
+    let email = cfg.get_string("wkas.agent.email").unwrap_or_default();
+    !name.trim().is_empty() && !email.trim().is_empty()
+}
+
+// ---------------------------------------------------------------------------
+// Rendering — one ViewModel → three modes
+// ---------------------------------------------------------------------------
+
+/// Render `report` into the selected output mode.
+///
+/// All three modes derive from one model per the canon's "one ViewModel →
+/// three renders" invariant. The human branch uses the shared
+/// [`ColorConfig`]; json and llm are always uncoloured.
+#[must_use]
+pub fn render(report: &DoctorReport, mode: OutputMode, color: &ColorConfig) -> String {
+    match mode {
+        OutputMode::Human => render_human(report, color),
+        OutputMode::Json => render_json(report),
+        OutputMode::Llm => render_llm(report),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Human renderer
+// ---------------------------------------------------------------------------
+
+/// Render `report` as canon-compliant ANSI output.
+///
+/// Layout:
+/// - `▏` gutter coloured by staleness severity.
+/// - `Staleness` section heading (t.h2, bold).
+/// - KV pairs: dim key, severity-coloured status word.
+/// - `Environment` section heading.
+/// - KV pairs: dim key, plain/coloured values.
+#[must_use]
+fn render_human(report: &DoctorReport, color: &ColorConfig) -> String {
+    let mut out = String::new();
+
+    let (gutter_tier, status_word) = staleness_tier_and_word(report.staleness);
+    // Gutter accent field — Severity variant so paint_accent_glyph picks the right hue.
+    let accent_sev = staleness_to_severity(report.staleness);
+    let accent = Field::Severity {
+        text: String::new(),
+        severity: accent_sev,
+    };
+    let gutter = paint_accent_glyph(&accent, "▏", color);
+    let gutter_pad = " ";
+
+    // --- Staleness section ---
+    let heading = paint_h2("Staleness", color);
+    out.push_str(&format!("{gutter}{gutter_pad}{heading}\n"));
+
+    // status: <coloured word>
+    let status_painted = color.paint_tier(gutter_tier, status_word);
+    let status_key = paint_label("status:", color);
+    out.push_str(&format!("{gutter}{gutter_pad}  {status_key} {status_painted}\n"));
+
+    // message: <plain text>
+    let msg_key = paint_label("message:", color);
+    out.push_str(&format!(
+        "{gutter}{gutter_pad}  {msg_key} {}\n",
+        report.staleness_message
+    ));
+    // built-from: <sha>
+    let sha_key = paint_label("built-from:", color);
+    out.push_str(&format!("{gutter}{gutter_pad}  {sha_key} {BUILD_GIT_SHA}\n"));
+    // source-dir: <path>
+    let src_key = paint_label("source-dir:", color);
+    out.push_str(&format!("{gutter}{gutter_pad}  {src_key} {BUILD_SOURCE_DIR}\n"));
+
+    // blank line between sections (l.section-gap)
+    out.push('\n');
+
+    // --- Environment section ---
+    let env_heading = paint_h2("Environment", color);
+    out.push_str(&format!("{gutter}{gutter_pad}{env_heading}\n"));
+
+    let pi_key = paint_label("pi-branch:", color);
+    out.push_str(&format!(
+        "{gutter}{gutter_pad}  {pi_key} {}\n",
+        report.env.pi_branch
+    ));
+
+    let branch_key = paint_label("current-branch:", color);
+    let branch_val = if report.env.on_pi_branch {
+        color.paint_tier(Tier::Active, &report.env.current_branch)
+    } else {
+        color.paint_tier(Tier::Warn, &report.env.current_branch)
+    };
+    out.push_str(&format!("{gutter}{gutter_pad}  {branch_key} {branch_val}\n"));
+
+    let agent_key = paint_label("agent-identity:", color);
+    let agent_val = if report.env.agent_identity_set {
+        color.paint_tier(Tier::Active, "set")
+    } else {
+        color.paint_tier(Tier::Warn, "not set")
+    };
+    out.push_str(&format!("{gutter}{gutter_pad}  {agent_key} {agent_val}\n"));
+
+    out
+}
+
+/// Map [`Staleness`] to the canon [`Severity`] for gutter colouring.
+const fn staleness_to_severity(s: Staleness) -> Severity {
+    match s {
+        Staleness::Ok => Severity::Ok,
+        Staleness::Warn => Severity::Warn,
+        Staleness::Stale | Staleness::Unknown => Severity::Bad,
+    }
+}
+
+/// Map [`Staleness`] to a `(Tier, word)` pair for the status KV line.
+const fn staleness_tier_and_word(s: Staleness) -> (Tier, &'static str) {
+    match s {
+        Staleness::Ok => (Tier::Active, "ok"),
+        Staleness::Warn => (Tier::Warn, "warn"),
+        Staleness::Stale => (Tier::Bad, "stale"),
+        Staleness::Unknown => (Tier::Bad, "unknown"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// JSON renderer
+// ---------------------------------------------------------------------------
+
+/// Render `report` as a single-line compact JSON envelope.
+///
+/// No colour bytes are emitted (canon Ch.2 prohibition).
+///
+/// # Errors
+///
+/// `serde_json::to_string` is infallible for this closed struct, so
+/// the fallback `"{}"` is unreachable.
+#[must_use]
+fn render_json(report: &DoctorReport) -> String {
+    // Use read_pretty for consistency with other read commands, but
+    // the caller prints it; we append \n so the final print! works.
+    JsonRenderer::read_pretty(report)
+        .unwrap_or_else(|_| "{}".to_owned())
+        + "\n"
+}
+
+// ---------------------------------------------------------------------------
+// LLM renderer
+// ---------------------------------------------------------------------------
+
+/// Render `report` as terse, uncoloured `key: value` lines.
+///
+/// Uses the shared [`LlmRenderer`] infrastructure via a [`Document`]
+/// to keep the render identical to the existing pattern.
+#[must_use]
+fn render_llm(report: &DoctorReport) -> String {
+    use crate::ux::render::doc::{Block, Document};
+
+    let mut doc = Document::new(Some("wkas doctor".to_owned()));
+
+    // Staleness section
+    doc.push(Block::Section {
+        title: "Staleness".to_owned(),
+        blocks: vec![Block::KeyValues(vec![
+            (
+                "status".to_owned(),
+                Field::Plain(staleness_label(report.staleness).to_owned()),
+            ),
+            (
+                "message".to_owned(),
+                Field::Plain(report.staleness_message.clone()),
+            ),
+            (
+                "built-from".to_owned(),
+                Field::Plain(BUILD_GIT_SHA.to_owned()),
+            ),
+            (
+                "source-dir".to_owned(),
+                Field::Plain(BUILD_SOURCE_DIR.to_owned()),
+            ),
+        ])],
+        accent: None,
+    });
+
+    // Environment section
+    doc.push(Block::Section {
+        title: "Environment".to_owned(),
+        blocks: vec![Block::KeyValues(vec![
+            (
+                "pi-branch".to_owned(),
+                Field::Plain(report.env.pi_branch.clone()),
+            ),
+            (
+                "current-branch".to_owned(),
+                Field::Plain(report.env.current_branch.clone()),
+            ),
+            (
+                "agent-identity".to_owned(),
+                Field::Plain(if report.env.agent_identity_set { "set" } else { "not set" }.to_owned()),
+            ),
+        ])],
+        accent: None,
+    });
+
+    LlmRenderer::new().render(&doc)
+}
+
+/// Lower-case label for [`Staleness`] used in LLM output.
+const fn staleness_label(s: Staleness) -> &'static str {
+    match s {
+        Staleness::Ok => "ok",
+        Staleness::Warn => "warn",
+        Staleness::Stale => "stale",
+        Staleness::Unknown => "unknown",
+    }
+}
