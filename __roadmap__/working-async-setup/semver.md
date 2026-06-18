@@ -1,66 +1,77 @@
 # A-3 Semver Automation
 
-**Goal**: Adopt conventional-commit-driven semver via locked tooling (`git-cliff` + `cargo-release`) with a custom commit-type→bump policy so the `wkas` version stops being frozen at `0.1.0` and only advances on real product changes.
+**Goal**: Adopt conventional-commit-driven semver via locked tooling (`git-cliff` + plain `git tag`) with a crate-scoped, custom commit-type→bump policy so the `wkas` version stops being frozen at `0.1.0` and only advances on real product changes to the crate.
 **Pre-conditions**:
 - [ ] `wkas` source tree present at `skills/working-async/scripts/wkas/` with a Rust toolchain available
-- [ ] `git-cliff` and `cargo-release` installed and on `PATH`
+- [ ] `git-cliff` (2.x) installed and on `PATH`
 - [ ] Existing commit history already follows Conventional Commits (the input git-cliff consumes)
 - [ ] Branch cut for this leaf from the campaign working branch
 **Success Gates**:
-- ⬜ `git cliff --bumped-version` advances the version past `0.1.0` when run against `feat`/`fix` history [run]
-- ⬜ A synthetic `feat:` commit yields a higher `git cliff --bumped-version` than the current tag, while synthetic `report:`/`rdm:`/`design:` commits yield no advance [run]
-- ⬜ `cliff.toml` `commit_parsers` classify `feat`/`fix`/breaking as bumping and `report`/`rdm`/`design`/`chore`/`docs`/`style`/`test`/`refactor` as non-bumping [static]
-- ⬜ The release procedure (git-cliff bump+changelog, then cargo-release set+tag) is documented under `scripts/wkas/docs/` [static]
-**References**: [Approved plan §Track A · A-3](/Users/hacker/.claude/plans/the-latest-commit-on-misty-donut.md) — tooling LOCKED to `git-cliff` + `cargo-release` (NOT cargo-smart-release, NOT release-plz); the crate is unpublished (`publish = false`) so registry-diffing tools do not apply · [wkas Cargo.toml](../../skills/working-async/scripts/wkas/Cargo.toml) — `publish = false`, `version = "0.1.0"`
+- ⬜ `git cliff --bumped-version` (run crate-scoped) advances the version past `0.1.0` when run against `feat`/`fix` history touching the crate dir [run]
+- ⬜ A real `feat:` commit touching a file inside `skills/working-async/scripts/wkas/` yields a higher `git cliff --bumped-version` than the current tag, while `report:`/`rdm:`/`design:` commits and a `feat:` commit touching a file outside the crate yield no advance [run]
+- ⬜ `cliff.toml` `commit_parsers` classify `feat`/`fix`/breaking as bumping and `report`/`rdm`/`design`/`chore`/`docs`/`style`/`test`/`refactor` as non-bumping via `skip = true` [static]
+- ⬜ `v0.1.0` tag points at commit `a327bcf` (the cargo-scaffold commit), not the repo's first commit [run]
+- ⬜ The release procedure (git-cliff bump+changelog, then scripted `Cargo.toml` version edit + `git tag -a`) is documented under `scripts/wkas/docs/` [static]
+**References**: [Approved plan §Track A · A-3](/Users/hacker/.claude/plans/the-latest-commit-on-misty-donut.md) — tooling LOCKED to `git-cliff` + plain `git tag` (NOT cargo-release, NOT cargo-smart-release, NOT release-plz); the crate is unpublished (`publish = false`) so registry-diffing tools do not apply · [wkas Cargo.toml](../../skills/working-async/scripts/wkas/Cargo.toml) — `publish = false`, `version = "0.1.0"`
 
-## Step 1: Configure git-cliff with the custom commit-type → bump policy
+## Step 1: Configure git-cliff with the crate-scoped custom commit-type→bump policy
 
-**Goal**: Add `cliff.toml` so git-cliff computes the next semver and renders the changelog under a repo-specific bump policy that excludes documentation-class commit types.
-
-**Implementation Logic**:
-Add `skills/working-async/scripts/wkas/cliff.toml` with a `[git]` `commit_parsers` list that encodes the locked policy. Bumping types: `feat` → minor, `fix` → patch, and any breaking-change marker (`!` suffix or `BREAKING CHANGE:` footer) → major. Non-bumping types — they may carry a `group` so they appear in the changelog, but each must set `bump = "false"`/be excluded from the bump computation so they never advance the version: the repo-specific `report` (commits touching `__reports__/`), `rdm` (`__roadmap__/`), `design` (`__canons__/`), plus the conventional housekeeping types `chore`, `docs`, `style`, `test`, `refactor`. Configure `[bump]` so git-cliff derives the next version from this parser table alone.
-
-WHY: the binary is installed from a local tree and its version has been stuck at `0.1.0` across dozens of commits; a frozen version defeats provenance. But this repo commits heavy `report:`/`rdm:`/`design:` traffic that must NOT mint releases — only `feat`/`fix`/breaking are product-facing. Encoding that asymmetry in `commit_parsers` is what makes the version a meaningful signal rather than a commit counter. Tooling is locked here; later steps document and prove it.
-
-**Deliverables**: `skills/working-async/scripts/wkas/cliff.toml` — `[git]` `commit_parsers` mapping `feat`→minor, `fix`→patch, breaking→major (bumping) and `report`/`rdm`/`design`/`chore`/`docs`/`style`/`test`/`refactor` as non-bumping; `[changelog]` template; `[bump]` config driving version derivation from the parser table
-**Consistency Checks**: `cd skills/working-async/scripts/wkas && grep -Eq 'message = "\^report' cliff.toml && grep -Eq 'message = "\^rdm' cliff.toml && grep -Eq 'message = "\^design' cliff.toml` (expected: PASS)
-**Commit**: `build(wkas-semver): lock git-cliff bump policy excluding report/rdm/design types`
-
-## Step 2: Wire cargo-release to consume the git-cliff-computed version
-
-**Goal**: Configure cargo-release so it performs the version set in `Cargo.toml` and creates the git tag, leaving bump computation and changelog rendering to git-cliff.
+**Goal**: Add `cliff.toml` so git-cliff, when run path-filtered to the crate directory, computes the next semver and renders the changelog under a bump policy that excludes documentation-class commit types.
 
 **Implementation Logic**:
-Add a `[package.metadata.release]` block (or `release.toml`) to `skills/working-async/scripts/wkas/Cargo.toml` that delegates the version bump to git-cliff's `--bumped-version` and has cargo-release perform the `Cargo.toml` version set plus the annotated git tag. Disable any cargo-release behavior that would compute its own bump or publish to a registry (`publish = false` already holds). The division of labor is explicit: git-cliff decides the number and writes `CHANGELOG.md`; cargo-release applies the number to `Cargo.toml` and tags.
+Add `skills/working-async/scripts/wkas/cliff.toml` with a `[git]` `commit_parsers` list encoding the locked policy. Bumping types: `feat` → minor, `fix` → patch, any breaking-change marker (`!` suffix or `BREAKING CHANGE:` footer) → major. Non-bumping types use `skip = true` so they are excluded from both the bump computation and the changelog: the repo-specific `report` (commits touching `__reports__/`), `rdm` (`__roadmap__/`), `design` (`__canons__/`), plus conventional housekeeping types `chore`, `docs`, `style`, `test`, `refactor`. Configure `[bump]` so git-cliff derives the next version from this parser table alone.
 
-WHY: keeping a single source of truth for the bump (git-cliff's parser table from Step 1) prevents the two tools from disagreeing on the next version. cargo-release is reduced to the mechanical set+tag it does well, so the policy lives in exactly one place.
+Critically: git-cliff MUST be invoked with crate-scoped path filtering — either by running it from inside `skills/working-async/scripts/wkas/` (so git-cliff auto-detects the crate boundary) or by passing `--include-path "skills/working-async/scripts/wkas/**"` explicitly. Do NOT run git-cliff in whole-repo mode (`--repository "$(git rev-parse --show-toplevel)"`). The binary's version must track commits to the crate, not `feat:` commits anywhere else in the monorepo.
 
-**Deliverables**: `skills/working-async/scripts/wkas/Cargo.toml` — `[package.metadata.release]` keys delegating bump to git-cliff and enabling version set + git tag, registry publish disabled
-**Consistency Checks**: `cd skills/working-async/scripts/wkas && grep -q '\[package.metadata.release\]' Cargo.toml && cargo release --help >/dev/null 2>&1` (expected: PASS)
-**Commit**: `build(wkas-semver): configure cargo-release to set version and tag from git-cliff`
+WHY cargo-release is dropped: cargo-release adds a crates.io index network call and a `git commit -am` footgun with zero benefit for an unpublished (`publish = false`) single binary. The replacement — a scripted `sed`/`python` one-liner to set `version` in `Cargo.toml` plus `git tag -a v<NEXT>` — is simpler, auditable, and requires no extra dependency. WHY non-bumping types use `skip = true` rather than a `group` entry: git-cliff 2.13.1's `skip = true` drops those types from both the bump computation and the CHANGELOG (acceptable for internal types); a future git-cliff `no_increment_regex` could re-include them in the changelog without bumping if desired.
 
-## Step 3: Prove the bump policy with a synthetic-commit experiment
+**Deliverables**: `skills/working-async/scripts/wkas/cliff.toml` — `[git]` `commit_parsers` mapping `feat`→minor, `fix`→patch, breaking→major (bumping) and `report`/`rdm`/`design`/`chore`/`docs`/`style`/`test`/`refactor` as non-bumping (`skip = true`); `[changelog]` template; `[bump]` config driving version derivation from the parser table
+**Consistency Checks**: `cd /Users/hacker/Documents/explore/async_work_style/.claude/worktrees/distracted-panini-a5e253/skills/working-async/scripts/wkas && grep -Eq 'message = "\^report' cliff.toml && grep -Eq 'message = "\^rdm' cliff.toml && grep -Eq 'message = "\^design' cliff.toml && grep -q 'skip = true' cliff.toml` (expected: PASS)
+**Commit**: `build(wkas-semver): lock git-cliff crate-scoped bump policy excluding report/rdm/design types`
 
-**Goal**: Demonstrate falsifiably that documentation-class commits do not bump while `feat` does, locking the policy against regression.
+## Step 2: Anchor v0.1.0 on the cargo-scaffold commit and document the release runbook
 
-**Implementation Logic**:
-Run a controlled experiment on a throwaable branch. Record the baseline `git cliff --bumped-version`. Make a synthetic `report:` commit (then `rdm:`, then `design:`) and confirm `git cliff --bumped-version` is unchanged versus baseline for each. Then make a synthetic `feat:` commit and confirm `git cliff --bumped-version` is strictly greater. Capture the three no-bump cases and the one bump case as the evidence the policy works; discard the throwaway commits afterward (no release artifacts are committed in this step).
-
-WHY: a parser table is easy to get subtly wrong (a missing anchor, a mis-grouped type). Exercising it with real `report:`/`rdm:`/`design:` versus `feat:` commits is the only check that distinguishes "configured" from "correct," and it directly falsifies the central claim of this leaf.
-
-**Deliverables**: `skills/working-async/scripts/wkas/docs/semver-policy.md` — recorded experiment: baseline version, the three non-bumping cases (`report`/`rdm`/`design`), and the one bumping case (`feat`), each with the observed `git cliff --bumped-version` output
-**Consistency Checks**: `cd skills/working-async/scripts/wkas && base=$(git cliff --bumped-version) && git commit --allow-empty -q -m 'report: synthetic noop' && [ "$(git cliff --bumped-version)" = "$base" ] && git commit --allow-empty -q -m 'feat: synthetic feature' && [ "$(git cliff --bumped-version)" != "$base" ]; r=$?; git reset -q --hard HEAD~2; [ $r -eq 0 ]` (expected: PASS)
-**Commit**: `test(wkas-semver): prove report/rdm/design do not bump while feat does`
-
-## Step 4: Document the release procedure and cut the first real bump
-
-**Goal**: Document the maintainer's release command sequence under `scripts/wkas/docs/` and run it once so the version advances past `0.1.0` with a generated changelog.
+**Goal**: Place the `v0.1.0` tag at the commit that actually introduced the crate (`a327bcf`), and document the complete release procedure under `scripts/wkas/docs/` so future maintainers can reproduce a bump without re-deriving each tool's flags.
 
 **Implementation Logic**:
-Add a release runbook under `scripts/wkas/docs/` describing the locked sequence: run git-cliff to compute the bumped version and write/refresh `CHANGELOG.md`, then run cargo-release to set that version in `Cargo.toml` and create the annotated git tag. Execute the sequence once against the real history so `Cargo.toml` advances past `0.1.0` and `CHANGELOG.md` gains its first generated entry, demonstrating the version is now a live signal rather than a frozen literal.
+Run `git tag -a v0.1.0 a327bcf -m "chore: anchor v0.1.0 on cargo scaffold commit"` to anchor the baseline at the commit whose subject is `feat(working-async): migrate cargo scaffold and state module from playbook` — the commit that actually introduced the crate, not the repo's first roadmap-doc commit. This baseline is what git-cliff uses as the lower bound when computing the next bump.
 
-WHY: an undocumented automation rots; the runbook plus a real run makes the gate falsifiable and lets future maintainers reproduce a release without re-deriving each tool's flags. This is the payoff step — it consumes the policy from Steps 1–3 and retires the frozen `0.1.0`.
+Then add `skills/working-async/scripts/wkas/docs/release.md` documenting the full locked release sequence: (1) `cd skills/working-async/scripts/wkas && git cliff --bumped-version --include-path "skills/working-async/scripts/wkas/**"` to compute `NEXT`; (2) `git cliff --output CHANGELOG.md --include-path "skills/working-async/scripts/wkas/**"` to regenerate the changelog; (3) a `sed` or `python` one-liner to set `version = "NEXT"` in `Cargo.toml`; (4) `git add CHANGELOG.md Cargo.toml && git commit -m "chore(wkas-semver): bump to vNEXT"`; (5) `git tag -a vNEXT -m "release: vNEXT"`. Document the rationale for each flag and why cargo-release is not used.
 
-**Deliverables**: `skills/working-async/scripts/wkas/docs/release.md` (release runbook: git-cliff bump+changelog, then cargo-release set+tag); `skills/working-async/scripts/wkas/CHANGELOG.md` (generated, first entry); `skills/working-async/scripts/wkas/Cargo.toml` (`version` advanced past `0.1.0`)
-**Consistency Checks**: `cd skills/working-async/scripts/wkas && ! grep -Eq '^version = "0\.1\.0"' Cargo.toml && test -s CHANGELOG.md && test -f docs/release.md` (expected: PASS)
-**Commit**: `docs(wkas-semver): document release runbook and cut the first automated version bump`
+WHY anchor on `a327bcf` not the repo's first commit: the repo started with roadmap docs, not the binary; using the first commit inflates the commit window and would count non-crate commits in the bump even with path filtering, because git-cliff counts commits older than the tag as pre-history. The correct baseline is the commit that introduced the artifact being versioned.
+
+**Deliverables**: git tag `v0.1.0` pointing at `a327bcf`; `skills/working-async/scripts/wkas/docs/release.md` — step-by-step release runbook (git-cliff bump+changelog with `--include-path`, scripted `Cargo.toml` version edit, `git tag -a`)
+**Consistency Checks**: `git -C /Users/hacker/Documents/explore/async_work_style/.claude/worktrees/distracted-panini-a5e253 tag -l v0.1.0 | grep -q v0.1.0 && git -C /Users/hacker/Documents/explore/async_work_style/.claude/worktrees/distracted-panini-a5e253 rev-list -n1 v0.1.0 | grep -q a327bcf` (expected: PASS)
+**Commit**: `docs(wkas-semver): anchor v0.1.0 on cargo-scaffold commit and document release runbook`
+
+## Step 3: Prove the crate-scoped bump policy with real file-touching commits
+
+**Goal**: Demonstrate falsifiably — using real commits touching files, not empty commits — that non-crate and documentation-class commits do not advance the crate-scoped bumped-version while a crate-touching `feat:` commit does.
+
+**Implementation Logic**:
+Run a controlled experiment on the working branch. Record the baseline with `git cliff --bumped-version --include-path "skills/working-async/scripts/wkas/**"`. Then:
+
+(a) Make real commits touching files outside the crate: touch a file in `__reports__/` and commit with `report:`, touch a file in `__roadmap__/` and commit with `rdm:`, touch a file in `__canons__/` and commit with `design:`, and touch a file in a non-crate directory with a `feat:` message — assert that `git cliff --bumped-version --include-path "skills/working-async/scripts/wkas/**"` equals the baseline for each.
+
+(b) Make a real commit touching a file inside `skills/working-async/scripts/wkas/` with a `feat:` message — assert that `git cliff --bumped-version --include-path "skills/working-async/scripts/wkas/**"` is strictly greater than the baseline.
+
+(c) Clean up: reset the branch and restore the working tree to remove the synthetic commits and file changes.
+
+WHY real files, not `--allow-empty`: empty commits are invisible to git-cliff's path filter — an empty commit with `feat:` would not advance the crate-scoped bump even though it has the right type, making the test tautological in one direction. Real file-touching commits correctly exercise both the type filter and the path filter together.
+
+**Deliverables**: `skills/working-async/scripts/wkas/docs/semver-policy.md` — recorded experiment: baseline version, the four non-bumping cases (real commits: `report:`/`rdm:`/`design:` types and non-crate `feat:`), the one bumping case (crate-touching `feat:`), each with the observed `git cliff --bumped-version` output; explanation of why empty commits were rejected
+**Consistency Checks**: `cd /Users/hacker/Documents/explore/async_work_style/.claude/worktrees/distracted-panini-a5e253 && base=$(git cliff --bumped-version --include-path "skills/working-async/scripts/wkas/**") && touch __reports__/_synthetic_test.md && git add __reports__/_synthetic_test.md && git commit -q -m 'report: synthetic noop outside crate' && [ "$(git cliff --bumped-version --include-path "skills/working-async/scripts/wkas/**")" = "$base" ] && touch skills/working-async/scripts/wkas/src/_synthetic_feat.rs && git add skills/working-async/scripts/wkas/src/_synthetic_feat.rs && git commit -q -m 'feat: synthetic crate-touching feature' && [ "$(git cliff --bumped-version --include-path "skills/working-async/scripts/wkas/**")" != "$base" ]; r=$?; git reset -q --hard HEAD~2; git clean -qf __reports__/_synthetic_test.md skills/working-async/scripts/wkas/src/_synthetic_feat.rs 2>/dev/null; [ $r -eq 0 ]` (expected: PASS)
+**Commit**: `test(wkas-semver): prove crate-scoped policy: non-crate feat and report/rdm/design do not bump`
+
+## Step 4: Cut the first real bump past v0.1.0
+
+**Goal**: Run the documented release sequence once against the real crate history so the version advances past `0.1.0` with a generated changelog, demonstrating the version is now a live signal rather than a frozen literal.
+
+**Implementation Logic**:
+Execute the release runbook from `docs/release.md` against the real history. With `v0.1.0` anchored on `a327bcf`, git-cliff scans commits between that tag and HEAD that touch the crate path — any `feat:` or `fix:` commits in `skills/working-async/scripts/wkas/` since the scaffold will determine the bump magnitude. Run `git cliff --bumped-version --include-path "skills/working-async/scripts/wkas/**"` to obtain `NEXT`; run `git cliff --output CHANGELOG.md --include-path "skills/working-async/scripts/wkas/**"` to write the changelog; apply the `sed`/`python` one-liner to set `version = "NEXT"` in `Cargo.toml`; commit both files; then run `git tag -a vNEXT -m "release: vNEXT"`. The result is `Cargo.toml` with a version past `0.1.0`, a `CHANGELOG.md` with its first generated entry, and a `vNEXT` annotated tag.
+
+WHY this step is last: it consumes the policy from Step 1, the baseline tag from Step 2, and the proof from Step 3. Running it earlier would produce a version without a verified policy and without a correct baseline, making the version number meaningless.
+
+**Deliverables**: `skills/working-async/scripts/wkas/CHANGELOG.md` (generated, first entry); `skills/working-async/scripts/wkas/Cargo.toml` (`version` advanced past `0.1.0`); annotated git tag `v<NEXT>` on the bump commit
+**Consistency Checks**: `cd /Users/hacker/Documents/explore/async_work_style/.claude/worktrees/distracted-panini-a5e253/skills/working-async/scripts/wkas && ! grep -Eq '^version = "0\.1\.0"' Cargo.toml && test -s CHANGELOG.md && git -C /Users/hacker/Documents/explore/async_work_style/.claude/worktrees/distracted-panini-a5e253 tag -l | grep -Eq "^v[0-9]+\.[0-9]+\.[0-9]+$" | grep -v v0.1.0` (expected: PASS)
+**Commit**: `feat(wkas-semver): cut first automated version bump past v0.1.0 with generated changelog`
