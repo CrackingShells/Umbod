@@ -152,15 +152,18 @@ pub fn build_report() -> Result<DoctorReport> {
 fn check_staleness() -> (Staleness, String) {
     let source_dir = Path::new(BUILD_SOURCE_DIR);
 
-    // Source directory must exist and be a git repo.
-    if !source_dir.exists() || !source_dir.join(".git").exists() {
+    // Source directory must exist.
+    if !source_dir.exists() {
         return (
             Staleness::Unknown,
             format!("source not at {BUILD_SOURCE_DIR}"),
         );
     }
 
-    // Shell out to git to get the current HEAD SHA.
+    // Shell out to git to get the current HEAD SHA.  If git fails here
+    // (not a git repo, no git binary, detached HEAD, etc.) we treat it
+    // as Unknown.  A worktree has a `.git` file rather than a `.git` dir,
+    // so we let git itself decide whether the path is a valid repository.
     let git_out = Command::new("git")
         .args(["-C", BUILD_SOURCE_DIR, "rev-parse", "HEAD"])
         .output();
@@ -212,10 +215,10 @@ fn check_env() -> EnvReport {
 
     let pi_branch = repo
         .as_ref()
-        .map(|r| crate::git_ops::working_branch(r))
+        .map(crate::git_ops::working_branch)
         .unwrap_or_else(|| "main".to_owned());
 
-    let agent_identity_set = repo.as_ref().is_some_and(|r| agent_identity_configured(r));
+    let agent_identity_set = repo.as_ref().is_some_and(agent_identity_configured);
 
     let current_branch = repo
         .as_ref()
