@@ -33,7 +33,7 @@ Ship a cold-start `working-async-setup` skill that elicits-not-invents the PI's 
 ## Status
 ```mermaid
 graph TD
-    provenance[A-1 Provenance Stamping]:::planned
+    provenance[A-1 Provenance Stamping]:::done
     semver[A-3 Semver Automation]:::planned
     post-foundations[Post-Foundations]:::planned
     classDef done       fill:#166534,color:#bbf7d0
@@ -46,7 +46,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `provenance.md` | 📄 Leaf Task | ⬜ Planned |
+| `provenance.md` | 📄 Leaf Task | ✅ Done |
 | `semver.md` | 📄 Leaf Task | ⬜ Planned |
 | `post-foundations/` | 📁 Directory | ⬜ Planned |
 
