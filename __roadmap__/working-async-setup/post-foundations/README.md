@@ -23,7 +23,7 @@ Add the `wkas doctor` self-diagnosis surface (UX-canon-conformant) on top of the
 ## Status
 ```mermaid
 graph TD
-    doctor[A-2 wkas doctor Subcommand]:::planned
+    doctor[A-2 wkas doctor Subcommand]:::inprogress
     post-doctor[Post-Doctor]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -35,7 +35,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `doctor.md` | 📄 Leaf Task | ⬜ Planned |
+| `doctor.md` | 📄 Leaf Task | 🔄 In Progress |
 | `post-doctor/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
