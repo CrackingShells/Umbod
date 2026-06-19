@@ -24,7 +24,7 @@ Add the `wkas doctor` self-diagnosis surface (UX-canon-conformant) on top of the
 ```mermaid
 graph TD
     doctor[A-2 wkas doctor Subcommand]:::done
-    post-doctor[Post-Doctor]:::planned
+    post-doctor[Post-Doctor]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -36,7 +36,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `doctor.md` | 📄 Leaf Task | ✅ Done |
-| `post-doctor/` | 📁 Directory | ⬜ Planned |
+| `post-doctor/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

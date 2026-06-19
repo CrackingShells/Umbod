@@ -35,7 +35,7 @@ Ship a cold-start `working-async-setup` skill that elicits-not-invents the PI's 
 graph TD
     provenance[A-1 Provenance Stamping]:::done
     semver[A-3 Semver Automation]:::done
-    post-foundations[Post-Foundations]:::planned
+    post-foundations[Post-Foundations]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -48,7 +48,7 @@ graph TD
 |:-----|:-----|:-------|
 | `provenance.md` | 📄 Leaf Task | ✅ Done |
 | `semver.md` | 📄 Leaf Task | ✅ Done |
-| `post-foundations/` | 📁 Directory | ⬜ Planned |
+| `post-foundations/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
