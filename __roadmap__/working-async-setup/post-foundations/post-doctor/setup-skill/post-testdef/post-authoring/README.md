@@ -19,7 +19,7 @@ Evaluate the authored skill, install and verify it end-to-end, then optimize its
 ## Status
 ```mermaid
 graph TD
-    evals[B-2 Skill-Creator Evals + A/B Loop]:::planned
+    evals[B-2 Skill-Creator Evals + A/B Loop]:::inprogress
     post-evals[Post-Evals]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -31,7 +31,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `evals.md` | 📄 Leaf Task | ⬜ Planned |
+| `evals.md` | 📄 Leaf Task | 🔄 In Progress |
 | `post-evals/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
