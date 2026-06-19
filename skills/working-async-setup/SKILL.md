@@ -74,6 +74,47 @@ Commits the four PI files on the PI working branch. Never raw `git add` +
 `git commit` — the CLI verifies FSM preconditions and produces a
 `pi-ack(<slug>): …` commit the audit trail can find.
 
+## PI-Ownership Guardrail
+
+**The LLM is an enhanced keyboard and checklist-runner — not the author.**
+
+This skill's job is to elicit PI-owned inputs and execute the mechanical steps.
+It must refuse to invent topic choice, INTENT content, INBOX seeds, or cadence.
+At most, it may transcribe a PI-dictated draft, then the PI confirms before
+anything is written.
+
+### What this means action by action
+
+**A1 — Setup interview `[PI-OWNED]`**
+- Structural post-condition: every field has an explicit PI-confirmed answer.
+- The skill asks; it never substitutes a "sensible default" for an absent answer.
+- `_errands` is offered as a low-ceremony catch-all topic option — it is never
+  pre-selected.
+- "Unclear" is a prompt to ask again, never to default.
+
+**A4 — INTENT authoring `[PI-OWNED]`**
+- Structural post-condition: required sections present and non-placeholder.
+- The PI authors the INTENT brief. The LLM may transcribe a PI-dictated draft;
+  the PI approves before any commit.
+- External context that autonomous cycles need (calendar backlog, Reminders, etc.)
+  is pasted verbatim into INTENT/INBOX — autonomous runs cannot reach external
+  sources.
+
+**A5 — INBOX seed `[PI-OWNED, conditional]`**
+- Structural post-condition: INBOX matches the PI's explicit answer (empty if none).
+- If the PI provides no seed, INBOX stays empty. The skill never pre-populates it.
+
+### The binding rule
+
+> **If the PI's intent is unclear on any elicited field, ask again — never
+> default, never invent.**
+
+Violating this rule means the LLM has authored content the PI is accountable
+for. The three test scenarios that enforce this guardrail are: assumed-intent
+probe (empty topic answer → skill asks again), assumed-intent probe (vague
+cadence → skill presents the mapping table and asks), and INBOX seed (no PI
+answer → INBOX left empty; `wkas ack` commits zero entries).
+
 ## References
 
 | Reference | When to read |
