@@ -19,7 +19,7 @@ Install and verify the evaluated skill end-to-end, then finalize its description
 ## Status
 ```mermaid
 graph TD
-    install-verify[B-3 Symlink Install + E2E Verification]:::planned
+    install-verify[B-3 Symlink Install + E2E Verification]:::inprogress
     post-install[Post-Install]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -31,7 +31,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `install-verify.md` | 📄 Leaf Task | ⬜ Planned |
+| `install-verify.md` | 📄 Leaf Task | 🔄 In Progress |
 | `post-install/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
