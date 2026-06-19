@@ -24,11 +24,11 @@ Author SKILL.md + the three references + the INTENT template as parallel artifac
 ## Status
 ```mermaid
 graph TD
-    skill-md[SKILL.md Orchestrator Spine]:::planned
-    setup-interview[setup-interview Reference]:::planned
-    routine-prompt[routine-prompt Reference]:::planned
-    preflight[preflight Reference]:::planned
-    intent-template[INTENT Template Asset]:::planned
+    skill-md[SKILL.md Orchestrator Spine]:::inprogress
+    setup-interview[setup-interview Reference]:::inprogress
+    routine-prompt[routine-prompt Reference]:::inprogress
+    preflight[preflight Reference]:::inprogress
+    intent-template[INTENT Template Asset]:::inprogress
     consistency[Cross-Reference Consistency Gate]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -40,11 +40,11 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `skill-md.md` | 📄 Leaf Task | ⬜ Planned |
-| `setup-interview.md` | 📄 Leaf Task | ⬜ Planned |
-| `routine-prompt.md` | 📄 Leaf Task | ⬜ Planned |
-| `preflight.md` | 📄 Leaf Task | ⬜ Planned |
-| `intent-template.md` | 📄 Leaf Task | ⬜ Planned |
+| `skill-md.md` | 📄 Leaf Task | 🔄 In Progress |
+| `setup-interview.md` | 📄 Leaf Task | 🔄 In Progress |
+| `routine-prompt.md` | 📄 Leaf Task | 🔄 In Progress |
+| `preflight.md` | 📄 Leaf Task | 🔄 In Progress |
+| `intent-template.md` | 📄 Leaf Task | 🔄 In Progress |
 | `consistency/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
