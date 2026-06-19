@@ -7,7 +7,7 @@ description: >
   runs once per project to wire up topics, INTENT briefs, and a scheduled
   routine, then hands control to working-async. Triggers on requests to "set up
   working async in this project", "onboard a project for working-async cycles",
-  or "bootstrap the wkas async workflow here". Does not run async cycles.
+  or "bootstrap the working-async workflow here". Does not run async cycles.
 ---
 
 # Working Async Setup
