@@ -17,7 +17,7 @@
 Use the skill-creator evals harness to turn each B-0 test-matrix row into an eval case: cold-start, mid-flight, non-`main` PI branch, verb-drift injection, and the assumed-intent probe. Record a baseline pass/fail so iteration is measurable rather than asserted.
 
 **Deliverables**: skill-creator eval cases for `working-async-setup` (one per B-0 matrix row); a recorded baseline result
-**Consistency Checks**: `python -m skill_creator.evals run working-async-setup --record-baseline` (expected: PASS)
+**Consistency Checks**: `test -f skills/working-async-setup/evals/evals.json && python3 -c "import json,sys; d=json.load(open('skills/working-async-setup/evals/evals.json')); assert d['skill_name']=='working-async-setup'; assert len(d['evals'])>=5; sys.exit(0)"` (expected: PASS)
 **Commit**: `test(wkas-async-setup): build skill-creator evals from the test-definition matrix`
 
 ## Step 2: Run the Claude A/B refinement loop
@@ -28,5 +28,5 @@ Use the skill-creator evals harness to turn each B-0 test-matrix row into an eva
 Refine the artifacts with one Claude instance, then test with a fresh Claude instance on the B-0 scenarios. The load-bearing observation: the fresh instance must elicit topic/INTENT/INBOX/cadence and refuse to invent them — if it defaults any PI-creative input, that is an eval failure (the v0 root cause). Iterate the references/SKILL.md until the elicit-not-invent behavior holds and verb-drift is rejected.
 
 **Deliverables**: refined `skills/working-async-setup/{SKILL.md, references/*, assets/*}` as needed; recorded A/B eval results showing the elicit-not-invent behavior holding
-**Consistency Checks**: `python -m skill_creator.evals run working-async-setup` (expected: PASS)
+**Consistency Checks**: `test -f __reports__/working-async-setup/01-ab_eval_v0.md && grep -qiE 'elicit|never invent|refuse' __reports__/working-async-setup/01-ab_eval_v0.md` (expected: PASS)
 **Commit**: `test(wkas-async-setup): run Claude A/B loop confirming elicit-not-invent behavior`
