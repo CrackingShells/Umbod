@@ -150,13 +150,27 @@ pub fn build_report() -> Result<DoctorReport> {
 
 /// Check 1: compare `BUILD_GIT_SHA` against the live HEAD of `BUILD_SOURCE_DIR`.
 fn check_staleness() -> (Staleness, String) {
-    let source_dir = Path::new(BUILD_SOURCE_DIR);
+    assess_staleness(BUILD_GIT_SHA, BUILD_GIT_DIRTY, BUILD_SOURCE_DIR)
+}
+
+/// Pure staleness decision, factored out of [`check_staleness`] for testability.
+///
+/// Tests call this directly with controlled `built_sha`, `built_dirty`, and
+/// `source_dir` values; the runtime path (`check_staleness`) calls it with the
+/// compile-time embedded constants, so runtime behaviour is unchanged.
+///
+/// `built_sha` is compared against the output of
+/// `git -C source_dir rev-parse HEAD`.  Both 7-char short SHAs and full
+/// 40-char SHAs are accepted (prefix comparison in both directions).
+#[must_use]
+pub fn assess_staleness(built_sha: &str, built_dirty: &str, source_dir: &str) -> (Staleness, String) {
+    let path = Path::new(source_dir);
 
     // Source directory must exist.
-    if !source_dir.exists() {
+    if !path.exists() {
         return (
             Staleness::Unknown,
-            format!("source not at {BUILD_SOURCE_DIR}"),
+            format!("source not at {source_dir}"),
         );
     }
 
@@ -165,40 +179,38 @@ fn check_staleness() -> (Staleness, String) {
     // as Unknown.  A worktree has a `.git` file rather than a `.git` dir,
     // so we let git itself decide whether the path is a valid repository.
     let git_out = Command::new("git")
-        .args(["-C", BUILD_SOURCE_DIR, "rev-parse", "HEAD"])
+        .args(["-C", source_dir, "rev-parse", "HEAD"])
         .output();
 
     let current_sha = match git_out {
         Err(_) => {
             return (
                 Staleness::Unknown,
-                format!("source not at {BUILD_SOURCE_DIR}"),
+                format!("source not at {source_dir}"),
             );
         }
         Ok(ref o) if !o.status.success() => {
             return (
                 Staleness::Unknown,
-                format!("source not at {BUILD_SOURCE_DIR}"),
+                format!("source not at {source_dir}"),
             );
         }
         Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_owned(),
     };
 
-    // Compare SHA. BUILD_GIT_SHA is a 7-char short form; current_sha
+    // Compare SHA. built_sha may be a 7-char short form; current_sha
     // from `rev-parse HEAD` is the full 40-char form. Compare against
     // the prefix so both short and full SHAs work.
-    let sha_matches = current_sha.starts_with(BUILD_GIT_SHA)
-        || BUILD_GIT_SHA.starts_with(&current_sha[..current_sha.len().min(7)]);
+    let sha_matches = current_sha.starts_with(built_sha)
+        || built_sha.starts_with(&current_sha[..current_sha.len().min(7)]);
 
     if !sha_matches {
-        let hint = format!(
-            "rebuild: cargo install --path {BUILD_SOURCE_DIR}"
-        );
+        let hint = format!("rebuild: cargo install --path {source_dir}");
         return (Staleness::Stale, hint);
     }
 
     // SHA matches — check dirty flag.
-    if BUILD_GIT_DIRTY == "true" {
+    if built_dirty == "true" {
         return (
             Staleness::Warn,
             "built from dirty tree; provenance unreliable".to_owned(),
