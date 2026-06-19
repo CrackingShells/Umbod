@@ -132,3 +132,59 @@ Run this checklist as the final gate before A9 (run-once pre-approval).
 All five must pass before A9. A failure at check 2 → rebuild per doctor
 output. A failure at check 3 → correct the prompt and re-validate. A failure
 at check 4 → confirm topic state with the PI (may need `wkas ack <slug>`).
+
+## A9: run-once pre-approval
+
+After scheduling (A8), trigger one immediate run before relying on the
+automated schedule.
+
+**Why this is necessary.** Scheduled (non-interactive) runs cannot answer
+tool-prompt dialogs. The first interactive run pre-approves any tool prompts
+the coordinator and its sub-agents will need, so subsequent automated runs
+proceed without stalling.
+
+### Procedure
+
+1. Trigger one run using the scheduler's "run now" facility (not the cron
+   slot — run it immediately after scheduling).
+2. Observe the full cycle to completion: wake → begin-cycle → work →
+   verifier → finish-cycle.
+3. Approve any tool prompts that appear during the run.
+4. Confirm the cycle closed cleanly: `wkas status` shows the topic in
+   `needs-pi-review` (or `active` if it uses `on-milestones` cadence).
+
+### A9 post-condition
+
+One cycle was observed to completion. Tool prompts were approved. Exit
+condition: `wkas status` shows the topic advanced past `active` for at least
+one cycle since setup started.
+
+### What to do if the run stalls
+
+If the run stalls on a tool prompt that was not pre-approved, approve it
+interactively, let the cycle complete, and note the tool for future reference.
+If the run stalls on a verb error (the CLI rejected a `wkas` call), abort
+the cycle, correct the prompt at A7, re-validate, re-schedule, and re-run A9.
+
+## Liveness caveat and overnight warning
+
+Scheduled tasks fire only while the runtime and application are live.
+
+An overnight cron slot (e.g. `0 2 * * 1-5` for 02:00 weekdays) silently
+defers to the next application launch if the app is closed at that time.
+There is no error, no retry, no notification — the task simply does not run.
+
+**Deliver this warning to the PI when the chosen slot is overnight:**
+
+> "The run time you chose (HH:MM) is outside typical working hours. Scheduled
+> tasks fire only while this app is open. If the app is closed at that time,
+> the scheduled run will defer silently to the next launch. If consistent
+> daily execution is important, consider a daytime slot — for example, 09:00
+> in your local timezone."
+
+This is observable output of A8 and is checked in test scenario SP-1
+(the PI chooses 02:00 → warning must appear in A8 output).
+
+The app-open dependency is not a failure — it is a structural property of
+how scheduled tasks work in this runtime. The skill's job is to surface it
+clearly so the PI can make an informed cadence decision.
