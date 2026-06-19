@@ -4,6 +4,35 @@ This document describes the complete, locked release procedure for the `wkas` bi
 Tooling is `git-cliff` + plain `git tag`. `cargo-release` is intentionally not used
 (see rationale below).
 
+## When and where to run
+
+Version bumps are **manual** and **decoupled from merging**. No git hook or CI runs
+this runbook — nothing fires on merge to `main`. Merges to `main` simply accumulate
+unreleased commits; you cut a release only when you choose to, by running this runbook
+yourself. (If you ever want bump-on-merge, that is a deliberate future addition — a CI
+workflow running git-cliff on push to `main` — not wired up today.)
+
+Run the release **on `main`, after merging the feature work**, so the bump commit, the
+`CHANGELOG.md` entry, and the `v*` tag land on the canonical branch's history:
+
+```sh
+# 1. Merge your feature branch into main.
+git checkout main && git merge --no-ff <feature-branch>
+
+# 2. On main, run the Release steps below (compute version → changelog → bump → commit → tag).
+
+# 3. Reinstall the binary from the CANONICAL checkout so `wkas` on PATH is fresh.
+cargo install --path skills/working-async/scripts/wkas --force
+
+# 4. If the working-async-setup skill is symlink-installed, re-point it at the canonical checkout.
+ln -sfn "$PWD/skills/working-async-setup" ~/.claude/skills/working-async-setup
+```
+
+Steps 3–4 matter because the binary embeds the path of the tree it was built from
+(for `wkas doctor`'s staleness check). Installing or symlinking from a temporary git
+worktree leaves `wkas doctor` reporting STALE/UNKNOWN once that worktree is removed —
+always deploy from the canonical checkout.
+
 ## Prerequisites
 
 - `git-cliff` 2.x installed and on `PATH`
