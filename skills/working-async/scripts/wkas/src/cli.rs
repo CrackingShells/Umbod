@@ -245,7 +245,20 @@ pub enum Command {
         author: Option<String>,
     },
 
-    // ----- PI read -----
+    // ----- Shared / PI read -----
+    /// Diagnose binary staleness and environment sanity.
+    ///
+    /// Checks whether the installed binary matches the current HEAD of
+    /// its source directory and reports environment sanity (PI branch,
+    /// agent identity, current branch). Exits 0 when healthy or when
+    /// the only issue is a dirty-tree warning; exits non-zero when the
+    /// binary is stale or its source directory is unknown.
+    #[command(
+        next_help_heading = "PI read",
+        about = "[Shared] Diagnose binary staleness and environment"
+    )]
+    Doctor,
+
     /// Per-topic dashboard ("the morning-coffee command").
     #[command(next_help_heading = "PI read", about = "[PI] Per-topic dashboard")]
     Status {

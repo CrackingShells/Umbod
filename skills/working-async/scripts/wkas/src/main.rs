@@ -211,7 +211,9 @@ fn dispatch(args: Cli) -> Result<()> {
             commands::pi::priority(&topic, level, author.as_ref(), mode, &color)
         }
 
-        // PI read
+        // PI read (shared)
+        Command::Doctor => commands::doctor::run(mode, &color),
+
         Command::Status { detailed } => commands::pi::status(detailed, mode, &color),
         Command::Show { topic } => commands::pi::show(&topic, mode, &color),
         Command::Next { explain } => commands::pi::next(explain, mode, &color),
