@@ -19,7 +19,7 @@ With `wkas doctor` in place, harden it with state tests (A-4) and build the work
 ## Status
 ```mermaid
 graph TD
-    doctor-tests[A-4 Doctor State Tests]:::inprogress
+    doctor-tests[A-4 Doctor State Tests]:::done
     setup-skill[Track B — working-async-setup Skill]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -31,7 +31,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `doctor-tests.md` | 📄 Leaf Task | 🔄 In Progress |
+| `doctor-tests.md` | 📄 Leaf Task | ✅ Done |
 | `setup-skill/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
