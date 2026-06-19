@@ -101,3 +101,74 @@ be corrected to `wkas wake` before scheduling.
 
 A prompt containing a verb that fails `--help` is a setup error, not a
 runtime error — fix it at A7, not after the first failed cron run.
+
+## Cadence self-gating
+
+The shipped resolution for per-topic cadence (from the KT open-question (c)):
+
+> **One schedule per project. The coordinator loop self-gates per topic.**
+
+The coordinator loop skips any topic whose last cycle is newer than its
+declared cadence. This rides on a single project-level cron with zero CLI
+change — no per-topic schedules, no `wkas` engineering work.
+
+### How to encode self-gating in the prompt
+
+Add a self-gating instruction to the loop body. Example phrasing:
+
+```
+For each wake-eligible topic:
+  - Check the topic's declared cadence (stored in STATUS.md or INTENT.md).
+  - Check the last cycle's close timestamp (from HANDOFF.md or git tag).
+  - If the elapsed time since the last cycle is less than the declared cadence,
+    skip this topic for this session and note it in the report.
+  - Otherwise, run one full cycle.
+```
+
+The cadence value is the PI's answer from interview input 4. The LLM reads it
+from the topic files at wake time and applies the gating logic itself — no
+CLI flag, no external state.
+
+## Scheduling methodology
+
+A8 translates the cadence + run time into a scheduled entry using whatever
+scheduling facility the runtime provides. The methodology is the same
+regardless of which tool creates the schedule:
+
+1. **Express cadence as a cron expression in local timezone.** Use the
+   cadence-to-cron table in `references/setup-interview.md`. Substitute `H`
+   with the PI's confirmed run-time hour (24h format).
+   Example: "every weekday at 09:00 JST" → `0 9 * * 1-5` (Asia/Tokyo).
+
+2. **The prompt must be self-contained.** Paste the full coordinator-loop
+   prompt (with `<PROJECT>` and `<PATH>` substituted) into the schedule
+   entry. Do not reference an external file — autonomous runs cannot resolve
+   relative paths or open editors.
+
+3. **Include the project path explicitly.** The runtime may not inherit the
+   shell's working directory; an absolute path eliminates ambiguity.
+
+4. **Use the runtime's native scheduling facility.** Do not hardcode the
+   names of specific scheduling MCP tools in this skill or in the routine
+   prompt. Instruct the agent: "Use whatever scheduling facility this runtime
+   provides." The mechanism is runtime-specific; the methodology is universal.
+
+5. **Warn on overnight slots.** If the PI's chosen run time is outside
+   business hours (e.g. 02:00), surface the liveness caveat before
+   scheduling (see §Liveness caveat).
+
+## Liveness caveat
+
+Scheduled tasks fire only while the runtime and application are live. An
+overnight slot (e.g. 02:00) silently defers to the next launch if the app is
+not running at that time.
+
+**When the PI chooses an overnight cron slot, warn explicitly:**
+
+> "The chosen run time (02:00) is outside typical operating hours. Scheduled
+> tasks fire only while the app is open. If the app is closed at 02:00, the
+> task will defer to the next launch. Consider a daytime slot (e.g. 09:00)
+> if consistent execution is required."
+
+This warning is observable output of A8 and is asserted in the schedule
+scenario test (SP-1 in the test-definition report).
