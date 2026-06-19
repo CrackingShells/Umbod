@@ -22,7 +22,7 @@ Build the `working-async-setup` skill end-to-end: derive its test matrix (B-0), 
 ## Status
 ```mermaid
 graph TD
-    test-definition[B-0 Test-Definition Report]:::inprogress
+    test-definition[B-0 Test-Definition Report]:::done
     post-testdef[Post-Test-Definition]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -34,7 +34,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `test-definition.md` | 📄 Leaf Task | 🔄 In Progress |
+| `test-definition.md` | 📄 Leaf Task | ✅ Done |
 | `post-testdef/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
