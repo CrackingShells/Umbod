@@ -19,7 +19,7 @@ Author the skill artifacts, then evaluate, install, and finalize them against th
 ## Status
 ```mermaid
 graph TD
-    authoring[B-1 Skill Authoring]:::planned
+    authoring[B-1 Skill Authoring]:::done
     post-authoring[Post-Authoring]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -31,7 +31,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `authoring/` | 📁 Directory | ⬜ Planned |
+| `authoring/` | 📁 Directory | ✅ Done |
 | `post-authoring/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
