@@ -91,6 +91,11 @@ verbatim under the Embedded-context section of INTENT.
 
 ## PI-ownership guardrail
 
+**This is the assumed-intent hazard killer.** The v0 failure mode was
+defaulting topic (`_errands`) and schedule (weekday-daily) without asking.
+Both are PI-intent inputs. The guardrail is: the LLM elicits, the PI owns
+content; at most the LLM transcribes a PI-dictated draft and the PI confirms.
+
 The LLM's role in this interview is to ask, record, and confirm — not to
 author on the PI's behalf. Specific rules:
 
