@@ -66,11 +66,16 @@ non-zero and prints nothing — do not release in that case.
 ### 2. Regenerate the changelog
 
 ```sh
-git cliff --output CHANGELOG.md --include-path "skills/working-async/scripts/wkas/**"
+git cliff --tag "$NEXT" --output CHANGELOG.md --include-path "skills/working-async/scripts/wkas/**"
 ```
 
 This overwrites `CHANGELOG.md` with the full history since `v0.1.0`, grouped by
 release. Run from the crate root so `cliff.toml` is picked up automatically.
+
+Pass `--tag "$NEXT"` so the new section is labeled `## [<version>]` rather than
+`## [unreleased]` — the `v<NEXT>` tag does not exist yet at this point (it is created
+in step 5), so without `--tag` git-cliff cannot know the pending version and labels
+the section "unreleased".
 
 ### 3. Bump the version in Cargo.toml
 
