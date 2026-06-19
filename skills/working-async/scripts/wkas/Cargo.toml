@@ -1,6 +1,6 @@
 [package]
 name = "wkas"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "working-async CLI: enforces topic FSM and folder protocol for asymmetric human-LLM async work cycles"
 license = "MIT OR Apache-2.0"

@@ -3,7 +3,14 @@
 All notable changes to the `wkas` binary are documented here.
 Only commits that touch `skills/working-async/scripts/wkas/` are included.
 
-## [unreleased]
+## [0.3.0] - 2026-06-19
+
+### Features
+
+- *(wkas-doctor)* Add staleness + environment-sanity check procedure
+- *(wkas-doctor)* Register doctor subcommand honouring ubiquitous --format flags
+- *(wkas-doctor)* Render doctor in canon-conformant human/json/llm modes
+## [0.2.0] - 2026-06-18
 
 ### Bug Fixes
 
@@ -91,6 +98,7 @@ Only commits that touch `skills/working-async/scripts/wkas/` are included.
 - *(wkas-pi-branch-config)* Resolve branch in begin-cycle sync
 - *(wkas-pi-branch-config)* Resolve branch in finish-cycle merge-back
 - *(wkas-provenance)* Surface embedded git SHA and build-time in wkas --version
+- *(wkas-semver)* Cut first automated version bump past v0.1.0 with generated changelog
 ## [0.1.0] - 2026-05-05
 
 ### Features
