@@ -193,3 +193,89 @@ fn version_carries_sha() {
         "wkas --version must embed a 7+ char hex SHA; got: {stdout:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Step 2 — STALE state (regression guard for the stale-binary hazard)
+// ---------------------------------------------------------------------------
+
+/// Add a second commit to the repo at `dir` so HEAD advances past the
+/// initial commit SHA.  Returns the new full HEAD SHA.
+fn advance_head(dir: &Path) -> String {
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .expect("git");
+        assert!(status.success(), "git {:?} failed", args);
+    };
+
+    let extra = dir.join("extra.txt");
+    fs::write(&extra, "change\n").expect("write extra");
+    git(&["add", "extra.txt"]);
+    git(&["commit", "-m", "second commit"]);
+
+    head_sha(dir)
+}
+
+/// Regression guard: after a source commit without rebuild the doctor must
+/// report `STALE` and the message must name `cargo install --path <source>`.
+///
+/// Simulates the stale-binary hazard from the plan: the binary was compiled
+/// at SHA N, then the source repo advanced to SHA N+1, but the binary was
+/// never rebuilt.  `wkas doctor` must catch this and exit non-zero.
+///
+/// `assess_staleness` is called with the original SHA (simulating the
+/// compile-time embed) against a source repo whose HEAD has since advanced.
+/// The `Stale` result maps to `WkasError::Refused` (non-zero exit) per the
+/// exit-code policy table in `doctor.rs`.
+#[test]
+fn doctor_stale_after_source_commit() {
+    if Command::new("git").arg("--version").output().is_err() {
+        eprintln!("skipping doctor_stale_after_source_commit: git CLI not on PATH");
+        return;
+    }
+
+    let dir = tempdir().unwrap();
+    // Initial commit — this SHA is "baked in" at build time.
+    let built_sha_full = init_git_repo_with_commit(dir.path());
+    let built_sha_short = built_sha_full[..7].to_owned();
+
+    // Advance HEAD (simulating a source commit after the binary was built).
+    let _new_sha = advance_head(dir.path());
+
+    let source_dir = dir.path().to_str().unwrap();
+
+    // The seam receives the OLD (stale) sha as the "built" value.
+    let (staleness, message) =
+        assess_staleness(&built_sha_short, "false", source_dir);
+
+    assert_eq!(
+        staleness,
+        Staleness::Stale,
+        "source HEAD advanced past built SHA => staleness must be Stale; message: {message}"
+    );
+
+    // The rebuild hint must name `cargo install --path <source_dir>`.
+    assert!(
+        message.contains("cargo install --path"),
+        "STALE message must contain 'cargo install --path'; got: {message}"
+    );
+    assert!(
+        message.contains(source_dir),
+        "STALE message must name the source dir '{source_dir}'; got: {message}"
+    );
+
+    // Stale maps to WkasError::Refused (non-zero) — guard that neither
+    // of the exit-0 states is returned.
+    assert_ne!(
+        staleness,
+        Staleness::Ok,
+        "Stale must not be treated as Ok (exit-code regression guard)"
+    );
+    assert_ne!(
+        staleness,
+        Staleness::Warn,
+        "Stale must not be treated as Warn (exit-code regression guard)"
+    );
+}
