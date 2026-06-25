@@ -2,10 +2,10 @@
 //!
 //! Step 2 of the cmd-llm-cycle leaf. Atomically:
 //!
-//! 1. Verifies HEAD of the project repo is `topic/<slug>` (precondition
-//!    relocated from `wkas validate`'s former branch-alignment check).
-//!    A mismatch refuses immediately, before any state mutation, with a
-//!    diagnostic naming both the actual and expected branch.
+//! 1. Checks out `topic/<slug>` if HEAD is not already on it (gates on a
+//!    clean tracked tree; refuses with `E_REFUSED` if dirty). This replaces
+//!    the former hard refusal so agents running on `main` no longer need to
+//!    manually switch branches before calling `begin-cycle`.
 //! 2. Detects orphan prior cycles via [`detect_orphan_cycle`]. Without
 //!    `--resume` or `--abort-prior` this refuses with a structured
 //!    diagnostic naming the orphan path; the LLM must pick one of the
@@ -42,7 +42,7 @@ use crate::cli::OutputMode;
 use crate::cycles::{
     create_cycle_dir, cycle_dir_path, detect_orphan_cycle, latest_cycle, next_cycle_number,
 };
-use crate::git_ops::{merge_no_ff, write_pi_snapshot, MergeOptions, MergeOutcome};
+use crate::git_ops::{checkout_topic_branch, merge_no_ff, write_pi_snapshot, MergeOptions, MergeOutcome};
 use crate::identity::{agent_signature, AuthorOverride};
 use crate::state::{can_transition, parse_status, write_status, TopicState, Trigger, PI_FILES};
 use crate::topics::{enumerate_topics, Topic};
@@ -62,8 +62,9 @@ pub struct BeginCycleOutput {
     pub topic: String,
     /// Cycle number that was opened.
     pub cycle: u32,
-    /// `topic/<slug>` branch name (informational; the worktree is
-    /// already on this branch when the LLM reaches `begin-cycle`).
+    /// `topic/<slug>` branch name. `begin-cycle` checks out this branch
+    /// before any cycle mutation, so HEAD is on it by the time the LLM
+    /// starts the cycle.
     pub branch: String,
     /// Absolute path to `cycles/cycle-NNN/` for the LLM to write into.
     pub cycle_dir: PathBuf,
@@ -99,11 +100,11 @@ pub fn run_begin_cycle(
 /// override.
 ///
 /// `project_root` is the project's git root; `topic` is the slug. The
-/// handler enumerates topics, picks the matching one, asserts HEAD is
-/// on `topic/<slug>`, runs the orphan check, and dispatches to the
-/// resume / fresh path. The PI snapshot ref is written before the
-/// function returns so a finish-cycle drift check has something to
-/// compare against.
+/// handler enumerates topics, picks the matching one, checks out
+/// `topic/<slug>` (or refuses if the tracked tree is dirty), runs the
+/// orphan check, and dispatches to the resume / fresh path. The PI
+/// snapshot ref is written before the function returns so a finish-cycle
+/// drift check has something to compare against.
 ///
 /// `author` overrides the commit author for all cycle-path commits
 /// (merge commit, snapshot ref). When `None`, the identity is resolved
@@ -115,9 +116,9 @@ pub fn run_begin_cycle(
 /// Returns [`anyhow::Error`] when:
 /// - `topic` is not present under `__threads__/`;
 /// - opening the git repository fails;
-/// - HEAD of the project repo is not on `topic/<slug>` — the
-///   precondition relocated from the former `wkas validate` branch
-///   alignment check; detached HEAD is surfaced as `<detached>`;
+/// - the working tree has uncommitted tracked changes (`E_REFUSED`/7);
+/// - `topic/<slug>` branch does not exist (`E_REFUSED`/7 — run `wkas
+///   init <slug>` first);
 /// - orphan detection fails (I/O reading the cycles dir);
 /// - an orphan exists and neither `--resume` nor `--abort-prior` was
 ///   passed (the structured-refusal path);
@@ -148,13 +149,14 @@ pub fn run_begin_cycle_as(
         )
     })?;
 
-    // ---- Branch precondition ---------------------------------------------
-    // Refuse before any state mutation if HEAD is not on `topic/<slug>`.
-    // This is the moment misalignment matters: the cycle dir, snapshot
-    // ref, and downstream artifacts will all attach to whichever tree
-    // HEAD names. The check was relocated here from `wkas validate`,
-    // where it misfired on every legitimate PI commit from `main`.
-    assert_head_on_topic_branch(&repo, &resolved.slug)?;
+    // ---- Branch alignment ------------------------------------------------
+    // Check out `topic/<slug>` if HEAD is not already there. The checkout
+    // gates on a clean tracked tree (same policy as `create_topic_branch`)
+    // and refuses with `WkasError::Refused` (`E_REFUSED`/7) on any dirty
+    // tracked file. Untracked files (e.g. a partial `cycles/cycle-NNN/`)
+    // are preserved. This step runs before any cycle-dir or snapshot
+    // mutation so all downstream artifacts land on the correct branch.
+    checkout_topic_branch(&repo, &resolved.slug)?;
 
     // Resolve the agent identity once — shared across merge + snapshot.
     let sig = agent_signature(&repo, author)
@@ -390,47 +392,6 @@ fn relax_readonly(dir: &Path) {
             }
         }
     }
-}
-
-/// Refuse if HEAD of `repo` is not on `refs/heads/topic/<slug>`.
-///
-/// The check reads HEAD's shorthand and compares it against
-/// `topic/<slug>`. Detached HEAD surfaces as the literal string
-/// `<detached>` in the diagnostic, with the same recovery hint —
-/// `git checkout topic/<slug>` from the project root realigns either
-/// case.
-///
-/// # Errors
-///
-/// Returns [`anyhow::Error`] when HEAD cannot be resolved at all (the
-/// repo has no commits yet — pre-`wkas init` state), when HEAD is
-/// detached, or when HEAD's shorthand differs from `topic/<slug>`. The
-/// diagnostic includes both the actual and expected branch names so
-/// the LLM can choose between `git checkout` and re-invocation from a
-/// runtime-spawned worktree.
-fn assert_head_on_topic_branch(repo: &Repository, slug: &str) -> Result<()> {
-    let expected = format!("topic/{slug}");
-    let head = repo.head().with_context(|| {
-        format!(
-            "could not read HEAD; expected branch `{expected}` (run \
-             `wkas init` first if this is a fresh project)",
-        )
-    })?;
-    // BORROW: `shorthand` returns a borrowed view of the ref name
-    // owned by `head`; we copy into a String for the diagnostic.
-    let actual: String = head
-        .shorthand()
-        .map_or_else(|| "<detached>".to_owned(), str::to_owned);
-    if actual == expected {
-        return Ok(());
-    }
-    Err(anyhow!(
-        "refusing to begin cycle for topic `{slug}`: expected HEAD on \
-         `{expected}`, but currently on `{actual}`. Run \
-         `git checkout {expected}` from the project root (or invoke \
-         `wkas begin-cycle` from inside the runtime-spawned worktree of \
-         `{expected}`).",
-    ))
 }
 
 /// Find the [`Topic`] matching `slug`.

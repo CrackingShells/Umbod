@@ -168,9 +168,9 @@ git config --local wkas.agent.name  "Claude Opus 4.5"
 git config --local wkas.agent.email "noreply@anthropic.com"
 ```
 
-Use `--local` so the config persists per-repo across the runtime's
-ephemeral worktrees. Endpoints other than Anthropic/Claude should supply
-their own `wkas.agent.email`.
+Use `--local` so the config is scoped to the repo and persists across
+sessions. Endpoints other than Anthropic/Claude should supply their own
+`wkas.agent.email`.
 
 #### The `--author` flag
 
@@ -233,13 +233,10 @@ and pins the snapshot ref namespace via
 `gc.reflogExpireUnreachable.refs/wkas/snapshots = never`. The slug must
 be kebab-case and unique under `__threads__/`.
 
-`wkas init` does **not** provision a worktree of `topic/<slug>`. The
-runtime that fires the cycle agent (Cowork / `claude --print` / cron)
-provisions its own worktree at a path of its choosing when it
-dispatches the agent (see `../../../references/git-discipline.md` §2). On the PI working branch,
-the four files are visible to the PI directly; on `topic/<slug>` (and
-any worktree of it the runtime spawns), the same files are inherited
-from the scaffold commit.
+`wkas init` does **not** check out `topic/<slug>`. The checkout happens
+at cycle open via `wkas begin-cycle` (see `../../../references/git-discipline.md` §2). On the PI
+working branch, the four files are visible to the PI directly; on
+`topic/<slug>` they are inherited from the scaffold commit.
 
 **Flags**:
 - `--author "Name <email>"`: override the commit author (default: git `user.*`). See "Commit authorship" above.
@@ -323,8 +320,8 @@ worktree is refused.
 because reopening a closed topic crosses a deliberate boundary (the topic
 branch was already merged into the PI working branch at close). If the topic
 branch was deleted at close, `wkas reopen` re-creates `topic/<slug>` off the
-PI working branch so future cycle commits have a place to land. Worktree
-provisioning, as elsewhere, is the runtime's concern. Must run on the PI
+PI working branch so future cycle commits have a place to land. The
+checkout of `topic/<slug>` will happen at the next `wkas begin-cycle`. Must run on the PI
 working branch (default `main`; see `wkas.pi.branch`); invoking from a
 `topic/<slug>` worktree is refused.
 
@@ -351,9 +348,8 @@ working branch (default `main`; see `wkas.pi.branch`); invoking from a
 
 **Behavior**: Sets `state: closed`; runs a `--no-ff` merge of
 `topic/<slug>` into the PI working branch (preserving the cycle topology);
-on a clean merge, deletes the topic branch. The runtime is responsible for
-cleaning up its own worktree of `topic/<slug>` if it created one;
-`wkas close` does not remove worktrees. Prompts (or refuses, in
+on a clean merge, deletes the topic branch. `wkas close` does not
+change any checkout. Prompts (or refuses, in
 `--json` mode) if the topic was very recently active. Must run on the
 PI working branch (default `main`; see `wkas.pi.branch`); invoking from
 a `topic/<slug>` worktree is refused.
@@ -371,8 +367,8 @@ a `topic/<slug>` worktree is refused.
     $ wkas close crp-structure-function
     merged topic/crp-structure-function into main (--no-ff); state → closed
 
-**See also**: `../../../references/git-discipline.md` §1 (`--no-ff` rationale), §2 (worktree
-ownership: runtime, not `wkas`).
+**See also**: `../../../references/git-discipline.md` §1 (`--no-ff` rationale), §2 (branch
+checkout ownership).
 
 ### `wkas priority` — set topic priority
 
@@ -825,9 +821,9 @@ captured at the prior cycle's `begin-cycle`, ranks eligible topics by
 priority and last-cycle age, and returns the wake-up manifest: chosen
 topic, `topic/<slug>` branch name, resolved absolute paths to read in
 the documented order (see `../../../references/cycle-protocol.md` §3), and the list of
-auto-flips applied. `wake` does **not** change cwd and does not check
-out `topic/<slug>` — the runtime that fires the cycle agent is what
-provisions a worktree on that branch (see `../../../references/git-discipline.md` §2). With
+auto-flips applied. `wake` does **not** change cwd and does not check out `topic/<slug>` —
+`wkas begin-cycle` performs the checkout at cycle open
+(see `../../../references/git-discipline.md` §2). With
 `--dry-run`, prints the selection without recording state.
 
 `wake` also prints a one-line **orphan-cycle advisory** for every
@@ -897,11 +893,9 @@ content-hashed, not mtime-based).
 
 **Synopsis**: `wkas begin-cycle <topic> [--resume] [--abort-prior]`
 
-**Behavior**: Step 2 of the cycle script. Verifies HEAD is on
-`topic/<slug>` before any state mutation (precondition relocated from
-the former `wkas validate` branch-alignment check) and refuses with a
-clear diagnostic naming the actual and expected branch on mismatch.
-Then runs the cycle-boundary sync: merges the PI working branch into
+**Behavior**: Step 2 of the cycle script. Checks out `topic/<slug>` if
+HEAD is not already there (refusing only if the tracked working tree is
+dirty), then runs the cycle-boundary merge sync as before: merges the PI working branch into
 `topic/<slug>` via the shared `--no-ff` helper (`git_ops::merge_no_ff`)
 with the fast-forward path enabled, so PI activity that landed on the PI
 working branch since the last cycle is visible to the worker as soon as
@@ -930,11 +924,11 @@ into it) or `--abort-prior` (delete and start fresh) is passed.
   on stderr names the offending paths; resolve manually on `topic/<slug>`
   then re-run `wkas begin-cycle`.
 - 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): hard-block fired (open Q exists), or HEAD is not on
-  `topic/<slug>` (run `git checkout topic/<slug>` from the project
-  root, or invoke from inside the runtime-spawned worktree of
-  `topic/<slug>`), or orphan cycle detected without
-  `--resume`/`--abort-prior`, or topic state is ineligible.
+- 7 (`E_REFUSED`): hard-block fired (open Q exists); or the tracked
+  working tree is dirty (commit or stash changes, then re-run) and the
+  auto-checkout of `topic/<slug>` could not proceed; or orphan cycle
+  detected without `--resume`/`--abort-prior`; or topic state is
+  ineligible.
 
 **Examples**:
 

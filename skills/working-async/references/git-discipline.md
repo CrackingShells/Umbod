@@ -10,7 +10,7 @@ see `wkas-patterns.md`. For canonical per-command CLI detail beyond
 ## Contents
 
 - 1. Branch hierarchy
-- 2. Worktrees — runtime-owned, not `wkas`-owned
+- 2. Branch checkout — owned by `wkas begin-cycle`
 - 3. Commits within a cycle
 - 4. Cycle boundary marker
 - 4b. Cycle-boundary sync (`main ⇄ topic`)
@@ -46,35 +46,36 @@ gitGraph
 a `--no-ff` merge keeps the cycle tags discoverable as ancestors of a
 single merge commit on the PI working branch. `wkas close` always passes `--no-ff`.
 
-## 2. Worktrees — runtime-owned, not `wkas`-owned
+## 2. Branch checkout — owned by `wkas begin-cycle`
 
-**Worktrees are runtime-owned, not `wkas`-owned.** The runtime that fires
-the LLM cycle agent — Cowork scheduled task, `claude --print`
-orchestrator, cron-driven harness, or any equivalent — creates a worktree
-of `topic/<slug>` at a path of its choosing, invokes the agent inside it,
-and may remove the worktree afterward. `wkas init` does not create a
-worktree; `wkas close` does not remove one. The PI's main checkout
-carries `__threads__/<slug>/` directly — `wkas` does not maintain any
-worktree path under the project root.
+**Branch checkout is owned by `wkas begin-cycle`, not by any external runtime.**
+When `wkas begin-cycle` is invoked, if HEAD is not already on `topic/<slug>`
+it checks out that branch automatically, gating on a clean tracked working
+tree — refusing with `E_REFUSED` only if staged or unstaged changes to tracked
+files are present (untracked files are preserved). `wkas init` does not check
+out the topic branch; `wkas close` does not remove any checkout. The PI's
+main checkout carries `__threads__/<slug>/` directly — `wkas` does not
+maintain any separate worktree path under the project root.
 
 The topic branch's purpose is to isolate cycle commits in git history;
 `wkas close` merges `--no-ff` to the PI working branch (default `main`; see `wkas.pi.branch`) to fold the cycle history back into
-the project narrative. Branch lifecycle is the only thing `wkas` owns
-about topology; tree provisioning is delegated to the runtime.
+the project narrative. Branch lifecycle is what `wkas` owns about topology;
+the auto-checkout at cycle open is the bridge from wherever the agent starts
+to where cycle commits must land.
 
 ```mermaid
 gitGraph
     commit id: "main: scaffold topic"
     branch topic/crp-structure-function
-    commit id: "cycle-001 (in runtime worktree)"
+    commit id: "cycle-001"
     commit id: "close cycle-001" tag: "cycle/crp-structure-function/001"
     checkout main
     merge topic/crp-structure-function
 ```
 
-The runtime's worktree is intentionally not drawn — it is out of `wkas`
-scope and may be ephemeral. `wkas` reasons about branches and tags; the
-runtime reasons about checkouts and CWDs.
+Cycle commits always land on `topic/<slug>` because `wkas begin-cycle`
+ensures the checkout before any state mutation. `wkas` reasons about
+branches and tags; the checkout step is an integral part of cycle open.
 
 Responsibility split:
 
@@ -82,15 +83,14 @@ Responsibility split:
 |---------|-------|
 | Create `topic/<slug>` branch off the PI working branch | `wkas init` |
 | Scaffold `__threads__/<slug>/` on the PI working branch and commit it | `wkas init` |
-| Create a worktree of `topic/<slug>` and `cd` the agent into it | runtime (Cowork / `claude --print` / cron) |
-| Tear down the runtime's worktree after the cycle | runtime |
+| Check out `topic/<slug>` at begin-cycle (if not already there) | `wkas begin-cycle` |
 | Merge `topic/<slug>` `--no-ff` into the PI working branch at close | `wkas close` |
 | Delete the topic branch when fully merged | `wkas close` |
 
-If a future tool wants to manage worktrees on top of this, it can — but
-that is its concern, not `wkas`'s. The PI never enters a topic worktree;
-they edit on the PI working branch and the runtime sees those edits because the four
-files were committed on the PI working branch and inherited by `topic/<slug>`.
+The PI never checks out a topic branch directly; they edit on the PI working
+branch. Both the PI and the LLM cycle agent see the same `__threads__/<slug>/`
+files because they were committed on the PI working branch and inherited by
+`topic/<slug>`.
 
 ## 3. Commits within a cycle
 
@@ -238,7 +238,7 @@ Why a separate ref namespace:
 |----------|-----------|----------------|
 | Out of `git log` | refs live under `refs/wkas/`, not `refs/heads/` or `refs/tags/` | snapshots don't pollute the narrative history a stakeholder reads |
 | Reachable for `wkas diff` | `git diff <snap-N> <snap-N+1>` reads both refs, produces PI-edit diff for the wake-up manifest | precise diffs supersede mtime guesses on sync-mounted drives |
-| Persistent across runtime worktree teardown | refs live in the bare `.git/`, not in any worktree | survives the runtime removing its ephemeral worktree, and survives `wkas close` of a topic that may be `wkas reopen`'d later |
+| Persistent across topic branch switches | refs live in the bare `.git/`, not tied to any particular checkout | survives a `git checkout` to a different branch, and survives `wkas close` of a topic that may be `wkas reopen`'d later |
 
 **`git gc` warning.** Snapshot commits are reachable only via the
 `refs/wkas/` namespace. Default `git gc` keeps them, but an aggressive
