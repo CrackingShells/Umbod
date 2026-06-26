@@ -1,10 +1,10 @@
-//! Git operations: branch creation, snapshot refs, cycle tags, pre-commit hook.
+//! Git operations: branch creation, checkout, snapshot refs, cycle tags, pre-commit hook.
 //!
-//! This module is the protocol-specific git layer for `wkas`. Post-amendment
-//! A1 worktree management is no longer a `wkas` concern (the LLM runtime
-//! owns the worktree where it spawns a cycle agent), so this module
-//! implements only three protocol operations the design plan (R01 §"Git
-//! discipline") still requires the CLI to perform:
+//! This module is the protocol-specific git layer for `wkas`. `wkas
+//! begin-cycle` checks out `topic/<slug>` itself (see
+//! [`checkout_topic_branch`]) before the cycle-boundary sync runs, so
+//! this module implements the three protocol operations the design plan
+//! (R01 §"Git discipline") still requires the CLI to perform:
 //!
 //! 1. **Hidden snapshot refs** — `refs/wkas/snapshots/<slug>/<NNN>` capture
 //!    the four PI files (INTENT/INBOX/QUESTIONS/STATUS) at every
@@ -81,9 +81,8 @@ pub type GitOpsResult<T> = std::result::Result<T, GitOpsError>;
 /// - the working tree has unstaged or staged changes (would carry PI work
 ///   into the topic branch unintentionally — fail loud).
 ///
-/// Does NOT check out the branch. Post-amendment-A1 the LLM runtime is
-/// responsible for whatever worktree it spawns its cycle agent into;
-/// `wkas` only creates the branch ref itself.
+/// Does NOT check out the branch. `wkas begin-cycle` performs the checkout
+/// via [`checkout_topic_branch`] before the cycle-boundary sync runs.
 ///
 /// # Errors
 ///
@@ -123,14 +122,103 @@ pub fn create_topic_branch(repo: &Repository, slug: &str) -> GitOpsResult<()> {
     Ok(())
 }
 
+/// Switch HEAD to `topic/<slug>`, or return `Ok(())` if already there.
+///
+/// This is the branch-alignment step `wkas begin-cycle` performs before
+/// the cycle-boundary sync: if HEAD is already on `topic/<slug>` it is a
+/// no-op; otherwise the function gates on a clean tracked tree and then
+/// does a safe checkout of the branch.
+///
+/// The dirty-tree gate uses the same options as [`create_topic_branch`]:
+/// untracked and ignored files are excluded, so an on-disk untracked
+/// `cycles/cycle-NNN/` directory does not block the switch.
+///
+/// A safe (non-force) checkout is used intentionally: untracked files are
+/// preserved, and any residual conflict that the dirty-tree gate could not
+/// see (e.g. an unclean index from a prior interrupted merge) surfaces as
+/// an error rather than being silently clobbered.
+///
+/// # Errors
+///
+/// **Intentionally returns `anyhow::Result` with [`WkasError::Refused`]
+/// rather than the module's [`GitOpsResult`].** `main.rs` downcasts the
+/// anyhow chain for `WkasError` (exit code `E_REFUSED`/7); a
+/// `GitOpsError` would map to `E_INTERNAL`/15 instead. This mirrors the
+/// deliberate carve-out [`assert_head_on_working_branch`] already made.
+///
+/// - [`WkasError::Refused`] when the working tree has uncommitted tracked
+///   changes (recovery: commit or stash, then re-run).
+/// - [`WkasError::Refused`] when the `topic/<slug>` branch does not exist
+///   (recovery: run `wkas init <slug>` first).
+/// - [`anyhow::Error`] for any libgit2 failure (HEAD unresolvable,
+///   checkout failure).
+pub fn checkout_topic_branch(repo: &Repository, slug: &str) -> Result<()> {
+    let branch_name = format!("topic/{slug}");
+
+    // No-op if HEAD is already on the target branch.
+    let head = repo
+        .head()
+        .with_context(|| format!("could not read HEAD; expected branch `{branch_name}`"))?;
+    // BORROW: `shorthand` returns a borrowed view of the ref name
+    // owned by `head`; we copy into a String so the check outlives `head`.
+    let current: String = head
+        .shorthand()
+        .map_or_else(|| "<detached>".to_owned(), str::to_owned);
+    if current == branch_name {
+        return Ok(());
+    }
+
+    // Gate on dirty tracked tree — same options as `create_topic_branch`.
+    let mut opts = git2::StatusOptions::new();
+    opts.include_untracked(false).include_ignored(false);
+    let statuses = repo
+        .statuses(Some(&mut opts))
+        .with_context(|| "checkout_topic_branch: could not read repository status")?;
+    if !statuses.is_empty() {
+        return Err(WkasError::Refused(format!(
+            "working tree has uncommitted tracked changes; commit or stash, \
+             then re-run `wkas begin-cycle {slug}`"
+        ))
+        .into());
+    }
+
+    // Resolve the branch. Absent branch → defensive refusal pointing at `wkas init`.
+    let branch = repo
+        .find_branch(&branch_name, git2::BranchType::Local)
+        .map_err(|_| {
+            WkasError::Refused(format!(
+                "branch `{branch_name}` does not exist; run `wkas init {slug}` first"
+            ))
+        })?;
+
+    // Peel the branch ref to its tree object for checkout_tree.
+    let branch_ref = branch.into_reference();
+    let target_obj = branch_ref
+        .peel(git2::ObjectType::Commit)
+        .with_context(|| format!("could not peel `{branch_name}` to a commit"))?;
+
+    // Safe checkout (not force): preserves untracked files and surfaces
+    // any residual conflicts rather than clobbering them.
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.safe();
+    repo.checkout_tree(&target_obj, Some(&mut co))
+        .with_context(|| format!("checkout of `{branch_name}` failed"))?;
+
+    let ref_name = format!("refs/heads/{branch_name}");
+    repo.set_head(&ref_name)
+        .with_context(|| format!("set_head to `{ref_name}` failed"))?;
+
+    Ok(())
+}
+
 /// Refuse if HEAD of `repo` is not on the configured working branch.
 ///
 /// PI mutating subcommands (`ack`, `inbox`, `pause`, `resume`,
 /// `reopen`, `close`, `priority`, `repair`) edit the four
 /// protocol-canonical PI files under `__threads__/<slug>/`, which
 /// live on the working branch post-amendment-A1. Running any of them
-/// while HEAD points elsewhere (typically a runtime-spawned
-/// `topic/<slug>` worktree) would land the mutation on the wrong
+/// while HEAD points elsewhere (typically a `topic/<slug>` checkout
+/// left by `wkas begin-cycle`) would land the mutation on the wrong
 /// branch silently.
 ///
 /// The check reads HEAD's shorthand and compares it against the
@@ -139,7 +227,7 @@ pub fn create_topic_branch(repo: &Repository, slug: &str) -> GitOpsResult<()> {
 /// the diagnostic, with the same recovery hint —
 /// `git checkout <branch>` from the project root realigns either
 /// case. Mirrors
-/// [`commands::llm::begin_cycle::assert_head_on_topic_branch`] in
+/// [`checkout_topic_branch`] in
 /// shape; refusal carries [`WkasError::Refused`] (`E_REFUSED`, exit
 /// code 7) so the CLI surface maps it onto the documented exit code
 /// without each handler re-stamping the error envelope.
@@ -755,7 +843,7 @@ pub fn merge_no_ff(
         if head_on_into {
             // `force()` rather than `safe()`: callers (begin-cycle /
             // finish-cycle) gate the working tree before invoking us
-            // (assert_head_on_topic_branch + L3 gate), so any
+            // (checkout_topic_branch + L3 gate), so any
             // unstaged-but-tracked content has already been refused.
             // Untracked files are preserved by libgit2 regardless of
             // strategy. `safe()` skips files that differ in the worktree

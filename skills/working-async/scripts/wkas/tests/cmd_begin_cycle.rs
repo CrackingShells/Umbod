@@ -70,9 +70,12 @@ fn scaffold_topic_in_main(main_root: &Path, slug: &str) {
     fs::write(topic_dir.join("QUESTIONS.md"), "# Questions\n").unwrap();
 }
 
-/// Create branch `topic/<slug>` from current HEAD and switch HEAD onto
-/// it. `run_begin_cycle` refuses unless HEAD is on this branch — every
-/// happy-path test must invoke this helper after scaffolding.
+/// Create branch `topic/<slug>` from current HEAD and switch HEAD onto it.
+///
+/// Puts HEAD on `topic/<slug>` so happy-path tests start where a
+/// mid-cycle agent would. Every test that exercises a path which requires
+/// HEAD to already be on the topic branch must invoke this helper after
+/// scaffolding.
 fn checkout_topic_branch(repo: &Repository, slug: &str) {
     let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
     let branch_name = format!("topic/{slug}");
@@ -307,25 +310,171 @@ fn cmd_begin_cycle_leaves_active_state_unchanged() {
     );
 }
 
-// --- branch precondition (relocated from former validate check) -------------
+// --- auto-checkout behaviour (replaces former hard refusal) -----------------
 
 #[test]
-fn cmd_begin_cycle_refuses_when_head_not_on_topic_branch() {
+fn cmd_begin_cycle_auto_checks_out_topic_branch() {
+    // HEAD starts on `main`; `topic/alpha` exists but HEAD is not on it.
+    // begin-cycle must check it out automatically and succeed.
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
-    // HEAD is on `main` (init helper guarantees this). Do NOT check
-    // out `topic/alpha` — the precondition must refuse.
 
-    let err = run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
+    // Create `topic/alpha` without switching HEAD to it.
+    {
+        let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
+        repo.branch("topic/alpha", &head_commit, false).unwrap();
+    }
+    // HEAD remains on `main`.
+    let head_before = repo.head().unwrap().shorthand().map(str::to_owned).unwrap();
+    assert_eq!(head_before, "main");
+
+    run_begin_cycle(
+        dir.path(),
+        "alpha",
+        false,
+        false,
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .expect("begin-cycle must auto-checkout topic/alpha and succeed");
+
+    // HEAD must now be on `topic/alpha`.
+    let head_after = repo.head().unwrap().shorthand().map(str::to_owned).unwrap();
+    assert_eq!(
+        head_after, "topic/alpha",
+        "HEAD must be on topic/alpha after auto-checkout"
+    );
+}
+
+#[test]
+fn cmd_begin_cycle_refuses_dirty_tree_on_auto_checkout() {
+    // HEAD on `main`, `topic/alpha` exists, but there is an uncommitted
+    // tracked change — begin-cycle must refuse with E_REFUSED naming the
+    // dirty state.
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+
+    // Create `topic/alpha` without switching HEAD.
+    {
+        let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
+        repo.branch("topic/alpha", &head_commit, false).unwrap();
+    }
+
+    // Dirty the tracked tree: modify README.md (which was committed at init).
+    fs::write(dir.path().join("README.md"), "dirty\n").unwrap();
+
+    let err = run_begin_cycle(
+        dir.path(),
+        "alpha",
+        false,
+        false,
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .unwrap_err();
+
+    // Walk the anyhow chain looking for WkasError::Refused.
+    let is_refused = err
+        .chain()
+        .any(|e| e.downcast_ref::<wkas::ux::error::WkasError>()
+            .map(|w| matches!(w, wkas::ux::error::WkasError::Refused(_)))
+            .unwrap_or(false));
+    assert!(
+        is_refused,
+        "expected WkasError::Refused on dirty tree; got: {err}"
+    );
     let msg = err.to_string();
     assert!(
-        msg.contains("topic/alpha"),
-        "diagnostic must name expected branch: {msg}"
+        msg.to_lowercase().contains("uncommitted") || msg.to_lowercase().contains("dirty"),
+        "diagnostic must mention uncommitted/dirty state; got: {msg}"
     );
+}
+
+#[test]
+fn cmd_begin_cycle_auto_checkout_preserves_untracked() {
+    // An untracked scratch file present on `main` must survive the
+    // auto-checkout (safe checkout policy).
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+
+    // Create `topic/alpha` without switching HEAD.
+    {
+        let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
+        repo.branch("topic/alpha", &head_commit, false).unwrap();
+    }
+
+    // Drop an untracked scratch file.
+    let scratch = dir.path().join("scratch_untracked.txt");
+    fs::write(&scratch, "untracked content\n").unwrap();
+
+    run_begin_cycle(
+        dir.path(),
+        "alpha",
+        false,
+        false,
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .expect("begin-cycle must succeed with untracked file present");
+
     assert!(
-        msg.contains("main"),
-        "diagnostic must surface actual branch: {msg}"
+        scratch.exists(),
+        "untracked file must survive the auto-checkout"
+    );
+}
+
+#[test]
+fn cmd_begin_cycle_auto_checkout_then_merges_pi_activity() {
+    // A PI artefact is committed on `main` AFTER `topic/alpha` was cut.
+    // HEAD is left on `main`. begin-cycle must: auto-checkout topic/alpha,
+    // then the existing merge sync fast-forwards it, so the PI content
+    // is present in the working tree at the end.
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+    commit_workdir_for_sync(dir.path(), "test: scaffold topic alpha");
+
+    // Create `topic/alpha` at the post-scaffold main tip.
+    {
+        let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
+        repo.branch("topic/alpha", &head_commit, false).unwrap();
+    }
+    // HEAD stays on `main`. Add a PI artefact commit AFTER the topic branch.
+    commit_one_file(
+        dir.path(),
+        "__threads__/alpha/INBOX.md",
+        "PI activity after branch point\n",
+        "test: PI activity on main after topic cut",
+    );
+
+    // HEAD is still on `main` — begin-cycle should auto-checkout topic,
+    // then the merge sync brings the PI commit onto the topic worktree.
+    let head_before = repo.head().unwrap().shorthand().map(str::to_owned).unwrap();
+    assert_eq!(head_before, "main");
+
+    run_begin_cycle(
+        dir.path(),
+        "alpha",
+        false,
+        false,
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .expect("begin-cycle must auto-checkout and merge PI activity");
+
+    // HEAD must now be on `topic/alpha`.
+    let head_after = repo.head().unwrap().shorthand().map(str::to_owned).unwrap();
+    assert_eq!(head_after, "topic/alpha");
+
+    // The PI artefact from main must be visible in the working tree.
+    let inbox = fs::read_to_string(dir.path().join("__threads__/alpha/INBOX.md"))
+        .expect("INBOX.md must exist after begin-cycle sync");
+    assert!(
+        inbox.contains("PI activity after branch point"),
+        "PI activity must be present on topic worktree after auto-checkout + merge; got: {inbox}"
     );
 }
 

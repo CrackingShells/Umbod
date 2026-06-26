@@ -49,13 +49,13 @@ Run `wkas wake`. The CLI handles enumeration of `__threads__/<topic>/`,
 auto-flip evaluation (per `folder-spec.md` §5), and priority ranking.
 Returns the chosen topic, the `topic/<slug>` branch name, and the
 manifest paths to read in the documented order.
-The runtime is responsible for invoking the cycle agent inside a worktree of `topic/<slug>`; `wkas wake` does not change cwd.
+`wkas wake` does not change cwd and does not check out `topic/<slug>`; `wkas begin-cycle` performs the checkout.
 The LLM does no filesystem work in this step beyond reading the returned manifest.
 
 | Output field | Meaning |
 |--------------|---------|
 | `topic` | The chosen topic slug (or `no_eligible_topic`) |
-| `branch` | The `topic/<slug>` branch the runtime should check out (if it has not already) |
+| `branch` | The `topic/<slug>` branch `wkas begin-cycle` will check out if HEAD is not already there |
 | `manifest_paths` | Resolved absolute paths for the read order in §3 |
 | `auto_flips` | Which `needs-pi-review → active` or `blocked → active` flips fired |
 
@@ -88,12 +88,11 @@ intent since last cycle — it supersedes any guesswork from mtimes.
 
 ## 4. Step 2 — Hard-block + begin-cycle
 
-Run `wkas begin-cycle <topic>`. The CLI first verifies HEAD is on
-`topic/<slug>` and refuses otherwise — the runtime-owned-worktree
-contract already implied this, but `begin-cycle` now enforces it
-explicitly so cycle artifacts can never land on the wrong branch. Then
-the CLI auto-checks the hard-block (`folder-spec.md` §6: any open Q
-with empty `*answer:*` blocks the cycle). Two paths:
+Run `wkas begin-cycle <topic>`. The CLI checks out `topic/<slug>` if
+HEAD is not already there (refusing only if the tracked working tree is
+dirty), so cycle artifacts always land on the right branch. Then the CLI
+auto-checks the hard-block (`folder-spec.md` §6: any open Q with empty
+`*answer:*` blocks the cycle). Two paths:
 
 ```mermaid
 flowchart TD
@@ -183,12 +182,10 @@ per cadence policy, optional roadmap update via `dirtree-rdm`, final
 commit, and `cycle/<topic>/NNN` tag (see `git-discipline.md`). The LLM
 does not stage, commit, or tag by hand.
 
-`finish-cycle` does not touch worktrees: it leaves the cycle agent's
-checkout intact for the runtime to clean up. End-of-topic close
+`finish-cycle` does not change the current checkout: it leaves HEAD on
+`topic/<slug>` as `begin-cycle` placed it. End-of-topic close
 (`wkas close`) merges `topic/<slug>` `--no-ff` into the PI working branch (default `main`; configurable via `wkas.pi.branch`) and ends the
-branch's life, but does not remove any worktree either — that is the
-runtime's responsibility, since the runtime is what created the
-worktree in the first place (see `git-discipline.md` §2).
+branch's life (see `git-discipline.md` §2).
 
 ## 8. Cycle outcomes
 
@@ -232,5 +229,5 @@ flowchart LR
 - `wkas-patterns.md` — LLM-side cookbook with copy-paste incantations for every step
 - `honesty-contract.md` — claim-tagging, outcome discipline, escalation triggers, the steering-question anti-pattern
 - `verifier-mandate.md` — verifier sub-agent prompt template + verdict format
-- `git-discipline.md` — `topic/<slug>` branches, runtime-owned worktrees, `cycle/<topic>/NNN` tags, pre-commit hook
+- `git-discipline.md` — `topic/<slug>` branches, begin-cycle checkout, `cycle/<topic>/NNN` tags, pre-commit hook
 - `../scripts/wkas/docs/cli.md` — canonical PI-facing CLI reference, beyond what `wkas <cmd> --help` covers
