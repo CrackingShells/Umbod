@@ -3,6 +3,11 @@
 All notable changes to the `wkas` binary are documented here.
 Only commits that touch `skills/working-async/scripts/wkas/` are included.
 
+## [0.4.0] - 2026-06-26
+
+### Features
+
+- *(wkas-begin-cycle)* Auto-checkout topic/<slug> instead of refusing
 ## [0.3.0] - 2026-06-19
 
 ### Features
