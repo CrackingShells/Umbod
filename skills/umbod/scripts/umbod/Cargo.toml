@@ -1,0 +1,40 @@
+[package]
+name = "umbod"
+version = "0.4.0"
+edition = "2021"
+description = "umbod CLI: enforces topic FSM and folder protocol for delegated-agency async work cycles"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "umbod"
+path = "src/lib.rs"
+
+[[bin]]
+name = "umbod"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_yaml = "0.9"
+serde_json = "1.0"
+anyhow = "1.0"
+thiserror = "1.0"
+git2 = { version = "0.18", default-features = false }
+sha2 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+walkdir = "2.5"
+regex = "1.10"
+fs2 = "0.4"
+
+[build-dependencies]
+vergen-gitcl = { version = "9", features = ["build"] }
+
+[dev-dependencies]
+tempfile = "3.10"
+filetime = "0.2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

@@ -1,6 +1,6 @@
 # async_setup — reports
 
-Meta-process records for wiring a project into the `working-async` framework.
+Meta-process records for wiring a project into the `umbod` framework.
 Captured here (rather than under a domain topic) because the intent is to distill
 these steps into a reusable **"async-setup" skill** that standardizes the bootstrap
 across projects.
@@ -25,6 +25,6 @@ across projects.
 
 - KT report: v1 done — `01-knowledge_transfer_v1.md` (supersedes v0).
 - Open items feeding the skill design: resolve per-topic vs. per-project cadence
-  (recommend agent self-gating now, `wkas` eligibility-gating later); confirm
-  `wkas next --explain` / `wkas wake <slug>` status with engineers; define multi-topic
+  (recommend agent self-gating now, `umbod` eligibility-gating later); confirm
+  `umbod next --explain` / `umbod wake <slug>` status with engineers; define multi-topic
   loop ordering; decide on a workspace-level init step. See the report's Open Questions.
