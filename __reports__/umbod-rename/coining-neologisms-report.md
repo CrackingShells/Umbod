@@ -77,11 +77,14 @@ exact relation** — strong evidence the concept is real and well-located.
 - Akkadian **qēpu** — from *qiāpu* "to entrust"; the royal delegate without whom
   the king's sealed letter could not be opened.
   ([Dubovsky, Neo-Assyrian Qēpu](https://ub01.uni-tuebingen.de/xmlui/bitstream/handle/10900/153680/Dubovsky_038.pdf))
-- Old Norse / Icelandic **umboð** — *um-* "about/scoped to the matter" + *boð*
-  "bidding/command"; mandate to act on another's behalf; etymon of *ombudsman*.
-  ([Wiktionary: umboðsmaður](https://en.wiktionary.org/wiki/umbo%C3%B0sma%C3%B0ur),
+- Old Norse **umboð** (alive today in Icelandic) — *um-* "about, concerning" +
+  *boð* "bidding, commission"; "mandate / legal authority to act on someone's
+  behalf." In modern Icelandic *umboð* is the everyday legal term for authority
+  or power of attorney to act for another, and the mandate-holder is an
+  *umboðsmaður*.
+  ([Wiktionary: umboð](https://en.wiktionary.org/wiki/umbo%C3%B0),
   [Wiktionary: boð](https://en.wiktionary.org/wiki/bo%C3%B0),
-  [Ísland.is authorisation system](https://island.is/en/o/digital-iceland/authorisation-system))
+  [Ísland.is power of attorney](https://island.is/en/power-of-attorney))
 - German **Treuhänder** "faithful hand" (trustee); Quechua **kamayuq** "one
   charged with an office; responsible" (the *khipu kamayuq* kept the
   knotted-cord state records across generations —
@@ -109,7 +112,7 @@ Scored against the system's seven axes (✓✓ strong · ✓ partial · — weak
 
 | Candidate (lang) | Asym. | Intent-fid. | Good-faith/acct. | Hand-over | Bounds | Continuity | CLI | Baggage |
 |---|---|---|---|---|---|---|---|---|
-| **umbod** · umboð (Old Norse) | ✓✓ | ✓✓ | ✓ | ✓ | ✓✓ | ✓✓ | ✓✓ | none — "ombudsman" halo |
+| **umbod** · umboð (Old Norse) | ✓✓ | ✓✓ | ✓ | ✓ | ✓✓ | ✓✓ | ✓✓ | living legal term (power of attorney) |
 | qepu · qēpu (Akkadian) | ✓✓ | ✓ | ✓✓ | ✓ | ✓ | ✓✓ | ✓✓ | none, but dead-lang opaque |
 | wakala · wakīl (Arabic) | ✓✓ | ✓ | ✓ | ✓ | ✓ | ✓✓ | ✓✓ | mild Islamic-finance |
 | kamay · kamayuq (Quechua) | ✓✓ | ✓✓ | ✓✓ | ✓ | ✓✓ | ✓✓ | ✓ | mild (living culture) |
@@ -122,8 +125,9 @@ Scored against the system's seven axes (✓✓ strong · ✓ partial · — weak
 
 **Gain/loss of the front-runners.**
 - **umbod** — *gains:* morphemes carry the two hardest axes (fidelity + bounds);
-  self-explaining via *ombudsman*; living mandate institution; secular; ASCII,
-  5 chars. *Loses:* slightly less "complete" than mandatum/qepu on paper.
+  a living, secular legal term — Icelandic *umboð* = "power of attorney to act on
+  another's behalf"; ASCII, 5 chars. *Loses:* slightly less "complete" than
+  mandatum/qepu on paper.
 - **qepu** — *gains:* most complete semantic fusion, 4-char command. *Loses:*
   obscure dead language; ships only with a definition.
 - **wakala** — *gains:* full agency contract, clean roles (muwakkil/wakil).
@@ -155,19 +159,19 @@ agent-facing prose is optional follow-up polish.
 ## 5. Recommendation
 
 **`umbod`.** Among candidates that map the *whole* system (not just handoff),
-it is the one that is simultaneously **high-fidelity, ergonomic, and
-self-explaining**:
+it is the one that is simultaneously **high-fidelity, ergonomic, and a living,
+verified legal term**:
 
 1. **Mapping fidelity.** *boð* lexicalizes "the principal's stated bidding"
    (intent-fidelity / anti-drift) and *um-* lexicalizes "scoped to the matter"
    (bounds) — the two axes most other candidates leave to context.
-2. **Self-explaining.** Its direct descendant *ombudsman* gives English speakers
-   instant intuition: the impartial, accountable agent acting on another's
-   behalf. wakala/qepu/kamay each need explaining; umbod half-explains itself.
-3. **Living exemplar.** Iceland's national digital-identity system uses *umboð*
-   for "a mandate by which one acts on an absent grantor's behalf" — a real,
-   secular, present-day instance of the exact relation, free of religious or
-   political baggage.
+2. **A living, verified legal term.** Modern Icelandic *umboð* denotes exactly
+   "authority / power of attorney to act on someone's behalf" (the mandate-holder
+   is an *umboðsmaður*) — confirmed against the dictionary and live government
+   usage. The word already names the relation, in current use, with no coinage
+   stretch.
+3. **Secular, available, clean.** A real present-day legal term, free of
+   religious or political baggage, with no PATH or package-name collision.
 
 Runners-up by intent: **wakala** (the PI's standing favorite; pick for full
 agency-contract framing), **qepu** (pick for maximal completeness + shortest
@@ -181,7 +185,8 @@ poetry, accepting attribution caution).
 - **umbod** — "UM-bod", two syllables.
 - Native orthography *umboð*; the *eth* (ð) romanizes to `d` → **`umbod`**,
   ASCII-identifier-clean, no diacritics.
-- Agent noun **umbodsman** ("UM-bods-man"), echoing *ombudsman*.
+- Agent noun **umbodsman** ("UM-bods-man"), from Icelandic *umboðsmaður*
+  "representative / mandate-holder".
 
 ---
 
@@ -196,8 +201,10 @@ mandatum.
 - *Package namespace:* `crates.io/umbod` returns HTTP 404 — name is available.
 - *Orthography:* ASCII-clean; romanization (`umbod`) recognizably points back to
   *umboð*.
-- *Baggage:* no charged religious/political association in source or English; the
-  *ombudsman* association is positive (impartial, accountable).
+- *Baggage:* no charged religious, political, or offensive association in the
+  source language or English. (*umboð*'s core legal meaning — authority to act on
+  another's behalf — was confirmed against the dictionary and Icelandic
+  government usage.)
 
 **Flag — breaking change handled downstream:** renaming the `wkas.*` git config
 namespace, the `.wkas/` state dir, and the `refs/wkas/` snapshot refs breaks

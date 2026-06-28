@@ -108,3 +108,19 @@ The MCP server names in `--allowedTools` are the ones the **spawned** agent
 sees (`claude_ai_PubMed`, `claude_ai_bioRxiv`, `arxiv`), not the UUID-named
 form the orchestrator sees. The two namespaces differ; the spawned form is
 what counts here.
+
+---
+
+## About the name
+
+*umbod* is the Old Norse word *umboð* — a **mandate or commission to act on
+someone's behalf** (*um-* "about, concerning" + *boð* "bidding, commission"). It
+lives on in modern Icelandic, where *umboð* is the legal term for the authority
+(power of attorney) to act for someone else, and the holder of that mandate is an
+*umboðsmaður* — an *umbodsman*. That is exactly what this framework instruments:
+an agent advancing an *absent* principal's intent — in good faith, within bounds,
+and accountably — across time.
+
+**Pronunciation:** "UM-bod" — /ˈʌm.bɒd/ — two syllables, stress on the first:
+*um* as in "umbrella", *bod* as in the slang for "body". The agent role is an
+*umbodsman* ("UM-bods-man").
