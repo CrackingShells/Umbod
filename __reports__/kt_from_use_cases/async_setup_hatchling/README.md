@@ -1,7 +1,7 @@
 # async_setup_hatchling
 
-Setup of the Hatchling project for `/working-async` FSM-governed cycles.
-Primary purpose: inform a future `wkas-project-setup` standardization skill.
+Setup of the Hatchling project for `/umbod` FSM-governed cycles.
+Primary purpose: inform a future `umbod-project-setup` standardization skill.
 
 ## Documents
 
@@ -17,6 +17,6 @@ Primary purpose: inform a future `wkas-project-setup` standardization skill.
 
 ## Status
 
-Setup complete. v1 corrects the checklist to use `wkas ack` (not raw git commit) for PI
+Setup complete. v1 corrects the checklist to use `umbod ack` (not raw git commit) for PI
 file commits, adds the elicit-before-execute pattern, and folds in the interactive skill
 shape discussion.

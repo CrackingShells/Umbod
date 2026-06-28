@@ -1,0 +1,116 @@
+---
+name: umbod
+description: >
+  Drives FSM-governed asynchronous work cycles for any long-running campaign
+  (research, writing, code, data analysis) where the agent must hand off state
+  cleanly between sessions. The `umbod` CLI is the structural enforcer: every
+  cycle transition, status mutation, and handoff artifact is produced through
+  it, never by hand. Applies a team-leader methodology in which the main thread
+  delegates substantive work to sub-agent threads and dispatches a verifier
+  sub-agent before each `finish-cycle` to detect drift from the stated intent.
+  Composes with `managing-roadmaps` for leaf-task decomposition, with
+  `writing-reports` for stakeholder-reviewable per-cycle reports, and with
+  `committing-changes` for commit-message discipline inside cycles.
+---
+
+# Working Async
+
+## The One Rule
+
+Drive every structural mutation through `umbod`. Never hand-edit `STATUS.md`,
+cycle directories, or perform branch operations directly: the FSM is strict
+and silent corruption is the failure mode. If `umbod` does not expose a command
+for what you need, escalate — do not improvise.
+
+## Working as a team leader
+
+Three binding rules. Each is a one-line signal with a pointer to the file
+that carries the rationale and operational test.
+
+**1. Delegate substantive work to sub-agent threads.** The orchestrator
+stays small: it dispatches, integrates, and writes the handoff. Sub-agents
+own implementation, search, and analysis. See `references/cycle-protocol.md`
+§6.
+
+**2. Dispatch the verifier sub-agent before `umbod finish-cycle`.** It
+returns `aligned` / `minor-concern` / `drift-detected` plus rationale; fold
+the verdict into `HANDOFF.md` verbatim. See
+`references/verifier-mandate.md`.
+
+**3. Surface steering decisions via `umbod ask`.** Soft by default — records
+to `QUESTIONS.md` and the `umbod questions` dashboard without
+halting the cycle. Use `umbod ask --hard` only when the cycle truly cannot
+proceed. **Never bury steering questions in report bodies.** See
+`references/honesty-contract.md` §6.
+
+## Cycle protocol overview
+
+A cycle runs as: `umbod wake` → read the manifest → `umbod diff` → `umbod
+begin-cycle` → execute the work (with sub-agents and the verifier) → `umbod
+finish-cycle`. The CLI enforces ordering and rejects out-of-order
+transitions. A topic the PI has acked is in the `pi-reviewed` state: it is
+picked up at `wake` exactly like `active`, and `begin-cycle` consumes it
+back to `active` once you start incorporating the PI's input. See
+`references/cycle-protocol.md` for the precise sequence, required inputs at
+each step, and the exact artifacts produced; `references/umbod-patterns.md`
+for copy-paste incantations per task.
+
+## Build bootstrap
+
+If `umbod --version` fails, build the CLI from source: `cd
+skills/umbod/scripts/umbod && cargo build --release && export
+PATH=$PWD/target/release:$PATH`. The user must have a Rust toolchain
+available; if `cargo` is missing, escalate before doing anything else.
+
+## Identity bootstrap — declare who you are
+
+Your cycle commits (`begin-cycle`, `finish-cycle`, `inbox-ack`, and the
+cycle-boundary merges) are attributed to **you**, the LLM agent — not the
+PI. So the research trace can tell your work apart from the human's,
+declare your identity **at the start of each session**, before any cycle
+work:
+
+```bash
+git config --local umbod.agent.name  "<your own model/agent name>"          # e.g. Claude Opus 4.8
+git config --local umbod.agent.email "<your endpoint's no-reply address>"   # Claude → noreply@anthropic.com
+```
+
+Set this **every time you start, always to your own identity — not only
+when it's unset.** A different model may have worked this repo before;
+`git config` overwrites, so re-asserting it keeps each commit matched to
+whoever is committing now. Skip it entirely and commits fall back to a
+neutral `umbod` identity (never the PI's, who signs with git `user.*`).
+Full model + the `--author` override: `references/umbod-patterns.md` §0
+and `scripts/umbod/docs/cli.md` ("Commit authorship").
+
+If the repo's PI integration branch is not `main`, set `umbod.pi.branch`
+once: `git config --local umbod.pi.branch dev`. This governs the PI HEAD
+gate on every PI command, `umbod init`, and the cycle-boundary merges.
+Default is `main`; see `scripts/umbod/docs/cli.md` ("PI working branch").
+
+## Navigation
+
+References are organised by *when to read*. Operational refs are read on
+every cycle; conceptual refs are read on the first cycle and cached
+thereafter; the PI-facing reference is rarely needed because
+`umbod <cmd> --help` covers the vast majority of detail-level questions
+the agent might have.
+
+| When to read | File |
+|---|---|
+| Every cycle (operational — copy-paste incantations) | `references/umbod-patterns.md` |
+| Every cycle (operational — ordering discipline) | `references/cycle-protocol.md` |
+| First cycle, then cached (conceptual — files, FSM, role asymmetry) | `references/folder-spec.md` |
+| First cycle, then cached (conceptual — claim-tagging, outcomes, escalation) | `references/honesty-contract.md` |
+| Before dispatching the verifier sub-agent | `references/verifier-mandate.md` |
+| When branching, worktrees, or tags get non-obvious | `references/git-discipline.md` |
+| Rarely — only when `umbod <cmd> --help` is insufficient (PI-facing) | `scripts/umbod/docs/cli.md` |
+
+## Composition
+
+Use `managing-roadmaps` whenever a cycle's work needs leaf-task decomposition
+into a structured graph; the roadmap then drives intent across cycles. Use
+`writing-reports` to produce the per-cycle stakeholder-reviewable report —
+the agent picks the report type per outcome (findings, knowledge-transfer,
+observation, etc.). `committing-changes` governs commit-message discipline
+for any commits made inside a cycle.
