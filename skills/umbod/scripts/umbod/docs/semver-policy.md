@@ -11,11 +11,17 @@ The `cliff.toml` at the crate root encodes the following bump policy:
 | Commit type | Scope | Bump |
 |---|---|---|
 | `feat` | inside `skills/umbod/scripts/umbod/**` | minor |
-| `fix` | inside `skills/umbod/scripts/umbod/**` | patch |
+| `fix` / `perf` | inside `skills/umbod/scripts/umbod/**` | patch |
+| `refactor` | inside `skills/umbod/scripts/umbod/**` | patch |
 | `feat!` / `BREAKING CHANGE:` footer | inside crate path | major |
 | `report`, `rdm`, `design` | anywhere | none (skip) |
-| `chore`, `docs`, `style`, `test`, `refactor`, `build`, `ci` | anywhere | none (skip) |
+| `chore`, `docs`, `style`, `test`, `build`, `ci` | anywhere | none (skip) |
 | `feat` | outside `skills/umbod/scripts/umbod/**` | none (path filter) |
+
+> **Amendment (2026-06-28):** `refactor` was moved from skip to a **patch**
+> bump — a refactor of the crate is a user-relevant change worth a patch
+> increment. This was applied so the `working-async`/`wkas` → `umbod` rename
+> (committed as `refactor`) cuts a `v0.4.1` release.
 
 Path filtering is enforced by `--include-path "skills/umbod/scripts/umbod/**"`.
 Commits touching only other directories are invisible to git-cliff regardless of type.
