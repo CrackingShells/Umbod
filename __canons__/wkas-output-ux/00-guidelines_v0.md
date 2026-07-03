@@ -205,3 +205,22 @@ reads as broken layout rather than a table.
   `paused` row in `c.dormant`.
 - Forbidden: every column tinted a different hue — no column reads as the selective
   signal; looks like a toy.
+
+### Full-read / card layout (`questions --full`)
+
+A dense table is the *scan* shape; a reading pass over full prompt text needs a
+different composition. `umbod questions --full` renders one card per question — a
+`Section` per row — instead of a fixed-width table row, without inventing a new
+colour role or marker.
+
+| Aspect | Status |
+|:---|:---|
+| Card unit | One `Section` per question; title = id (+ `[soft]` marker when applicable) |
+| Prose wrap | Locked: the full prompt wraps to render width — never truncated, never on one line |
+| Card gutter | Locked: the single hue carrier for the card — analogue of the table's one-hue-column rule; title and KV values stay uncoloured |
+| Card spacing | Locked: `l.section-gap` between cards, same as any other `Section` |
+| Machine faces | Locked: `--json` / `--format llm` emit full text always; `--full` changes **only** the `human` composition — byte-identical machine output with or without the flag |
+
+This is the card-view analogue of the table's "colour at most one column" rule: a
+card has exactly one coloured element (the gutter), never two independent hues
+competing for attention inside the same card.
