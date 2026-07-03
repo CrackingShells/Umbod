@@ -76,9 +76,13 @@ sanctioned.
 | `m.gutter` | `▏` (U+258F) | Left-edge bar; colour = state (on `show`) or severity (on summaries/errors) | hue + position |
 | `m.transition` | `→` (U+2192) | State transition (`from → to`) — the **only** sanctioned standalone glyph | shape (functional) |
 | `m.list` | `-` or `  ` indent | List item | position |
+| `m.truncate` | ASCII `...` (three periods, U+002E ×3) | Table-cell truncation indicator when a column enforces a max width | shape (functional) |
 
 > **Retired:** `✓ ✗ ⚠ ⏸ 🔒`. No emoji or decorative glyphs are sanctioned. To add a
-> marker, revise this document and justify the channel it adds.
+> marker, revise this document and justify the channel it adds. The Unicode ellipsis
+> `…` (U+2026) is likewise **forbidden** as a truncation indicator — `m.truncate` is
+> ASCII-only so it never collides with the retired-glyph prohibition or the locked
+> plain-text/width-math discipline used to pad table columns.
 
 ## Motion timings
 

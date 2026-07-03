@@ -105,6 +105,15 @@ pub enum Block {
         headers: Vec<String>,
         /// Table rows; each row has the same number of cells as `headers`.
         rows: Vec<Vec<Field>>,
+        /// Optional per-column max display width (human renderer only).
+        ///
+        /// `None` preserves the historical uncapped behaviour — every
+        /// column widens to fit its longest cell. `Some(cap)` truncates
+        /// any PLAIN cell text longer than `cap` characters (ASCII `"..."`
+        /// suffix) before column-width computation, except the hued state
+        /// column, which is always exempt. Machine faces (`llm`, `json`)
+        /// ignore this field and always emit full untruncated text.
+        max_col_width: Option<usize>,
     },
     /// A bullet or numbered list of plain strings.
     List {
@@ -242,6 +251,7 @@ mod tests {
                     Field::Priority(Priority::Normal),
                 ],
             ],
+            max_col_width: None,
         });
 
         // KeyValues block

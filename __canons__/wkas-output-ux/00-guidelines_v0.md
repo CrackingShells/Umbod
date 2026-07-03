@@ -165,6 +165,25 @@ Tabular data aligns on a common scale (padded columns); lists and KV blocks inde
 | State column | Locked: the one column coloured by `c.*` |
 | Empty state | Locked: `(none)` in `t.muted` |
 | Diff `+`/`-` | Locked: `c.active` for `+`, `c.halted` for `-` |
+| Column width cap | Free: a table MAY cap a column's width instead of widening to its longest cell |
+
+### Max-column-width cap (added post-round-0)
+Tables whose columns carry free-form text (prompts, HANDOFF summaries) may set a
+per-column max width instead of widening uncapped to the longest cell — an uncapped
+free-text column produces a hundred-character whitespace run after the header, which
+reads as broken layout rather than a table.
+
+- Truncate the *plain* cell text to the cap **before** applying colour, so the
+  truncation length and the padded column width agree (same discipline as "pad the
+  plain text, then wrap in colour" above).
+- The truncation indicator is ASCII `"..."` (three periods), appended after cutting the
+  plain text down to `cap - 3` characters. Degrade gracefully (no ellipsis) when the cap
+  itself is too small to fit one.
+- The state column (the one hue column, see above) is exempt from capping — its labels
+  are short by construction and it is the table's selective-reading anchor.
+- Machine faces (`llm`, `json`) ignore any column-width cap and always emit the full,
+  untruncated text — the cap is a human-terminal legibility affordance only, never a
+  data-loss point for a machine consumer.
 
 ### Channel assignment (Bertin)
 | Property | Data type | Channel | Level | Closed set | Rationale |
