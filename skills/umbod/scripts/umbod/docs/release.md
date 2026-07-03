@@ -42,7 +42,9 @@ always deploy from the canonical checkout.
 ## Release steps
 
 All commands are run from **inside the crate directory** so git-cliff auto-detects the
-`cliff.toml` and applies crate-scoped path filtering.
+`cliff.toml`. Path scoping is applied by the explicit `--include-path "skills/umbod/**"`
+flag on each command (repo-root-relative), which counts the whole skill — crate source
+plus skill docs.
 
 ```sh
 cd skills/umbod/scripts/umbod
@@ -51,14 +53,15 @@ cd skills/umbod/scripts/umbod
 ### 1. Compute the next version
 
 ```sh
-NEXT=$(git cliff --bumped-version --include-path "skills/umbod/scripts/umbod/**")
+NEXT=$(git cliff --bumped-version --include-path "skills/umbod/**")
 echo "Next version: $NEXT"
 ```
 
 `--bumped-version` consults the `cliff.toml` `commit_parsers` and `[bump]` config to
 derive the correct SemVer increment from commits since the last `v*` tag that touch
-the crate path.  `--include-path` scopes the commit window to the crate only, so
-`feat:` commits outside this directory do NOT advance the binary version.
+the skill path.  `--include-path` scopes the commit window to the umbod skill (crate
+source plus skill docs), so `feat:` commits elsewhere in the monorepo do NOT advance
+the version.
 
 If there are no bumping commits since the last tag, `git cliff --bumped-version` exits
 non-zero and prints nothing — do not release in that case.
@@ -66,7 +69,7 @@ non-zero and prints nothing — do not release in that case.
 ### 2. Regenerate the changelog
 
 ```sh
-git cliff --tag "$NEXT" --output CHANGELOG.md --include-path "skills/umbod/scripts/umbod/**"
+git cliff --tag "$NEXT" --output CHANGELOG.md --include-path "skills/umbod/**"
 ```
 
 This overwrites `CHANGELOG.md` with the full history since `v0.1.0`, grouped by
@@ -138,8 +141,12 @@ requires no extra tooling dependency.
 ## Rationale: why `--include-path`?
 
 The repository is a monorepo. Without `--include-path`, git-cliff counts every
-`feat:` commit across the entire repo history, which inflates the crate version and
-breaks the principle that the binary version tracks crate-touching changes only.
+`feat:` commit across the entire repo history, which inflates the version and
+breaks the principle that the version tracks umbod-skill-touching changes only.
+The filter is `skills/umbod/**` — the crate source plus the skill docs
+(`SKILL.md`, `references/**`), since the prose is the agent-facing contract and a
+doc `refactor` is as user-relevant as a crate one (see `semver-policy.md`,
+amendment 2026-07-04).
 
 ## Baseline tag: v0.1.0
 

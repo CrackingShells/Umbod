@@ -10,23 +10,40 @@ The `cliff.toml` at the crate root encodes the following bump policy:
 
 | Commit type | Scope | Bump |
 |---|---|---|
-| `feat` | inside `skills/umbod/scripts/umbod/**` | minor |
-| `fix` / `perf` | inside `skills/umbod/scripts/umbod/**` | patch |
-| `refactor` | inside `skills/umbod/scripts/umbod/**` | patch |
-| `feat!` / `BREAKING CHANGE:` footer | inside crate path | major |
+| `feat` | inside `skills/umbod/**` | minor |
+| `fix` / `perf` | inside `skills/umbod/**` | patch |
+| `refactor` | inside `skills/umbod/**` | patch |
+| `feat!` / `BREAKING CHANGE:` footer | inside skill path | major |
 | `report`, `rdm`, `design` | anywhere | none (skip) |
 | `chore`, `docs`, `style`, `test`, `build`, `ci` | anywhere | none (skip) |
-| `feat` | outside `skills/umbod/scripts/umbod/**` | none (path filter) |
+| `feat` | outside `skills/umbod/**` | none (path filter) |
 
 > **Amendment (2026-06-28):** `refactor` was moved from skip to a **patch**
 > bump — a refactor of the crate is a user-relevant change worth a patch
 > increment. This was applied so the `working-async`/`wkas` → `umbod` rename
 > (committed as `refactor`) cuts a `v0.4.1` release.
 
-Path filtering is enforced by `--include-path "skills/umbod/scripts/umbod/**"`.
+> **Amendment (2026-07-04):** the path filter widened from
+> `skills/umbod/scripts/umbod/**` (crate source only) to `skills/umbod/**`
+> (the whole skill — crate source **plus** the skill docs `SKILL.md` and
+> `references/**`). Rationale: the skill's prose is the agent-facing contract;
+> a `refactor` of `SKILL.md`/`references/**` is as user-relevant as a crate
+> refactor and should cut a patch the same way. The version now tracks the
+> **umbod skill**, not the binary alone. Applied so the agent-identity
+> instruction consolidation (a doc `refactor`) cuts `v0.5.1`.
+
+Path filtering is enforced by `--include-path "skills/umbod/**"`.
 Commits touching only other directories are invisible to git-cliff regardless of type.
 
 ## Baseline
+
+> **Historical record.** The experiment below was run under the original
+> crate-only filter (`skills/umbod/scripts/umbod/**`, pre-2026-07-04) and its
+> commands and observed versions are preserved verbatim as the falsifiable
+> proof of the *type + path-filter mechanics*. Those mechanics are unchanged
+> by the 2026-07-04 widening — only the path glob changed (see the Policy
+> amendments above). Re-run with `--include-path "skills/umbod/**"` for the
+> current scope.
 
 ```
 git cliff --bumped-version --include-path "skills/umbod/scripts/umbod/**"

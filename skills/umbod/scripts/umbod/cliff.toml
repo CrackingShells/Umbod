@@ -1,19 +1,19 @@
 # git-cliff ~ configuration file for umbod crate
-# Crate-scoped semver: only commits touching skills/umbod/scripts/umbod/**
+# Skill-scoped semver: only commits touching skills/umbod/** (the crate source
+# AND the skill docs — SKILL.md, references/**) advance the version.
 # bump policy: feat -> minor, fix/perf/refactor -> patch, breaking -> major
 # non-bumping types (skip = true): report, rdm, design, chore, docs, style, test
 #
-# Always invoke with path filtering:
-#   cd skills/umbod/scripts/umbod && git cliff --bumped-version
-# or from repo root:
-#   git cliff --bumped-version --include-path "skills/umbod/scripts/umbod/**"
+# Always invoke with the explicit skill-scoped path filter (it is a CLI flag,
+# not read from this file), from repo root or the crate dir:
+#   git cliff --bumped-version --include-path "skills/umbod/**"
 
 [changelog]
 # Header section for the changelog file.
 header = """
 # Changelog\n
-All notable changes to the `umbod` binary are documented here.
-Only commits that touch `skills/umbod/scripts/umbod/` are included.\n
+All notable changes to the `umbod` skill are documented here.
+Only commits that touch `skills/umbod/` (the crate source and skill docs) are included.\n
 """
 # A Tera template rendered for each release.
 body = """
