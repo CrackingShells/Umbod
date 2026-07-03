@@ -53,6 +53,14 @@ const COL_GAP: usize = 2;
 pub struct HumanRenderer<'a> {
     /// Colour configuration for the render pass.
     pub color: &'a ColorConfig,
+    /// Optional hard-wrap width (in characters) for `Block::Paragraph`
+    /// text. `None` (the default via [`HumanRenderer::new`]) preserves
+    /// today's single-line-per-paragraph behaviour byte-for-byte; only
+    /// [`HumanRenderer::with_width`] opts a call site into wrapping.
+    /// This field is currently write-only from callers' perspective —
+    /// no command wires it up yet, so production output is unchanged
+    /// until a later increment opts a view in.
+    pub wrap_width: Option<usize>,
 }
 
 impl<'a> HumanRenderer<'a> {
@@ -67,9 +75,29 @@ impl<'a> HumanRenderer<'a> {
     pub const DEFAULT_MAX_COL_WIDTH: usize = 60;
 
     /// Create a new renderer backed by `color`.
+    ///
+    /// Paragraphs render on a single line (no wrapping), matching the
+    /// renderer's historical behaviour exactly.
     #[must_use]
     pub fn new(color: &'a ColorConfig) -> Self {
-        Self { color }
+        Self {
+            color,
+            wrap_width: None,
+        }
+    }
+
+    /// Create a renderer that hard-wraps `Block::Paragraph` text to
+    /// `width` characters.
+    ///
+    /// `width` is clamped to a minimum of 20 characters so a caller
+    /// passing an unreasonably small terminal width does not collapse
+    /// paragraphs into a near-vertical column of single words.
+    #[must_use]
+    pub fn with_width(color: &'a ColorConfig, width: usize) -> Self {
+        Self {
+            color,
+            wrap_width: Some(width.max(20)),
+        }
     }
 
     /// Render `doc` to a terminal-legible ANSI string.
@@ -125,8 +153,7 @@ impl<'a> HumanRenderer<'a> {
                 out.push('\n');
             }
             Block::Paragraph(text) => {
-                out.push_str(&with_gutter(text.clone(), accent, self.color));
-                out.push('\n');
+                self.render_paragraph(text, out, accent);
             }
             Block::KeyValues(pairs) => {
                 self.render_key_values(pairs, out, accent);
@@ -185,6 +212,26 @@ impl<'a> HumanRenderer<'a> {
         };
         out.push_str(&with_gutter(line, accent, self.color));
         out.push('\n');
+    }
+
+    /// Render a `Block::Paragraph`.
+    ///
+    /// When `self.wrap_width` is `None` this reproduces the historical
+    /// single-line behaviour exactly: the raw text is gutter-wrapped
+    /// and emitted as one line. When `Some(w)`, the text is hard-wrapped
+    /// to `w` characters via [`wrap_text`] and each resulting physical
+    /// line is gutter-wrapped independently, so wrapped lines stay
+    /// aligned under the gutter exactly as the single-line path does.
+    fn render_paragraph(&self, text: &str, out: &mut String, accent: Option<&Field>) {
+        let Some(width) = self.wrap_width else {
+            out.push_str(&with_gutter(text.to_owned(), accent, self.color));
+            out.push('\n');
+            return;
+        };
+        for line in wrap_text(text, width) {
+            out.push_str(&with_gutter(line, accent, self.color));
+            out.push('\n');
+        }
     }
 
     fn render_key_values(
@@ -402,6 +449,55 @@ fn with_gutter(line: String, accent: Option<&Field>, color: &ColorConfig) -> Str
 /// `ux::color` — no escape literals are constructed here.
 fn paint_gutter_for_accent(accent: &Field, color: &ColorConfig) -> String {
     paint_accent_glyph(accent, GUTTER_GLYPH, color)
+}
+
+// ---------------------------------------------------------------------------
+// Paragraph wrapping
+// ---------------------------------------------------------------------------
+
+/// Hard-wrap `text` to `width` characters, preserving embedded newlines
+/// as paragraph breaks.
+///
+/// `text` is first split on `'\n'`; each segment is wrapped independently
+/// so a blank line (an empty segment) survives as a blank output line.
+/// Within a segment, words (split on whitespace) are packed greedily: a
+/// word is appended to the current line if it fits within `width`,
+/// otherwise the current line is flushed and the word starts a new one.
+///
+/// A single word longer than `width` is kept intact on its own line
+/// (this function never hard-splits mid-word), so it may overflow the
+/// requested width — this is a deliberate simplicity trade-off, not a
+/// bug: hard-splitting a URL or identifier mid-token would make it
+/// unreadable/uncopyable, which is worse than an occasional long line.
+///
+/// Width is measured in `chars()`, consistent with the rest of this
+/// module (e.g. [`display_padded`]), so multi-byte UTF-8 text wraps by
+/// character count rather than by byte count.
+fn wrap_text(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    for segment in text.split('\n') {
+        if segment.is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+        let mut current = String::new();
+        for word in segment.split_whitespace() {
+            if current.is_empty() {
+                current.push_str(word);
+                continue;
+            }
+            let would_be = current.chars().count() + 1 + word.chars().count();
+            if would_be <= width {
+                current.push(' ');
+                current.push_str(word);
+            } else {
+                lines.push(std::mem::take(&mut current));
+                current.push_str(word);
+            }
+        }
+        lines.push(current);
+    }
+    lines
 }
 
 // ---------------------------------------------------------------------------
@@ -706,6 +802,73 @@ mod tests {
         for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
             assert!(!out.contains(g), "retired glyph `{g}` must not appear");
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Paragraph wrapping
+    // ------------------------------------------------------------------
+
+    /// A paragraph text long enough to require wrapping at width 40.
+    const LONG_PARAGRAPH: &str = "the quick brown fox jumps over the lazy \
+        dog and then keeps running past the barn toward the distant hills";
+
+    #[test]
+    fn with_width_wraps_long_paragraph_into_multiple_lines() {
+        let mut doc = Document::new(None);
+        doc.push(Block::Paragraph(LONG_PARAGRAPH.to_owned()));
+        let out = HumanRenderer::with_width(&color_off(), 40).render(&doc);
+
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(
+            lines.len() > 1,
+            "long paragraph must wrap into multiple lines; got:\n{out}"
+        );
+        for line in &lines {
+            assert!(
+                line.chars().count() <= 40,
+                "wrapped line exceeds width 40: `{line}` ({} chars)",
+                line.chars().count()
+            );
+        }
+
+        // Concatenating the wrapped words must reproduce the original words.
+        let rewrapped_words: Vec<&str> = lines.iter().flat_map(|l| l.split_whitespace()).collect();
+        let original_words: Vec<&str> = LONG_PARAGRAPH.split_whitespace().collect();
+        assert_eq!(
+            rewrapped_words, original_words,
+            "wrapping must not drop or reorder words"
+        );
+    }
+
+    #[test]
+    fn default_constructor_does_not_wrap_paragraph() {
+        let mut doc = Document::new(None);
+        doc.push(Block::Paragraph(LONG_PARAGRAPH.to_owned()));
+        let out = HumanRenderer::new(&color_off()).render(&doc);
+
+        // The gate: with no width configured, the paragraph is emitted
+        // on exactly one line, matching pre-wrapping behaviour exactly.
+        let expected = format!("{LONG_PARAGRAPH}\n");
+        assert_eq!(
+            out, expected,
+            "default renderer must not wrap; output must be byte-identical \
+             to the unwrapped single-line paragraph"
+        );
+    }
+
+    #[test]
+    fn with_width_preserves_embedded_newline_as_paragraph_break() {
+        let mut doc = Document::new(None);
+        doc.push(Block::Paragraph("first paragraph\nsecond paragraph".to_owned()));
+        let out = HumanRenderer::with_width(&color_off(), 40).render(&doc);
+
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(
+            lines,
+            vec!["first paragraph", "second paragraph"],
+            "embedded newline must remain a paragraph break, not be merged \
+             into the greedy word-wrap; got:\n{out:?}"
+        );
     }
 
     // ------------------------------------------------------------------
