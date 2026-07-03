@@ -75,13 +75,13 @@ git config --local umbod.agent.name  "<your own model/agent name>"          # e.
 git config --local umbod.agent.email "<your endpoint's no-reply address>"   # Claude → noreply@anthropic.com
 ```
 
-Set this **every time you start, always to your own identity — not only
-when it's unset.** A different model may have worked this repo before;
-`git config` overwrites, so re-asserting it keeps each commit matched to
-whoever is committing now. Skip it entirely and commits fall back to a
-neutral `umbod` identity (never the PI's, who signs with git `user.*`).
-Full model + the `--author` override: `references/umbod-patterns.md` §0
-and `scripts/umbod/docs/cli.md` ("Commit authorship").
+Run these **every time you start, always to your own identity — not only
+when unset** (a prior model's identity persists otherwise). Skipping does
+not error: commits silently land under a neutral `umbod` identity and
+mislabel your work. The commands also lead the `umbod wake` block, so they
+run as line 1 of every cycle. Full rationale: `references/umbod-patterns.md`
+§0; resolution precedence and the `--author` override:
+`scripts/umbod/docs/cli.md` ("Commit authorship").
 
 If the repo's PI integration branch is not `main`, set `umbod.pi.branch`
 once: `git config --local umbod.pi.branch dev`. This governs the PI HEAD
