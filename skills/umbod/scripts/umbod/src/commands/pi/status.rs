@@ -195,7 +195,11 @@ impl StatusView {
             })
             .collect();
 
-        doc.push(Block::Table { headers, rows });
+        doc.push(Block::Table {
+            headers,
+            rows,
+            max_col_width: None,
+        });
 
         // Detailed frontmatter blocks (one KeyValues section per row that has it).
         for row in &self.rows {

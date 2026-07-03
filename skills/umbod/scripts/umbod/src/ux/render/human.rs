@@ -121,8 +121,12 @@ impl<'a> HumanRenderer<'a> {
             Block::KeyValues(pairs) => {
                 self.render_key_values(pairs, out, accent);
             }
-            Block::Table { headers, rows } => {
-                self.render_table(headers, rows, out, accent);
+            Block::Table {
+                headers,
+                rows,
+                max_col_width,
+            } => {
+                self.render_table(headers, rows, *max_col_width, out, accent);
             }
             Block::List { items, .. } => {
                 self.render_list(items, out, accent);
@@ -192,9 +196,13 @@ impl<'a> HumanRenderer<'a> {
         &self,
         headers: &[String],
         rows: &[Vec<Field>],
+        max_col_width: Option<usize>,
         out: &mut String,
         accent: Option<&Field>,
     ) {
+        // `max_col_width` is threaded through inert in this step; the
+        // truncation pass is added on top of the width computation below.
+        let _ = max_col_width;
         if headers.is_empty() {
             return;
         }
@@ -530,6 +538,7 @@ mod tests {
                 Field::Id("alpha".to_owned()),
                 Field::State(TopicState::Active),
             ]],
+            max_col_width: None,
         });
         let out = HumanRenderer::new(&color_on()).render(&doc);
         // The header row contains dim SGR
@@ -545,6 +554,7 @@ mod tests {
                 Field::Id("alpha".to_owned()),
                 Field::State(TopicState::Active),
             ]],
+            max_col_width: None,
         });
         let out = HumanRenderer::new(&color_on()).render(&doc);
         // Active → green (32)
@@ -686,6 +696,7 @@ mod tests {
                 Field::Id("alpha".to_owned()),
                 Field::State(TopicState::Active),
             ]],
+            max_col_width: None,
         });
         doc.push(Block::Callout {
             severity: Severity::Warn,

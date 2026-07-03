@@ -174,7 +174,11 @@ impl LogView {
                     })
                     .collect();
 
-                doc.push(Block::Table { headers, rows });
+                doc.push(Block::Table {
+                    headers,
+                    rows,
+                    max_col_width: None,
+                });
                 doc
             }
         }

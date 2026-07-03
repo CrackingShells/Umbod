@@ -60,6 +60,7 @@ fn representative_doc() -> Document {
                 Field::Count(0),
             ],
         ],
+        max_col_width: None,
     });
 
     // List

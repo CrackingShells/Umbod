@@ -300,6 +300,7 @@ fn table_to_document(rows: &[TableRowView]) -> Document {
     doc.push(Block::Table {
         headers,
         rows: table_rows,
+        max_col_width: None,
     });
 
     // Footer count.
