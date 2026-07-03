@@ -97,6 +97,20 @@ fn run_to_string(
     // stable, escape-free assertions regardless of what callers pass.
     _no_color: bool,
 ) -> String {
+    run_to_string_full(root, all, topic_filter, open, answered, false, json_mode)
+}
+
+/// Same as [`run_to_string`] but exposes `--full` for the cards-view tests.
+#[allow(clippy::too_many_arguments)]
+fn run_to_string_full(
+    root: &Path,
+    all: bool,
+    topic_filter: Option<&str>,
+    open: bool,
+    answered: bool,
+    full: bool,
+    json_mode: bool,
+) -> String {
     let mode = if json_mode {
         OutputMode::Json
     } else {
@@ -110,6 +124,7 @@ fn run_to_string(
         topic_filter,
         open,
         answered,
+        full,
         None,   // id
         None,   // answer (read mode)
         false,  // overwrite
@@ -304,6 +319,106 @@ fn questions_table_when_filtered() {
 }
 
 // ===========================================================================
+// --full cards view
+// ===========================================================================
+
+/// A prompt long enough to force a wrap at typical `COLUMNS` widths (>60
+/// chars) used by the structural `--full` human-output tests.
+const LONG_PROMPT: &str =
+    "should we use float32 or bfloat16 for the training run given the current memory budget on the cluster";
+
+const Q_LONG_PROMPT: &str = "\
+# Questions
+
+## Q-001 should we use float32 or bfloat16 for the training run given the current memory budget on the cluster
+*asked: cycle-003*
+*answer:*
+";
+
+#[test]
+fn cmd_questions_full_human_renders_cards_not_table() {
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_LONG_PROMPT);
+
+    // Deterministic wrap width for the test. No other test in this
+    // binary reads or sets COLUMNS, so this does not race under the
+    // default multi-threaded test runner.
+    std::env::set_var("COLUMNS", "60");
+    let out = run_to_string_full(dir.path(), false, Some("alpha"), false, false, true, false);
+    std::env::remove_var("COLUMNS");
+
+    assert!(out.contains("Q-001"), "question id must appear: {out}");
+    for word in LONG_PROMPT.split_whitespace() {
+        assert!(out.contains(word), "word `{word}` missing: {out}");
+    }
+    assert!(out.contains("▏"), "gutter glyph must appear in cards view: {out}");
+    // Must NOT look like the flat table: no wide header row of bare
+    // column names glued together the table way, and no giant run of
+    // spaces the fixed-width table pads with for a long prompt column.
+    assert!(
+        !out.contains("topic  id  prompt"),
+        "must not contain table-style glued headers: {out}",
+    );
+    assert!(
+        !out.lines().any(|l| l.contains(LONG_PROMPT)),
+        "long prompt must be wrapped across lines, not on one line: {out}",
+    );
+}
+
+#[test]
+fn cmd_questions_full_empty_result_yields_banner() {
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
+
+    let out = run_to_string_full(dir.path(), false, Some("ghost"), false, false, true, false);
+    assert!(out.contains("(no questions match"), "expected banner, got: {out}");
+}
+
+#[test]
+fn cmd_questions_full_json_byte_identical_to_non_full() {
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
+    make_topic_with_questions(dir.path(), "beta", TopicState::Blocked, Q_OPEN_BETA);
+
+    let without_full = run_to_string_full(dir.path(), false, Some("alpha"), false, false, false, true);
+    let with_full = run_to_string_full(dir.path(), false, Some("alpha"), false, false, true, true);
+    assert_eq!(
+        without_full, with_full,
+        "--json output must be byte-identical with and without --full",
+    );
+}
+
+#[test]
+fn cmd_questions_full_json_byte_identical_across_filters() {
+    // Cover the compose-with-filters requirement: --full --topic X --json
+    // must equal --topic X --json for several filter combinations.
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
+
+    for (open, answered) in [(false, false), (true, false), (false, true)] {
+        let without_full = run_to_string_full(dir.path(), true, None, open, answered, false, true);
+        let with_full = run_to_string_full(dir.path(), true, None, open, answered, true, true);
+        assert_eq!(
+            without_full, with_full,
+            "--json parity broke for (open={open}, answered={answered})",
+        );
+    }
+}
+
+#[test]
+fn cmd_questions_full_llm_byte_identical_to_non_full() {
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
+
+    let without_full = run_to_string_llm_full(dir.path(), false, Some("alpha"), true, false, false);
+    let with_full = run_to_string_llm_full(dir.path(), false, Some("alpha"), true, false, true);
+    assert_eq!(
+        without_full, with_full,
+        "--format llm output must be byte-identical with and without --full",
+    );
+}
+
+// ===========================================================================
 // --format llm read tests
 // ===========================================================================
 
@@ -314,6 +429,19 @@ fn run_to_string_llm(
     open: bool,
     answered: bool,
 ) -> String {
+    run_to_string_llm_full(root, all, topic_filter, open, answered, false)
+}
+
+/// Same as [`run_to_string_llm`] but exposes `--full` for the LLM-parity test.
+#[allow(clippy::too_many_arguments)]
+fn run_to_string_llm_full(
+    root: &Path,
+    all: bool,
+    topic_filter: Option<&str>,
+    open: bool,
+    answered: bool,
+    full: bool,
+) -> String {
     let mut buf: Vec<u8> = Vec::new();
     run_questions_to(
         root,
@@ -321,6 +449,7 @@ fn run_to_string_llm(
         topic_filter,
         open,
         answered,
+        full,
         None,
         None,
         false,
@@ -452,6 +581,7 @@ fn run_answer(
         root,
         false,
         Some(topic),
+        false,
         false,
         false,
         Some(q_id),

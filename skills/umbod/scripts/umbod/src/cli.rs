@@ -344,6 +344,8 @@ pub enum Command {
     ///
     /// **Read mode** (no `--answer`): renders the digest (bare invocation)
     /// or a flat filtered table (`--all`, `--topic`, `--open`, `--answered`).
+    /// Pass `--full` for a per-question card reading view instead of the
+    /// table (human output only — `--json` / `--format llm` are unaffected).
     ///
     /// **Write mode** (`--answer`): answer the question identified by
     /// `--topic` + `--id` in place. By default refuses if the question is
@@ -357,6 +359,9 @@ pub enum Command {
                       Read mode (no --answer):\n\
                       - Bare invocation → digest (per-topic grouping, next_decision, open Qs).\n\
                       - Any read flag → flat filtered table.\n\
+                      - --full → per-question cards (full wrapped prompt), human output only;\n\
+                      composes with --topic/--open/--answered/--all. --json and --format llm\n\
+                      are byte-identical whether or not --full is passed.\n\
                       \n\
                       Write mode (--answer TEXT --topic SLUG --id Q-NNN):\n\
                       - Writes 'TEXT — PI, <UTC date>' into the question's *answer:* block.\n\
@@ -377,6 +382,11 @@ pub enum Command {
         /// Restrict to answered questions.
         #[arg(long)]
         answered: bool,
+        /// Render matching questions as full-prompt reading cards instead
+        /// of the flat table (human output only; `--json` / `--format llm`
+        /// are byte-identical with or without this flag).
+        #[arg(long)]
+        full: bool,
 
         // ---- write mode flags ----
 

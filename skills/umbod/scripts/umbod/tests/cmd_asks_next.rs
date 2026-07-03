@@ -82,6 +82,7 @@ fn run_digest_str(root: &Path, json: bool) -> String {
         None,
         false,
         false,
+        false,
         None,
         None,
         false,

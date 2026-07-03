@@ -68,7 +68,7 @@ pub fn log(topic: &str, cycle: Option<u32>, mode: OutputMode, color: &ColorConfi
     log::run_log(&root, topic, cycle, mode, color)
 }
 
-/// `umbod questions [--all | --topic X] [--open | --answered]
+/// `umbod questions [--all | --topic X] [--open | --answered] [--full]
 /// [--id Q-NNN --answer TEXT [--overwrite | --append]]` shim —
 /// see [`questions::run_questions`].
 ///
@@ -81,6 +81,7 @@ pub fn questions(
     topic: Option<&str>,
     open: bool,
     answered: bool,
+    full: bool,
     id: Option<&str>,
     answer: Option<&str>,
     overwrite: bool,
@@ -95,6 +96,7 @@ pub fn questions(
         topic,
         open,
         answered,
+        full,
         id,
         answer,
         overwrite,
