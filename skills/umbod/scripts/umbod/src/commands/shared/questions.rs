@@ -300,9 +300,84 @@ fn table_to_document(rows: &[TableRowView]) -> Document {
     doc.push(Block::Table {
         headers,
         rows: table_rows,
+        // Prompt text is free-form and often runs long; cap it so the
+        // table stays terminal-legible instead of widening to the
+        // longest prompt in the topic.
+        max_col_width: Some(HumanRenderer::DEFAULT_MAX_COL_WIDTH),
     });
 
     // Footer count.
+    let n = rows.len();
+    let s = if n == 1 { "" } else { "s" };
+    doc.push(Block::Paragraph(format!("({n} question{s})")));
+
+    doc
+}
+
+/// Build a [`Document`] for the `--full` cards reading view.
+///
+/// Renders one [`Block::Section`] per row — the daily read→answer view.
+/// Unlike [`table_to_document`], the prompt is never truncated and the
+/// `[soft]` marker (when present) moves from the prompt text to the
+/// section title, so the paragraph body stays the clean prompt string.
+///
+/// The accent field drives the human renderer's gutter colour: open
+/// questions reuse [`TopicState::NeedsPiReview`] (yellow / `c.attention`
+/// — an "awaiting you" hue) and answered questions reuse
+/// [`TopicState::Paused`] (grey / `c.dormant` — a "settled" hue). Both
+/// are members of the canon's closed colour-role set; no new colour role
+/// is introduced.
+#[must_use]
+pub fn fullread_to_document(rows: &[TableRowView]) -> Document {
+    let mut doc = Document::new(Some("Questions".to_owned()));
+
+    if rows.is_empty() {
+        doc.push(Block::Empty(
+            "(no questions match the filter)".to_owned(),
+        ));
+        return doc;
+    }
+
+    for row in rows {
+        let is_open = row.status == "open";
+
+        // Soft questions get a `[soft]` marker in the TITLE (not the
+        // prompt body) so the prompt paragraph stays the clean text.
+        let title = if row.priority == "soft" {
+            format!("{} [soft]", row.id)
+        } else {
+            row.id.clone()
+        };
+
+        let asked_str = row
+            .asked_cycle
+            .map_or_else(|| "-".to_owned(), |n| format!("cycle {n}"));
+        let status_str = if is_open { "open" } else { "answered" }.to_owned();
+
+        let mut blocks = vec![Block::KeyValues(vec![
+            ("topic".to_owned(), Field::Plain(row.topic.clone())),
+            ("asked".to_owned(), Field::Plain(asked_str)),
+            ("status".to_owned(), Field::Plain(status_str)),
+        ])];
+        blocks.push(Block::Paragraph(row.prompt.clone()));
+
+        // Accent carries the sole hue: attention (yellow) for open,
+        // dormant (grey) for answered. Title and KeyValues stay
+        // uncoloured per the canon's selective-reading rule.
+        let accent_state = if is_open {
+            TopicState::NeedsPiReview
+        } else {
+            TopicState::Paused
+        };
+
+        doc.push(Block::Section {
+            title,
+            blocks,
+            accent: Some(Field::State(accent_state)),
+        });
+    }
+
+    // Footer count — same shape as the table path's footer.
     let n = rows.len();
     let s = if n == 1 { "" } else { "s" };
     doc.push(Block::Paragraph(format!("({n} question{s})")));
@@ -472,7 +547,9 @@ fn build_row(topic: &Topic, question: Question) -> Row {
 ///
 /// `topic_filter` is `None` when `--all` is set or no `--topic` was
 /// passed. `open` and `answered` are the raw flag values; the filter
-/// is normalised inside per the rules in the module header.
+/// is normalised inside per the rules in the module header. `full`
+/// selects the `--full` cards reading view for human output only (see
+/// [`render_view`]) — it never changes `--json` / `--format llm` output.
 ///
 /// When `answer.is_some()` the write branch is taken (see
 /// [`run_questions_to`] for details).
@@ -488,6 +565,7 @@ pub fn run_questions(
     topic_filter: Option<&str>,
     open: bool,
     answered: bool,
+    full: bool,
     id: Option<&str>,
     answer: Option<&str>,
     overwrite: bool,
@@ -502,6 +580,7 @@ pub fn run_questions(
         topic_filter,
         open,
         answered,
+        full,
         id,
         answer,
         overwrite,
@@ -540,6 +619,7 @@ pub fn run_questions_to<W: std::io::Write>(
     topic_filter: Option<&str>,
     open: bool,
     answered: bool,
+    full: bool,
     id: Option<&str>,
     answer: Option<&str>,
     overwrite: bool,
@@ -646,8 +726,11 @@ pub fn run_questions_to<W: std::io::Write>(
     // EXPLICIT: when no read filter is set we render the digest view
     // (per-topic grouping + next_decision). Any filter → flat table.
     // This matches the "digest is the default" decision locked in the
-    // approved plan (Part A, §Behavior).
-    let digest_mode = !all && topic_filter.is_none() && !open && !answered;
+    // approved plan (Part A, §Behavior). `--full` always resolves flat
+    // rows (the cards view is a presentation of the table shape, not the
+    // digest), so it is excluded from digest eligibility here even
+    // though it carries no topic/open/answered filter of its own.
+    let digest_mode = !all && topic_filter.is_none() && !open && !answered && !full;
 
     if digest_mode {
         let topics = enumerate_topics(project_root).with_context(|| {
@@ -663,7 +746,7 @@ pub fn run_questions_to<W: std::io::Write>(
         }
 
         let view = QuestionsView::Digest { rows: digest_rows };
-        render_view(&view, mode, color, out)?;
+        render_view(&view, mode, full, color, out)?;
         return Ok(());
     }
 
@@ -701,7 +784,7 @@ pub fn run_questions_to<W: std::io::Write>(
 
     let table_rows: Vec<TableRowView> = filtered.iter().map(row_to_view).collect();
     let view = QuestionsView::Table { rows: table_rows };
-    render_view(&view, mode, color, out)?;
+    render_view(&view, mode, full, color, out)?;
     Ok(())
 }
 
@@ -710,9 +793,16 @@ pub fn run_questions_to<W: std::io::Write>(
 /// JSON output serialises the inner `rows` Vec directly (a top-level
 /// array) so the contract is byte-identical to the previous inline
 /// `serde_json::json!` construction.
+///
+/// `full` selects the `--full` cards reading view. It is consulted ONLY
+/// in the `Human` arm: `Json` and `Llm` always take the exact same path
+/// regardless of `full`, so `--full` can never change machine-readable
+/// output (HARD REQUIREMENT — see module tests `*_full_json_parity` /
+/// `*_full_llm_parity` in `tests/cmd_questions.rs`).
 fn render_view<W: std::io::Write>(
     view: &QuestionsView,
     mode: OutputMode,
+    full: bool,
     color: &ColorConfig,
     out: &mut W,
 ) -> Result<()> {
@@ -721,6 +811,7 @@ fn render_view<W: std::io::Write>(
             // Emit the inner rows Vec as a top-level JSON array.
             // EXPLICIT: do NOT serialise `view` itself — the enum wrapper
             // would add a redundant `rows` key. The contract is a bare array.
+            // `full` is intentionally never read here.
             let json = match view {
                 QuestionsView::Digest { rows } => {
                     serde_json::to_string_pretty(rows).unwrap_or_else(|_| "[]".to_owned())
@@ -730,6 +821,20 @@ fn render_view<W: std::io::Write>(
                 }
             };
             writeln!(out, "{json}")?;
+        }
+        OutputMode::Human if full => {
+            // Cards view: only reachable for QuestionsView::Table since
+            // `digest_mode` excludes `full` upstream, but match on the
+            // rows generically so a future digest+full combination would
+            // still render something sane instead of panicking.
+            let rows: &[TableRowView] = match view {
+                QuestionsView::Table { rows } => rows,
+                QuestionsView::Digest { .. } => &[],
+            };
+            let doc = fullread_to_document(rows);
+            let width = resolve_render_width();
+            let rendered = HumanRenderer::with_width(color, width).render(&doc);
+            write!(out, "{rendered}")?;
         }
         OutputMode::Human => {
             let doc = view.to_document();
@@ -743,6 +848,23 @@ fn render_view<W: std::io::Write>(
         }
     }
     Ok(())
+}
+
+/// Resolve the terminal width used to wrap `--full` cards.
+///
+/// Reads `COLUMNS` (set by most shells on resize; also settable directly
+/// by tests/CI for deterministic wrapping), falling back to 80 when
+/// unset or unparsable. Clamped to a minimum of 40 columns so a
+/// misconfigured/tiny `COLUMNS` value cannot collapse the cards into an
+/// unreadable single-word-per-line layout.
+fn resolve_render_width() -> usize {
+    const DEFAULT_WIDTH: usize = 80;
+    const MIN_WIDTH: usize = 40;
+    std::env::var("COLUMNS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(DEFAULT_WIDTH)
+        .max(MIN_WIDTH)
 }
 
 // ---------------------------------------------------------------------------
@@ -958,6 +1080,151 @@ mod unit {
         let doc = view.to_document();
         let has_empty = doc.blocks.iter().any(|b| matches!(b, Block::Empty(_)));
         assert!(has_empty, "empty table must produce an Empty block");
+    }
+
+    // -----------------------------------------------------------------------
+    // fullread_to_document — cards view (`--full`)
+    // -----------------------------------------------------------------------
+
+    fn make_full_row(id: &str, prompt: &str, priority: &str, status: &str) -> TableRowView {
+        TableRowView {
+            topic: "alpha".to_owned(),
+            topic_state: "active".to_owned(),
+            id: id.to_owned(),
+            prompt: prompt.to_owned(),
+            asked_cycle: Some(3),
+            priority: priority.to_owned(),
+            answer: if status == "answered" {
+                Some("use float32".to_owned())
+            } else {
+                None
+            },
+            status: status.to_owned(),
+        }
+    }
+
+    #[test]
+    fn fullread_to_document_has_section_per_row() {
+        let rows = vec![
+            make_full_row("Q-001", "dtype budget?", "hard", "open"),
+            make_full_row("Q-002", "batch size?", "hard", "answered"),
+        ];
+        let doc = fullread_to_document(&rows);
+        let section_count = doc
+            .blocks
+            .iter()
+            .filter(|b| matches!(b, Block::Section { .. }))
+            .count();
+        assert_eq!(section_count, 2, "one section per row");
+    }
+
+    #[test]
+    fn fullread_to_document_soft_marker_in_title_not_prompt() {
+        let rows = vec![make_full_row("Q-001", "how many epochs?", "soft", "open")];
+        let doc = fullread_to_document(&rows);
+        let Some(Block::Section { title, blocks, .. }) =
+            doc.blocks.iter().find(|b| matches!(b, Block::Section { .. }))
+        else {
+            panic!("Section block expected");
+        };
+        assert!(title.contains("[soft]"), "title must carry [soft] marker: {title:?}");
+        let has_clean_prompt = blocks.iter().any(|b| {
+            matches!(b, Block::Paragraph(p) if p == "how many epochs?" && !p.contains("[soft]"))
+        });
+        assert!(has_clean_prompt, "prompt paragraph must be clean (no [soft]): {blocks:?}");
+    }
+
+    #[test]
+    fn fullread_to_document_keyvalues_has_topic_asked_status() {
+        let rows = vec![make_full_row("Q-001", "dtype budget?", "hard", "open")];
+        let doc = fullread_to_document(&rows);
+        let Some(Block::Section { blocks, .. }) =
+            doc.blocks.iter().find(|b| matches!(b, Block::Section { .. }))
+        else {
+            panic!("Section block expected");
+        };
+        let Some(Block::KeyValues(pairs)) = blocks.iter().find(|b| matches!(b, Block::KeyValues(_)))
+        else {
+            panic!("KeyValues block expected");
+        };
+        let keys: Vec<&str> = pairs.iter().map(|(k, _)| k.as_str()).collect();
+        for k in ["topic", "asked", "status"] {
+            assert!(keys.contains(&k), "KeyValues must include `{k}`; got: {keys:?}");
+        }
+    }
+
+    #[test]
+    fn fullread_to_document_open_and_answered_accents_differ() {
+        let open_row = make_full_row("Q-001", "dtype budget?", "hard", "open");
+        let answered_row = make_full_row("Q-002", "batch size?", "hard", "answered");
+        let doc = fullread_to_document(&[open_row, answered_row]);
+        let accents: Vec<Option<&Field>> = doc
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Section { accent, .. } => Some(accent.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(accents.len(), 2);
+        assert_ne!(accents[0], accents[1], "open vs answered accents must differ");
+    }
+
+    #[test]
+    fn fullread_to_document_empty_rows_yields_empty_block() {
+        let doc = fullread_to_document(&[]);
+        let has_empty = doc.blocks.iter().any(|b| matches!(b, Block::Empty(_)));
+        assert!(has_empty, "empty full view must produce an Empty block");
+    }
+
+    #[test]
+    fn fullread_to_document_has_footer_count() {
+        let rows = vec![make_full_row("Q-001", "dtype budget?", "hard", "open")];
+        let doc = fullread_to_document(&rows);
+        let has_footer = doc
+            .blocks
+            .iter()
+            .any(|b| matches!(b, Block::Paragraph(p) if p == "(1 question)"));
+        assert!(has_footer, "footer count paragraph missing: {:?}", doc.blocks);
+    }
+
+    #[test]
+    fn fullread_human_render_wraps_full_prompt_and_has_gutter() {
+        let long_prompt =
+            "should we use float32 or bfloat16 for the training run given the memory budget constraints on the cluster";
+        let rows = vec![make_full_row("Q-001", long_prompt, "hard", "open")];
+        let doc = fullread_to_document(&rows);
+        let out = HumanRenderer::with_width(&ColorConfig::disabled(), 60).render(&doc);
+
+        assert!(out.contains("Q-001"), "question id must appear: {out}");
+        assert!(out.contains("▏"), "gutter glyph must appear: {out}");
+
+        // The full prompt text must be present but wrapped across
+        // multiple lines (no single line holds the whole >60-char prompt).
+        assert!(
+            !out.lines().any(|l| l.contains(long_prompt)),
+            "prompt must be wrapped, not on one line: {out}",
+        );
+        for word in long_prompt.split_whitespace() {
+            assert!(out.contains(word), "word `{word}` missing after wrap: {out}");
+        }
+
+        // No decorative glyphs and no leaked [soft] marker inside the
+        // prompt paragraph (hard question here, so no marker at all).
+        assert!(!out.contains('\u{b7}'), "middle dot must not appear: {out}");
+        assert!(!out.contains('\u{2026}'), "ellipsis must not appear: {out}");
+        assert!(!out.contains("[soft] "), "prompt paragraph must not carry [soft] prefix: {out}");
+        assert!(!out.contains("--answer"), "no inline answer-command hint: {out}");
+    }
+
+    #[test]
+    fn fullread_llm_render_contains_full_prompt_text() {
+        let long_prompt = "should we use float32 or bfloat16 given the memory budget";
+        let rows = vec![make_full_row("Q-001", long_prompt, "hard", "open")];
+        let doc = fullread_to_document(&rows);
+        let out = LlmRenderer::new().render(&doc);
+        assert!(out.contains(long_prompt), "LLM render must contain full prompt: {out}");
+        assert!(!out.contains('\x1b'), "LLM render must be uncoloured: {out:?}");
     }
 
     // -----------------------------------------------------------------------

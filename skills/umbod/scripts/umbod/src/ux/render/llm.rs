@@ -96,7 +96,9 @@ impl LlmRenderer {
                     out.push('\n');
                 }
             }
-            Block::Table { headers, rows } => {
+            // EXPLICIT: `max_col_width` is a human-face-only presentation
+            // hint; the LLM renderer always emits full untruncated text.
+            Block::Table { headers, rows, .. } => {
                 for row in rows {
                     let pairs: Vec<String> = headers
                         .iter()
@@ -259,6 +261,7 @@ mod tests {
                 Field::Id("alpha".to_owned()),
                 Field::State(TopicState::Active),
             ]],
+            max_col_width: None,
         });
         doc.push(Block::Callout {
             severity: Severity::Warn,
@@ -284,6 +287,7 @@ mod tests {
                 Field::Id("alpha".to_owned()),
                 Field::State(TopicState::Paused),
             ]],
+            max_col_width: None,
         });
         let out = LlmRenderer::new().render(&doc);
         assert!(
@@ -305,6 +309,7 @@ mod tests {
                 vec![Field::Id("x".to_owned()), Field::Count(1)],
                 vec![Field::Id("longer_value".to_owned()), Field::Count(2)],
             ],
+            max_col_width: None,
         });
         let out = LlmRenderer::new().render(&doc);
         // No sequences of 3+ spaces (padding artefacts)

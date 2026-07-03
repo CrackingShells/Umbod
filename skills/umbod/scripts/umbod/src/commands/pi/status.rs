@@ -195,7 +195,13 @@ impl StatusView {
             })
             .collect();
 
-        doc.push(Block::Table { headers, rows });
+        doc.push(Block::Table {
+            headers,
+            rows,
+            // Defensive cap: no status column is currently free-text-long,
+            // but this keeps the table bounded if that ever changes.
+            max_col_width: Some(HumanRenderer::DEFAULT_MAX_COL_WIDTH),
+        });
 
         // Detailed frontmatter blocks (one KeyValues section per row that has it).
         for row in &self.rows {

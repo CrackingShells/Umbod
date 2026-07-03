@@ -53,13 +53,51 @@ const COL_GAP: usize = 2;
 pub struct HumanRenderer<'a> {
     /// Colour configuration for the render pass.
     pub color: &'a ColorConfig,
+    /// Optional hard-wrap width (in characters) for `Block::Paragraph`
+    /// text. `None` (the default via [`HumanRenderer::new`]) preserves
+    /// today's single-line-per-paragraph behaviour byte-for-byte; only
+    /// [`HumanRenderer::with_width`] opts a call site into wrapping.
+    /// This field is currently write-only from callers' perspective —
+    /// no command wires it up yet, so production output is unchanged
+    /// until a later increment opts a view in.
+    pub wrap_width: Option<usize>,
 }
 
 impl<'a> HumanRenderer<'a> {
+    /// Default per-column max display width (in characters) for
+    /// [`Block::Table`] blocks that opt into capping.
+    ///
+    /// Source builders that emit tables with columns liable to run long
+    /// (free-text prompts, HANDOFF summaries) should set
+    /// `max_col_width: Some(Self::DEFAULT_MAX_COL_WIDTH)` rather than
+    /// picking their own number, so every capped table in the CLI shares
+    /// one canon-sanctioned width.
+    pub const DEFAULT_MAX_COL_WIDTH: usize = 60;
+
     /// Create a new renderer backed by `color`.
+    ///
+    /// Paragraphs render on a single line (no wrapping), matching the
+    /// renderer's historical behaviour exactly.
     #[must_use]
     pub fn new(color: &'a ColorConfig) -> Self {
-        Self { color }
+        Self {
+            color,
+            wrap_width: None,
+        }
+    }
+
+    /// Create a renderer that hard-wraps `Block::Paragraph` text to
+    /// `width` characters.
+    ///
+    /// `width` is clamped to a minimum of 20 characters so a caller
+    /// passing an unreasonably small terminal width does not collapse
+    /// paragraphs into a near-vertical column of single words.
+    #[must_use]
+    pub fn with_width(color: &'a ColorConfig, width: usize) -> Self {
+        Self {
+            color,
+            wrap_width: Some(width.max(20)),
+        }
     }
 
     /// Render `doc` to a terminal-legible ANSI string.
@@ -115,14 +153,17 @@ impl<'a> HumanRenderer<'a> {
                 out.push('\n');
             }
             Block::Paragraph(text) => {
-                out.push_str(&with_gutter(text.clone(), accent, self.color));
-                out.push('\n');
+                self.render_paragraph(text, out, accent);
             }
             Block::KeyValues(pairs) => {
                 self.render_key_values(pairs, out, accent);
             }
-            Block::Table { headers, rows } => {
-                self.render_table(headers, rows, out, accent);
+            Block::Table {
+                headers,
+                rows,
+                max_col_width,
+            } => {
+                self.render_table(headers, rows, *max_col_width, out, accent);
             }
             Block::List { items, .. } => {
                 self.render_list(items, out, accent);
@@ -173,6 +214,26 @@ impl<'a> HumanRenderer<'a> {
         out.push('\n');
     }
 
+    /// Render a `Block::Paragraph`.
+    ///
+    /// When `self.wrap_width` is `None` this reproduces the historical
+    /// single-line behaviour exactly: the raw text is gutter-wrapped
+    /// and emitted as one line. When `Some(w)`, the text is hard-wrapped
+    /// to `w` characters via [`wrap_text`] and each resulting physical
+    /// line is gutter-wrapped independently, so wrapped lines stay
+    /// aligned under the gutter exactly as the single-line path does.
+    fn render_paragraph(&self, text: &str, out: &mut String, accent: Option<&Field>) {
+        let Some(width) = self.wrap_width else {
+            out.push_str(&with_gutter(text.to_owned(), accent, self.color));
+            out.push('\n');
+            return;
+        };
+        for line in wrap_text(text, width) {
+            out.push_str(&with_gutter(line, accent, self.color));
+            out.push('\n');
+        }
+    }
+
     fn render_key_values(
         &self,
         pairs: &[(String, Field)],
@@ -192,6 +253,7 @@ impl<'a> HumanRenderer<'a> {
         &self,
         headers: &[String],
         rows: &[Vec<Field>],
+        max_col_width: Option<usize>,
         out: &mut String,
         accent: Option<&Field>,
     ) {
@@ -199,20 +261,12 @@ impl<'a> HumanRenderer<'a> {
             return;
         }
 
-        // Compute plain-text column widths (pad on plain text, then wrap in colour).
         let col_count = headers.len();
-        let mut widths: Vec<usize> = headers.iter().map(|h| h.chars().count()).collect();
-        for row in rows {
-            for (ci, cell) in row.iter().enumerate() {
-                if ci < col_count {
-                    let plain = self.field_plain(cell);
-                    widths[ci] = widths[ci].max(plain.chars().count());
-                }
-            }
-        }
 
         // Identify the first State-typed column (the one state column hued).
         // EXPLICIT: only the first state column is coloured per canon Ch.5.
+        // Computed before the width pass because the state column is exempt
+        // from `max_col_width` capping.
         let state_col: Option<usize> = rows.iter().flat_map(|r| r.iter().enumerate()).find_map(
             |(ci, f)| {
                 if matches!(f, Field::State(_)) {
@@ -222,6 +276,25 @@ impl<'a> HumanRenderer<'a> {
                 }
             },
         );
+
+        // Compute plain-text column widths (pad on plain text, then wrap in
+        // colour). Non-state columns are truncated to `max_col_width` (when
+        // set) BEFORE the width max is taken, so the cap actually bounds
+        // the rendered column rather than just the padding target.
+        let mut widths: Vec<usize> = headers.iter().map(|h| h.chars().count()).collect();
+        for row in rows {
+            for (ci, cell) in row.iter().enumerate() {
+                if ci < col_count {
+                    let plain = self.field_plain(cell);
+                    let plain = if Some(ci) == state_col {
+                        plain
+                    } else {
+                        cap_plain(&plain, max_col_width)
+                    };
+                    widths[ci] = widths[ci].max(plain.chars().count());
+                }
+            }
+        }
 
         // Header row (dim)
         let header_line: String = headers
@@ -241,19 +314,30 @@ impl<'a> HumanRenderer<'a> {
             let cells: Vec<String> = (0..col_count)
                 .map(|ci| {
                     let field = row.get(ci);
-                    let plain = field.map_or_else(String::new, |f| self.field_plain(f));
                     let width = widths[ci];
                     // Pad on the PLAIN string, then wrap in colour.
                     // This mirrors status.rs::display_padded — ANSI bytes
                     // must not be counted in the column width.
                     if Some(ci) == state_col {
+                        let plain = field.map_or_else(String::new, |f| self.field_plain(f));
                         if let Some(Field::State(s)) = field {
                             display_padded(&plain, &paint_state(*s, self.color), width)
                         } else {
                             format!("{plain:<width$}")
                         }
                     } else {
-                        let styled = field.map_or_else(String::new, |f| self.render_field(f));
+                        let uncapped_plain = field.map_or_else(String::new, |f| self.field_plain(f));
+                        let plain = cap_plain(&uncapped_plain, max_col_width);
+                        let was_truncated = plain.chars().count() < uncapped_plain.chars().count();
+                        // A capped cell paints the CAPPED plain text so
+                        // `display_padded`'s invariant (raw is the plain of
+                        // styled) holds; prompts are `Field::Plain` and thus
+                        // usually uncoloured, so this is a no-op for them.
+                        let styled = if was_truncated {
+                            plain.clone()
+                        } else {
+                            field.map_or_else(String::new, |f| self.render_field(f))
+                        };
                         display_padded(&plain, &styled, width)
                     }
                 })
@@ -368,8 +452,92 @@ fn paint_gutter_for_accent(accent: &Field, color: &ColorConfig) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Paragraph wrapping
+// ---------------------------------------------------------------------------
+
+/// Hard-wrap `text` to `width` characters, preserving embedded newlines
+/// as paragraph breaks.
+///
+/// `text` is first split on `'\n'`; each segment is wrapped independently
+/// so a blank line (an empty segment) survives as a blank output line.
+/// Within a segment, words (split on whitespace) are packed greedily: a
+/// word is appended to the current line if it fits within `width`,
+/// otherwise the current line is flushed and the word starts a new one.
+///
+/// A single word longer than `width` is kept intact on its own line
+/// (this function never hard-splits mid-word), so it may overflow the
+/// requested width — this is a deliberate simplicity trade-off, not a
+/// bug: hard-splitting a URL or identifier mid-token would make it
+/// unreadable/uncopyable, which is worse than an occasional long line.
+///
+/// Width is measured in `chars()`, consistent with the rest of this
+/// module (e.g. [`display_padded`]), so multi-byte UTF-8 text wraps by
+/// character count rather than by byte count.
+fn wrap_text(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    for segment in text.split('\n') {
+        if segment.is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+        let mut current = String::new();
+        for word in segment.split_whitespace() {
+            if current.is_empty() {
+                current.push_str(word);
+                continue;
+            }
+            let would_be = current.chars().count() + 1 + word.chars().count();
+            if would_be <= width {
+                current.push(' ');
+                current.push_str(word);
+            } else {
+                lines.push(std::mem::take(&mut current));
+                current.push_str(word);
+            }
+        }
+        lines.push(current);
+    }
+    lines
+}
+
+// ---------------------------------------------------------------------------
 // Misc helpers
 // ---------------------------------------------------------------------------
+
+/// Apply [`truncate_cell`] to `plain` when `cap` is `Some`; otherwise
+/// return `plain` unchanged.
+///
+/// Thin dispatch so `render_table` reads as "cap this cell" at each call
+/// site instead of repeating the `Option` match.
+fn cap_plain(plain: &str, cap: Option<usize>) -> String {
+    match cap {
+        Some(cap) => truncate_cell(plain, cap),
+        None => plain.to_owned(),
+    }
+}
+
+/// Truncate `plain` to at most `cap` characters, appending an ASCII
+/// `"..."` ellipsis (three periods — never the Unicode `…`, which is
+/// retired per the canon glyph set) when truncation actually occurs.
+///
+/// UTF-8 safe: works in `chars()` units, matching this module's
+/// `chars().count()` width discipline, so multi-byte characters are never
+/// split mid-codepoint.
+///
+/// If `cap <= 3` there is no room for the ellipsis; degrade gracefully by
+/// taking exactly `cap` characters with no suffix.
+fn truncate_cell(plain: &str, cap: usize) -> String {
+    let char_count = plain.chars().count();
+    if char_count <= cap {
+        return plain.to_owned();
+    }
+    if cap <= 3 {
+        return plain.chars().take(cap).collect();
+    }
+    let mut truncated: String = plain.chars().take(cap - 3).collect();
+    truncated.push_str("...");
+    truncated
+}
 
 /// Build a string that pads `painted` so the *visible* width matches
 /// `width`, accounting for the unstyled `raw` baseline.
@@ -530,6 +698,7 @@ mod tests {
                 Field::Id("alpha".to_owned()),
                 Field::State(TopicState::Active),
             ]],
+            max_col_width: None,
         });
         let out = HumanRenderer::new(&color_on()).render(&doc);
         // The header row contains dim SGR
@@ -545,10 +714,46 @@ mod tests {
                 Field::Id("alpha".to_owned()),
                 Field::State(TopicState::Active),
             ]],
+            max_col_width: None,
         });
         let out = HumanRenderer::new(&color_on()).render(&doc);
         // Active → green (32)
         assert!(out.contains("\x1b[32m"), "state column must be green for active");
+    }
+
+    #[test]
+    fn table_max_col_width_truncates_human_but_not_llm() {
+        use crate::ux::render::llm::LlmRenderer;
+
+        let long_prompt = "x".repeat(40);
+        let build_doc = || {
+            let mut doc = Document::new(None);
+            doc.push(Block::Table {
+                headers: vec!["topic".to_owned(), "prompt".to_owned()],
+                rows: vec![vec![
+                    Field::Id("alpha".to_owned()),
+                    Field::Plain(long_prompt.clone()),
+                ]],
+                max_col_width: Some(10),
+            });
+            doc
+        };
+
+        let human_out = HumanRenderer::new(&color_off()).render(&build_doc());
+        assert!(
+            human_out.contains("..."),
+            "human render must truncate a cell longer than max_col_width with ASCII ...; got:\n{human_out}"
+        );
+        assert!(
+            !human_out.contains(&long_prompt),
+            "human render must not contain the full untruncated string; got:\n{human_out}"
+        );
+
+        let llm_out = LlmRenderer::new().render(&build_doc());
+        assert!(
+            llm_out.contains(&long_prompt),
+            "LLM render of the same Document must contain the full untruncated string; got:\n{llm_out}"
+        );
     }
 
     // ------------------------------------------------------------------
@@ -597,6 +802,73 @@ mod tests {
         for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
             assert!(!out.contains(g), "retired glyph `{g}` must not appear");
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Paragraph wrapping
+    // ------------------------------------------------------------------
+
+    /// A paragraph text long enough to require wrapping at width 40.
+    const LONG_PARAGRAPH: &str = "the quick brown fox jumps over the lazy \
+        dog and then keeps running past the barn toward the distant hills";
+
+    #[test]
+    fn with_width_wraps_long_paragraph_into_multiple_lines() {
+        let mut doc = Document::new(None);
+        doc.push(Block::Paragraph(LONG_PARAGRAPH.to_owned()));
+        let out = HumanRenderer::with_width(&color_off(), 40).render(&doc);
+
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(
+            lines.len() > 1,
+            "long paragraph must wrap into multiple lines; got:\n{out}"
+        );
+        for line in &lines {
+            assert!(
+                line.chars().count() <= 40,
+                "wrapped line exceeds width 40: `{line}` ({} chars)",
+                line.chars().count()
+            );
+        }
+
+        // Concatenating the wrapped words must reproduce the original words.
+        let rewrapped_words: Vec<&str> = lines.iter().flat_map(|l| l.split_whitespace()).collect();
+        let original_words: Vec<&str> = LONG_PARAGRAPH.split_whitespace().collect();
+        assert_eq!(
+            rewrapped_words, original_words,
+            "wrapping must not drop or reorder words"
+        );
+    }
+
+    #[test]
+    fn default_constructor_does_not_wrap_paragraph() {
+        let mut doc = Document::new(None);
+        doc.push(Block::Paragraph(LONG_PARAGRAPH.to_owned()));
+        let out = HumanRenderer::new(&color_off()).render(&doc);
+
+        // The gate: with no width configured, the paragraph is emitted
+        // on exactly one line, matching pre-wrapping behaviour exactly.
+        let expected = format!("{LONG_PARAGRAPH}\n");
+        assert_eq!(
+            out, expected,
+            "default renderer must not wrap; output must be byte-identical \
+             to the unwrapped single-line paragraph"
+        );
+    }
+
+    #[test]
+    fn with_width_preserves_embedded_newline_as_paragraph_break() {
+        let mut doc = Document::new(None);
+        doc.push(Block::Paragraph("first paragraph\nsecond paragraph".to_owned()));
+        let out = HumanRenderer::with_width(&color_off(), 40).render(&doc);
+
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(
+            lines,
+            vec!["first paragraph", "second paragraph"],
+            "embedded newline must remain a paragraph break, not be merged \
+             into the greedy word-wrap; got:\n{out:?}"
+        );
     }
 
     // ------------------------------------------------------------------
@@ -686,6 +958,7 @@ mod tests {
                 Field::Id("alpha".to_owned()),
                 Field::State(TopicState::Active),
             ]],
+            max_col_width: None,
         });
         doc.push(Block::Callout {
             severity: Severity::Warn,
@@ -700,5 +973,41 @@ mod tests {
         assert!(out.contains("Title"));
         assert!(out.contains("state:"));
         assert!(out.contains("▏"), "plain gutter glyph still rendered when disabled");
+    }
+
+    // ------------------------------------------------------------------
+    // truncate_cell
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn truncate_cell_leaves_short_strings_untouched() {
+        assert_eq!(truncate_cell("short", 10), "short");
+    }
+
+    #[test]
+    fn truncate_cell_leaves_exact_length_untouched() {
+        assert_eq!(truncate_cell("exactly10!", 10), "exactly10!");
+    }
+
+    #[test]
+    fn truncate_cell_appends_ascii_ellipsis_not_unicode() {
+        let out = truncate_cell("this is a very long prompt string", 10);
+        assert_eq!(out, "this is...");
+        assert!(out.contains("..."), "must use ASCII three-period ellipsis");
+        assert!(!out.contains('…'), "must never use the Unicode ellipsis glyph");
+    }
+
+    #[test]
+    fn truncate_cell_is_utf8_safe() {
+        // Multi-byte characters must not be split mid-codepoint.
+        let out = truncate_cell("日本語のプロンプトです", 5);
+        assert_eq!(out.chars().count(), 5);
+        assert!(out.ends_with("..."));
+    }
+
+    #[test]
+    fn truncate_cell_degrades_gracefully_when_cap_leaves_no_room_for_ellipsis() {
+        assert_eq!(truncate_cell("abcdef", 3), "abc");
+        assert_eq!(truncate_cell("abcdef", 0), "");
     }
 }

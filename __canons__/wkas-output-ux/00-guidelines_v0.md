@@ -165,6 +165,25 @@ Tabular data aligns on a common scale (padded columns); lists and KV blocks inde
 | State column | Locked: the one column coloured by `c.*` |
 | Empty state | Locked: `(none)` in `t.muted` |
 | Diff `+`/`-` | Locked: `c.active` for `+`, `c.halted` for `-` |
+| Column width cap | Free: a table MAY cap a column's width instead of widening to its longest cell |
+
+### Max-column-width cap (added post-round-0)
+Tables whose columns carry free-form text (prompts, HANDOFF summaries) may set a
+per-column max width instead of widening uncapped to the longest cell — an uncapped
+free-text column produces a hundred-character whitespace run after the header, which
+reads as broken layout rather than a table.
+
+- Truncate the *plain* cell text to the cap **before** applying colour, so the
+  truncation length and the padded column width agree (same discipline as "pad the
+  plain text, then wrap in colour" above).
+- The truncation indicator is ASCII `"..."` (three periods), appended after cutting the
+  plain text down to `cap - 3` characters. Degrade gracefully (no ellipsis) when the cap
+  itself is too small to fit one.
+- The state column (the one hue column, see above) is exempt from capping — its labels
+  are short by construction and it is the table's selective-reading anchor.
+- Machine faces (`llm`, `json`) ignore any column-width cap and always emit the full,
+  untruncated text — the cap is a human-terminal legibility affordance only, never a
+  data-loss point for a machine consumer.
 
 ### Channel assignment (Bertin)
 | Property | Data type | Channel | Level | Closed set | Rationale |
@@ -186,3 +205,22 @@ Tabular data aligns on a common scale (padded columns); lists and KV blocks inde
   `paused` row in `c.dormant`.
 - Forbidden: every column tinted a different hue — no column reads as the selective
   signal; looks like a toy.
+
+### Full-read / card layout (`questions --full`)
+
+A dense table is the *scan* shape; a reading pass over full prompt text needs a
+different composition. `umbod questions --full` renders one card per question — a
+`Section` per row — instead of a fixed-width table row, without inventing a new
+colour role or marker.
+
+| Aspect | Status |
+|:---|:---|
+| Card unit | One `Section` per question; title = id (+ `[soft]` marker when applicable) |
+| Prose wrap | Locked: the full prompt wraps to render width — never truncated, never on one line |
+| Card gutter | Locked: the single hue carrier for the card — analogue of the table's one-hue-column rule; title and KV values stay uncoloured |
+| Card spacing | Locked: `l.section-gap` between cards, same as any other `Section` |
+| Machine faces | Locked: `--json` / `--format llm` emit full text always; `--full` changes **only** the `human` composition — byte-identical machine output with or without the flag |
+
+This is the card-view analogue of the table's "colour at most one column" rule: a
+card has exactly one coloured element (the gutter), never two independent hues
+competing for attention inside the same card.
