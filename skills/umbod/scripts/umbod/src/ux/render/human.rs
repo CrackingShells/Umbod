@@ -696,6 +696,73 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
+    // Paragraph wrapping
+    // ------------------------------------------------------------------
+
+    /// A paragraph text long enough to require wrapping at width 40.
+    const LONG_PARAGRAPH: &str = "the quick brown fox jumps over the lazy \
+        dog and then keeps running past the barn toward the distant hills";
+
+    #[test]
+    fn with_width_wraps_long_paragraph_into_multiple_lines() {
+        let mut doc = Document::new(None);
+        doc.push(Block::Paragraph(LONG_PARAGRAPH.to_owned()));
+        let out = HumanRenderer::with_width(&color_off(), 40).render(&doc);
+
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(
+            lines.len() > 1,
+            "long paragraph must wrap into multiple lines; got:\n{out}"
+        );
+        for line in &lines {
+            assert!(
+                line.chars().count() <= 40,
+                "wrapped line exceeds width 40: `{line}` ({} chars)",
+                line.chars().count()
+            );
+        }
+
+        // Concatenating the wrapped words must reproduce the original words.
+        let rewrapped_words: Vec<&str> = lines.iter().flat_map(|l| l.split_whitespace()).collect();
+        let original_words: Vec<&str> = LONG_PARAGRAPH.split_whitespace().collect();
+        assert_eq!(
+            rewrapped_words, original_words,
+            "wrapping must not drop or reorder words"
+        );
+    }
+
+    #[test]
+    fn default_constructor_does_not_wrap_paragraph() {
+        let mut doc = Document::new(None);
+        doc.push(Block::Paragraph(LONG_PARAGRAPH.to_owned()));
+        let out = HumanRenderer::new(&color_off()).render(&doc);
+
+        // The gate: with no width configured, the paragraph is emitted
+        // on exactly one line, matching pre-wrapping behaviour exactly.
+        let expected = format!("{LONG_PARAGRAPH}\n");
+        assert_eq!(
+            out, expected,
+            "default renderer must not wrap; output must be byte-identical \
+             to the unwrapped single-line paragraph"
+        );
+    }
+
+    #[test]
+    fn with_width_preserves_embedded_newline_as_paragraph_break() {
+        let mut doc = Document::new(None);
+        doc.push(Block::Paragraph("first paragraph\nsecond paragraph".to_owned()));
+        let out = HumanRenderer::with_width(&color_off(), 40).render(&doc);
+
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(
+            lines,
+            vec!["first paragraph", "second paragraph"],
+            "embedded newline must remain a paragraph break, not be merged \
+             into the greedy word-wrap; got:\n{out:?}"
+        );
+    }
+
+    // ------------------------------------------------------------------
     // Diff
     // ------------------------------------------------------------------
 
