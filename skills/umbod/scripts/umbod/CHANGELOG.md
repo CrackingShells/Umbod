@@ -1,8 +1,13 @@
 # Changelog
 
-All notable changes to the `umbod` binary are documented here.
-Only commits that touch `skills/umbod/scripts/umbod/` are included.
+All notable changes to the `umbod` skill are documented here.
+Only commits that touch `skills/umbod/` (the crate source and skill docs) are included.
 
+## [0.5.1] - 2026-07-03
+
+### Refactor
+
+- *(umbod-identity)* Make agent identity setup unskippable at cycle start
 ## [0.5.0] - 2026-07-03
 
 ### Bug Fixes
