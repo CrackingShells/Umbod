@@ -200,27 +200,16 @@ impl<'a> HumanRenderer<'a> {
         out: &mut String,
         accent: Option<&Field>,
     ) {
-        // `max_col_width` is threaded through inert in this step; the
-        // truncation pass is added on top of the width computation below.
-        let _ = max_col_width;
         if headers.is_empty() {
             return;
         }
 
-        // Compute plain-text column widths (pad on plain text, then wrap in colour).
         let col_count = headers.len();
-        let mut widths: Vec<usize> = headers.iter().map(|h| h.chars().count()).collect();
-        for row in rows {
-            for (ci, cell) in row.iter().enumerate() {
-                if ci < col_count {
-                    let plain = self.field_plain(cell);
-                    widths[ci] = widths[ci].max(plain.chars().count());
-                }
-            }
-        }
 
         // Identify the first State-typed column (the one state column hued).
         // EXPLICIT: only the first state column is coloured per canon Ch.5.
+        // Computed before the width pass because the state column is exempt
+        // from `max_col_width` capping.
         let state_col: Option<usize> = rows.iter().flat_map(|r| r.iter().enumerate()).find_map(
             |(ci, f)| {
                 if matches!(f, Field::State(_)) {
@@ -230,6 +219,25 @@ impl<'a> HumanRenderer<'a> {
                 }
             },
         );
+
+        // Compute plain-text column widths (pad on plain text, then wrap in
+        // colour). Non-state columns are truncated to `max_col_width` (when
+        // set) BEFORE the width max is taken, so the cap actually bounds
+        // the rendered column rather than just the padding target.
+        let mut widths: Vec<usize> = headers.iter().map(|h| h.chars().count()).collect();
+        for row in rows {
+            for (ci, cell) in row.iter().enumerate() {
+                if ci < col_count {
+                    let plain = self.field_plain(cell);
+                    let plain = if Some(ci) == state_col {
+                        plain
+                    } else {
+                        cap_plain(&plain, max_col_width)
+                    };
+                    widths[ci] = widths[ci].max(plain.chars().count());
+                }
+            }
+        }
 
         // Header row (dim)
         let header_line: String = headers
@@ -249,19 +257,30 @@ impl<'a> HumanRenderer<'a> {
             let cells: Vec<String> = (0..col_count)
                 .map(|ci| {
                     let field = row.get(ci);
-                    let plain = field.map_or_else(String::new, |f| self.field_plain(f));
                     let width = widths[ci];
                     // Pad on the PLAIN string, then wrap in colour.
                     // This mirrors status.rs::display_padded — ANSI bytes
                     // must not be counted in the column width.
                     if Some(ci) == state_col {
+                        let plain = field.map_or_else(String::new, |f| self.field_plain(f));
                         if let Some(Field::State(s)) = field {
                             display_padded(&plain, &paint_state(*s, self.color), width)
                         } else {
                             format!("{plain:<width$}")
                         }
                     } else {
-                        let styled = field.map_or_else(String::new, |f| self.render_field(f));
+                        let uncapped_plain = field.map_or_else(String::new, |f| self.field_plain(f));
+                        let plain = cap_plain(&uncapped_plain, max_col_width);
+                        let was_truncated = plain.chars().count() < uncapped_plain.chars().count();
+                        // A capped cell paints the CAPPED plain text so
+                        // `display_padded`'s invariant (raw is the plain of
+                        // styled) holds; prompts are `Field::Plain` and thus
+                        // usually uncoloured, so this is a no-op for them.
+                        let styled = if was_truncated {
+                            plain.clone()
+                        } else {
+                            field.map_or_else(String::new, |f| self.render_field(f))
+                        };
                         display_padded(&plain, &styled, width)
                     }
                 })
@@ -378,6 +397,41 @@ fn paint_gutter_for_accent(accent: &Field, color: &ColorConfig) -> String {
 // ---------------------------------------------------------------------------
 // Misc helpers
 // ---------------------------------------------------------------------------
+
+/// Apply [`truncate_cell`] to `plain` when `cap` is `Some`; otherwise
+/// return `plain` unchanged.
+///
+/// Thin dispatch so `render_table` reads as "cap this cell" at each call
+/// site instead of repeating the `Option` match.
+fn cap_plain(plain: &str, cap: Option<usize>) -> String {
+    match cap {
+        Some(cap) => truncate_cell(plain, cap),
+        None => plain.to_owned(),
+    }
+}
+
+/// Truncate `plain` to at most `cap` characters, appending an ASCII
+/// `"..."` ellipsis (three periods — never the Unicode `…`, which is
+/// retired per the canon glyph set) when truncation actually occurs.
+///
+/// UTF-8 safe: works in `chars()` units, matching this module's
+/// `chars().count()` width discipline, so multi-byte characters are never
+/// split mid-codepoint.
+///
+/// If `cap <= 3` there is no room for the ellipsis; degrade gracefully by
+/// taking exactly `cap` characters with no suffix.
+fn truncate_cell(plain: &str, cap: usize) -> String {
+    let char_count = plain.chars().count();
+    if char_count <= cap {
+        return plain.to_owned();
+    }
+    if cap <= 3 {
+        return plain.chars().take(cap).collect();
+    }
+    let mut truncated: String = plain.chars().take(cap - 3).collect();
+    truncated.push_str("...");
+    truncated
+}
 
 /// Build a string that pads `painted` so the *visible* width matches
 /// `width`, accounting for the unstyled `raw` baseline.
@@ -561,6 +615,41 @@ mod tests {
         assert!(out.contains("\x1b[32m"), "state column must be green for active");
     }
 
+    #[test]
+    fn table_max_col_width_truncates_human_but_not_llm() {
+        use crate::ux::render::llm::LlmRenderer;
+
+        let long_prompt = "x".repeat(40);
+        let build_doc = || {
+            let mut doc = Document::new(None);
+            doc.push(Block::Table {
+                headers: vec!["topic".to_owned(), "prompt".to_owned()],
+                rows: vec![vec![
+                    Field::Id("alpha".to_owned()),
+                    Field::Plain(long_prompt.clone()),
+                ]],
+                max_col_width: Some(10),
+            });
+            doc
+        };
+
+        let human_out = HumanRenderer::new(&color_off()).render(&build_doc());
+        assert!(
+            human_out.contains("..."),
+            "human render must truncate a cell longer than max_col_width with ASCII ...; got:\n{human_out}"
+        );
+        assert!(
+            !human_out.contains(&long_prompt),
+            "human render must not contain the full untruncated string; got:\n{human_out}"
+        );
+
+        let llm_out = LlmRenderer::new().render(&build_doc());
+        assert!(
+            llm_out.contains(&long_prompt),
+            "LLM render of the same Document must contain the full untruncated string; got:\n{llm_out}"
+        );
+    }
+
     // ------------------------------------------------------------------
     // List
     // ------------------------------------------------------------------
@@ -711,5 +800,41 @@ mod tests {
         assert!(out.contains("Title"));
         assert!(out.contains("state:"));
         assert!(out.contains("▏"), "plain gutter glyph still rendered when disabled");
+    }
+
+    // ------------------------------------------------------------------
+    // truncate_cell
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn truncate_cell_leaves_short_strings_untouched() {
+        assert_eq!(truncate_cell("short", 10), "short");
+    }
+
+    #[test]
+    fn truncate_cell_leaves_exact_length_untouched() {
+        assert_eq!(truncate_cell("exactly10!", 10), "exactly10!");
+    }
+
+    #[test]
+    fn truncate_cell_appends_ascii_ellipsis_not_unicode() {
+        let out = truncate_cell("this is a very long prompt string", 10);
+        assert_eq!(out, "this is...");
+        assert!(out.contains("..."), "must use ASCII three-period ellipsis");
+        assert!(!out.contains('…'), "must never use the Unicode ellipsis glyph");
+    }
+
+    #[test]
+    fn truncate_cell_is_utf8_safe() {
+        // Multi-byte characters must not be split mid-codepoint.
+        let out = truncate_cell("日本語のプロンプトです", 5);
+        assert_eq!(out.chars().count(), 5);
+        assert!(out.ends_with("..."));
+    }
+
+    #[test]
+    fn truncate_cell_degrades_gracefully_when_cap_leaves_no_room_for_ellipsis() {
+        assert_eq!(truncate_cell("abcdef", 3), "abc");
+        assert_eq!(truncate_cell("abcdef", 0), "");
     }
 }
