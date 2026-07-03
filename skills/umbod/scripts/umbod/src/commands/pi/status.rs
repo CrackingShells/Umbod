@@ -198,7 +198,9 @@ impl StatusView {
         doc.push(Block::Table {
             headers,
             rows,
-            max_col_width: None,
+            // Defensive cap: no status column is currently free-text-long,
+            // but this keeps the table bounded if that ever changes.
+            max_col_width: Some(HumanRenderer::DEFAULT_MAX_COL_WIDTH),
         });
 
         // Detailed frontmatter blocks (one KeyValues section per row that has it).

@@ -177,7 +177,10 @@ impl LogView {
                 doc.push(Block::Table {
                     headers,
                     rows,
-                    max_col_width: None,
+                    // The summary column echoes HANDOFF's first line,
+                    // which is genuinely long prose; cap it so the index
+                    // stays scannable instead of one giant column.
+                    max_col_width: Some(HumanRenderer::DEFAULT_MAX_COL_WIDTH),
                 });
                 doc
             }

@@ -56,6 +56,16 @@ pub struct HumanRenderer<'a> {
 }
 
 impl<'a> HumanRenderer<'a> {
+    /// Default per-column max display width (in characters) for
+    /// [`Block::Table`] blocks that opt into capping.
+    ///
+    /// Source builders that emit tables with columns liable to run long
+    /// (free-text prompts, HANDOFF summaries) should set
+    /// `max_col_width: Some(Self::DEFAULT_MAX_COL_WIDTH)` rather than
+    /// picking their own number, so every capped table in the CLI shares
+    /// one canon-sanctioned width.
+    pub const DEFAULT_MAX_COL_WIDTH: usize = 60;
+
     /// Create a new renderer backed by `color`.
     #[must_use]
     pub fn new(color: &'a ColorConfig) -> Self {

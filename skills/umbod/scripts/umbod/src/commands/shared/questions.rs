@@ -300,7 +300,10 @@ fn table_to_document(rows: &[TableRowView]) -> Document {
     doc.push(Block::Table {
         headers,
         rows: table_rows,
-        max_col_width: None,
+        // Prompt text is free-form and often runs long; cap it so the
+        // table stays terminal-legible instead of widening to the
+        // longest prompt in the topic.
+        max_col_width: Some(HumanRenderer::DEFAULT_MAX_COL_WIDTH),
     });
 
     // Footer count.
