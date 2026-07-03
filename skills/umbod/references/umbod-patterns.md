@@ -22,28 +22,26 @@ verb), see `../scripts/umbod/docs/cli.md`. For ordering rationale see
 
 ## 0. Agent identity setup (declare who you are, each session)
 
-`umbod` records LLM cycle commits (`begin-cycle`, `finish-cycle`,
-`inbox-ack`) under the agent identity from git config. The agent chain
-never falls back to `user.*`, so without this setup the commits land
-under the neutral synthetic `umbod <umbod@invalid.local>` identity.
+**Skipping this does not error.** `umbod` records LLM cycle commits
+(`begin-cycle`, `finish-cycle`, `inbox-ack`) under the agent identity from
+git config, and the agent chain never falls back to `user.*`. So if you
+don't set it, commits silently succeed under the neutral synthetic
+`umbod <umbod@invalid.local>` identity and mislabel your work — nothing
+warns you. That silent success is exactly why this step gets skipped.
 
-**At the start of every session, set this to your own identity:**
+The commands live at the top of the `umbod wake` block in §1 — run them
+there, first thing, as line 1 of every cycle. The rules that make it
+reliable:
 
-```bash
-# Always set — do not check first, do not skip if already set.
-git config --local umbod.agent.name  "<your own model/agent name>"   # e.g. Claude Opus 4.8
-git config --local umbod.agent.email "<your endpoint's no-reply>"    # Claude → noreply@anthropic.com
-```
-
-`git config` overwrites whatever was there before, so re-asserting it
-is self-correcting when the model changes between sessions. A different
-LLM may have worked this repo in a prior session; skip the re-assertion
-and that model's identity stays in place, mislabeling your commits.
-
-`--local` ensures the config persists in this repo's `.git/config`
-across the runtime's ephemeral worktrees. Endpoints other than
-Anthropic/Claude should supply their own `umbod.agent.email` (e.g.
-the model provider's designated no-reply address).
+- **Always set — do not check first, do not skip if already set.**
+  `git config` overwrites whatever was there before, so re-asserting your
+  identity is self-correcting: a different LLM may have worked this repo in
+  a prior session, and skipping the re-assertion leaves *their* identity in
+  place on *your* commits.
+- **Use `--local`** so the config persists in this repo's `.git/config`
+  across the runtime's ephemeral worktrees.
+- **Non-Anthropic endpoints** supply their own `umbod.agent.email` (the
+  model provider's designated no-reply address).
 
 See `git-discipline.md` §3 and `../scripts/umbod/docs/cli.md`
 ("Commit authorship") for the full resolution precedence and the
@@ -55,6 +53,12 @@ The machine spine of every cycle, top to bottom. `wake` returns the manifest
 paths; read them in the order returned, then derive your plan.
 
 ```bash
+# FIRST, before anything else, every session: declare who you are so cycle
+# commits are attributed to you and not the PI (see §0 for why this matters).
+# Always run these — do not check first, do not skip if already set.
+git config --local umbod.agent.name  "<your own model/agent name>"   # e.g. Claude Opus 4.8
+git config --local umbod.agent.email "<your endpoint's no-reply>"    # Claude → noreply@anthropic.com
+
 # Pick a topic and emit the wake-up manifest paths (deterministic).
 umbod wake --json
 # → { "topic": "<slug>", "branch": "topic/<slug>",
