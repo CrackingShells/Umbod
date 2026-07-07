@@ -10,15 +10,22 @@
 //!    side effect so the agent sees the refuse even if the cycle would
 //!    otherwise succeed.
 //! 1. Acquire the per-topic exclusive flock.
-//! 2. Write the immutable HANDOFF / ARTIFACTS / WORKLOG triple via
-//!    [`write_cycle_files`] (which chmods them read-only).
-//! 3. Update STATUS frontmatter per the cadence policy:
+//! 2. Validate the STATUS transition ([`parse_status`] +
+//!    [`apply_cadence_and_outcome`], routed through [`can_transition`])
+//!    BEFORE writing any cycle file. This ordering closes an atomicity
+//!    gap: both are pure reads with no side effects, so an illegal
+//!    transition now surfaces as a refusal before the immutable
+//!    HANDOFF / ARTIFACTS / WORKLOG triple exists on disk, instead of
+//!    orphaning it. Cadence policy:
 //!    - `per-cycle` → `state: NeedsPiReview` always;
 //!    - `on-milestones` → `state: NeedsPiReview` only when outcome ∈
 //!      {Escalated, ProposedResolution, BlockedOnQuestions}.
 //!
 //!    Outcome side-effects also set `proposed_resolution: true` and the
 //!    `escalation_reason` field where applicable.
+//! 3. Write the immutable HANDOFF / ARTIFACTS / WORKLOG triple via
+//!    [`write_cycle_files`] (which chmods them read-only), then persist
+//!    the validated STATUS frontmatter via [`write_status`].
 //! 4. Update the persistent stall counter ([`classify_signal`] +
 //!    [`increment_stall_counter`] / [`reset_stall_counter`]). When the
 //!    counter reaches `stall_threshold`, flip `state: Stalled`.
@@ -255,7 +262,24 @@ pub fn run_finish_cycle_as(
     // -- 1. Per-topic exclusive flock ---------------------------------------
     let _lock_guard = acquire_cycle_lock(topic)?;
 
-    // -- 2. Write HANDOFF / ARTIFACTS / WORKLOG -----------------------------
+    // -- 2a. Validate the STATUS transition BEFORE writing any cycle file --
+    //
+    // `parse_status` + `apply_cadence_and_outcome` are pure reads plus
+    // the `can_transition` FSM check — no side effects. Hoisting them
+    // ahead of `write_cycle_files` closes the atomicity gap that let an
+    // illegal transition orphan the immutable HANDOFF/ARTIFACTS/WORKLOG
+    // triple: if the transition is illegal we now return before any
+    // file is written, so a retry never has to fight read-only leftovers.
+    let (status, body) = parse_status(&topic.status_path).with_context(|| {
+        format!(
+            "failed to parse STATUS.md at `{}`",
+            topic.status_path.display()
+        )
+    })?;
+    let mut new_status = status;
+    apply_cadence_and_outcome(&mut new_status, args)?;
+
+    // -- 2b. Write HANDOFF / ARTIFACTS / WORKLOG -----------------------------
     //
     // Working assumption: the PI does not co-edit while a cycle is in
     // flight, so no drift gate is applied here. The begin-cycle
@@ -272,16 +296,6 @@ pub fn run_finish_cycle_as(
     };
     write_cycle_files(topic, cycle_n, lib_args)
         .with_context(|| format!("failed to write cycle files for cycle {cycle_n:03}"))?;
-
-    // -- 3. STATUS update per cadence policy --------------------------------
-    let (status, body) = parse_status(&topic.status_path).with_context(|| {
-        format!(
-            "failed to parse STATUS.md at `{}`",
-            topic.status_path.display()
-        )
-    })?;
-    let mut new_status = status;
-    apply_cadence_and_outcome(&mut new_status, args)?;
 
     // -- 4. Stall counter ---------------------------------------------------
     let signal = classify_signal(&topic.root, &topic.slug, &loader)
