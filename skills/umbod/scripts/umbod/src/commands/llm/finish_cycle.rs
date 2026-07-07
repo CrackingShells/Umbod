@@ -10,18 +10,33 @@
 //!    side effect so the agent sees the refuse even if the cycle would
 //!    otherwise succeed.
 //! 1. Acquire the per-topic exclusive flock.
-//! 2. Write the immutable HANDOFF / ARTIFACTS / WORKLOG triple via
-//!    [`write_cycle_files`] (which chmods them read-only).
-//! 3. Update STATUS frontmatter per the cadence policy:
-//!    - `per-cycle` → `state: NeedsPiReview` always;
-//!    - `on-milestones` → `state: NeedsPiReview` only when outcome ∈
-//!      {Escalated, ProposedResolution, BlockedOnQuestions}.
+//! 2. Two inline sub-steps, ordered to close an atomicity gap:
+//!    - **2a — validate the STATUS transition** ([`parse_status`] +
+//!      [`apply_cadence_and_outcome`], routed through
+//!      [`can_transition`]) BEFORE writing any cycle file. Both are
+//!      pure reads with no side effects, so an illegal transition now
+//!      surfaces as a refusal before the immutable HANDOFF / ARTIFACTS
+//!      / WORKLOG triple exists on disk, instead of orphaning it. This
+//!      computes — but does not yet persist — the new frontmatter per
+//!      the cadence policy:
+//!      - `per-cycle` → `state: NeedsPiReview` always;
+//!      - `on-milestones` → `state: NeedsPiReview` only when outcome ∈
+//!        {Escalated, ProposedResolution, BlockedOnQuestions}.
 //!
-//!    Outcome side-effects also set `proposed_resolution: true` and the
-//!    `escalation_reason` field where applicable.
+//!      Outcome side-effects also set `proposed_resolution: true` and
+//!      the `escalation_reason` field where applicable.
+//!    - **2b — write the immutable triple** via [`write_cycle_files`]
+//!      (which chmods them read-only). No STATUS mutation is persisted
+//!      yet — that is deferred to step 4 so the stall-counter brake can
+//!      adjust the state one last time first.
 //! 4. Update the persistent stall counter ([`classify_signal`] +
 //!    [`increment_stall_counter`] / [`reset_stall_counter`]). When the
-//!    counter reaches `stall_threshold`, flip `state: Stalled`.
+//!    counter reaches `stall_threshold`, flip `state: Stalled`. The
+//!    validated-then-brake-adjusted frontmatter from sub-step 2a and
+//!    this step is persisted to disk via [`write_status`] at the tail
+//!    of this step. (There is no separate step 3: the former monolithic
+//!    "STATUS update" is split into the 2a transition-validation and
+//!    this step-4 persistence, sandwiching the 2b file write.)
 //! 5. Best-effort roadmap update: for each `--roadmap-refs` entry, shell
 //!    out to `dirtree-rdm.sh update <ref> done`. Failures are logged but
 //!    do not abort finish-cycle.
@@ -240,6 +255,36 @@ pub fn run_finish_cycle_as(
         return resume_merge_back_after_conflict(&repo, topic, cycle_n, args.outcome, author);
     }
 
+    // -- Pre-tag orphan reclaim ----------------------------------------------
+    //
+    // Second atomicity gap (Bug #2): `write_cycle_files` chmods the
+    // HANDOFF/ARTIFACTS/WORKLOG triple read-only, but nothing between
+    // that write and the close-commit + tag step is crash-safe. A run
+    // that reaches `write_cycle_files` and then crashes (or refuses,
+    // e.g. on an illegal transition surfaced by a later cycle-N retry)
+    // leaves a "pre-tag orphan": the cycle-dir files exist and are
+    // read-only, but no close commit / tag was ever stamped. Left
+    // alone, this poisons every retry — the L3 gate below refuses on
+    // the now-untraced files, and their read-only bits block a plain
+    // overwrite.
+    //
+    // `pre_tag_orphan_engaged` is mutually exclusive with
+    // `re_run_safety_engaged` by construction: the former requires the
+    // tag to be ABSENT, the latter requires it to be PRESENT (and we
+    // already returned above when it was engaged).
+    if pre_tag_orphan_engaged(&repo, topic, cycle_n)? {
+        // Invariant: reclaim is never reached when re-run safety is
+        // engaged. Guaranteed upstream without a re-check here — the
+        // line-246 early return already exits when `re_run_safety_engaged`
+        // is true, and `pre_tag_orphan_engaged` itself returns `false`
+        // unless `!re_run_safety_engaged`. A `debug_assert!` would only
+        // re-run the same git ref lookup for a condition that cannot
+        // hold; `finish_cycle_does_not_reclaim_tagged_cycle` covers the
+        // exclusion behaviorally.
+        reclaim_pre_tag_orphan(&repo, topic, cycle_n)
+            .with_context(|| format!("failed to reclaim pre-tag orphan for cycle {cycle_n:03}"))?;
+    }
+
     // -- L3 gate: refuse on any untraced (non-gitignored) working-tree state
     //
     // The honesty contract requires every artifact to trace to a commit
@@ -255,7 +300,24 @@ pub fn run_finish_cycle_as(
     // -- 1. Per-topic exclusive flock ---------------------------------------
     let _lock_guard = acquire_cycle_lock(topic)?;
 
-    // -- 2. Write HANDOFF / ARTIFACTS / WORKLOG -----------------------------
+    // -- 2a. Validate the STATUS transition BEFORE writing any cycle file --
+    //
+    // `parse_status` + `apply_cadence_and_outcome` are pure reads plus
+    // the `can_transition` FSM check — no side effects. Hoisting them
+    // ahead of `write_cycle_files` closes the atomicity gap that let an
+    // illegal transition orphan the immutable HANDOFF/ARTIFACTS/WORKLOG
+    // triple: if the transition is illegal we now return before any
+    // file is written, so a retry never has to fight read-only leftovers.
+    let (status, body) = parse_status(&topic.status_path).with_context(|| {
+        format!(
+            "failed to parse STATUS.md at `{}`",
+            topic.status_path.display()
+        )
+    })?;
+    let mut new_status = status;
+    apply_cadence_and_outcome(&mut new_status, args)?;
+
+    // -- 2b. Write HANDOFF / ARTIFACTS / WORKLOG -----------------------------
     //
     // Working assumption: the PI does not co-edit while a cycle is in
     // flight, so no drift gate is applied here. The begin-cycle
@@ -272,16 +334,6 @@ pub fn run_finish_cycle_as(
     };
     write_cycle_files(topic, cycle_n, lib_args)
         .with_context(|| format!("failed to write cycle files for cycle {cycle_n:03}"))?;
-
-    // -- 3. STATUS update per cadence policy --------------------------------
-    let (status, body) = parse_status(&topic.status_path).with_context(|| {
-        format!(
-            "failed to parse STATUS.md at `{}`",
-            topic.status_path.display()
-        )
-    })?;
-    let mut new_status = status;
-    apply_cadence_and_outcome(&mut new_status, args)?;
 
     // -- 4. Stall counter ---------------------------------------------------
     let signal = classify_signal(&topic.root, &topic.slug, &loader)
@@ -393,6 +445,142 @@ fn re_run_safety_engaged(repo: &Repository, slug: &str, cycle: u32) -> Result<bo
     // predicate honest.
     let close_commit_oid = tag_ref.peel_to_commit().ok().map(|c| c.id());
     Ok(close_commit_oid.is_some())
+}
+
+/// Return `true` when cycle `cycle_n` of `topic` is a pre-tag orphan:
+/// the cycle tag/close-commit pair is absent (i.e.
+/// [`re_run_safety_engaged`] is `false`) but at least one of
+/// [`crate::cycles::CYCLE_FILES`] already exists in the cycle
+/// directory.
+///
+/// This is the exact complement of `re_run_safety_engaged` restricted
+/// to the "some cycle-dir file already exists" sub-case: a prior
+/// `write_cycle_files` call landed on disk but the run never reached
+/// the close commit / tag. Mutually exclusive with
+/// [`re_run_safety_engaged`] by construction — the tag cannot exist in
+/// both branches at once.
+///
+/// # Errors
+///
+/// Propagates [`anyhow::Error`] from [`re_run_safety_engaged`] (a
+/// libgit2 lookup failure).
+fn pre_tag_orphan_engaged(repo: &Repository, topic: &Topic, cycle_n: u32) -> Result<bool> {
+    if re_run_safety_engaged(repo, &topic.slug, cycle_n)? {
+        return Ok(false);
+    }
+    let cycle_dir = cycle_dir_path(topic, cycle_n);
+    let any_file_exists = crate::cycles::CYCLE_FILES
+        .iter()
+        .any(|name| cycle_dir.join(name).exists());
+    Ok(any_file_exists)
+}
+
+/// Reclaim a pre-tag orphan cycle dir so `finish-cycle` can retry
+/// cleanly.
+///
+/// Two independent crash artifacts are cleaned up here:
+///
+/// 1. **Read-only cycle files.** For each name in
+///    [`crate::cycles::CYCLE_FILES`] present in the cycle directory:
+///    relax its read-only bit, then unlink it. The cycle directory
+///    itself is kept (mirrors [`create_cycle_dir`][cd]'s contract that
+///    the dir pre-exists for [`write_cycle_files`]).
+/// 2. **Uncommitted STATUS.md.** If the working-tree `STATUS.md`
+///    differs from HEAD's committed copy, force a path-scoped
+///    `checkout_head` restoring only `__threads__/<slug>/STATUS.md` to
+///    HEAD's version. This is the sole justification for touching
+///    STATUS here: a crashed run may have written the cadence/outcome
+///    STATUS mutation to disk without committing it, which would
+///    otherwise trip the L3 gate on a file this same function is
+///    trying to make retry-safe. The checkout is deliberately
+///    path-scoped (never whole-tree) and skipped entirely when the
+///    contents already match, so a clean STATUS.md is left untouched.
+///
+/// [cd]: crate::cycles::create_cycle_dir
+///
+/// # Errors
+///
+/// Returns [`anyhow::Error`] for any I/O failure relaxing permissions
+/// or unlinking a cycle file, or any libgit2 failure reading HEAD's
+/// committed `STATUS.md` or performing the scoped checkout.
+fn reclaim_pre_tag_orphan(repo: &Repository, topic: &Topic, cycle_n: u32) -> Result<()> {
+    let cycle_dir = cycle_dir_path(topic, cycle_n);
+    for name in crate::cycles::CYCLE_FILES {
+        let path = cycle_dir.join(name);
+        if !path.exists() {
+            continue;
+        }
+        relax_readonly_file(&path)
+            .with_context(|| format!("failed to relax read-only bit on `{}`", path.display()))?;
+        fs::remove_file(&path)
+            .with_context(|| format!("failed to remove stale cycle file `{}`", path.display()))?;
+    }
+
+    let status_rel = format!("__threads__/{}/STATUS.md", topic.slug);
+    let head_status_bytes = read_head_blob(repo, &status_rel)?;
+    let working_status_bytes = fs::read(&topic.status_path).with_context(|| {
+        format!(
+            "failed to read working-tree STATUS.md at `{}`",
+            topic.status_path.display()
+        )
+    })?;
+    if head_status_bytes.as_deref() != Some(working_status_bytes.as_slice()) {
+        let mut co = git2::build::CheckoutBuilder::new();
+        co.path(&status_rel);
+        co.force();
+        repo.checkout_head(Some(&mut co)).with_context(|| {
+            format!("failed to restore `{status_rel}` from HEAD during pre-tag orphan reclaim")
+        })?;
+    }
+    Ok(())
+}
+
+/// Clear the read-only bit on a single regular file.
+///
+/// Narrower than [`crate::commands::llm::begin_cycle`]'s private
+/// directory-recursive `relax_readonly` helper (not visible
+/// cross-module): the reclaim path here only ever unlinks the three
+/// known [`crate::cycles::CYCLE_FILES`] names, never a whole directory
+/// tree.
+///
+/// # Errors
+///
+/// Returns [`std::io::Error`] when reading the file's current
+/// permissions via [`fs::metadata`] or re-applying the relaxed
+/// permissions via [`fs::set_permissions`] fails (e.g. the file
+/// vanished between the caller's existence check and this call, or the
+/// process lacks permission to chmod it).
+fn relax_readonly_file(path: &Path) -> std::io::Result<()> {
+    let mut perms = fs::metadata(path)?.permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    fs::set_permissions(path, perms)
+}
+
+/// Read the bytes of `rel_path` as recorded in HEAD's committed tree,
+/// or `None` if HEAD has no such blob (e.g. the file did not exist at
+/// HEAD).
+///
+/// # Errors
+///
+/// Returns [`anyhow::Error`] for any libgit2 failure other than the
+/// blob simply not existing at `rel_path`.
+fn read_head_blob(repo: &Repository, rel_path: &str) -> Result<Option<Vec<u8>>> {
+    let head_tree = repo
+        .head()
+        .context("failed to resolve HEAD for pre-tag orphan reclaim")?
+        .peel_to_tree()
+        .context("failed to peel HEAD to a tree for pre-tag orphan reclaim")?;
+    let Ok(entry) = head_tree.get_path(Path::new(rel_path)) else {
+        return Ok(None);
+    };
+    let object = entry
+        .to_object(repo)
+        .with_context(|| format!("failed to load blob for `{rel_path}` at HEAD"))?;
+    let blob = object
+        .as_blob()
+        .ok_or_else(|| anyhow!("`{rel_path}` at HEAD is not a blob"))?;
+    Ok(Some(blob.content().to_vec()))
 }
 
 /// Re-run mode: skip L3 gate / close commit / tag and retry the

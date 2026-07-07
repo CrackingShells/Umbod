@@ -909,7 +909,8 @@ the open-Q hard-block (refuses to start if any Q has an empty
 records the cycle's start. If the topic was `pi-reviewed` (the PI ran
 `umbod ack`), begin-cycle consumes that input and flips the state back to
 `active` — the snapshot baseline records the `pi-reviewed` STATUS, and the
-flip to `active` rides the cycle's own commits. If a prior cycle dir exists without a tag
+flip to `active` is committed immediately (`chore(<slug>): consume pi-reviewed`)
+so it survives a `git checkout -- STATUS.md`. If a prior cycle dir exists without a tag
 (orphan from a crash), refuses unless `--resume` (continue writing
 into it) or `--abort-prior` (delete and start fresh) is passed.
 
