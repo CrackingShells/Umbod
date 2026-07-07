@@ -3,6 +3,13 @@
 All notable changes to the `umbod` skill are documented here.
 Only commits that touch `skills/umbod/` (the crate source and skill docs) are included.
 
+## [0.5.2] - 2026-07-07
+
+### Bug Fixes
+
+- *(umbod-begin-cycle)* Commit pi-reviewed→active flip so it survives checkout
+- *(umbod-finish-cycle)* Validate transition before writing cycle files
+- *(umbod-finish-cycle)* Auto-reclaim pre-tag orphans on retry
 ## [0.5.1] - 2026-07-03
 
 ### Refactor
