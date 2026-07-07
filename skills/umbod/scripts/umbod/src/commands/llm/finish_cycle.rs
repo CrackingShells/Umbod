@@ -10,25 +10,33 @@
 //!    side effect so the agent sees the refuse even if the cycle would
 //!    otherwise succeed.
 //! 1. Acquire the per-topic exclusive flock.
-//! 2. Validate the STATUS transition ([`parse_status`] +
-//!    [`apply_cadence_and_outcome`], routed through [`can_transition`])
-//!    BEFORE writing any cycle file. This ordering closes an atomicity
-//!    gap: both are pure reads with no side effects, so an illegal
-//!    transition now surfaces as a refusal before the immutable
-//!    HANDOFF / ARTIFACTS / WORKLOG triple exists on disk, instead of
-//!    orphaning it. Cadence policy:
-//!    - `per-cycle` → `state: NeedsPiReview` always;
-//!    - `on-milestones` → `state: NeedsPiReview` only when outcome ∈
-//!      {Escalated, ProposedResolution, BlockedOnQuestions}.
+//! 2. Two inline sub-steps, ordered to close an atomicity gap:
+//!    - **2a — validate the STATUS transition** ([`parse_status`] +
+//!      [`apply_cadence_and_outcome`], routed through
+//!      [`can_transition`]) BEFORE writing any cycle file. Both are
+//!      pure reads with no side effects, so an illegal transition now
+//!      surfaces as a refusal before the immutable HANDOFF / ARTIFACTS
+//!      / WORKLOG triple exists on disk, instead of orphaning it. This
+//!      computes — but does not yet persist — the new frontmatter per
+//!      the cadence policy:
+//!      - `per-cycle` → `state: NeedsPiReview` always;
+//!      - `on-milestones` → `state: NeedsPiReview` only when outcome ∈
+//!        {Escalated, ProposedResolution, BlockedOnQuestions}.
 //!
-//!    Outcome side-effects also set `proposed_resolution: true` and the
-//!    `escalation_reason` field where applicable.
-//! 3. Write the immutable HANDOFF / ARTIFACTS / WORKLOG triple via
-//!    [`write_cycle_files`] (which chmods them read-only), then persist
-//!    the validated STATUS frontmatter via [`write_status`].
+//!      Outcome side-effects also set `proposed_resolution: true` and
+//!      the `escalation_reason` field where applicable.
+//!    - **2b — write the immutable triple** via [`write_cycle_files`]
+//!      (which chmods them read-only). No STATUS mutation is persisted
+//!      yet — that is deferred to step 4 so the stall-counter brake can
+//!      adjust the state one last time first.
 //! 4. Update the persistent stall counter ([`classify_signal`] +
 //!    [`increment_stall_counter`] / [`reset_stall_counter`]). When the
-//!    counter reaches `stall_threshold`, flip `state: Stalled`.
+//!    counter reaches `stall_threshold`, flip `state: Stalled`. The
+//!    validated-then-brake-adjusted frontmatter from sub-step 2a and
+//!    this step is persisted to disk via [`write_status`] at the tail
+//!    of this step. (There is no separate step 3: the former monolithic
+//!    "STATUS update" is split into the 2a transition-validation and
+//!    this step-4 persistence, sandwiching the 2b file write.)
 //! 5. Best-effort roadmap update: for each `--roadmap-refs` entry, shell
 //!    out to `dirtree-rdm.sh update <ref> done`. Failures are logged but
 //!    do not abort finish-cycle.
@@ -265,10 +273,14 @@ pub fn run_finish_cycle_as(
     // tag to be ABSENT, the latter requires it to be PRESENT (and we
     // already returned above when it was engaged).
     if pre_tag_orphan_engaged(&repo, topic, cycle_n)? {
-        debug_assert!(
-            !re_run_safety_engaged(&repo, &topic.slug, cycle_n)?,
-            "pre-tag orphan reclaim and re-run safety must never both be engaged"
-        );
+        // Invariant: reclaim is never reached when re-run safety is
+        // engaged. Guaranteed upstream without a re-check here — the
+        // line-246 early return already exits when `re_run_safety_engaged`
+        // is true, and `pre_tag_orphan_engaged` itself returns `false`
+        // unless `!re_run_safety_engaged`. A `debug_assert!` would only
+        // re-run the same git ref lookup for a condition that cannot
+        // hold; `finish_cycle_does_not_reclaim_tagged_cycle` covers the
+        // exclusion behaviorally.
         reclaim_pre_tag_orphan(&repo, topic, cycle_n)
             .with_context(|| format!("failed to reclaim pre-tag orphan for cycle {cycle_n:03}"))?;
     }
@@ -530,6 +542,14 @@ fn reclaim_pre_tag_orphan(repo: &Repository, topic: &Topic, cycle_n: u32) -> Res
 /// cross-module): the reclaim path here only ever unlinks the three
 /// known [`crate::cycles::CYCLE_FILES`] names, never a whole directory
 /// tree.
+///
+/// # Errors
+///
+/// Returns [`std::io::Error`] when reading the file's current
+/// permissions via [`fs::metadata`] or re-applying the relaxed
+/// permissions via [`fs::set_permissions`] fails (e.g. the file
+/// vanished between the caller's existence check and this call, or the
+/// process lacks permission to chmod it).
 fn relax_readonly_file(path: &Path) -> std::io::Result<()> {
     let mut perms = fs::metadata(path)?.permissions();
     #[allow(clippy::permissions_set_readonly_false)]
