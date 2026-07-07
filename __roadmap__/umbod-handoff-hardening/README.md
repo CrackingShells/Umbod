@@ -24,9 +24,9 @@ Make cycle handoffs durable and finish-cycle re-run-safe against checkout and mi
 ## Status
 ```mermaid
 graph TD
-    durable_begin_flip[Durable begin-cycle pi-reviewed flip (Bug #1)]:::planned
-    atomic_finish_cycle[Atomic finish-cycle: validate-before-write + reclaim (Bug #2)]:::planned
-    release[Release v0.5.2 and follow-up]:::planned
+    durable_begin_flip[Durable begin-cycle pi-reviewed flip (Bug #1)]:::done
+    atomic_finish_cycle[Atomic finish-cycle: validate-before-write + reclaim (Bug #2)]:::done
+    release[Release v0.5.2 and follow-up]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -37,9 +37,9 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `durable_begin_flip.md` | 📄 Leaf Task | ⬜ Planned |
-| `atomic_finish_cycle.md` | 📄 Leaf Task | ⬜ Planned |
-| `release/` | 📁 Directory | ⬜ Planned |
+| `durable_begin_flip.md` | 📄 Leaf Task | ✅ Done |
+| `atomic_finish_cycle.md` | 📄 Leaf Task | ✅ Done |
+| `release/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
