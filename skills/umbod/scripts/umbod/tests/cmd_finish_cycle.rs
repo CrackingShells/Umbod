@@ -438,6 +438,60 @@ fn cmd_finish_cycle_from_non_active_state_refuses() {
     );
 }
 
+// --- atomicity: illegal transition must not orphan cycle files -------------
+//
+// Bug #2 (N2 atomic_finish_cycle): the pre-fix ordering wrote the
+// immutable HANDOFF/ARTIFACTS/WORKLOG triple (chmod 0o444) BEFORE
+// validating the STATUS transition via `can_transition`. An illegal
+// transition (e.g. finishing from a non-`active` state) then left the
+// cycle-dir files behind even though the command returned `Err`, which
+// poisoned every retry: the L3 gate refused on the now-untraced files,
+// and their read-only bits blocked a plain overwrite. This test pins
+// that no cycle files are written when the transition is illegal.
+
+#[test]
+fn finish_cycle_illegal_transition_writes_no_files() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
+
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
+    // Hand-corrupt STATUS to a non-active state (blocked), matching the
+    // sibling `cmd_finish_cycle_from_non_active_state_refuses` test, but
+    // additionally assert on the cycle-dir filesystem state below.
+    let status_path = dir.path().join("__threads__").join("alpha").join("STATUS.md");
+    let (mut fm, body) = parse_status(&status_path).unwrap();
+    fm.state = TopicState::Blocked;
+    write_status(&status_path, &fm, &body).unwrap();
+    commit_workdir(dir.path(), "test: corrupt state to blocked");
+
+    let worklog = write_worklog(dir.path());
+    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let err = run_finish_cycle(&args, dir.path())
+        .expect_err("finish-cycle from a non-active state must refuse");
+    assert!(
+        err.to_string().contains("active"),
+        "refusal should mention the active-start invariant"
+    );
+
+    // The cycle files must NOT exist: the transition-validation error
+    // must fire before write_cycle_files, not after.
+    let topic = enumerate_topics(dir.path())
+        .unwrap()
+        .into_iter()
+        .find(|t| t.slug == "alpha")
+        .unwrap();
+    let cycle_dir = cycle_dir_path(&topic, 0);
+    for name in ["HANDOFF.md", "ARTIFACTS.md", "WORKLOG.md"] {
+        assert!(
+            !cycle_dir.join(name).exists(),
+            "expected `{name}` to NOT exist under {} after an illegal-transition refusal",
+            cycle_dir.display()
+        );
+    }
+}
+
 #[test]
 fn cmd_finish_cycle_counter_threshold_flips_to_stalled() {
     let dir = tempdir().unwrap();
