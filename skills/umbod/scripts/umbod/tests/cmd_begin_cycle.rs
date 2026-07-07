@@ -14,7 +14,7 @@ use umbod::cli::OutputMode;
 use umbod::commands::llm::begin_cycle::run_begin_cycle;
 use umbod::cycles::{create_cycle_dir, cycle_dir_path, latest_cycle, next_cycle_number};
 use umbod::git_ops::{snapshot_ref_name, tag_cycle};
-use umbod::state::TopicState;
+use umbod::state::{parse_status, TopicState};
 use umbod::topics::enumerate_topics;
 use umbod::ux::color::ColorConfig;
 
@@ -796,5 +796,87 @@ fn begin_cycle_syncs_from_configured_branch() {
     assert!(
         inbox_after.contains("PI activity on dev branch"),
         "expected dev PI activity in topic worktree; got: {inbox_after}",
+    );
+}
+
+// --- durable pi-reviewed → active flip --------------------------------------
+
+/// Stage and commit `STATUS.md` for `slug` on the current HEAD (expected to
+/// be `topic/<slug>` after [`checkout_topic_branch`]).
+///
+/// Used to plant a topic whose `pi-reviewed` state is durably committed on
+/// the topic branch, so a subsequent `git checkout -- STATUS.md` has a
+/// baseline to revert to.
+fn commit_status_on_topic_branch(repo: &Repository, main_root: &Path, slug: &str, summary: &str) {
+    let rel = format!("__threads__/{slug}/STATUS.md");
+    let mut idx = repo.index().unwrap();
+    idx.add_path(Path::new(&rel)).unwrap();
+    idx.write().unwrap();
+    let tree_oid = idx.write_tree().unwrap();
+    let tree = repo.find_tree(tree_oid).unwrap();
+    let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
+    let parent = repo.head().unwrap().peel_to_commit().unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, summary, &tree, &[&parent])
+        .unwrap();
+    let _ = main_root;
+}
+
+#[test]
+fn begin_cycle_commits_pi_reviewed_flip() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+    checkout_topic_branch(&repo, "alpha");
+
+    // Commit STATUS as `pi-reviewed` on the topic branch so it has a
+    // durable baseline that `git checkout -- STATUS.md` could revert to.
+    let status_path = dir.path().join("__threads__/alpha/STATUS.md");
+    let content = fs::read_to_string(&status_path).unwrap();
+    fs::write(&status_path, content.replace("state: active", "state: pi-reviewed")).unwrap();
+    commit_status_on_topic_branch(&repo, dir.path(), "alpha", "chore(alpha): mark pi-reviewed");
+
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
+        .expect("begin-cycle must succeed");
+
+    // (a) working tree is clean afterward.
+    let mut opts = git2::StatusOptions::new();
+    opts.include_untracked(false).include_ignored(false);
+    let statuses = repo.statuses(Some(&mut opts)).unwrap();
+    assert!(
+        statuses.is_empty(),
+        "working tree must be clean after begin-cycle commits the pi-reviewed flip; \
+         found {} dirty entries",
+        statuses.len()
+    );
+
+    // (b) HEAD commit message is the expected chore commit.
+    let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
+    assert_eq!(
+        head_commit.message().unwrap().trim(),
+        "chore(alpha): consume pi-reviewed",
+        "begin-cycle must commit the pi-reviewed flip with the canonical message"
+    );
+
+    // (c) committed STATUS parses to `state: active`.
+    let (fm, _body) = parse_status(&status_path).expect("STATUS.md must parse");
+    assert_eq!(
+        fm.state,
+        TopicState::Active,
+        "committed STATUS must reflect the consumed pi-reviewed → active flip"
+    );
+
+    // (d) surviving a `git checkout -- STATUS.md`: on-disk STATUS still
+    // parses to `active` because the flip was committed, not left dirty.
+    std::process::Command::new("git")
+        .args(["checkout", "--", "__threads__/alpha/STATUS.md"])
+        .current_dir(dir.path())
+        .status()
+        .expect("git checkout must run");
+    let (fm_after_checkout, _body) = parse_status(&status_path).expect("STATUS.md must parse");
+    assert_eq!(
+        fm_after_checkout.state,
+        TopicState::Active,
+        "STATUS must remain `active` after `git checkout --` because the flip was \
+         committed durably, not left as an uncommitted working-tree edit"
     );
 }
