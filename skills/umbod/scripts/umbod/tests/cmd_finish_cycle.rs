@@ -1152,3 +1152,167 @@ fn finish_cycle_merges_back_to_configured_branch() {
         "main must not move when umbod.pi.branch = dev and finish-cycle merges to dev"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Atomicity: pre-tag orphan reclaim + tagged-cycle exclusion
+// ---------------------------------------------------------------------------
+//
+// Bug #2 (N2 atomic_finish_cycle), second failure window: if a prior
+// `umbod finish-cycle` run got as far as `write_cycle_files` (chmod
+// 0o444 triple) but crashed or refused before the close commit + tag
+// were stamped, the cycle dir is a "pre-tag orphan" — its read-only
+// files block a plain overwrite AND the L3 gate refuses on any
+// untraced STATUS edit that a crash might have left behind. A retry
+// must auto-reclaim: unlink the stale triple (keeping the dir) and, if
+// STATUS.md diverged from HEAD's committed copy, restore it before
+// re-validating the transition.
+
+/// Pre-create `cycles/cycle-NNN/` under `topic_root` with the three
+/// cycle files chmod `0o444`, containing placeholder ("stale") content
+/// distinguishable from what a fresh `finish-cycle` run would write.
+/// Mirrors the on-disk shape left behind by a `write_cycle_files` call
+/// that never reached the close-commit + tag step.
+fn plant_pretag_orphan_cycle_dir(topic_root: &Path, cycle_n: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let cycle_dir = topic_root
+        .join("cycles")
+        .join(format!("cycle-{cycle_n:03}"));
+    fs::create_dir_all(&cycle_dir).unwrap();
+    for (name, stale_body) in [
+        ("HANDOFF.md", "---\nstale: true\n---\nSTALE HANDOFF\n"),
+        ("ARTIFACTS.md", "STALE ARTIFACTS\n"),
+        ("WORKLOG.md", "STALE WORKLOG\n"),
+    ] {
+        let p = cycle_dir.join(name);
+        fs::write(&p, stale_body).unwrap();
+        let mut perms = fs::metadata(&p).unwrap().permissions();
+        perms.set_mode(0o444);
+        fs::set_permissions(&p, perms).unwrap();
+    }
+}
+
+// --- (a) pre-tag orphan is reclaimed and rewritten with fresh content -------
+
+#[test]
+fn finish_cycle_reclaims_pre_tag_orphan() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
+
+    // Simulate a prior finish-cycle that wrote the read-only triple but
+    // never reached the close commit / tag. STATUS stays `active`
+    // (committed) — no crash-recovery STATUS divergence in this test.
+    let topic_root = dir.path().join("__threads__").join("alpha");
+    plant_pretag_orphan_cycle_dir(&topic_root, 0);
+
+    let worklog = write_worklog(dir.path());
+    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let out = run_finish_cycle(&args, dir.path())
+        .expect("finish-cycle must reclaim a pre-tag orphan and succeed");
+    assert_eq!(out.cycle, 0);
+
+    // The cycle files must have been REWRITTEN with fresh content — not
+    // left at their stale, read-only placeholder bodies. This proves
+    // the 0o444 bits were defeated by the reclaim path, not merely
+    // that the command returned Ok.
+    let topic = enumerate_topics(dir.path())
+        .unwrap()
+        .into_iter()
+        .find(|t| t.slug == "alpha")
+        .unwrap();
+    let cycle_dir = cycle_dir_path(&topic, 0);
+    let handoff = fs::read_to_string(cycle_dir.join("HANDOFF.md")).unwrap();
+    assert!(
+        !handoff.contains("STALE HANDOFF"),
+        "expected fresh HANDOFF.md content, got stale placeholder: {handoff}"
+    );
+    assert!(
+        handoff.contains("pick the next thing"),
+        "expected fresh HANDOFF.md to contain the real next_decision, got: {handoff}"
+    );
+    let artifacts = fs::read_to_string(cycle_dir.join("ARTIFACTS.md")).unwrap();
+    assert!(
+        !artifacts.contains("STALE ARTIFACTS"),
+        "expected fresh ARTIFACTS.md content, got stale placeholder: {artifacts}"
+    );
+    let worklog_md = fs::read_to_string(cycle_dir.join("WORKLOG.md")).unwrap();
+    assert!(
+        !worklog_md.contains("STALE WORKLOG"),
+        "expected fresh WORKLOG.md content, got stale placeholder: {worklog_md}"
+    );
+}
+
+// --- (b) pre-tag orphan + uncommitted STATUS crash is reclaimed -------------
+
+#[test]
+fn finish_cycle_reclaims_uncommitted_status_crash() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
+
+    // Simulate a prior finish-cycle that wrote the read-only triple AND
+    // got as far as mutating STATUS.md in-place before crashing — i.e.
+    // the STATUS write landed on disk but was never committed. HEAD's
+    // committed STATUS.md is still `active`; the working-tree copy is
+    // left flipped to `needs-pi-review`, which is exactly the kind of
+    // untraced modification the L3 gate would otherwise refuse on.
+    let topic_root = dir.path().join("__threads__").join("alpha");
+    plant_pretag_orphan_cycle_dir(&topic_root, 0);
+    let status_path = topic_root.join("STATUS.md");
+    let (mut fm, body) = parse_status(&status_path).unwrap();
+    assert_eq!(fm.state, TopicState::Active, "precondition: HEAD STATUS is active");
+    fm.state = TopicState::NeedsPiReview;
+    write_status(&status_path, &fm, &body).unwrap();
+    // Deliberately NOT committed — this is the crash artifact under test.
+
+    let worklog = write_worklog(dir.path());
+    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let out = run_finish_cycle(&args, dir.path()).expect(
+        "finish-cycle must reclaim a pre-tag orphan even when STATUS.md was left \
+         modified-uncommitted by the crashed prior run",
+    );
+    assert_eq!(out.cycle, 0);
+}
+
+// --- (c) a fully tagged cycle must NOT be reclaimed -------------------------
+
+#[test]
+fn finish_cycle_does_not_reclaim_tagged_cycle() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
+
+    let worklog = write_worklog(dir.path());
+    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    run_finish_cycle(&args, dir.path()).expect("finish-cycle must succeed and tag cycle 0");
+
+    // The cycle is now fully tagged + closed. Snapshot the finalized
+    // file contents and permissions.
+    let topic = enumerate_topics(dir.path())
+        .unwrap()
+        .into_iter()
+        .find(|t| t.slug == "alpha")
+        .unwrap();
+    let cycle_dir = cycle_dir_path(&topic, 0);
+    let handoff_before = fs::read_to_string(cycle_dir.join("HANDOFF.md")).unwrap();
+
+    // Re-running finish-cycle now must take the EXISTING `re_run_safety`
+    // resume path (close commit + tag both exist), not the pre-tag
+    // orphan reclaim path — the finalized files must be left untouched.
+    let out2 = run_finish_cycle(&args, dir.path())
+        .expect("re-run on an already-tagged cycle must take the resume path and succeed");
+    assert_eq!(out2.cycle, 0);
+
+    let handoff_after = fs::read_to_string(cycle_dir.join("HANDOFF.md")).unwrap();
+    assert_eq!(
+        handoff_before, handoff_after,
+        "a tagged cycle's HANDOFF.md must be untouched by a re-run"
+    );
+}
