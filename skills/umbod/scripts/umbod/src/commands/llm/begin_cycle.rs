@@ -39,6 +39,7 @@ use git2::Repository;
 use serde::Serialize;
 
 use crate::cli::OutputMode;
+use crate::commits::{format_message, CommitType};
 use crate::cycles::{
     create_cycle_dir, cycle_dir_path, detect_orphan_cycle, latest_cycle, next_cycle_number,
 };
@@ -279,10 +280,12 @@ pub fn run_begin_cycle_as(
     // beginning a cycle is the point where the LLM incorporates that input,
     // so consume the state back to `active` (FSM edge `CycleStarted`). Done
     // AFTER the snapshot write so the snapshot baseline records the
-    // `pi-reviewed` STATUS; the working-tree flip to `active` is left
-    // uncommitted and rides the cycle's own commits (mirrors how `wake`'s
-    // auto-flip writes STATUS uncommitted). Re-read from disk because the
-    // merge above may have advanced STATUS past the enumerate-time snapshot.
+    // `pi-reviewed` STATUS. The working-tree flip to `active` is then
+    // committed immediately via `commit_status_flip` so it survives a
+    // sub-agent's `git checkout -- STATUS.md`; finish-cycle later reads
+    // STATUS expecting `active`, not the stale `pi-reviewed` an uncommitted
+    // write would leave behind. Re-read from disk because the merge above
+    // may have advanced STATUS past the enumerate-time snapshot.
     let status_path = resolved.status_path.clone();
     let (cur_status, body) = parse_status(&status_path)
         .with_context(|| format!("failed to parse STATUS.md for topic `{topic}`"))?;
@@ -293,6 +296,14 @@ pub fn run_begin_cycle_as(
         next.state = to;
         write_status(&status_path, &next, &body)
             .with_context(|| format!("failed to write STATUS.md for topic `{topic}`"))?;
+        commit_status_flip(
+            project_root,
+            &resolved.slug,
+            &sig,
+            CommitType::Chore,
+            "consume pi-reviewed",
+        )
+        .with_context(|| format!("failed to commit pi-reviewed flip for topic `{topic}`"))?;
     }
 
     // ---- Output -----------------------------------------------------------
@@ -392,6 +403,64 @@ fn relax_readonly(dir: &Path) {
             }
         }
     }
+}
+
+/// Stage and commit `__threads__/<slug>/STATUS.md` on HEAD.
+///
+/// The canonical durable-STATUS primitive: any STATUS flip that must
+/// survive a sub-agent's `git checkout -- STATUS.md` goes through this
+/// helper rather than a bare [`write_status`] call. Re-opens the
+/// repository at `project_root` (mirrors `commit_close_cycle` in
+/// `finish_cycle.rs`) so the index points at the right worktree even if
+/// the caller's `Repository` handle was opened elsewhere. `commit_type`
+/// and `summary` are forwarded to [`format_message`] to build the commit
+/// header.
+///
+/// libgit2 commits do not run hooks; this matches the bypass used
+/// throughout the `llm` command family for cycle-boundary commits.
+///
+/// # Errors
+///
+/// Returns [`anyhow::Error`] for any libgit2 failure (open, index, tree,
+/// commit).
+fn commit_status_flip(
+    project_root: &Path,
+    slug: &str,
+    sig: &git2::Signature<'_>,
+    commit_type: CommitType,
+    summary: &str,
+) -> Result<git2::Oid> {
+    let scoped = Repository::open(project_root).with_context(|| {
+        format!(
+            "failed to re-open repo at `{}` for status-flip commit",
+            project_root.display()
+        )
+    })?;
+    let mut index = scoped
+        .index()
+        .context("failed to load index for status-flip commit")?;
+
+    let status_rel = Path::new("__threads__").join(slug).join("STATUS.md");
+    index
+        .add_path(&status_rel)
+        .with_context(|| format!("failed to stage `{}`", status_rel.display()))?;
+
+    index.write().context("failed to write index")?;
+    let tree_oid = index.write_tree().context("failed to write tree")?;
+    let tree = scoped
+        .find_tree(tree_oid)
+        .context("failed to look up tree for status-flip commit")?;
+
+    let parent_commit = scoped.head().ok().and_then(|h| h.peel_to_commit().ok());
+    // BORROW: collect a `Vec<&Commit>` so the libgit2 API can take a
+    // slice of borrows; the Vec drops at function exit.
+    let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();
+
+    let message = format_message(commit_type, slug, summary);
+    let oid = scoped
+        .commit(Some("HEAD"), sig, sig, &message, &tree, &parents)
+        .context("failed to create status-flip commit")?;
+    Ok(oid)
 }
 
 /// Find the [`Topic`] matching `slug`.
