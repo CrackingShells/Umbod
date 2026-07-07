@@ -247,6 +247,32 @@ pub fn run_finish_cycle_as(
         return resume_merge_back_after_conflict(&repo, topic, cycle_n, args.outcome, author);
     }
 
+    // -- Pre-tag orphan reclaim ----------------------------------------------
+    //
+    // Second atomicity gap (Bug #2): `write_cycle_files` chmods the
+    // HANDOFF/ARTIFACTS/WORKLOG triple read-only, but nothing between
+    // that write and the close-commit + tag step is crash-safe. A run
+    // that reaches `write_cycle_files` and then crashes (or refuses,
+    // e.g. on an illegal transition surfaced by a later cycle-N retry)
+    // leaves a "pre-tag orphan": the cycle-dir files exist and are
+    // read-only, but no close commit / tag was ever stamped. Left
+    // alone, this poisons every retry — the L3 gate below refuses on
+    // the now-untraced files, and their read-only bits block a plain
+    // overwrite.
+    //
+    // `pre_tag_orphan_engaged` is mutually exclusive with
+    // `re_run_safety_engaged` by construction: the former requires the
+    // tag to be ABSENT, the latter requires it to be PRESENT (and we
+    // already returned above when it was engaged).
+    if pre_tag_orphan_engaged(&repo, topic, cycle_n)? {
+        debug_assert!(
+            !re_run_safety_engaged(&repo, &topic.slug, cycle_n)?,
+            "pre-tag orphan reclaim and re-run safety must never both be engaged"
+        );
+        reclaim_pre_tag_orphan(&repo, topic, cycle_n)
+            .with_context(|| format!("failed to reclaim pre-tag orphan for cycle {cycle_n:03}"))?;
+    }
+
     // -- L3 gate: refuse on any untraced (non-gitignored) working-tree state
     //
     // The honesty contract requires every artifact to trace to a commit
@@ -407,6 +433,134 @@ fn re_run_safety_engaged(repo: &Repository, slug: &str, cycle: u32) -> Result<bo
     // predicate honest.
     let close_commit_oid = tag_ref.peel_to_commit().ok().map(|c| c.id());
     Ok(close_commit_oid.is_some())
+}
+
+/// Return `true` when cycle `cycle_n` of `topic` is a pre-tag orphan:
+/// the cycle tag/close-commit pair is absent (i.e.
+/// [`re_run_safety_engaged`] is `false`) but at least one of
+/// [`crate::cycles::CYCLE_FILES`] already exists in the cycle
+/// directory.
+///
+/// This is the exact complement of `re_run_safety_engaged` restricted
+/// to the "some cycle-dir file already exists" sub-case: a prior
+/// `write_cycle_files` call landed on disk but the run never reached
+/// the close commit / tag. Mutually exclusive with
+/// [`re_run_safety_engaged`] by construction — the tag cannot exist in
+/// both branches at once.
+///
+/// # Errors
+///
+/// Propagates [`anyhow::Error`] from [`re_run_safety_engaged`] (a
+/// libgit2 lookup failure).
+fn pre_tag_orphan_engaged(repo: &Repository, topic: &Topic, cycle_n: u32) -> Result<bool> {
+    if re_run_safety_engaged(repo, &topic.slug, cycle_n)? {
+        return Ok(false);
+    }
+    let cycle_dir = cycle_dir_path(topic, cycle_n);
+    let any_file_exists = crate::cycles::CYCLE_FILES
+        .iter()
+        .any(|name| cycle_dir.join(name).exists());
+    Ok(any_file_exists)
+}
+
+/// Reclaim a pre-tag orphan cycle dir so `finish-cycle` can retry
+/// cleanly.
+///
+/// Two independent crash artifacts are cleaned up here:
+///
+/// 1. **Read-only cycle files.** For each name in
+///    [`crate::cycles::CYCLE_FILES`] present in the cycle directory:
+///    relax its read-only bit, then unlink it. The cycle directory
+///    itself is kept (mirrors [`create_cycle_dir`][cd]'s contract that
+///    the dir pre-exists for [`write_cycle_files`]).
+/// 2. **Uncommitted STATUS.md.** If the working-tree `STATUS.md`
+///    differs from HEAD's committed copy, force a path-scoped
+///    `checkout_head` restoring only `__threads__/<slug>/STATUS.md` to
+///    HEAD's version. This is the sole justification for touching
+///    STATUS here: a crashed run may have written the cadence/outcome
+///    STATUS mutation to disk without committing it, which would
+///    otherwise trip the L3 gate on a file this same function is
+///    trying to make retry-safe. The checkout is deliberately
+///    path-scoped (never whole-tree) and skipped entirely when the
+///    contents already match, so a clean STATUS.md is left untouched.
+///
+/// [cd]: crate::cycles::create_cycle_dir
+///
+/// # Errors
+///
+/// Returns [`anyhow::Error`] for any I/O failure relaxing permissions
+/// or unlinking a cycle file, or any libgit2 failure reading HEAD's
+/// committed `STATUS.md` or performing the scoped checkout.
+fn reclaim_pre_tag_orphan(repo: &Repository, topic: &Topic, cycle_n: u32) -> Result<()> {
+    let cycle_dir = cycle_dir_path(topic, cycle_n);
+    for name in crate::cycles::CYCLE_FILES {
+        let path = cycle_dir.join(name);
+        if !path.exists() {
+            continue;
+        }
+        relax_readonly_file(&path)
+            .with_context(|| format!("failed to relax read-only bit on `{}`", path.display()))?;
+        fs::remove_file(&path)
+            .with_context(|| format!("failed to remove stale cycle file `{}`", path.display()))?;
+    }
+
+    let status_rel = format!("__threads__/{}/STATUS.md", topic.slug);
+    let head_status_bytes = read_head_blob(repo, &status_rel)?;
+    let working_status_bytes = fs::read(&topic.status_path).with_context(|| {
+        format!(
+            "failed to read working-tree STATUS.md at `{}`",
+            topic.status_path.display()
+        )
+    })?;
+    if head_status_bytes.as_deref() != Some(working_status_bytes.as_slice()) {
+        let mut co = git2::build::CheckoutBuilder::new();
+        co.path(&status_rel);
+        co.force();
+        repo.checkout_head(Some(&mut co)).with_context(|| {
+            format!("failed to restore `{status_rel}` from HEAD during pre-tag orphan reclaim")
+        })?;
+    }
+    Ok(())
+}
+
+/// Clear the read-only bit on a single regular file.
+///
+/// Narrower than [`crate::commands::llm::begin_cycle`]'s private
+/// directory-recursive `relax_readonly` helper (not visible
+/// cross-module): the reclaim path here only ever unlinks the three
+/// known [`crate::cycles::CYCLE_FILES`] names, never a whole directory
+/// tree.
+fn relax_readonly_file(path: &Path) -> std::io::Result<()> {
+    let mut perms = fs::metadata(path)?.permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    fs::set_permissions(path, perms)
+}
+
+/// Read the bytes of `rel_path` as recorded in HEAD's committed tree,
+/// or `None` if HEAD has no such blob (e.g. the file did not exist at
+/// HEAD).
+///
+/// # Errors
+///
+/// Returns [`anyhow::Error`] for any libgit2 failure other than the
+/// blob simply not existing at `rel_path`.
+fn read_head_blob(repo: &Repository, rel_path: &str) -> Result<Option<Vec<u8>>> {
+    let head_tree = repo
+        .head()
+        .context("failed to resolve HEAD for pre-tag orphan reclaim")?
+        .peel_to_tree()
+        .context("failed to peel HEAD to a tree for pre-tag orphan reclaim")?;
+    let Ok(entry) = head_tree.get_path(Path::new(rel_path)) else {
+        return Ok(None);
+    };
+    let object = entry
+        .to_object(repo)
+        .with_context(|| format!("failed to load blob for `{rel_path}` at HEAD"))?;
+    let blob = object
+        .as_blob()
+        .ok_or_else(|| anyhow!("`{rel_path}` at HEAD is not a blob"))?;
+    Ok(Some(blob.content().to_vec()))
 }
 
 /// Re-run mode: skip L3 gate / close commit / tag and retry the
