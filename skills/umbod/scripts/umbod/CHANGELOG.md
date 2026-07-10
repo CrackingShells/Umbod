@@ -3,6 +3,11 @@
 All notable changes to the `umbod` skill are documented here.
 Only commits that touch `skills/umbod/` (the crate source and skill docs) are included.
 
+## [0.5.3] - 2026-07-10
+
+### Changed
+
+- *(umbod-init)* Scaffold new topics in `needs-pi-review` (was `active`) so they await a PI signal (`umbod ack` or an INTENT/INBOX edit) before `umbod next`/`wake` will surface them
 ## [0.5.2] - 2026-07-07
 
 ### Bug Fixes
