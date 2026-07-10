@@ -15,17 +15,36 @@
 //! rules outside the block are preserved verbatim. See the dedicated
 //! tests below.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::time::SystemTime;
 
 use git2::{BranchType, Repository};
 use tempfile::tempdir;
 use umbod::cli::OutputMode;
+use umbod::commands::pi::ack::run_ack;
 use umbod::commands::pi::init::run_init;
 use umbod::git_ops::HOOK_SENTINEL;
+use umbod::state::TopicState;
+use umbod::topics::{enumerate_topics, select_next_topic, CycleClock, Topic};
 use umbod::ux::color::ColorConfig;
 use umbod::ux::error::UmbodError;
+
+/// Stub [`CycleClock`] with no recorded cycles — mirrors the fixture in
+/// `tests/topic_selection.rs`. `select_next_topic` only consults the clock
+/// for its within-tier tiebreak, which this test does not exercise.
+#[derive(Default)]
+struct StubClock {
+    by_slug: HashMap<String, SystemTime>,
+}
+
+impl CycleClock for StubClock {
+    fn last_cycle_mtime(&self, topic: &Topic) -> Option<SystemTime> {
+        self.by_slug.get(&topic.slug).copied()
+    }
+}
 
 /// Initialise a fresh repo at `dir` with one `main` commit.
 fn init_repo_with_main_commit(dir: &Path) -> Repository {
@@ -89,7 +108,7 @@ fn cmd_init_happy_path_writes_templates_and_commits_on_main() {
     // STATUS.md has the expected frontmatter defaults.
     let status_body = fs::read_to_string(topic_root.join("STATUS.md")).unwrap();
     assert!(status_body.contains("topic: my-topic"));
-    assert!(status_body.contains("state: active"));
+    assert!(status_body.contains("state: needs-pi-review"));
     assert!(status_body.contains("priority: normal"));
     assert!(status_body.contains("review_cadence: per-cycle"));
     assert!(status_body.contains("stall_threshold: 3"));
@@ -159,6 +178,56 @@ fn cmd_init_happy_path_writes_templates_and_commits_on_main() {
         gitignore_after.contains("# <<< umbod-managed <<<"),
         "closing sentinel missing: {gitignore_after}",
     );
+}
+
+/// A freshly `init`ed topic starts `needs-pi-review` and is excluded from
+/// `select_next_topic` (wake) until the PI runs `umbod ack`, at which point
+/// the topic flips to `pi-reviewed` and becomes wake-eligible again.
+#[test]
+fn init_topic_wake_excluded_until_ack() {
+    if !git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+
+    run_init("my-topic", dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("init must succeed");
+
+    let topics = enumerate_topics(dir.path()).expect("enumerate_topics must succeed");
+    let topic = topics
+        .iter()
+        .find(|t| t.slug == "my-topic")
+        .expect("`my-topic` must be enumerated");
+    assert_eq!(
+        topic.status.state,
+        TopicState::NeedsPiReview,
+        "a freshly-init'ed topic must start in `needs-pi-review`",
+    );
+
+    let clock = StubClock::default();
+    assert!(
+        select_next_topic(topics, &clock).is_none(),
+        "a `needs-pi-review` topic must be wake-excluded",
+    );
+
+    run_ack("my-topic", dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("ack must succeed");
+
+    let topics_after_ack = enumerate_topics(dir.path()).expect("enumerate_topics must succeed");
+    let topic_after_ack = topics_after_ack
+        .iter()
+        .find(|t| t.slug == "my-topic")
+        .expect("`my-topic` must still be enumerated after ack");
+    assert_eq!(
+        topic_after_ack.status.state,
+        TopicState::PiReviewed,
+        "`umbod ack` must drive `needs-pi-review` to `pi-reviewed`",
+    );
+
+    let clock = StubClock::default();
+    let pick = select_next_topic(topics_after_ack, &clock)
+        .expect("a `pi-reviewed` topic must be wake-eligible after ack");
+    assert_eq!(pick.slug, "my-topic");
 }
 
 #[test]
