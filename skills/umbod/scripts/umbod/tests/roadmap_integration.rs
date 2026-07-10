@@ -23,6 +23,7 @@ use tempfile::tempdir;
 use umbod::cli::{CycleOutcome, OutputMode};
 use umbod::commands::llm::begin_cycle::run_begin_cycle;
 use umbod::commands::llm::finish_cycle::{run_finish_cycle, FinishCycleArgs};
+use umbod::commands::pi::ack::run_ack;
 use umbod::commands::pi::init::run_init;
 use umbod::integration::roadmap::topic_has_roadmap;
 use umbod::ux::color::ColorConfig;
@@ -273,6 +274,11 @@ fn finish_cycle_proposed_resolution_marks_leaf_done() {
 
     let _repo = init_repo_with_main_commit(root);
     run_init(TOPIC, root, OutputMode::Human, &ColorConfig::disabled()).expect("umbod init");
+    // `run_init` now scaffolds `needs-pi-review`; drive the real PI-ack
+    // edge (`needs-pi-review` → `pi-reviewed`) so the subsequent
+    // `begin-cycle` consumes it to `active`, matching this test's intent
+    // of exercising `finish-cycle` from an active cycle.
+    run_ack(TOPIC, root, OutputMode::Human, &ColorConfig::disabled()).expect("umbod ack");
     dirtree_init_topic_roadmap(&script, root);
     let leaf_ref = dirtree_add_leaf(&script, root, "leaf-a");
 
@@ -309,6 +315,11 @@ fn finish_cycle_open_outcome_leaves_roadmap_unchanged() {
 
     let _repo = init_repo_with_main_commit(root);
     run_init(TOPIC, root, OutputMode::Human, &ColorConfig::disabled()).expect("umbod init");
+    // `run_init` now scaffolds `needs-pi-review`; drive the real PI-ack
+    // edge (`needs-pi-review` → `pi-reviewed`) so the subsequent
+    // `begin-cycle` consumes it to `active`, matching this test's intent
+    // of exercising `finish-cycle` from an active cycle.
+    run_ack(TOPIC, root, OutputMode::Human, &ColorConfig::disabled()).expect("umbod ack");
     dirtree_init_topic_roadmap(&script, root);
     let leaf_ref = dirtree_add_leaf(&script, root, "leaf-b");
 
@@ -340,6 +351,11 @@ fn finish_cycle_blocked_on_questions_marks_leaf_blocked() {
 
     let _repo = init_repo_with_main_commit(root);
     run_init(TOPIC, root, OutputMode::Human, &ColorConfig::disabled()).expect("umbod init");
+    // `run_init` now scaffolds `needs-pi-review`; drive the real PI-ack
+    // edge (`needs-pi-review` → `pi-reviewed`) so the subsequent
+    // `begin-cycle` consumes it to `active`, matching this test's intent
+    // of exercising `finish-cycle` from an active cycle.
+    run_ack(TOPIC, root, OutputMode::Human, &ColorConfig::disabled()).expect("umbod ack");
     dirtree_init_topic_roadmap(&script, root);
     let leaf_ref = dirtree_add_leaf(&script, root, "leaf-c");
 

@@ -190,6 +190,14 @@ fn ux_summary_pause_prints_state_change() {
     let (code, _stdout, stderr) = run_umbod(dir.path(), &["init", "demo"]);
     assert_eq!(code, 0, "init failed: {stderr}");
 
+    // `umbod init` now scaffolds `needs-pi-review`; force `active` on
+    // disk (this test drives the release binary directly, not the
+    // library API) since the assertion below specifically checks the
+    // `active` → `paused` wording.
+    let status_path = dir.path().join("__threads__").join("demo").join("STATUS.md");
+    let status_body = fs::read_to_string(&status_path).unwrap();
+    fs::write(&status_path, status_body.replace("state: needs-pi-review", "state: active")).unwrap();
+
     // Post `pi_branch_alignment`: PI lifecycle commands enforce
     // HEAD-on-`main`. `umbod init` already leaves HEAD on `main`, so
     // `umbod pause` runs against the canonical PI files and commits

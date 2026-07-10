@@ -140,7 +140,7 @@ command fires which transition) is in `cycle-protocol.md`.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> active: umbod init
+    [*] --> needs_pi_review: umbod init
     active --> needs_pi_review: LLM finish-cycle (per cadence)
     active --> blocked: LLM umbod ask (open Q)
     needs_pi_review --> pi_reviewed: umbod ack (explicit)
@@ -163,8 +163,8 @@ stateDiagram-v2
 
 | State | Meaning | Picked up on wake? | Set by |
 |-------|---------|--------------------|--------|
-| `active` | Work it. | yes | `umbod init`; PI override; `begin-cycle` consuming `pi-reviewed`; auto-flip from `needs-pi-review` (content signal) or `blocked` |
-| `needs-pi-review` | LLM finished a cycle (per-cycle cadence) or hit a milestone. | no | LLM at `finish-cycle` |
+| `active` | Work it. | yes | PI override; `begin-cycle` consuming `pi-reviewed`; auto-flip from `needs-pi-review` (content signal) or `blocked` |
+| `needs-pi-review` | Freshly scaffolded by `umbod init` (onboarding gate — awaiting first PI review), or LLM finished a cycle (per-cycle cadence), or hit a milestone. | no | `umbod init`; LLM at `finish-cycle` |
 | `pi-reviewed` | PI ran `umbod ack`: their input is waiting for the LLM to pick up. Picked up like `active` and consumed back to `active` at `begin-cycle`. | yes | PI (`umbod ack`) |
 | `blocked` | An open hard question is in `QUESTIONS.md`. | no | LLM mid-cycle via `umbod ask` |
 | `paused` | PI parked the topic. | no | PI (`umbod pause`) |
@@ -329,7 +329,11 @@ ceremony in practice:
 
 - `INTENT.md` is a one-liner: "ad-hoc errands that don't warrant a topic."
 - The PI just appends to `INBOX.md`: `umbod inbox _errands --append "draft reply to JST PO about deadline"`.
-- The LLM picks up errands like any other topic on wake.
+- A freshly-created `_errands` topic — like any topic — starts in
+  `needs-pi-review` (§4) and needs one PI signal before its first wake
+  pickup: `umbod ack` or an `INTENT.md` edit. A bare `INBOX.md` append is
+  classified `Ambient` (§5) and does **not** auto-flip it. After that first
+  acknowledgement, the LLM picks up errands like any other topic on wake.
 - Each errand resolves in ≤1 cycle by convention; if one starts to grow,
   promote it to its own topic via `umbod init <slug>`.
 

@@ -28,6 +28,7 @@ use umbod::commands::pi::pause::run_pause;
 use umbod::commands::pi::priority::run_priority;
 use umbod::commands::pi::resume::run_resume;
 use umbod::commits::{format_message, CommitType};
+use umbod::state::{parse_status, write_status, TopicState};
 use umbod::ux::color::ColorConfig;
 
 const TOPIC: &str = "test-slug";
@@ -143,6 +144,18 @@ fn checkout_main(project_root: &Path) {
     repo.checkout_head(Some(&mut co)).expect("checkout main");
 }
 
+/// Force the topic's STATUS state to `target` without going through
+/// the FSM. `run_init` now scaffolds `needs-pi-review`, but this
+/// audit's scripted scenario (pause → resume → priority → cycle)
+/// documents `pause` as the `active → paused` edge specifically, so
+/// the fixture forces `active` right after init.
+fn force_state(project_root: &Path, slug: &str, target: TopicState) {
+    let status_path = project_root.join("__threads__").join(slug).join("STATUS.md");
+    let (mut fm, body) = parse_status(&status_path).expect("parse STATUS");
+    fm.state = target;
+    write_status(&status_path, &fm, &body).expect("write STATUS");
+}
+
 /// Walk all commits reachable from `refs/heads/topic/<TOPIC>` and
 /// return their summary lines (newest first).
 fn topic_commit_summaries(project_root: &Path) -> Vec<String> {
@@ -171,6 +184,10 @@ fn umbod_authored_commits_conform_to_conventional_commits_regex() {
 
     // 1. init → `feat(test-slug): scaffold topic`
     run_init(TOPIC, root, OutputMode::Human, &ColorConfig::disabled()).expect("umbod init");
+    // `run_init` scaffolds `needs-pi-review`; force `active` so the
+    // scripted pause step below exercises the documented
+    // `active → paused` edge.
+    force_state(root, TOPIC, TopicState::Active);
 
     // PI lifecycle commands (pause / resume / priority) run on `main`
     // per the `pi_branch_alignment` leaf precondition; their

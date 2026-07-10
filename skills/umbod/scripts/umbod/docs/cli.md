@@ -233,6 +233,15 @@ and pins the snapshot ref namespace via
 `gc.reflogExpireUnreachable.refs/umbod/snapshots = never`. The slug must
 be kebab-case and unique under `__threads__/`.
 
+The scaffolded `STATUS.md` starts in `state: needs-pi-review`, not
+`active` — a freshly-created topic is **not** surfaced by `umbod
+next`/`wake` until the PI acts. This is the onboarding gate: either the
+PI runs `umbod ack` (`needs-pi-review → pi-reviewed`, wake-eligible and
+consumed back to `active` at the topic's first `begin-cycle`), or the PI
+edits `INTENT.md`/`INBOX.md` with a resolution-shaped signal, which
+auto-flips `needs-pi-review → active` at the next `wake` (see
+`../../../references/folder-spec.md` §4, §5).
+
 `umbod init` does **not** check out `topic/<slug>`. The checkout happens
 at cycle open via `umbod begin-cycle` (see `../../../references/git-discipline.md` §2). On the PI
 working branch, the four files are visible to the PI directly; on
