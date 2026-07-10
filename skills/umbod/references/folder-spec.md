@@ -319,8 +319,9 @@ through `INBOX.md`, not by editing history.
 
 ## 9. The `_errands` convention
 
-`__threads__/_errands/` is a default topic created on the very first
-`umbod init` for a project. It holds one-line tasks that don't deserve a
+`__threads__/_errands/` is a conventional low-ceremony topic that the PI
+creates manually with `umbod init _errands`, exactly like any other topic —
+nothing auto-creates it. It holds one-line tasks that don't deserve a
 dedicated topic: draft an email, summarize a paper, fact-check a claim,
 chase a citation.
 
