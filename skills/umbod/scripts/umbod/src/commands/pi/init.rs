@@ -316,7 +316,7 @@ fn write_topic_templates(topic_dir: &Path, slug: &str) -> Result<()> {
     let status = format!(
         "---\n\
          topic: {slug}\n\
-         state: active\n\
+         state: needs-pi-review\n\
          priority: normal\n\
          review_cadence: per-cycle\n\
          stall_threshold: 3\n\

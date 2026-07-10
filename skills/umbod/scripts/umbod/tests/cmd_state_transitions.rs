@@ -118,6 +118,9 @@ fn head_commit_message(worktree: &Path) -> String {
 #[test]
 fn cmd_state_transitions_pause_active_to_paused() {
     let Some((_dir, wt)) = arrange_topic(TOPIC) else { return };
+    // `run_init` now scaffolds `needs-pi-review`; force `active` since this
+    // test's intent is specifically the active-to-paused edge.
+    force_state(&wt, TOPIC, TopicState::Active);
 
     run_pause(TOPIC, &wt, OutputMode::Human, &ColorConfig::disabled()).expect("pause must succeed from active");
 
@@ -192,6 +195,9 @@ fn cmd_state_transitions_resume_refuses_active() {
 #[test]
 fn cmd_state_transitions_close_active_to_closed() {
     let Some((_dir, wt)) = arrange_topic(TOPIC) else { return };
+    // `run_init` now scaffolds `needs-pi-review`; force `active` since this
+    // test's intent is specifically the active-to-closed edge.
+    force_state(&wt, TOPIC, TopicState::Active);
 
     run_close(TOPIC, &wt, OutputMode::Human, &ColorConfig::disabled()).expect("close from active");
 

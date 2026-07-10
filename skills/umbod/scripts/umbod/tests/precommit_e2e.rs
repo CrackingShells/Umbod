@@ -291,10 +291,10 @@ fn bad_status_blocks_commit_then_restored_status_passes() {
     // Snapshot the original STATUS body so we can restore it later.
     let original = fs::read_to_string(&status_path).unwrap();
 
-    // Replace the `state: active` line with an invalid enum value.
-    // `parse_status` rejects anything outside the closed taxonomy, so
-    // validate flags `status-frontmatter-schema`.
-    let corrupted = original.replace("state: active", "state: bogus-not-a-real-state");
+    // Replace the `state: needs-pi-review` line (init's scaffold default)
+    // with an invalid enum value. `parse_status` rejects anything outside
+    // the closed taxonomy, so validate flags `status-frontmatter-schema`.
+    let corrupted = original.replace("state: needs-pi-review", "state: bogus-not-a-real-state");
     assert_ne!(original, corrupted, "replacement must change content");
     fs::write(&status_path, &corrupted).unwrap();
 
