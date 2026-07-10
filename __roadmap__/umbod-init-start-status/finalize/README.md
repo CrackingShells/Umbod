@@ -18,7 +18,7 @@ Bump the umbod crate to v0.5.3 so the released version reflects the landed refac
 ## Status
 ```mermaid
 graph TD
-    l3-semver-patch-bump[Semver patch bump to 0.5.3]:::planned
+    l3-semver-patch-bump[Semver patch bump to 0.5.3]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -29,7 +29,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `l3-semver-patch-bump.md` | 📄 Leaf Task | ⬜ Planned |
+| `l3-semver-patch-bump.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
