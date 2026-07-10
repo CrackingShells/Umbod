@@ -30,7 +30,7 @@ Make a freshly-init'd topic wait for an explicit PI signal before it is pickable
 graph TD
     l1-flip-init-state[Flip umbod init start state to needs-pi-review]:::done
     l2-sync-onboarding-docs[Sync onboarding docs to needs-pi-review start]:::done
-    finalize[Finalize: version bump]:::planned
+    finalize[Finalize: version bump]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -43,7 +43,7 @@ graph TD
 |:-----|:-----|:-------|
 | `l1-flip-init-state.md` | 📄 Leaf Task | ✅ Done |
 | `l2-sync-onboarding-docs.md` | 📄 Leaf Task | ✅ Done |
-| `finalize/` | 📁 Directory | ⬜ Planned |
+| `finalize/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
