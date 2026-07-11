@@ -416,6 +416,10 @@ fn relax_readonly(dir: &Path) {
 /// and `summary` are forwarded to [`format_message`] to build the commit
 /// header.
 ///
+/// `pub(crate)` so other `llm` command handlers (e.g. `wake`'s
+/// auto-flip persistence) can reuse the same durable-commit primitive
+/// rather than re-implementing the stage/tree/commit sequence.
+///
 /// libgit2 commits do not run hooks; this matches the bypass used
 /// throughout the `llm` command family for cycle-boundary commits.
 ///
@@ -423,7 +427,7 @@ fn relax_readonly(dir: &Path) {
 ///
 /// Returns [`anyhow::Error`] for any libgit2 failure (open, index, tree,
 /// commit).
-fn commit_status_flip(
+pub(crate) fn commit_status_flip(
     project_root: &Path,
     slug: &str,
     sig: &git2::Signature<'_>,

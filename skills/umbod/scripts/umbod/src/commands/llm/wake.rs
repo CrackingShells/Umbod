@@ -5,7 +5,11 @@
 //! 1. Enumerates every topic under `<project_root>/__threads__/`.
 //! 2. For each topic, applies the auto-flip rules from
 //!    [`crate::state::auto_flip`] and persists any state mutation to
-//!    STATUS.md atomically (skipped under `--dry-run`).
+//!    STATUS.md atomically (skipped under `--dry-run`), then commits the
+//!    flip immediately via [`crate::commands::llm::begin_cycle::commit_status_flip`]
+//!    so it survives a sub-agent's `git checkout -- STATUS.md` / stash /
+//!    reset — mirrors the durable-commit fix `begin-cycle` applies to its
+//!    own `pi-reviewed → active` consume flip.
 //! 3. Filters to `state == Active`, ranks via [`crate::topics::select_next_topic`],
 //!    and returns the chosen topic plus the wake-up manifest paths.
 //! 4. Emits the result as either a human-formatted summary (default), a
@@ -41,9 +45,12 @@ use git2::Repository;
 use serde::Serialize;
 
 use crate::cli::OutputMode;
+use crate::commands::llm::begin_cycle::commit_status_flip;
 use crate::commands::llm::inbox_ack::{build_inbox_entry_views, short_entry_id, InboxEntryView};
+use crate::commits::CommitType;
 use crate::cycles::{cycle_dir_path, detect_orphan_cycle, latest_cycle};
 use crate::git_ops::GitSnapshotLoader;
+use crate::identity::agent_signature;
 use crate::state::{auto_flip, write_status, AutoFlipEvent};
 use crate::topics::{enumerate_topics, select_next_topic, CycleClock, Topic};
 use crate::ux::color::ColorConfig;
@@ -342,7 +349,11 @@ impl WakeView {
 ///
 /// 1. Enumerate topics under `<project_root>/__threads__/`.
 /// 2. For each topic, run [`auto_flip`] with a [`GitSnapshotLoader`].
-///    Persist STATUS.md if `dry_run == false` and any rule fired.
+///    Persist STATUS.md if `dry_run == false` and any rule fired, then
+///    immediately commit the flip via
+///    [`crate::commands::llm::begin_cycle::commit_status_flip`] (one
+///    commit per topic that flipped) so the mutation survives a
+///    sub-agent's `git checkout -- STATUS.md` / stash / reset.
 /// 3. Re-enumerate (cheap; reads four small files per topic) so the
 ///    ranking sees the post-flip state, then call [`select_next_topic`].
 /// 4. Build the wake-up manifest path list against the chosen topic.
@@ -360,6 +371,9 @@ impl WakeView {
 /// - any topic's STATUS.md fails to parse;
 /// - `auto_flip` fails (snapshot load, I/O reading PI files);
 /// - STATUS write-back fails;
+/// - resolving the agent commit signature fails;
+/// - committing an auto-flip fails (any libgit2 failure inside
+///   [`commit_status_flip`]);
 /// - opening the git repository at `project_root` fails (auto-flip
 ///   requires the snapshot loader, which needs the repo);
 /// - writing to `out` fails.
@@ -387,6 +401,14 @@ pub fn run_wake_to<W: std::io::Write>(
     // prior cycle short-circuit inside `classify_signal` to
     // `SignalClass::None`.
     let loader = GitSnapshotLoader::new(&repo);
+    // Resolved once — shared across every topic's auto-flip commit below.
+    // `None` for `over`: `wake` has no `--author` flag (it is not an
+    // agent-invoked cycle-boundary command like `begin-cycle`), so
+    // resolution falls through to `umbod.agent.*` git config or the
+    // synthetic fallback, exactly like `begin-cycle` does when it has no
+    // override either.
+    let sig = agent_signature(&repo, None)
+        .with_context(|| "wake: failed to resolve agent commit signature")?;
     let mut all_events: Vec<AutoFlipJson> = Vec::new();
     for topic in &topics {
         let mut status = topic.status.clone();
@@ -410,6 +432,22 @@ pub fn run_wake_to<W: std::io::Write>(
                     topic.slug
                 )
             })?;
+
+            // Commit the flip immediately so it survives a sub-agent's
+            // `git checkout -- STATUS.md` / stash / reset — the same
+            // defect class `begin-cycle`'s `commit_status_flip` fixed
+            // for the `pi-reviewed → active` consume flip. `from`/`to`
+            // come straight from the pre-/post-flip `TopicState`s
+            // `auto_flip` just computed; when a single pass fires
+            // multiple events the net effect is still one from→to
+            // transition and thus one commit per topic per wake pass.
+            let from = topic.status.state;
+            let to = status.state;
+            let summary = format!("auto-flip {from}→{to}");
+            commit_status_flip(project_root, &topic.slug, &sig, CommitType::Chore, &summary)
+                .with_context(|| {
+                    format!("failed to commit auto-flip for topic `{}`", topic.slug)
+                })?;
         }
         for ev in &events {
             all_events.push(AutoFlipJson::from_event(&topic.slug, ev));
