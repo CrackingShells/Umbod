@@ -129,7 +129,7 @@ fn cmd_wake_dry_run_does_not_persist_auto_flip() {
         return;
     }
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let repo = init_repo_with_main_commit(dir.path());
     run_init("alpha", dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap();
 
     // Mirror to main root so enumerate_topics finds it from the project root.
@@ -144,6 +144,7 @@ fn cmd_wake_dry_run_does_not_persist_auto_flip() {
             .join("STATUS.md"),
     )
     .unwrap();
+    let head_before = repo.head().unwrap().peel_to_commit().unwrap().id();
 
     run_wake_to(dir.path(), true, OutputMode::Human, &ColorConfig::disabled(), &mut std::io::sink())
         .expect("wake --dry-run must succeed");
@@ -159,29 +160,74 @@ fn cmd_wake_dry_run_does_not_persist_auto_flip() {
         status_before, status_after,
         "dry-run must leave STATUS.md byte-identical"
     );
+
+    // `--dry-run` must also stay commit-free: no new commit created.
+    let head_after = repo.head().unwrap().peel_to_commit().unwrap().id();
+    assert_eq!(
+        head_before, head_after,
+        "dry-run must not create any commit for the (suppressed) auto-flip"
+    );
 }
 
 #[test]
 fn cmd_wake_persists_auto_flip_when_not_dry_run() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let repo = init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
     set_topic_state(dir.path(), "alpha", TopicState::Blocked);
 
     run_wake_to(dir.path(), false, OutputMode::Human, &ColorConfig::disabled(), &mut std::io::sink())
         .expect("wake must succeed");
 
-    let (fm, _body) = parse_status(
-        &dir.path()
-            .join("__threads__")
-            .join("alpha")
-            .join("STATUS.md"),
-    )
-    .unwrap();
+    let status_path = dir
+        .path()
+        .join("__threads__")
+        .join("alpha")
+        .join("STATUS.md");
+    let (fm, _body) = parse_status(&status_path).unwrap();
     assert_eq!(
         fm.state,
         TopicState::Active,
         "blocked + zero open questions must auto-flip to Active"
+    );
+
+    // (a) the flip must be committed durably, not left as an uncommitted
+    // working-tree edit — HEAD commit message is the canonical auto-flip
+    // chore commit.
+    let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
+    assert_eq!(
+        head_commit.message().unwrap().trim(),
+        "chore(alpha): auto-flip blocked→active",
+        "wake must commit the auto-flip with the canonical message"
+    );
+
+    // (b) the working tree is clean afterward (ignoring untracked files —
+    // INTENT.md/INBOX.md/QUESTIONS.md were never committed by this test's
+    // scaffold, mirroring `begin_cycle_commits_pi_reviewed_flip` in
+    // tests/cmd_begin_cycle.rs).
+    let mut opts = git2::StatusOptions::new();
+    opts.include_untracked(false).include_ignored(false);
+    let statuses = repo.statuses(Some(&mut opts)).unwrap();
+    assert!(
+        statuses.is_empty(),
+        "working tree must be clean after wake commits the auto-flip; \
+         found {} dirty entries",
+        statuses.len()
+    );
+
+    // (c) surviving a `git checkout -- STATUS.md`: on-disk STATUS still
+    // parses to `active` because the flip was committed, not left dirty.
+    std::process::Command::new("git")
+        .args(["checkout", "--", "__threads__/alpha/STATUS.md"])
+        .current_dir(dir.path())
+        .status()
+        .expect("git checkout must run");
+    let (fm_after_checkout, _body) = parse_status(&status_path).expect("STATUS.md must parse");
+    assert_eq!(
+        fm_after_checkout.state,
+        TopicState::Active,
+        "STATUS must remain `active` after `git checkout --` because the flip was \
+         committed durably, not left as an uncommitted working-tree edit"
     );
 }
 
