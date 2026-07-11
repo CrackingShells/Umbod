@@ -3,6 +3,11 @@
 All notable changes to the `umbod` skill are documented here.
 Only commits that touch `skills/umbod/` (the crate source and skill docs) are included.
 
+## [0.5.4] - 2026-07-11
+
+### Bug Fixes
+
+- *(umbod-wake)* Commit auto-flip STATUS mutations so they survive checkout
 ## [0.5.3] - 2026-07-10
 
 ### Changed
