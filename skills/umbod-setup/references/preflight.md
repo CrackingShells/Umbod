@@ -92,10 +92,9 @@ does not exist on the installed CLI — the prompt must be corrected.
 ### Why this matters
 
 The usd-bio knowledge-transfer report identified that the cloned routine
-prompt contained `umbod wake <topic-slug>` (a positional-slug form that
-`wake` does not accept — per cli.md §7, `umbod wake [--dry-run]` takes no
-positional argument). The installed CLI rejected the verb; the routine was
-effectively broken before the first scheduled run.
+prompt contained a positional-slug selection form the installed CLI did not
+accept. The installed CLI rejected the verb; the routine was effectively
+broken before the first scheduled run.
 
 A per-verb `--help` check at A7 catches this class of error at setup time,
 not at 02:00 on a Tuesday.
@@ -106,7 +105,7 @@ Read the coordinator-loop template you authored and extract every `umbod`
 verb. Validate each:
 
 ```bash
-umbod wake --help
+umbod next --help
 umbod begin-cycle --help
 umbod finish-cycle --help
 umbod diff --help
@@ -126,7 +125,7 @@ Run this checklist as the final gate before A9 (run-once pre-approval).
 | 1 | `umbod` resolves on PATH in the project directory | `which umbod` exits 0 |
 | 2 | `umbod doctor` exits 0 | Binary is fresh; not STALE/WARN/UNKNOWN |
 | 3 | Routine prompt verbs exist in installed CLI | All verbs pass `umbod <verb> --help` exit 0 |
-| 4 | Target topic is wake-eligible | `umbod next` or `umbod status` shows the topic as active or pi-reviewed |
+| 4 | Target topic is next-eligible | `umbod next` or `umbod status` shows the topic as active or pi-reviewed |
 | 5 | App-open expectation matches the chosen cron slot | Overnight slot → overnight warning delivered to PI (see §Liveness caveat) |
 
 All five must pass before A9. A failure at check 2 → rebuild per doctor
@@ -147,7 +146,7 @@ proceed without stalling.
 
 1. Trigger one run using the scheduler's "run now" facility (not the cron
    slot — run it immediately after scheduling).
-2. Observe the full cycle to completion: wake → begin-cycle → work →
+2. Observe the full cycle to completion: next → begin-cycle → work →
    verifier → finish-cycle.
 3. Approve any tool prompts that appear during the run.
 4. Confirm the cycle closed cleanly: `umbod status` shows the topic in

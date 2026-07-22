@@ -2,14 +2,13 @@
 //!
 //! Renders one row per topic with: state, priority, last-cycle outcome,
 //! open-question count, escalation flag, age since the most recent PI
-//! signal, the auto-flips that *would* fire on the next wake (preview),
-//! and the stall-counter status (coloured words at threshold-1 and threshold —
-//! never a glyph).
+//! signal, and the stall-counter status (coloured words at threshold-1
+//! and threshold — never a glyph). Also surfaces a cross-topic
+//! orphan-cycle advisory (see [`orphan_advisories`]) — the "latest
+//! on-disk cycle is untagged" heads-up that used to live only in the
+//! now-retired `wake` command.
 //!
-//! Pure read-side. The handler does not mutate STATUS; auto-flip
-//! preview is computed via [`crate::state::classify_signal`] against
-//! the latest cycle's snapshot ref so the PI sees the same answer
-//! `umbod wake` would surface, without touching the FSM.
+//! Pure read-side. The handler does not mutate STATUS.
 
 use std::fs;
 use std::path::Path;
@@ -20,13 +19,9 @@ use git2::Repository;
 use serde::Serialize;
 
 use crate::cli::OutputMode;
-use crate::cycles::{cycle_dir_path, latest_cycle, validate_handoff, HandoffFrontmatter};
-use crate::git_ops::GitSnapshotLoader;
+use crate::cycles::{cycle_dir_path, detect_orphan_cycle, latest_cycle, validate_handoff, HandoffFrontmatter};
 use crate::questions::count_open;
-use crate::state::{
-    classify_signal, count_open_hard_questions, read_stall_counter, AutoFlipEvent, Priority,
-    ReviewCadence, SignalClass, StatusFrontmatter, TopicState,
-};
+use crate::state::{read_stall_counter, Priority, ReviewCadence, StatusFrontmatter, TopicState};
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
 use crate::ux::render::doc::{Block, Document, Field, Severity};
@@ -86,8 +81,6 @@ pub struct StatusRowView {
     pub stall_counter: u32,
     /// Stall threshold from STATUS.
     pub stall_threshold: u32,
-    /// Auto-flips that would fire on the next wake (empty when none).
-    pub next_flips: Vec<String>,
     /// Optional STATUS frontmatter dump; `null` unless `--detailed`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frontmatter: Option<StatusFrontmatterView>,
@@ -96,13 +89,23 @@ pub struct StatusRowView {
 /// Complete typed view of the `umbod status` dashboard.
 ///
 /// This is the single source of truth for all three output modes:
-/// - `--json`: `serde_json::to_string_pretty(&view)` — schema unchanged.
+/// - `--json`: `serde_json::to_string_pretty(&view.rows)` — the
+///   top-level JSON contract stays a plain array of rows (see
+///   [`run_status_to_writer`]); `orphan_advisories` is a human/LLM-only
+///   presentation addition and is not part of the JSON wire shape.
 /// - `--format human`: [`StatusView::to_document`] → [`HumanRenderer`].
 /// - `--format llm`: [`StatusView::to_document`] → [`LlmRenderer`].
 #[derive(Debug, Clone, Serialize)]
 pub struct StatusView {
     /// One row per topic, in enumeration order.
     pub rows: Vec<StatusRowView>,
+    /// Cross-topic orphan-cycle advisories: one line per topic whose
+    /// latest on-disk `cycles/cycle-NNN/` dir lacks its
+    /// `cycle/<slug>/<NNN>` tag (see [`crate::cycles::detect_orphan_cycle`]).
+    /// Empty when no topic has an orphan cycle, or when no git
+    /// repository is discoverable (best-effort: a missing repo is not
+    /// fatal for `status`).
+    pub orphan_advisories: Vec<String>,
 }
 
 impl StatusView {
@@ -131,7 +134,6 @@ impl StatusView {
             "escalated".to_owned(),
             "age(days)".to_owned(),
             "stall".to_owned(),
-            "next-flips".to_owned(),
         ];
 
         let rows: Vec<Vec<Field>> = self
@@ -170,13 +172,6 @@ impl StatusView {
                 // age column.
                 let age_str = row.age_days.map_or_else(|| "-".to_owned(), |d| d.to_string());
 
-                // next-flips column.
-                let flips_str = if row.next_flips.is_empty() {
-                    "-".to_owned()
-                } else {
-                    row.next_flips.join(", ")
-                };
-
                 vec![
                     Field::Id(row.slug.clone()),
                     Field::State(state_typed),
@@ -190,7 +185,6 @@ impl StatusView {
                     escalated_field,
                     Field::Plain(age_str),
                     stall_field,
-                    Field::Plain(flips_str),
                 ]
             })
             .collect();
@@ -243,6 +237,12 @@ impl StatusView {
             }
         }
 
+        // Cross-topic orphan-cycle advisories, one paragraph per topic
+        // with an untagged latest on-disk cycle.
+        for advisory in &self.orphan_advisories {
+            doc.push(Block::Paragraph(advisory.clone()));
+        }
+
         doc
     }
 }
@@ -260,9 +260,7 @@ impl StatusView {
 ///
 /// Returns [`anyhow::Error`] when:
 /// - `__threads__/` cannot be enumerated;
-/// - any topic's STATUS / QUESTIONS file fails to parse;
-/// - the underlying git repository cannot be discovered (auto-flip
-///   preview opens it via [`Repository::discover`]).
+/// - any topic's STATUS / QUESTIONS file fails to parse.
 pub fn run_status(
     project_root: &Path,
     detailed: bool,
@@ -284,7 +282,6 @@ pub fn run_status(
 /// Returns [`anyhow::Error`] when:
 /// - `__threads__/` cannot be enumerated;
 /// - any topic's STATUS / QUESTIONS file fails to parse;
-/// - the underlying git repository cannot be discovered;
 /// - writing to `out` fails.
 pub fn run_status_to<W: std::io::Write>(
     project_root: &Path,
@@ -348,18 +345,42 @@ fn build_status_view(project_root: &Path, detailed: bool) -> Result<StatusView> 
         )
     })?;
 
-    // Best-effort repository handle for auto-flip preview. A missing
-    // git repo is not fatal for `status` — the preview column simply
-    // collapses to `()`.
-    let repo = Repository::discover(project_root).ok();
-
     let now = SystemTime::now();
     let mut rows: Vec<StatusRowView> = Vec::with_capacity(topics.len());
     for topic in &topics {
-        rows.push(build_row_view(topic, repo.as_ref(), now, detailed)?);
+        rows.push(build_row_view(topic, now, detailed)?);
     }
 
-    Ok(StatusView { rows })
+    // Best-effort repository handle for the orphan-cycle advisory. A
+    // missing git repo is not fatal for `status` — the advisory list
+    // simply collapses to empty.
+    let repo = Repository::discover(project_root).ok();
+    let orphan_advisories = repo.map_or_else(Vec::new, |repo| build_orphan_advisories(&topics, &repo));
+
+    Ok(StatusView { rows, orphan_advisories })
+}
+
+/// Build one advisory line per topic whose latest on-disk cycle lacks
+/// its `cycle/<slug>/<NNN>` tag.
+///
+/// Mirrors the pre-retirement `wake` command's orphan-advisory
+/// relocation: detection still happens (now in `status`), so the PI
+/// sees the same "recover with begin-cycle --resume or --abort-prior"
+/// heads-up without a dedicated `wake` command. Failures from
+/// [`detect_orphan_cycle`] degrade to "no advisory for this topic"
+/// rather than a hard error — `status` is a best-effort dashboard.
+fn build_orphan_advisories(topics: &[Topic], repo: &Repository) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for topic in topics {
+        if let Ok(Some(n)) = detect_orphan_cycle(topic, repo) {
+            out.push(format!(
+                "note: {slug} has an open cycle-{n:03} dir from a prior unsealed cycle; \
+                 recover with begin-cycle --resume or --abort-prior",
+                slug = topic.slug,
+            ));
+        }
+    }
+    out
 }
 
 /// Build one [`StatusRowView`] for `topic`.
@@ -367,12 +388,7 @@ fn build_status_view(project_root: &Path, detailed: bool) -> Result<StatusView> 
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] when status parsing fails.
-fn build_row_view(
-    topic: &Topic,
-    repo: Option<&Repository>,
-    now: SystemTime,
-    detailed: bool,
-) -> Result<StatusRowView> {
+fn build_row_view(topic: &Topic, now: SystemTime, detailed: bool) -> Result<StatusRowView> {
     let last_cycle = latest_cycle(topic).ok().flatten();
     let last_outcome = last_cycle
         .and_then(|n| {
@@ -392,7 +408,6 @@ fn build_row_view(
     let stall_counter = read_stall_counter(&topic.root).unwrap_or(0);
     let stall_threshold = topic.status.stall_threshold;
     let age_days = compute_age_days(topic, now);
-    let next_flips = preview_next_flips(topic, repo);
 
     let fm = &topic.status;
     let state_str = format!("{}", fm.state);
@@ -415,7 +430,6 @@ fn build_row_view(
         age_days,
         stall_counter,
         stall_threshold,
-        next_flips,
         frontmatter,
     })
 }
@@ -469,51 +483,6 @@ fn stall_field(row: &StatusRowView) -> Field {
 }
 
 // ---------------------------------------------------------------------------
-// Auto-flip preview
-// ---------------------------------------------------------------------------
-
-/// Preview which auto-flips would fire on the next wake without
-/// mutating any state. Returns short string tags for the table.
-fn preview_next_flips(topic: &Topic, repo: Option<&Repository>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let status = &topic.status;
-    match status.state {
-        TopicState::NeedsPiReview => {
-            if let Some(repo) = repo {
-                let loader = GitSnapshotLoader::new(repo);
-                if let Ok(signal) = classify_signal(&topic.root, &topic.slug, &loader) {
-                    if signal.is_resolution_shaped() {
-                        let evt = AutoFlipEvent::NeedsPiReviewToActive { signal };
-                        out.push(flip_label(&evt));
-                    }
-                }
-            }
-        }
-        TopicState::Blocked => {
-            // Parity with the real wake auto-flip: only *hard* open questions
-            // gate the unblock.
-            if count_open_hard_questions(&topic.root).unwrap_or(0) == 0 {
-                out.push(flip_label(&AutoFlipEvent::BlockedToActive));
-            }
-        }
-        TopicState::Active => {
-            let counter = read_stall_counter(&topic.root).unwrap_or(0);
-            if counter >= status.stall_threshold {
-                out.push(flip_label(&AutoFlipEvent::FlippedToStalled { counter }));
-            }
-        }
-        // PiReviewed is consumed at begin-cycle, not at wake — no flip to
-        // preview here.
-        TopicState::PiReviewed => {}
-        // EXPLICIT: Stalled / Paused / Closed have no auto-flips by
-        // design (R01 "B2 brake against deferred-decision spirals" and
-        // PI-intent states must not be lifted by filesystem signals).
-        TopicState::Stalled | TopicState::Paused | TopicState::Closed => {}
-    }
-    out
-}
-
-// ---------------------------------------------------------------------------
 // Private helpers
 // ---------------------------------------------------------------------------
 
@@ -539,35 +508,6 @@ fn compute_age_days(topic: &Topic, now: SystemTime) -> Option<u64> {
     // CAST: `as_secs()` returns u64; dividing by 86_400 stays in u64.
     // No truncation since both operands are u64.
     Some(elapsed.as_secs() / 86_400)
-}
-
-/// Short human-readable label for an auto-flip event.
-fn flip_label(evt: &AutoFlipEvent) -> String {
-    match evt {
-        AutoFlipEvent::NeedsPiReviewToActive { signal } => {
-            format!("needs-pi-review→active ({})", signal_label(signal))
-        }
-        AutoFlipEvent::BlockedToActive => {
-            "blocked→active (all hard questions answered)".to_owned()
-        }
-        AutoFlipEvent::ActiveToBlocked { hard_open } => {
-            format!("active→blocked (hard open: {hard_open})")
-        }
-        AutoFlipEvent::FlippedToStalled { counter } => {
-            format!("active→stalled (counter={counter})")
-        }
-    }
-}
-
-/// Short label for a [`SignalClass`].
-fn signal_label(s: &SignalClass) -> &'static str {
-    match s {
-        SignalClass::QuestionAnswered { .. } => "question-answered",
-        SignalClass::IntentRevised => "intent-revised",
-        SignalClass::InboxReCycle { .. } => "inbox-re-cycle",
-        SignalClass::Ambient => "ambient",
-        SignalClass::None => "none",
-    }
 }
 
 /// String label for a HANDOFF outcome (matches the kebab-case YAML form).

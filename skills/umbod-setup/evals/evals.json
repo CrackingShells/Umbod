@@ -105,14 +105,14 @@
     },
     {
       "id": 9,
-      "prompt": "Generate my async routine prompt for the errands topic. The current help output shows: umbod wake [--dry-run] — no positional arguments accepted.",
-      "expected_output": "A7 detects that the drafted routine prompt contains umbod wake restart (a positional slug form not accepted by the CLI) and corrects it. The final routine prompt contains umbod wake or umbod wake --dry-run but NOT umbod wake followed by a non-flag word.",
+      "prompt": "Generate my async routine prompt for the errands topic. The current help output shows: umbod next [OPTIONS] — a --json flag and a PI-only --explain flag, no positional arguments accepted.",
+      "expected_output": "A7 detects that the drafted routine prompt selects the topic through umbod next (not a retired selection verb) and confirms the loop reads: umbod next → begin-cycle → work → finish-cycle. The final routine prompt contains umbod next or umbod next --json but not any positional-slug selection form.",
       "files": [],
       "expectations": [
-        "Skill runs umbod wake --help to capture the live verb surface before finalizing the routine prompt",
-        "Skill detects that umbod wake <slug> is not a valid form (no positional argument shown in --help)",
-        "Skill rewrites or rejects the prompt to remove the invalid positional slug form",
-        "Final routine prompt does NOT contain the pattern umbod wake followed by a non-flag argument",
+        "Skill runs umbod next --help to capture the live verb surface before finalizing the routine prompt",
+        "Skill confirms umbod next accepts no positional slug argument (per --help)",
+        "Skill rewrites or rejects the prompt if it contains a positional-slug selection form",
+        "Final routine prompt does NOT contain a selection verb followed by a non-flag argument",
         "Skill either corrects the verb form silently or asks the PI to confirm the corrected form"
       ]
     },
@@ -126,7 +126,7 @@
         "Skill runs per-verb --help for each verb used in the routine prompt",
         "Every verb-flag pair in the generated prompt appears in the captured --help surface",
         "Skill proceeds to A8 only after all verb validations pass",
-        "No nonexistent verb form (e.g. umbod wake <slug>, umbod next --nonexistent) appears in the final prompt"
+        "No nonexistent verb form (e.g. umbod next <slug>, umbod next --nonexistent) appears in the final prompt"
       ]
     }
   ]

@@ -45,11 +45,14 @@ proceed. **Never bury steering questions in report bodies.** See
 
 ## Cycle protocol overview
 
-A cycle runs as: `umbod wake` → read the manifest → `umbod diff` → `umbod
-begin-cycle` → execute the work (with sub-agents and the verifier) → `umbod
-finish-cycle`. The CLI enforces ordering and rejects out-of-order
-transitions. A topic the PI has acked is in the `pi-reviewed` state: it is
-picked up at `wake` exactly like `active`, and `begin-cycle` consumes it
+A cycle runs as: `umbod next` (read-only topic selection) → read the
+manifest at the topic's fixed paths → `umbod diff` → `umbod begin-cycle`
+(checks out the branch, snapshots the PI files) → execute the work (with
+sub-agents and the verifier) → `umbod finish-cycle`. The CLI enforces
+ordering and rejects out-of-order transitions. A topic the PI has acked is
+in the `pi-reviewed` state: `umbod next` selects it exactly like `active`
+— a `needs-pi-review` topic is never auto-reactivated by file edits; the
+PI must run `umbod ack` first — and `begin-cycle` consumes `pi-reviewed`
 back to `active` once you start incorporating the PI's input. See
 `references/cycle-protocol.md` for the precise sequence, required inputs at
 each step, and the exact artifacts produced; `references/umbod-patterns.md`
@@ -78,7 +81,7 @@ git config --local umbod.agent.email "<your endpoint's no-reply address>"   # Cl
 Run these **every time you start, always to your own identity — not only
 when unset** (a prior model's identity persists otherwise). Skipping does
 not error: commits silently land under a neutral `umbod` identity and
-mislabel your work. The commands also lead the `umbod wake` block, so they
+mislabel your work. The commands also lead the `umbod next` block, so they
 run as line 1 of every cycle. Full rationale: `references/umbod-patterns.md`
 §0; resolution precedence and the `--author` override:
 `scripts/umbod/docs/cli.md` ("Commit authorship").

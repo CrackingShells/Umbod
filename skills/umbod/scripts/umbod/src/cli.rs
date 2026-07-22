@@ -195,7 +195,7 @@ pub enum Command {
         author: Option<String>,
     },
 
-    /// Pause an active topic so it is skipped on `wake`.
+    /// Pause an active topic so it is skipped by topic selection.
     #[command(next_help_heading = "PI lifecycle", about = "[PI] Pause a topic")]
     Pause {
         topic: String,
@@ -271,8 +271,8 @@ pub enum Command {
     #[command(next_help_heading = "PI read", about = "[PI] Full topic detail")]
     Show { topic: String },
 
-    /// Predict which topic the LLM will pick on the next `wake`.
-    #[command(next_help_heading = "PI read", about = "[PI] Predict next wake target")]
+    /// Predict which topic the LLM will pick as the next selection target.
+    #[command(next_help_heading = "PI read", about = "[PI] Predict next selection target")]
     Next {
         /// Print the ranking inputs and per-candidate selection rationale.
         #[arg(long)]
@@ -319,7 +319,7 @@ pub enum Command {
     },
 
     // ----- PI signaling -----
-    /// "I reviewed, looks good, continue" — auto-flips needs-pi-review → active.
+    /// "I reviewed, looks good, continue" — needs-pi-review → pi-reviewed.
     #[command(next_help_heading = "PI signaling", about = "[PI] Acknowledge a cycle")]
     Ack {
         topic: String,
@@ -412,14 +412,6 @@ pub enum Command {
     },
 
     // ----- LLM cycle -----
-    /// Topic-selection pipeline for the next cycle.
-    #[command(next_help_heading = "LLM cycle", about = "[LLM] Pick next topic + manifest")]
-    Wake {
-        /// Print what would happen without switching branch or recording state.
-        #[arg(long)]
-        dry_run: bool,
-    },
-
     /// Diff PI edits to INTENT/INBOX/QUESTIONS/STATUS across cycle snapshots.
     #[command(next_help_heading = "LLM cycle", about = "[LLM] Diff PI edits across cycles")]
     Diff {
@@ -496,8 +488,9 @@ pub enum Command {
     /// Default behaviour records the question with `*priority: soft*` —
     /// the cycle keeps running and the LLM can still produce useful
     /// work around the open question. `--hard` writes
-    /// `*priority: hard*` instead, which causes the next `umbod wake` to
-    /// observe the topic as `blocked` until the PI answers.
+    /// `*priority: hard*` instead, which the topic-selection predicate
+    /// then derives as `blocked: N open hard question(s)` (excluded
+    /// from selection) until the PI answers — see `umbod next --explain`.
     ///
     /// Use `--hard` when the cycle genuinely cannot proceed without the
     /// answer. Use the default when the question is steering-shaped:
@@ -510,9 +503,10 @@ pub enum Command {
                       \n\
                       Default behaviour records the question as soft (`*priority: soft*`): \
                       the cycle keeps running and the LLM can still produce useful work \
-                      around the open question. Pass --hard to write `*priority: hard*`, \
-                      which causes the next `umbod wake` to observe the topic as `blocked` \
-                      until the PI answers.\n\
+                      around the open question. Pass --hard to write `*priority: hard*`; \
+                      the topic-selection predicate then derives the topic as \
+                      `blocked: N open hard question(s)` (excluded from the next selection) \
+                      until the PI answers — see `umbod next --explain`.\n\
                       \n\
                       Use --hard when the cycle genuinely cannot proceed without the \
                       answer. Use the default when the question is steering-shaped: \
@@ -537,9 +531,9 @@ pub enum Command {
     /// Acknowledge consumed INBOX items so the CLI can clear them atomically.
     ///
     /// Each `--items` value is the lowercase 64-char SHA-256 hex digest
-    /// of an INBOX entry's normalized text. ids come from `umbod wake` /
-    /// `umbod show` output (the `inbox[].id` field in `--json` mode, or
-    /// the `[ID <hex>…]` prefix in human mode).
+    /// of an INBOX entry's normalized text. ids come from `umbod show`
+    /// output (the `inbox[].id` field in `--json` mode, or the
+    /// `[ID <hex>…]` prefix in human mode).
     ///
     /// `--items` accepts either space-separated values (the
     /// LLM-friendly shape) or a single comma-separated value (the
@@ -554,9 +548,9 @@ pub enum Command {
         long_about = "Acknowledge consumed INBOX items so the CLI can clear them atomically.\n\
                       \n\
                       Each --items value is the lowercase 64-char SHA-256 hex digest of an \
-                      INBOX entry's normalized text. ids come from `umbod wake` / `umbod show` \
-                      output (the `inbox[].id` field in --json mode, or the `[ID <hex>…]` \
-                      prefix in human mode).\n\
+                      INBOX entry's normalized text. ids come from `umbod show` output (the \
+                      `inbox[].id` field in --json mode, or the `[ID <hex>…]` prefix in human \
+                      mode).\n\
                       \n\
                       --items accepts either space-separated values (the LLM-friendly shape) \
                       or a single comma-separated value (the legacy shape); both produce the \
@@ -569,9 +563,9 @@ pub enum Command {
     InboxAck {
         topic: String,
         /// INBOX item ids (lowercase 64-char SHA-256 hex). ids come
-        /// from `umbod wake` / `umbod show` output. Accepts either
-        /// space-separated values (`--items id1 id2 id3`) or a
-        /// single comma-separated value (`--items id1,id2,id3`).
+        /// from `umbod show` output. Accepts either space-separated
+        /// values (`--items id1 id2 id3`) or a single comma-separated
+        /// value (`--items id1,id2,id3`).
         #[arg(long, num_args = 1.., value_delimiter = ',')]
         items: Vec<String>,
         /// Override the commit author as "Name <email>" (default: git umbod.agent.*).

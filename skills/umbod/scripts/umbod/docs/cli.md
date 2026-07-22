@@ -12,9 +12,11 @@ The surface is grouped into five audience buckets, visible in `umbod --help`
 via clap `next_help_heading`:
 
 - **PI lifecycle** — topic creation, pause/resume, close/reopen, priority
-- **PI read** — dashboards and inspection commands
+- **PI read** — dashboards and inspection commands, including `next`
+  (Shared) — the read-only topic-selection step that opens every LLM cycle
 - **PI signaling** — review acknowledgement and inbox append
-- **LLM cycle** — wake → diff → begin-cycle → finish-cycle → abort-cycle
+- **LLM cycle** — `next` (selection, §5) → diff → begin-cycle →
+  finish-cycle → abort-cycle
 - **LLM signaling** — ask, inbox-ack
 
 **Shared** is a tag, not a sixth bucket. Several commands are intended to be
@@ -47,25 +49,26 @@ per-repo pattern for agent identity. The setting governs:
 - 4. PI lifecycle (`init`, `pause`, `resume`, `reopen`, `close`, `priority`)
 - 5. PI read (`status`, `show`, `next`, `validate`, `repair`, `log`, `search-reports`)
 - 6. PI signaling (`ack`, `inbox`, `questions`)
-- 7. LLM cycle (`wake`, `diff`, `begin-cycle`, `finish-cycle`, `abort-cycle`)
+- 7. LLM cycle (`diff`, `begin-cycle`, `finish-cycle`, `abort-cycle`) —
+  preceded by `next` (§5), the selection step
 - 8. LLM signaling (`ask`, `inbox-ack`)
 
 ## 1. Quick reference
 
-Twenty-three commands. The audience tag is the *primary* caller; commands
+Twenty-two commands. The audience tag is the *primary* caller; commands
 tagged Shared are intended to be useful to both.
 
 | Command | Audience | Purpose |
 |---|---|---|
 | `init` | PI | Scaffold a new topic dir on the PI working branch (default `main`) and cut `topic/<slug>`. |
-| `pause` | PI | Park an active topic so it is skipped on `wake`. |
+| `pause` | PI | Park an active topic so it is excluded from topic selection (`umbod next`). |
 | `resume` | PI | Re-enter from `paused` or `stalled`. |
 | `reopen` | PI | Re-enter a `closed` topic (requires `--confirm`). |
 | `close` | PI | Mark a topic done; merge `topic/<slug>` into the PI working branch. |
 | `priority` | PI | Set `priority: high|normal|low` in STATUS. |
 | `status` | PI | Per-topic dashboard ("morning-coffee command"). |
 | `show` | PI | Full STATUS, latest cycle outcome, open Qs, recent commits. |
-| `next` | PI | Predict which topic the LLM will pick on the next `wake`. |
+| `next` | Shared | Read-only topic-selection step; names the topic the LLM should pass to `begin-cycle`. |
 | `validate` | Shared | Validate every topic; with `--fix --confirm` repair. |
 | `repair` | PI | Last-resort schema repair for a single topic. |
 | `log` | Shared | Render a cycle's WORKLOG/HANDOFF without filesystem dives. |
@@ -73,9 +76,8 @@ tagged Shared are intended to be useful to both.
 | `ack` | PI | "Reviewed, looks good" — sets `needs-pi-review → pi-reviewed`; consumed to `active` at next `begin-cycle`. |
 | `inbox` | PI | Atomic append to a topic's `INBOX.md`. |
 | `questions` | Shared | Cross-topic question dashboard, filterable. |
-| `wake` | LLM | Topic-selection pipeline; returns chosen topic, branch, and manifest paths (does not change cwd). |
 | `diff` | LLM | Diff PI edits to INTENT/INBOX/QUESTIONS/STATUS across cycles. |
-| `begin-cycle` | LLM | Open a new cycle (folds hard-block check + dir creation). |
+| `begin-cycle` | LLM | Open a new cycle (folds hard-block check + dir creation + manifest print). |
 | `finish-cycle` | LLM | Atomic end-of-turn artifact write + STATUS update + tag. |
 | `abort-cycle` | LLM | Discard a partially-written cycle dir before tagging. |
 | `ask` | LLM | Atomic append to `QUESTIONS.md` with auto-incremented Q-NNN. |
@@ -203,10 +205,11 @@ directly and use whatever Conventional Commits type fits the change
 (`feat` / `fix` / `docs` / `refactor` / …).
 
 > **Note on the design plan's older mapping.** Earlier drafts of the plan
-> reserved exit 2 for "no eligible topic" (`wake`) and exit 3/4 for
-> specific `finish-cycle` / `begin-cycle` failures. The implementation
+> reserved exit 2 for "no eligible topic" (the topic-selection step,
+> then called `wake`, now `umbod next`) and exit 3/4 for specific
+> `finish-cycle` / `begin-cycle` failures. The implementation
 > consolidated those into the categorical taxonomy above:
-> `wake` returning no eligible topic exits 0 with an explicit
+> `umbod next` returning no eligible topic exits 0 with an explicit
 > `no_eligible_topic` payload (it is not a failure); `finish-cycle`
 > drift fires `E_CONCURRENT` (5); `begin-cycle` orphan-without-resume
 > fires `E_REFUSED` (7). Branch on the stable code, not the exact
@@ -234,13 +237,14 @@ and pins the snapshot ref namespace via
 be kebab-case and unique under `__threads__/`.
 
 The scaffolded `STATUS.md` starts in `state: needs-pi-review`, not
-`active` — a freshly-created topic is **not** surfaced by `umbod
-next`/`wake` until the PI acts. This is the onboarding gate: either the
-PI runs `umbod ack` (`needs-pi-review → pi-reviewed`, wake-eligible and
-consumed back to `active` at the topic's first `begin-cycle`), or the PI
-edits `INTENT.md`/`INBOX.md` with a resolution-shaped signal, which
-auto-flips `needs-pi-review → active` at the next `wake` (see
-`../../../references/folder-spec.md` §4, §5).
+`active` — a freshly-created topic is **not** surfaced by `umbod next`
+until the PI acts. This is the onboarding gate, and it has exactly one
+way through: the PI must run `umbod ack` (`needs-pi-review →
+pi-reviewed`, selection-eligible and consumed back to `active` at the
+topic's first `begin-cycle`). There is no file-signal
+auto-reactivation — editing `INTENT.md`/`INBOX.md` alone does **not**
+make a `needs-pi-review` topic selectable again; only an explicit
+`umbod ack` does (see `../../../references/folder-spec.md` §4, §5).
 
 `umbod init` does **not** check out `topic/<slug>`. The checkout happens
 at cycle open via `umbod begin-cycle` (see `../../../references/git-discipline.md` §2). On the PI
@@ -273,8 +277,8 @@ a flag on the current `umbod init` command line.)
 
 **Synopsis**: `umbod pause <topic>`
 
-**Behavior**: Sets `state: paused` in `STATUS.md`. The next `umbod wake`
-will skip the topic entirely. PI intent only — no cycle-time effects on
+**Behavior**: Sets `state: paused` in `STATUS.md`. The next `umbod next`
+selection will skip the topic entirely. PI intent only — no cycle-time effects on
 the substrate. Must run on the PI working branch (default `main`; see
 `umbod.pi.branch`); invoking from a `topic/<slug>` worktree is refused.
 
@@ -299,8 +303,8 @@ the substrate. Must run on the PI working branch (default `main`; see
 **Synopsis**: `umbod resume <topic>`
 
 **Behavior**: Flips `state: paused → active` or `state: stalled → active`.
-This is the *only* exit from `stalled` — there is no auto-flip out of
-stalled, by design (the deferred-decision brake; see `../../../references/folder-spec.md` §5).
+This is the *only* exit from `stalled` — there is no automatic exit
+from stalled, by design (the deferred-decision brake; see `../../../references/folder-spec.md` §5).
 Resets the per-topic stall counter. Must run on the PI working branch
 (default `main`; see `umbod.pi.branch`); invoking from a `topic/<slug>`
 worktree is refused.
@@ -386,7 +390,7 @@ checkout ownership).
 **Synopsis**: `umbod priority <topic> <high|normal|low>`
 
 **Behavior**: Updates `priority:` in `STATUS.md`. The new value drives
-topic-selection ranking on the next `umbod wake` — there is no in-flight
+topic-selection ranking on the next `umbod next` — there is no in-flight
 rebalance of an active cycle. Must run on the PI working branch (default
 `main`; see `umbod.pi.branch`); invoking from a `topic/<slug>` worktree is
 refused.
@@ -420,6 +424,13 @@ refused.
 number, mtime of last PI signal, and the stall counter. The
 "morning-coffee command" — the one a PI runs to plan the day. Computed
 live from filesystem ground truth; no caches.
+
+Also prints one **orphan-cycle advisory** line per topic whose latest
+on-disk `cycle-NNN/` has no matching `cycle/<slug>/<NNN>` tag (an
+interrupted `finish-cycle`); recover with `umbod begin-cycle --resume`
+or `umbod abort-cycle`. This advisory used to be printed by the now-removed
+`wake` command; it is now surfaced here since `status` is the dashboard
+a PI actually runs to see what needs attention.
 
 **Flags**:
 - `--detailed`: include the full STATUS frontmatter for each topic.
@@ -462,33 +473,66 @@ needed.
 
 **See also**: `../../../references/folder-spec.md` §3, `../../../references/cycle-protocol.md` §3 (manifest order).
 
-### `umbod next` — predict next wake target
+### `umbod next` — select the next topic
 
-**Audience**: PI
+**Audience**: Shared
 
 **Synopsis**: `umbod next [--explain]`
 
-**Behavior**: Runs the topic-selection ranking *without* switching
-worktree or recording state. Prints the topic the LLM would pick on the
-next `wake`. With `--explain`, prints the full ranking inputs (priority,
-last-cycle age, auto-flip status) and the per-candidate selection
-rationale.
+**Behavior**: The canonical topic-selection step — step 0 of the LLM
+cycle script, and the command that opens every cycle:
+`next → diff → begin-cycle → finish-cycle → abort-cycle` (see
+`../../../references/cycle-protocol.md` §2). Enumerates every
+`__threads__/<topic>/`, evaluates each one through the single shared
+eligibility predicate, ranks the eligible topics by `(priority,
+first-cycle bump, last-cycle mtime)`, and prints the winner. `next` is
+**pure read-only preview**: it does not switch worktree, does not check
+out `topic/<slug>`, and does not mutate `STATUS.md` or any other file.
+The LLM runs `next`, reads the winning slug, and passes that slug as the
+positional argument to `umbod begin-cycle`, which performs the actual
+checkout and cycle-open side effects.
+
+A topic is eligible iff its state is `active` or `pi-reviewed` **and**
+it has zero open hard questions in `QUESTIONS.md`. Every exclusion
+carries a fixed, PI-facing reason:
+
+- `needs-pi-review` → **always** excluded, reason `` run `umbod ack` ``.
+  There is no file-signal reactivation — the PI must explicitly `ack`
+  before the topic is selectable again.
+- `active` / `pi-reviewed` with one or more open **hard** questions →
+  excluded, reason `` blocked: N open hard question(s) ``. This is
+  *derived* live from `QUESTIONS.md` content at evaluation time (via
+  the same count `umbod ask --hard` gates on), not a persisted STATUS
+  flip; a persisted legacy `blocked` state (from before this predicate
+  existed) is excluded the same way. Open **soft** questions never
+  exclude a topic.
+- `paused` / `stalled` / `closed` → excluded with their own PI-facing
+  reasons (`` state paused (run `umbod resume`) ``, etc.).
+
+With `--explain`, prints the full ranking trace: every candidate's
+state and priority, plus either its selection rationale or its
+exclusion reason — useful for the PI asking "why isn't this topic
+coming up" and for the LLM double-checking a `no_eligible_topic` result.
 
 **Flags**:
-- `--explain`: print ranking inputs and per-candidate rationale.
+- `--explain`: print the ranking inputs and per-candidate rationale.
 
 **Exit codes**:
-- 0: success (or `no_eligible_topic`, which is *not* an error here —
-  prints the same envelope `wake` would).
+- 0: a topic was chosen, or no topic was eligible (`no_eligible_topic`
+  payload). Both are legal terminal states — the LLM exits cleanly on
+  the latter rather than treating it as a failure.
 
 **Examples**:
 
     $ umbod next --explain
-    chosen: crp-structure-function
-    rationale: priority=high, last_cycle_age=18h, auto_flips_applied=[IntentRevised]
+    next selection: crp-structure-function
+    ranking trace
+      - crp-structure-function [active] priority=high  selected: yes (priority + tiebreak winner)
+      - grant-2026-jst [needs-pi-review] priority=normal  excluded: run `umbod ack`
+      - legacy-note [active] priority=normal  excluded: blocked: 1 open hard question(s)
 
-**See also**: `../../../references/cycle-protocol.md` §2 (Step 0), `../../../references/folder-spec.md` §5
-(auto-flip rules).
+**See also**: `../../../references/cycle-protocol.md` §2 (Step 0), `../../../references/folder-spec.md` §4
+(the eligibility predicate), `umbod begin-cycle` (§7, the next step in the cycle).
 
 ### `umbod validate` — validate or repair every topic
 
@@ -519,8 +563,8 @@ The orphan-cycle predicate (`cycle-NNN/` on disk with no
 `cycle/<slug>/<NNN>` tag) is **no longer enforced by the hook** — the
 hook used to reject every legitimate mid-cycle commit because an open
 cycle dir is structurally untagged between `begin-cycle` and
-`finish-cycle`. Detection happens at `umbod wake` (one-line advisory)
-and at `umbod begin-cycle` (refuse-to-overwrite path); recovery from an
+`finish-cycle`. Detection happens at `umbod status` (one-line advisory,
+§5) and at `umbod begin-cycle` (refuse-to-overwrite path); recovery from an
 interrupted finalize uses `umbod begin-cycle --resume` or `umbod
 abort-cycle`. Branch alignment is also *not* checked here — that
 precondition lives in `umbod begin-cycle` (the moment misalignment
@@ -607,7 +651,7 @@ worktree and the LLM from re-deriving the path.
 **Behavior**: Free-text search over `__reports__/<topic>/*.md`. Optional
 filters by topic and report type. Prints matching path + line excerpts.
 Useful for the PI's "where did we see this before?" query and for the
-LLM's wake-up context-gathering.
+LLM's cycle-start context-gathering.
 
 **Flags**:
 - `--topic <slug>`: restrict to a single topic's reports.
@@ -639,8 +683,8 @@ LLM's wake-up context-gathering.
 **Behavior**: The minimum-friction "I reviewed, looks good, continue"
 signal. On a `needs-pi-review` topic it sets the persisted state to
 `pi-reviewed` (FSM edge) and resets the stall counter. `pi-reviewed` is
-wake-eligible just like `active`, so the topic is selectable on the next
-`wake`; `begin-cycle` then consumes it back to `active` once the LLM picks
+selection-eligible just like `active`, so the topic is selectable on the next
+`umbod next`; `begin-cycle` then consumes it back to `active` once the LLM picks
 it up. The acknowledgement is the STATUS state itself — no marker file is
 written, so a topic the PI has reviewed reads `pi-reviewed` rather than
 being indistinguishable from one still awaiting review.
@@ -688,7 +732,9 @@ the `pi-ack` type.
 **Behavior**: Atomic, race-safe append to `INBOX.md`. Equivalent to the
 PI editing the file by hand, but safe under concurrent writes. With
 `--re-cycle <N>`, the entry is prefixed `re: cycle-NNN` automatically
-(so the LLM's auto-flip parser counts it as resolution-shaped). Must
+(so `classify_signal` counts it as resolution-shaped for the stall-counter
+reset at `finish-cycle` — this no longer reactivates a `needs-pi-review`
+topic; only `umbod ack` does that). Must
 run on the PI working branch (default `main`; see `umbod.pi.branch`);
 invoking from a `topic/<slug>` worktree is refused.
 
@@ -752,8 +798,10 @@ named question. Requires HEAD to be on the PI working branch (default
 By default refuses if the question is already answered; use
 `--overwrite` to replace or `--append` to add a follow-up line below
 the existing answer. The handler does **not** commit — like `umbod
-inbox`, it writes the working-tree file and lets `umbod wake` detect
-the filled answer via content-hash.
+inbox`, it writes the working-tree file only. There is no separate
+detection step: the next `umbod next` (or `umbod begin-cycle`)
+re-evaluates `QUESTIONS.md` live, so filling in the last open hard
+answer immediately makes the topic selection-eligible again.
 
 **Flags**:
 
@@ -818,55 +866,16 @@ for the soft/hard priority distinction.
 
 ## 7. LLM cycle
 
-### `umbod wake` — pick next topic + manifest
-
-**Audience**: LLM
-
-**Synopsis**: `umbod wake [--dry-run]`
-
-**Behavior**: Step 0 of the per-cycle script. Enumerates
-`__threads__/<topic>/`, evaluates auto-flip rules against the snapshot
-captured at the prior cycle's `begin-cycle`, ranks eligible topics by
-priority and last-cycle age, and returns the wake-up manifest: chosen
-topic, `topic/<slug>` branch name, resolved absolute paths to read in
-the documented order (see `../../../references/cycle-protocol.md` §3), and the list of
-auto-flips applied. `wake` does **not** change cwd and does not check out `topic/<slug>` —
-`umbod begin-cycle` performs the checkout at cycle open
-(see `../../../references/git-discipline.md` §2). With
-`--dry-run`, prints the selection without recording state.
-
-`wake` also prints a one-line **orphan-cycle advisory** for every
-topic whose latest on-disk `cycle-NNN/` has no `cycle/<slug>/<NNN>`
-tag (an interrupted `finish-cycle`); recover with `umbod begin-cycle
---resume` or `umbod abort-cycle`. This advisory replaces the
-pre-commit hook's old orphan-cycle rejection, which used to block
-every legitimate mid-cycle commit.
-
-**Flags**:
-- `--dry-run`: print the selection without committing to it.
-
-**Exit codes**:
-- 0: a topic was chosen (output payload includes the manifest), OR no
-  topic was eligible (output payload is `no_eligible_topic`). Both are
-  legal terminal states — the LLM exits cleanly on the latter.
-- 6 (`E_IO`): underlying I/O failure walking `__threads__/` or reading
-  snapshot refs.
-
-**Examples**:
-
-    $ umbod wake
-    → wake selected topic: crp-structure-function
-      branch: topic/crp-structure-function
-
-    manifest (read in order)
-      1: __threads__/crp-structure-function/STATUS.md
-      ...
-
-    auto-flips applied
-      - crp-structure-function: needs-pi-review → active (signal=IntentRevised)
-
-**See also**: `../../../references/cycle-protocol.md` §2 (Step 0), `../../../references/folder-spec.md` §5
-(auto-flip rules), `../../../references/git-discipline.md` §5 (snapshot refs).
+Step 0 of the per-cycle script — topic selection — is `umbod next`,
+documented under §5 (PI read) since it is a Shared, read-only command
+useful to both sides. This section covers the remaining steps the LLM
+drives after `next` has named a topic: `diff` (inspect PI edits since
+the last cycle), `begin-cycle` (open the cycle and check out
+`topic/<slug>`), `finish-cycle` (atomic close), and `abort-cycle`
+(crash recovery). There is no longer a dedicated command that combines
+selection with a manifest print — `umbod next` selects (read-only) and
+`umbod begin-cycle` prints the manifest paths once the cycle actually
+opens (see below).
 
 ### `umbod diff` — diff PI edits across cycles
 
@@ -923,6 +932,12 @@ so it survives a `git checkout -- STATUS.md`. If a prior cycle dir exists withou
 (orphan from a crash), refuses unless `--resume` (continue writing
 into it) or `--abort-prior` (delete and start fresh) is passed.
 
+Finally, prints the cycle number, the `topic/<slug>` branch, the cycle
+dir, and the **manifest paths** — the four PI files, in read order —
+for the LLM to consume during the cycle. This manifest print is what
+the now-removed `wake` command used to emit at selection time; it now
+happens here, at cycle-open time, once a topic is actually committed to.
+
 **Flags**:
 - `--resume`: resume a partially-written prior cycle instead of starting fresh.
 - `--abort-prior`: discard the prior cycle dir before starting (crash recovery).
@@ -943,7 +958,14 @@ into it) or `--abort-prior` (delete and start fresh) is passed.
 **Examples**:
 
     $ umbod begin-cycle crp-structure-function
-    cycle-003 opened (snapshot: refs/umbod/snapshots/crp-structure-function/003)
+    begin-cycle topic crp-structure-function: cycle-003
+      branch: topic/crp-structure-function
+      cycle dir: __threads__/crp-structure-function/cycles/cycle-003
+      manifest:
+        - __threads__/crp-structure-function/STATUS.md
+        - __threads__/crp-structure-function/INTENT.md
+        - __threads__/crp-structure-function/QUESTIONS.md
+        - __threads__/crp-structure-function/INBOX.md
 
 **See also**: `../../../references/cycle-protocol.md` §4 (Step 2), `../../../references/folder-spec.md` §6
 (open-Q hard-block), `../../../references/git-discipline.md` §5 (snapshot ref).
@@ -1102,26 +1124,32 @@ when the question is steering — "I'd like guidance, but I have
 non-blocking work to do meanwhile."
 
 **`--hard` opts back into the legacy blocking semantic**. With
-`--hard` the question is recorded with `*priority: hard*` and the next
-`umbod wake` observes the topic as `blocked` (`active → blocked`
-auto-flip). Use this when the cycle genuinely cannot proceed without
-the answer — the same situation `--outcome blocked-on-questions`
-covers at end-of-cycle.
+`--hard` the question is recorded with `*priority: hard*` and the topic
+becomes **derived-blocked**: the next `umbod next` excludes it from
+selection (reason `` blocked: N open hard question(s) ``), and `umbod
+show` / `umbod questions` render it with the `blocked` accent and
+label. Use this when the cycle genuinely cannot proceed without the
+answer — the same situation `--outcome blocked-on-questions` covers at
+end-of-cycle.
 
-The state mutation is **deliberately lazy**, not an oversight. Both
-edges of `active ⇄ blocked` are derivation-based (computed at wake from
-`count_open_hard_questions`), so the FSM stays symmetric: there is no
-PI verb that says "unblock" — `blocked → active` falls out of every
-hard Q being answered — and forcing the forward edge to be eager would
-make the model harder to reason about. `umbod ask` writes content;
-`umbod wake` observes it. STATUS.md's `state` field is a cached
-projection of `QUESTIONS.md` ground truth, refreshed on every wake.
+**Blocked-ness is never persisted**, and this is by design, not an
+oversight. `STATUS.md`'s `state:` field stays whatever it was
+(`active` or `pi-reviewed`) — nothing writes `state: blocked` any
+more. Every consumer (`umbod next`'s eligibility check, `umbod show`,
+`umbod questions`) instead *derives* blocked-ness at read/evaluation
+time from a single shared count, `count_open_hard_questions`, applied
+directly to the live `QUESTIONS.md`. This keeps the derivation
+symmetric in both directions: there is no PI verb that says "unblock" —
+a topic stops being derived-blocked the instant its last open hard
+question is answered, because the very next evaluation of that same
+count sees zero. `umbod ask` writes content; every reader derives the
+blocked overlay from it independently, on demand.
 
-The wake-time auto-flip predicate counts only **hard** open questions:
-soft open questions never gate `active → blocked` and never gate the
-`blocked → active` unblock. A topic with one hard + one soft open Q
-flips back to `active` the moment the hard one is answered, leaving
-the soft Q open for continued discussion.
+The derivation counts only **hard** open questions: soft open
+questions never contribute to `blocked: N open hard question(s)` and
+never gate selection. A topic with one hard + one soft open Q becomes
+selectable again the moment the hard one is answered, leaving the soft
+Q open for continued discussion.
 
 **Backward compatibility**. A `QUESTIONS.md` authored before the
 priority field existed is parsed as all-hard, so the original blocking
@@ -1196,8 +1224,8 @@ argv slot.
 ## See also
 
 - `../../../references/folder-spec.md` — the substrate schema this CLI enforces (STATUS,
-  FSM, file roles, auto-flip rules, QUESTIONS / INBOX formats)
-- `../../../references/cycle-protocol.md` — the per-cycle 6-step script that wraps `wake`,
+  FSM, file roles, the eligibility/derived-blocked predicate, QUESTIONS / INBOX formats)
+- `../../../references/cycle-protocol.md` — the per-cycle 6-step script that wraps `next`,
   `diff`, `begin-cycle`, `finish-cycle`
 - `../../../references/git-discipline.md` — branch/worktree/tag mechanics behind `init`,
   `close`, `finish-cycle`, `begin-cycle` (snapshot refs)

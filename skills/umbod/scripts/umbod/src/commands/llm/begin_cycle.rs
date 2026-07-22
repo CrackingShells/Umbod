@@ -19,7 +19,8 @@
 //! 6. Snapshots the four PI files into
 //!    `refs/umbod/snapshots/<slug>/<NNN>` via [`write_pi_snapshot`].
 //! 7. Prints the cycle number, branch, and manifest paths the LLM will
-//!    consume during the cycle (mirrors `wake`'s manifest contract).
+//!    consume during the cycle (the same manifest shape `umbod next`
+//!    surfaces at selection time).
 //!
 //! Refusing on orphan keeps the cycle FSM monotone: every numbered
 //! cycle on disk corresponds to either a finalized tag or an explicit
@@ -70,7 +71,7 @@ pub struct BeginCycleOutput {
     /// Absolute path to `cycles/cycle-NNN/` for the LLM to write into.
     pub cycle_dir: PathBuf,
     /// Manifest paths for the cycle (at minimum the four PI files;
-    /// matches `wake`'s contract for cycle continuity).
+    /// matches the selection contract for cycle continuity).
     pub manifest_paths: Vec<PathBuf>,
     /// `true` when the cycle is a `--resume` of an orphan; `false` for
     /// a freshly allocated cycle number.
@@ -276,7 +277,7 @@ pub fn run_begin_cycle_as(
         .with_context(|| format!("failed to write PI snapshot for topic `{topic}` cycle-{cycle_n:03}"))?;
 
     // ---- Consume pi-reviewed ----------------------------------------------
-    // A `pi-reviewed` topic is wake-eligible because the PI ran `umbod ack`;
+    // A `pi-reviewed` topic is selection-eligible because the PI ran `umbod ack`;
     // beginning a cycle is the point where the LLM incorporates that input,
     // so consume the state back to `active` (FSM edge `CycleStarted`). Done
     // AFTER the snapshot write so the snapshot baseline records the
@@ -416,9 +417,9 @@ fn relax_readonly(dir: &Path) {
 /// and `summary` are forwarded to [`format_message`] to build the commit
 /// header.
 ///
-/// `pub(crate)` so other `llm` command handlers (e.g. `wake`'s
-/// auto-flip persistence) can reuse the same durable-commit primitive
-/// rather than re-implementing the stage/tree/commit sequence.
+/// `pub(crate)` so other `llm` command handlers can reuse the same
+/// durable-commit primitive rather than re-implementing the
+/// stage/tree/commit sequence.
 ///
 /// libgit2 commits do not run hooks; this matches the bypass used
 /// throughout the `llm` command family for cycle-boundary commits.

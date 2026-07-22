@@ -70,7 +70,6 @@ const SUBCOMMANDS: &[&str] = &[
     "inbox",
     "questions",
     // LLM cycle
-    "wake",
     "diff",
     "begin-cycle",
     "finish-cycle",
@@ -101,11 +100,11 @@ fn help_smoke_each_subcommand() {
 
 #[test]
 fn help_smoke_subcommand_count() {
-    // Hard fail-loud guard: 23 distinct subcommands after retiring `asks`
-    // (see roadmap leaf consolidate_questions_dashboard.md Step 2).
+    // Hard fail-loud guard: 22 distinct subcommands after retiring `wake`
+    // (see roadmap leaf retire_wake_autoflip.md Step 1).
     assert_eq!(
         SUBCOMMANDS.len(),
-        23,
+        22,
         "subcommand list drifted from the leaf spec"
     );
 }

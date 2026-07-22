@@ -539,8 +539,8 @@ fn lookup_bytes(files: &[(PathBuf, Vec<u8>)], name: &str) -> Vec<u8> {
 
 /// Concrete [`SnapshotLoader`] backed by the snapshot ref store.
 ///
-/// Wraps a `&Repository` so callers can construct it cheaply per
-/// `umbod wake` and feed it to `state::auto_flip` / `state::classify_signal`.
+/// Wraps a `&Repository` so callers can construct it cheaply and feed
+/// it to [`crate::state::classify_signal`].
 // TRAIT_OBJECT: consumers pass this as `&dyn SnapshotLoader` — see the
 // trait declaration in `state.rs` for rationale.
 pub struct GitSnapshotLoader<'a> {

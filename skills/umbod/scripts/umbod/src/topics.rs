@@ -1,4 +1,4 @@
-//! Topic enumeration, ranking, and selection for `umbod wake` and `umbod status`.
+//! Topic enumeration, ranking, and selection for `umbod next` and `umbod status`.
 //!
 //! A *topic* is an umbod unit of work persisted as a directory
 //! `<project_root>/__threads__/<slug>/`. The four PI-owned files
@@ -14,7 +14,7 @@
 //!   semantics" — every mutator under a per-topic advisory lock).
 //! - [`clear_inbox`] — atomic truncate, optionally archiving the old
 //!   contents to a path under the cycle directory.
-//! - [`select_next_topic`] — pure ranking function for `umbod wake` (Step 3).
+//! - [`select_next_topic`] — pure ranking function for `umbod next` (Step 3).
 //!
 //! `_errands/` is treated as a normal topic per the design plan: nothing in
 //! this module special-cases it.
@@ -407,7 +407,7 @@ pub fn clear_inbox(topic: &Topic, archived_to: Option<&Path>) -> TopicsResult<St
 /// per R01's "no cached fields" rule. The concrete implementation lives
 /// in `module_cycles` (later leaf); this trait lets [`select_next_topic`]
 /// be unit-testable in isolation by accepting a stub.
-// TRAIT_OBJECT: ranking takes `&dyn CycleClock` so `umbod wake` can pass
+// TRAIT_OBJECT: ranking takes `&dyn CycleClock` so `umbod next` can pass
 // the production implementation while tests pass a deterministic stub
 // without touching the filesystem. Static dispatch via a generic
 // parameter would force every caller of `select_next_topic` to be
@@ -428,7 +428,12 @@ pub trait CycleClock {
 ///   which is consistent with "treat absent as ancient" — but
 ///   first-cycle topics already win on the second key so this only
 ///   tiebreaks within the established-tier slice).
-fn rank_key(topic: &Topic, clock: &dyn CycleClock) -> (u8, u8, SystemTime) {
+///
+/// `pub(crate)` (rather than private) so [`crate::selection::select_ranked`]
+/// can reuse the exact same tuple — the ranking key is unchanged by the
+/// `shared_selection_predicate` consolidation; only the eligibility
+/// filter that runs before this sort moved into `crate::selection`.
+pub(crate) fn rank_key(topic: &Topic, clock: &dyn CycleClock) -> (u8, u8, SystemTime) {
     let priority_rank = match topic.status.priority {
         Priority::High => 0u8,
         Priority::Normal => 1u8,
@@ -444,31 +449,20 @@ fn rank_key(topic: &Topic, clock: &dyn CycleClock) -> (u8, u8, SystemTime) {
 /// Pick the next topic the LLM will work on, per R01's ranking algorithm.
 ///
 /// Steps (matching the design plan §"Topic selection"):
-/// 1. Filter to wake-eligible states: `active` and `pi-reviewed`. The
-///    latter is a topic the PI acked (`umbod ack`) — picked up like
-///    `active` and consumed back to `active` at begin-cycle. Auto-flips
-///    are assumed to have run *before* this function — `select_next_topic`
-///    is pure ranking.
+/// 1. Filter to eligible topics via [`crate::selection::topic_eligibility`]:
+///    `active` and `pi-reviewed` states with zero open hard questions.
+///    The latter is a topic the PI acked (`umbod ack`) — picked up like
+///    `active` and consumed back to `active` at begin-cycle.
 /// 2. Sort by priority (High > Normal > Low).
 /// 3. Within each priority tier, first-cycle topics (no `cycles/` dir)
 ///    win the tiebreak.
 /// 4. Within the established slice, oldest `last_cycle_at` wins.
 ///
-/// Returns `None` iff zero topics are wake-eligible.
+/// Delegates to [`crate::selection::select_ranked`] — the single shared
+/// predicate also used by `commands::pi::next` — so eligibility is
+/// computed in exactly one place (`shared_selection_predicate`
+/// consolidation). Returns `None` iff zero topics are eligible.
 #[must_use]
 pub fn select_next_topic(topics: Vec<Topic>, clock: &dyn CycleClock) -> Option<Topic> {
-    let mut active: Vec<Topic> = topics
-        .into_iter()
-        .filter(|t| {
-            matches!(
-                t.status.state,
-                state::TopicState::Active | state::TopicState::PiReviewed
-            )
-        })
-        .collect();
-    // Stable sort preserves enumeration order (slug-sorted) as the final
-    // tiebreak for fully-equal keys, which keeps `umbod wake` output
-    // deterministic across runs.
-    active.sort_by_key(|t| rank_key(t, clock));
-    active.into_iter().next()
+    crate::selection::select_ranked(topics, clock)
 }

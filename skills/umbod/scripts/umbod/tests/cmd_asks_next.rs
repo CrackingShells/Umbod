@@ -123,7 +123,12 @@ fn cmd_asks_aggregates_open_questions_and_next_decision() {
     let arr = parsed.as_array().unwrap();
     assert_eq!(arr.len(), 1);
     assert_eq!(arr[0]["topic"], "alpha");
-    assert_eq!(arr[0]["state"], "active");
+    // Q-001 carries no explicit `*priority:*` line, so it parses as
+    // `hard` (the legacy-question default) and is open: the persisted
+    // `active` state must render as the *derived* `blocked` overlay
+    // (see `derive_display_state` in `commands/shared/questions.rs`),
+    // not the raw persisted state.
+    assert_eq!(arr[0]["state"], "blocked");
     assert_eq!(arr[0]["next_decision"], "answer Q-001 about dataset");
     assert_eq!(arr[0]["latest_cycle"], 1);
     assert_eq!(arr[0]["open_questions"].as_array().unwrap().len(), 1);

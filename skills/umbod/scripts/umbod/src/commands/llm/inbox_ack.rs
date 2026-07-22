@@ -272,9 +272,9 @@ pub fn entry_digest(text: &str) -> String {
     s
 }
 
-/// JSON-serialisable view of one INBOX entry, exposed by `umbod wake`
-/// and `umbod show` so the LLM (or PI) can pass the `id` straight back
-/// to `umbod inbox-ack --items <id>` without re-deriving the digest.
+/// JSON-serialisable view of one INBOX entry, exposed by `umbod show`
+/// so the LLM (or PI) can pass the `id` straight back to `umbod
+/// inbox-ack --items <id>` without re-deriving the digest.
 ///
 /// `id` is the lowercase 64-char SHA-256 hex computed by
 /// [`entry_digest`] over the *normalized* (trimmed) entry text — the
@@ -299,14 +299,13 @@ pub struct InboxEntryView {
 }
 
 /// Build the [`InboxEntryView`] list for `inbox` content, reusing
-/// [`split_entries`] + [`entry_digest`] so `umbod wake` and
-/// `umbod show` surface ids that are byte-equal to what `inbox-ack`
-/// will accept.
+/// [`split_entries`] + [`entry_digest`] so `umbod show` surfaces ids
+/// that are byte-equal to what `inbox-ack` will accept.
 ///
 /// This is the single source of truth that prevents drift between the
-/// id-producing surfaces (`wake`/`show`) and the id-consuming surface
-/// (`inbox-ack`): all three call [`split_entries`] then
-/// [`entry_digest`] over the same normalized entry strings.
+/// id-producing surface (`show`) and the id-consuming surface
+/// (`inbox-ack`): both call [`split_entries`] then [`entry_digest`]
+/// over the same normalized entry strings.
 #[must_use]
 pub fn build_inbox_entry_views(inbox: &str) -> Vec<InboxEntryView> {
     let entries = split_entries(inbox);

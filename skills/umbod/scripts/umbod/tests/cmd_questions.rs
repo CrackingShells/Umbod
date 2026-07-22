@@ -276,6 +276,15 @@ fn questions_digest_when_no_filter() {
     // Bare `umbod questions` (no flags) renders the digest — per-topic
     // grouping with next_decision and open-only questions. This covers
     // the relocated `asks` behaviour.
+    //
+    // `Q_OPEN_ALPHA`'s Q-001 carries no explicit `*priority:*` line, so
+    // it parses as `hard` (the legacy-question default) and is open —
+    // meaning the persisted `active` state must render as the *derived*
+    // `blocked` overlay here (see `derive_display_state` in
+    // `commands/shared/questions.rs`, and the sibling
+    // `questions_digest_active_with_no_open_hard_questions_stays_active`
+    // / `questions_table_topic_state_derives_blocked_for_open_hard_question`
+    // tests below), not the raw persisted state.
     let dir = tempdir().unwrap();
     make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
     make_handoff(dir.path(), "alpha", 1, "open", "address dtype budget");
@@ -287,7 +296,12 @@ fn questions_digest_when_no_filter() {
     assert_eq!(arr.len(), 1, "one topic row");
     let row = &arr[0];
     assert_eq!(row["topic"].as_str(), Some("alpha"));
-    assert_eq!(row["state"].as_str(), Some("active"));
+    assert_eq!(
+        row["state"].as_str(),
+        Some("blocked"),
+        "an open hard question must derive the digest state as blocked, not the raw \
+         persisted `active`; got: {row}",
+    );
     assert_eq!(row["next_decision"].as_str(), Some("address dtype budget"));
     assert_eq!(row["latest_cycle"].as_u64(), Some(1));
     // Only open question Q-001 should appear in the digest.
@@ -295,6 +309,53 @@ fn questions_digest_when_no_filter() {
     assert_eq!(qs.len(), 1, "only open questions in digest");
     assert_eq!(qs[0]["id"].as_str(), Some("Q-001"));
     assert!(row["stall_message"].is_null());
+}
+
+#[test]
+fn questions_digest_active_with_no_open_hard_questions_stays_active() {
+    // Sibling of `questions_digest_when_no_filter`: an `active` topic
+    // whose only open question is `soft` (or fully answered) must NOT be
+    // overlaid as blocked — the derivation is hard-question-specific.
+    let dir = tempdir().unwrap();
+    const Q_SOFT_ONLY: &str = "\
+# Questions
+
+## Q-001 nice-to-know?
+*asked: cycle-001*
+*priority: soft*
+*answer:*
+";
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_SOFT_ONLY);
+
+    let out = run_to_string(dir.path(), false, None, false, false, true, true);
+    let v: Value = serde_json::from_str(&out).expect("json parse");
+    let row = &v.as_array().unwrap()[0];
+    assert_eq!(
+        row["state"].as_str(),
+        Some("active"),
+        "a soft-only open question must not derive a blocked state; got: {row}",
+    );
+}
+
+#[test]
+fn questions_table_topic_state_derives_blocked_for_open_hard_question() {
+    // Sibling of `questions_digest_when_no_filter` for the flat
+    // `TableRowView.topic_state` field: `--topic` (any read filter)
+    // renders the table, and the JSON `topic_state` must carry the same
+    // derived-blocked overlay as the digest's `state` field.
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
+
+    let out = run_to_string(dir.path(), false, Some("alpha"), true, false, true, true);
+    let v: Value = serde_json::from_str(&out).expect("json parse");
+    let arr = v.as_array().expect("top-level array");
+    assert_eq!(arr.len(), 1, "one open hard question row");
+    assert_eq!(
+        arr[0]["topic_state"].as_str(),
+        Some("blocked"),
+        "topic_state must derive blocked for an active topic with an open hard \
+         question; got: {arr:?}",
+    );
 }
 
 #[test]

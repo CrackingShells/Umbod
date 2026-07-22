@@ -37,10 +37,18 @@ mod gitignore;
 #[allow(dead_code)]
 mod state;
 // `topics` and `questions` are exercised via `lib.rs` and integration
-// tests; the binary's command handlers do not yet call them. Suppress
-// dead_code until the wake / ask / status handlers wire them in.
+// tests, and directly by several command handlers (`ask`, `status`,
+// `next`, `inbox-ack`, and others). `dead_code` suppression is kept
+// for symmetry with the other shared modules below.
 #[allow(dead_code)]
 mod topics;
+// Shared read-only topic-selection predicate consumed by
+// `topics::select_next_topic` and `commands::pi::next`. Exposed via
+// `lib.rs` so integration tests can drive it directly; `dead_code` is
+// suppressed for symmetry with the other shared modules pending
+// broader call-site adoption.
+#[allow(dead_code)]
+mod selection;
 #[allow(dead_code)]
 mod questions;
 #[allow(dead_code)]
@@ -261,7 +269,6 @@ fn dispatch(args: Cli) -> Result<()> {
         ),
 
         // LLM cycle
-        Command::Wake { dry_run } => commands::llm::wake(dry_run, mode, &color),
         Command::Diff { topic, from, to } => commands::llm::diff(&topic, from, to, mode, &color),
         Command::BeginCycle {
             topic,

@@ -28,8 +28,7 @@
 //! `re-cycle` semantic would be lost. Putting the timestamp on its own
 //! line preserves both the chronological audit trail (the PI sees who
 //! wrote what when) *and* the classifier's match — without touching the
-//! `state` module's public regex (which is exercised by the existing
-//! `auto_flip_classify_inbox_re_cycle` integration test).
+//! `state` module's public regex.
 //!
 //! ## Concurrency
 //!

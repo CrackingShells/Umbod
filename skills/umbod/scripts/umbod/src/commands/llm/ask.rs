@@ -29,9 +29,9 @@
 //! cycle: the topic stays `active`, the agent keeps producing the work
 //! it can do without the answer, and the open question surfaces in
 //! `umbod questions` so the PI sees it. Hard `umbod ask`
-//! preserves the legacy "cycle cannot proceed" semantic: the next
-//! `umbod wake` observes the topic as `blocked` and the agent stops
-//! until the PI fills the `*answer:*` block.
+//! preserves the legacy "cycle cannot proceed" semantic: the topic is
+//! excluded from `umbod next` selection (derived `blocked`) until the
+//! PI fills the `*answer:*` block.
 
 use std::path::Path;
 
@@ -67,8 +67,9 @@ pub struct AskOutput {
 /// cwd resolver in [`crate::commands::llm`] and pass an explicit
 /// `tempfile::tempdir()` path here. `hard` mirrors the clap flag:
 /// `false` (default) records the question as soft (cycle keeps
-/// running); `true` records it as hard so the next `umbod wake` flips
-/// the topic to `blocked`. `json` toggles the output shape: `false`
+/// running); `true` records it as hard so the topic is excluded from
+/// selection as (derived) `blocked` until answered. `json` toggles the
+/// output shape: `false`
 /// prints a single-line human summary; `true` prints a JSON object
 /// with `q_id`, `topic`, and `priority` fields.
 ///

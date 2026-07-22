@@ -272,6 +272,86 @@ fn topic_selection_deterministic_under_full_tie() {
     assert_eq!(pick.slug, "alpha");
 }
 
+// --- shared_selection_predicate success gates ------------------------------
+
+/// Write an open *hard* question (no `*priority:*` line → defaults to
+/// hard) to `slug`'s `QUESTIONS.md`.
+fn write_open_hard_question(project_root: &Path, slug: &str) {
+    let path = project_root
+        .join("__threads__")
+        .join(slug)
+        .join("QUESTIONS.md");
+    fs::write(
+        &path,
+        "# Questions\n\n## Q-001 Open hard question?\n*answer:*\n\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn topic_selection_needs_pi_review_is_never_selected_even_with_resolution_shaped_edit() {
+    // The old auto-flip preview reactivated `needs-pi-review` topics on a
+    // "resolution-shaped" PI edit (answered question / revised intent /
+    // tagged inbox re-cycle). The shared predicate removes that entirely:
+    // `needs-pi-review` stays excluded until an explicit `umbod ack`,
+    // regardless of what INTENT/INBOX/QUESTIONS look like on disk.
+    let dir = tempdir().unwrap();
+    write_status(dir.path(), "alpha", TopicState::NeedsPiReview, Priority::High);
+    // Simulate a PI edit that would have been "resolution-shaped" under
+    // the old classify_signal auto-flip: an answered question.
+    fs::write(
+        dir.path().join("__threads__").join("alpha").join("QUESTIONS.md"),
+        "# Questions\n\n## Q-001 Already answered?\n*answer:* yes\n\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("__threads__").join("alpha").join("INTENT.md"),
+        "revised intent\n",
+    )
+    .unwrap();
+
+    let topics = enumerate_topics(dir.path()).unwrap();
+    let clock = StubClock::default();
+    assert!(
+        select_next_topic(topics, &clock).is_none(),
+        "needs-pi-review must never be selected without an explicit `umbod ack`",
+    );
+}
+
+#[test]
+fn topic_selection_active_with_open_hard_question_is_excluded() {
+    // `state ∈ {Active, PiReviewed}` alone is no longer sufficient:
+    // eligibility also requires zero open *hard* questions, derived live
+    // from QUESTIONS.md rather than from a persisted `blocked` state.
+    let dir = tempdir().unwrap();
+    write_status(dir.path(), "blocked-ish", TopicState::Active, Priority::High);
+    write_open_hard_question(dir.path(), "blocked-ish");
+    write_status(dir.path(), "clear", TopicState::Active, Priority::Normal);
+
+    let topics = enumerate_topics(dir.path()).unwrap();
+    let clock = StubClock::default();
+    let pick = select_next_topic(topics, &clock)
+        .expect("the topic with no open hard questions must still be selectable");
+    assert_eq!(
+        pick.slug, "clear",
+        "the high-priority topic with an open hard question must be excluded",
+    );
+}
+
+#[test]
+fn topic_selection_pi_reviewed_with_open_hard_question_is_excluded() {
+    let dir = tempdir().unwrap();
+    write_status(dir.path(), "alpha", TopicState::PiReviewed, Priority::Normal);
+    write_open_hard_question(dir.path(), "alpha");
+
+    let topics = enumerate_topics(dir.path()).unwrap();
+    let clock = StubClock::default();
+    assert!(
+        select_next_topic(topics, &clock).is_none(),
+        "pi-reviewed with an open hard question must be excluded",
+    );
+}
+
 // --- StatusFrontmatter / ReviewCadence are still wired through Topic ------
 
 #[test]

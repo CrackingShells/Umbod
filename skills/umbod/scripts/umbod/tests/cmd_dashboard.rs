@@ -2,21 +2,24 @@
 //! cmd-pi-read).
 //!
 //! Each test arranges a temp project with one or more synthetic topics
-//! laid out under `__threads__/` (no real git repo necessary: the
-//! handlers degrade gracefully when no repo is discoverable for the
-//! auto-flip preview / recent-commits column). Tests assert on the
-//! textual / JSON shape of the rendered output via the writer-aware
-//! `_to` entry points.
+//! laid out under `__threads__/` (a real git repo is only needed for
+//! the recent-commits column and the orphan-cycle advisory tests below;
+//! the handlers degrade gracefully when no repo is discoverable
+//! otherwise). Tests assert on the textual / JSON shape of the rendered
+//! output via the writer-aware `_to` entry points.
 
 use std::fs;
 use std::path::Path;
 
+use git2::Repository;
 use serde_json::Value;
 use tempfile::tempdir;
 use umbod::cli::OutputMode;
 use umbod::commands::pi::show::run_show_to;
 use umbod::commands::pi::status::run_status_to;
+use umbod::cycles::{create_cycle_dir, write_cycle_files, FinishCycleArgs, Outcome};
 use umbod::state::{write_stall_counter, Priority, ReviewCadence, StatusFrontmatter, TopicState};
+use umbod::topics::enumerate_topics;
 use umbod::ux::color::{detect_for_writer, ColorConfig};
 
 /// Lay out a synthetic topic at `<root>/__threads__/<slug>/` with the
@@ -99,6 +102,40 @@ fn run_status_to_string(
     let mut buf: Vec<u8> = Vec::new();
     run_status_to(root, detailed, mode, &color, &mut buf).expect("status must succeed");
     String::from_utf8(buf).expect("status output must be utf-8")
+}
+
+/// Init a bare git repo at `dir` with a usable `user.*` config, for
+/// tests that need `detect_orphan_cycle` (via a discoverable repo) to
+/// see real cycle tags (or their absence).
+fn init_repo(dir: &Path) -> Repository {
+    let repo = Repository::init(dir).expect("init");
+    let mut cfg = repo.config().expect("config");
+    cfg.set_str("user.name", "umbod-test").unwrap();
+    cfg.set_str("user.email", "umbod-test@invalid.local").unwrap();
+    repo
+}
+
+/// Write a finalized (HANDOFF/WORKLOG/ARTIFACTS) cycle dir for `slug`
+/// at cycle `n`, without stamping the `cycle/<slug>/<n>` tag — this is
+/// exactly the on-disk shape `detect_orphan_cycle` flags as an orphan.
+fn finalize_cycle_without_tag(root: &Path, slug: &str, n: u32) {
+    let topic = enumerate_topics(root)
+        .unwrap()
+        .into_iter()
+        .find(|t| t.slug == slug)
+        .expect("topic enumerable");
+    create_cycle_dir(&topic, n).unwrap();
+    let worklog = root.join("wl.md");
+    fs::write(&worklog, "trail\n").unwrap();
+    let empty: Vec<String> = Vec::new();
+    let args = FinishCycleArgs {
+        next_decision: "decide",
+        artifacts: &empty,
+        roadmap_refs: &empty,
+        worklog_file: &worklog,
+        outcome: Outcome::Open,
+    };
+    write_cycle_files(&topic, n, args).unwrap();
 }
 
 fn run_show_to_string(root: &Path, slug: &str, json: bool) -> String {
@@ -380,5 +417,53 @@ fn cmd_status_llm_is_nonempty_contains_slug_and_no_ansi() {
     assert!(
         !out.contains('\x1b'),
         "LLM status output must not contain ANSI escapes; got: {out:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Orphan-cycle advisory (re-homed from the retired `umbod wake`; see the
+// `retire_wake_autoflip` roadmap leaf)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cmd_status_surfaces_orphan_cycle_advisory() {
+    let dir = tempdir().unwrap();
+    let _repo = init_repo(dir.path());
+    make_topic(dir.path(), "orphaned", &default_status("orphaned", TopicState::Active));
+    // Finalize cycle-000 on disk but never stamp its `cycle/orphaned/0`
+    // tag — exactly the crash-recovery shape `detect_orphan_cycle` flags.
+    finalize_cycle_without_tag(dir.path(), "orphaned", 0);
+
+    let buf = run_status_to_string(dir.path(), false, false, true);
+    assert!(
+        buf.contains("orphaned") && buf.contains("cycle-000"),
+        "expected an orphan-cycle advisory naming the topic and cycle; got: {buf}"
+    );
+    assert!(
+        buf.contains("begin-cycle --resume") || buf.contains("--abort-prior"),
+        "expected the advisory to point at the recovery path; got: {buf}"
+    );
+}
+
+#[test]
+fn cmd_status_no_orphan_advisory_when_latest_cycle_is_tagged() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo(dir.path());
+    make_topic(dir.path(), "clean", &default_status("clean", TopicState::Active));
+    finalize_cycle_without_tag(dir.path(), "clean", 0);
+
+    // Stamp the tag this time — no orphan.
+    let sig = repo.signature().unwrap();
+    let tree_oid = repo.treebuilder(None).unwrap().write().unwrap();
+    let tree = repo.find_tree(tree_oid).unwrap();
+    let oid = repo
+        .commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
+        .unwrap();
+    umbod::git_ops::tag_cycle(&repo, "clean", 0, oid).unwrap();
+
+    let buf = run_status_to_string(dir.path(), false, false, true);
+    assert!(
+        !buf.contains("unsealed cycle"),
+        "no orphan advisory expected once the cycle is tagged; got: {buf}"
     );
 }

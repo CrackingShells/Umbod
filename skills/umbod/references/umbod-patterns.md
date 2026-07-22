@@ -11,7 +11,7 @@ verb), see `../scripts/umbod/docs/cli.md`. For ordering rationale see
 ## Contents
 
 - 0. Agent identity setup (declare who you are, each session)
-- 1. I just woke up
+- 1. Starting a cycle
 - 2. I have a question for the PI
 - 3. I am consuming PI signals (INBOX-ack)
 - 4. I am done with the cycle
@@ -29,7 +29,7 @@ don't set it, commits silently succeed under the neutral synthetic
 `umbod <umbod@invalid.local>` identity and mislabel your work — nothing
 warns you. That silent success is exactly why this step gets skipped.
 
-The commands live at the top of the `umbod wake` block in §1 — run them
+The commands live at the top of the `umbod next` block in §1 — run them
 there, first thing, as line 1 of every cycle. The rules that make it
 reliable:
 
@@ -47,10 +47,12 @@ See `git-discipline.md` §3 and `../scripts/umbod/docs/cli.md`
 ("Commit authorship") for the full resolution precedence and the
 `--author` override flag.
 
-## 1. I just woke up
+## 1. Starting a cycle
 
-The machine spine of every cycle, top to bottom. `wake` returns the manifest
-paths; read them in the order returned, then derive your plan.
+The machine spine of every cycle, top to bottom. `next` returns the
+selected topic slug — nothing else; the manifest lives at fixed
+conventional paths under that topic's directory. Read them in the order
+below, then derive your plan.
 
 ```bash
 # FIRST, before anything else, every session: declare who you are so cycle
@@ -59,21 +61,19 @@ paths; read them in the order returned, then derive your plan.
 git config --local umbod.agent.name  "<your own model/agent name>"   # e.g. Claude Opus 4.8
 git config --local umbod.agent.email "<your endpoint's no-reply>"    # Claude → noreply@anthropic.com
 
-# Pick a topic and emit the wake-up manifest paths (deterministic).
-umbod wake --json
-# → { "topic": "<slug>", "branch": "topic/<slug>",
-#     "manifest_paths": [ ".../STATUS.md",
-#                         ".../INTENT.md",
-#                         ".../QUESTIONS.md",
-#                         ".../INBOX.md",
-#                         ".../cycles/cycle-(N-1)/HANDOFF.md",
-#                         ... ],
-#     "inbox": [ { "id": "<sha256>", "preview": "...", "full_text": "..." }, ... ],
-#     "auto_flips": [ ... ] }
+# Pick a topic. Pure and read-only: no STATUS mutation, no checkout, no
+# manifest in the payload.
+umbod next --json
+# → { "winner": "<slug or null>", "chosen": "<slug or null>" }
+# (--explain additionally populates "trace"/"ranking": per-candidate
+# state, priority, and excluded_reason — null when eligible)
 
-# Read the manifest paths IN THE ORDER RETURNED. STATUS first, INTENT
-# second, QUESTIONS third, INBOX fourth — the order is bounded so
-# cycles are replayable. Do not skip ahead, do not re-read out of order.
+# If winner is null, exit cleanly — no eligible topic this cycle.
+
+# Read the manifest at __threads__/<slug>/, IN THIS ORDER: STATUS.md,
+# INTENT.md, QUESTIONS.md, INBOX.md, then cycles/cycle-(N-1)/{HANDOFF,
+# WORKLOG}.md if a prior cycle exists — the order is bounded so cycles
+# are replayable. Do not skip ahead, do not re-read out of order.
 
 # Get the precise diff of PI edits since the previous cycle's snapshot.
 umbod diff <slug>
@@ -81,7 +81,10 @@ umbod diff <slug>
 # Supersedes any guesswork from mtimes.
 
 # Open the cycle directory + take the content snapshot the next cycle
-# will diff against. Refuses if HEAD is not on topic/<slug>.
+# will diff against. Checks out topic/<slug> if HEAD is not already
+# there (refuses only on a dirty tracked tree). Prints the cycle number,
+# branch, and manifest_paths — the same per-topic file list above,
+# resolved to absolute paths, as a record of exactly what was snapshotted.
 umbod begin-cycle <slug>
 ```
 
@@ -104,24 +107,27 @@ the PI has to hunt the report to find what needs review. See
 umbod ask <slug> "Concentration range for the binding assay?"
 # → ✓ ask: Q-004 (soft) appended to topic `<slug>`.
 
-# Hard: cycle-blocking. Records the question AND `umbod wake` will
-# observe the topic as `blocked` next time (auto-flip predicate counts
-# only hard open Qs). Pair with --outcome blocked-on-questions at
-# end-of-cycle.
+# Hard: cycle-blocking in effect, though never in STATUS. Records the
+# question, and `umbod next` will exclude the topic next time — the
+# eligibility predicate derives the exclusion from the count of open
+# hard Qs; it never writes a `blocked` state. Pair with --outcome
+# blocked-on-questions at end-of-cycle.
 umbod ask <slug> "Is the disulfide pattern even correct?" --hard
 # → ✓ ask: Q-005 (hard) appended to topic `<slug>`.
 ```
 
-The forward `active → blocked` and reverse `blocked → active` edges are
-both wake-time content-derived from `count_open_hard_questions`. STATUS.md's
-`state` field is a cached projection refreshed on every wake; you never
-write it directly.
+The "blocked" exclusion reason is **derived**, not a STATUS field:
+`umbod next` and the `show`/`questions` displays recompute it from
+`count_open_hard_questions` on every call (`folder-spec.md` §5).
+STATUS.md's persisted `state` never becomes `blocked` — nothing in the
+current CLI writes that variant — so do not expect to see it there or
+write it yourself; the derived overlay is selection- and display-only.
 
 ## 3. I am consuming PI signals (INBOX-ack)
 
-PI INBOX entries carry SHA-256 ids visible in `wake --json` and
-`show --json` output (and the human form of `show` prints `[ID <7hex>…]`
-prefixes). Pass the full 64-char hex digest of each entry you consumed.
+PI INBOX entries carry SHA-256 ids visible in `umbod show --json` output
+(and the human form of `show` prints `[ID <7hex>…]` prefixes). Pass the
+full 64-char hex digest of each entry you consumed.
 
 ```bash
 # Inspect what is in the inbox right now.
@@ -141,8 +147,8 @@ umbod inbox-ack <slug> --items dc6a9a68624dbeca7f879a7a2a78e491317dbb93be07391af
 
 Ids are the lowercase 64-char SHA-256 hex of the entry's *normalized text*
 (leading/trailing whitespace stripped). The same `entry_digest` function
-backs both surfacing (`wake`/`show`) and verification (`inbox-ack`), so the
-ids you see are the ids the CLI accepts — no transformation needed.
+backs both surfacing (`show`) and verification (`inbox-ack`), so the ids
+you see are the ids the CLI accepts — no transformation needed.
 
 ## 4. I am done with the cycle
 
@@ -192,8 +198,10 @@ umbod finish-cycle <slug> \
     --worklog /tmp/worklog-<slug>-cycle-NNN.md
 
 # A hard question is open and the cycle cannot proceed. Pair with
-# `umbod ask --hard` (see §2). STATUS → blocked; auto-flips back to
-# active when every hard Q has a non-empty *answer:* block.
+# `umbod ask --hard` (see §2). STATUS → needs-pi-review, never `blocked`
+# (nothing writes that state). The PI must `umbod ack` before `umbod
+# next` selects the topic again, and it stays excluded (derived, see
+# folder-spec.md §5) until the hard question is also answered.
 umbod finish-cycle <slug> \
     --outcome blocked-on-questions \
     --next-decision "answer Q-005, Q-007 in QUESTIONS.md" \
@@ -249,24 +257,26 @@ takes a fresh snapshot from the current PI files and proceeds normally.
 ## 7. The PI ecosystem (brief awareness map)
 
 These exist; the PI invokes them between cycles. **The agent never invokes
-any of these.** They are listed here only so the agent recognises the
-commands when they appear in commit logs, terminal output, or PI-side
-documentation. For canonical detail see `../scripts/umbod/docs/cli.md`.
+any of these** (§1's `umbod next` is the one selection-family command the
+agent *does* run itself — it is read-only, so the PI may also run it to
+preview the same prediction; it is deliberately not listed below). The
+rest are listed here only so the agent recognises the commands when they
+appear in commit logs, terminal output, or PI-side documentation. For
+canonical detail see `../scripts/umbod/docs/cli.md`.
 
 | Command | Audience | Why it exists |
 |---|---|---|
 | `umbod init <slug>` | PI | Scaffolds a new topic, cuts `topic/<slug>` from the PI working branch (default `main`; configurable via `umbod.pi.branch`). |
-| `umbod pause <slug>` | PI | Parks an active topic so it is skipped on `wake`. |
+| `umbod pause <slug>` | PI | Parks an active topic so `umbod next` excludes it. |
 | `umbod resume <slug>` | PI | Re-enters a `paused` or `stalled` topic. |
 | `umbod reopen <slug> --confirm` | PI | Re-enters a `closed` topic; `--confirm` gates accidents. |
 | `umbod close <slug>` | PI | Marks done; merges `topic/<slug>` `--no-ff` into the PI working branch. |
-| `umbod priority <slug> <high\|normal\|low>` | PI | Adjusts wake-time ranking. |
-| `umbod ack <slug>` | PI | "I reviewed, looks good, continue" — sets `needs-pi-review → pi-reviewed` (wake-eligible like `active`, consumed back to `active` at `begin-cycle`) without forcing a content edit. |
+| `umbod priority <slug> <high\|normal\|low>` | PI | Adjusts `umbod next`'s ranking. |
+| `umbod ack <slug>` | PI | "I reviewed, looks good, continue" — sets `needs-pi-review → pi-reviewed` (selection-eligible like `active`, consumed back to `active` at `begin-cycle`) without forcing a content edit. The only way a `needs-pi-review` topic becomes eligible again. |
 | `umbod inbox <slug> --append "..."` | PI | Atomic append to INBOX.md. |
 | `umbod status` | PI | Per-topic dashboard ("morning-coffee command"). |
-| `umbod show <slug>` | Shared | Full topic detail (state, last cycle, open Qs, branch, recent commits). The agent reads this at wake; the PI reads it during review. |
+| `umbod show <slug>` | Shared | Full topic detail (state, last cycle, open Qs, branch, recent commits). The agent reads this during the manifest step (§1); the PI reads it during review. |
 | `umbod questions` | Shared | Cross-topic question dashboard and in-place answer writer. Bare invocation shows the digest (per-topic open Qs + next_decision). Any read flag switches to a filtered flat table. Write mode: `--topic <t> --id <Q-NNN> --answer "..."` writes the answer atomically (auto-signs `— PI, <date>`); `--overwrite` replaces; `--append` adds a line below. |
-| `umbod next [--explain]` | PI | Predicts which topic the LLM will pick next wake. |
 | `umbod validate [--fix]` | PI | Sanity-check or repair every topic. |
 | `umbod repair <slug>` | PI | Repair one topic's STATUS frontmatter. |
 | `umbod log <slug> [--cycle N]` | Shared | Render a cycle's WORKLOG/HANDOFF without filesystem nav. |
@@ -274,13 +284,13 @@ documentation. For canonical detail see `../scripts/umbod/docs/cli.md`.
 
 The asymmetry is load-bearing: the PI steers the topic between cycles
 through these commands and through editing the four PI files (INTENT,
-INBOX, QUESTIONS, STATUS); the agent reads the result on next wake and
-reacts. The agent never reaches across the boundary.
+INBOX, QUESTIONS, STATUS); the agent reads the result at the start of its
+next cycle and reacts. The agent never reaches across the boundary.
 
 ## See also
 
 - `cycle-protocol.md` — the 6-step ordering discipline these incantations slot into
-- `folder-spec.md` — `__threads__/<slug>/` schema, FSM, auto-flip rules, role asymmetry
+- `folder-spec.md` — `__threads__/<slug>/` schema, FSM, selection eligibility, role asymmetry
 - `honesty-contract.md` — claim-tagging, outcome discipline, escalation triggers, the steering-question anti-pattern
 - `verifier-mandate.md` — the verifier sub-agent dispatch contract that runs before every `finish-cycle`
 - `git-discipline.md` — branches, runtime worktrees, `cycle/<slug>/NNN` tags, the pre-commit hook
