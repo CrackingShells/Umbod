@@ -217,7 +217,7 @@ pub fn run_next_to<W: std::io::Write>(
     let traces: Vec<CandidateTrace> = topics.iter().map(build_trace).collect();
 
     // The winner is computed by the same shared, single-sourced ranking
-    // pipeline `umbod wake` uses (`selection::select_ranked` via
+    // pipeline as [`pick_winner`] below (`selection::select_ranked` via
     // `topics::select_next_topic`) — not re-derived from the trace rows.
     let winner = pick_winner(topics.clone());
     let view = build_next_view(&traces, winner.as_deref(), explain);
@@ -265,9 +265,10 @@ fn build_trace(topic: &Topic) -> CandidateTrace {
 
 /// Adapter feeding the production cycle-mtime probe to
 /// [`crate::selection::select_ranked`] (via [`select_next_topic`]).
-/// Mirrors `commands::llm::wake::FsCycleClock` — kept as its own
-/// one-line impl here rather than shared, since it is a trivial
-/// filesystem-probe adapter, not selection business logic.
+/// Historically mirrored the now-retired `wake` command's
+/// `FsCycleClock` — kept as its own one-line impl here rather than
+/// shared, since it is a trivial filesystem-probe adapter, not
+/// selection business logic.
 struct FsCycleClock;
 
 impl CycleClock for FsCycleClock {
@@ -278,7 +279,7 @@ impl CycleClock for FsCycleClock {
 
 /// Determine the winner among `topics` via the single shared selection
 /// pipeline ([`crate::selection::select_ranked`], through
-/// [`select_next_topic`]) — the same one `umbod wake` uses.
+/// [`select_next_topic`]).
 fn pick_winner(topics: Vec<Topic>) -> Option<String> {
     select_next_topic(topics, &FsCycleClock).map(|t| t.slug)
 }

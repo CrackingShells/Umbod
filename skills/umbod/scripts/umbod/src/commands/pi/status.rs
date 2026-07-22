@@ -6,7 +6,7 @@
 //! and threshold — never a glyph). Also surfaces a cross-topic
 //! orphan-cycle advisory (see [`orphan_advisories`]) — the "latest
 //! on-disk cycle is untagged" heads-up that used to live only in the
-//! now-retired `umbod wake`.
+//! now-retired `wake` command.
 //!
 //! Pure read-side. The handler does not mutate STATUS.
 
@@ -363,10 +363,10 @@ fn build_status_view(project_root: &Path, detailed: bool) -> Result<StatusView> 
 /// Build one advisory line per topic whose latest on-disk cycle lacks
 /// its `cycle/<slug>/<NNN>` tag.
 ///
-/// Mirrors the pre-retirement `umbod wake` orphan-advisory relocation:
-/// detection still happens (now in `status`), so the PI sees the same
-/// "recover with begin-cycle --resume or --abort-prior" heads-up
-/// without a dedicated `wake` command. Failures from
+/// Mirrors the pre-retirement `wake` command's orphan-advisory
+/// relocation: detection still happens (now in `status`), so the PI
+/// sees the same "recover with begin-cycle --resume or --abort-prior"
+/// heads-up without a dedicated `wake` command. Failures from
 /// [`detect_orphan_cycle`] degrade to "no advisory for this topic"
 /// rather than a hard error — `status` is a best-effort dashboard.
 fn build_orphan_advisories(topics: &[Topic], repo: &Repository) -> Vec<String> {

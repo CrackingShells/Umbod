@@ -30,15 +30,15 @@
 //! The orphan-cycle check ([`check_orphan_cycles`]) was relocated the
 //! same way: it remains a useful predicate (consumed by
 //! [`crate::commands::llm::begin_cycle::run_begin_cycle`] for the
-//! refuse-on-orphan path and by [`crate::commands::llm::wake`] as a
+//! refuse-on-orphan path and by [`crate::commands::pi::status`] as a
 //! one-line advisory), but the *pre-commit hook* no longer fires it.
 //! The hook used to reject every mid-cycle commit on `topic/<slug>`
 //! because an in-progress `cycle-NNN/` directory is structurally
 //! untagged until `finish-cycle` stamps it — the hook treated the
 //! legitimate working state as a violation, forcing `--no-verify`.
-//! Detection still happens (via `wake`); recovery still happens (via
-//! `begin-cycle --resume` / `abort-cycle`); only the hook-level block
-//! was removed.
+//! Detection still happens (via `umbod status`); recovery still
+//! happens (via `begin-cycle --resume` / `abort-cycle`); only the
+//! hook-level block was removed.
 //!
 //! The `--fix` design contract is **intentionally narrow** (R01 §"--fix
 //! is intentionally narrow"): only schema-level repairs that re-emit
@@ -629,8 +629,8 @@ pub struct ValidationReport {
     /// Number of primitive checks executed (always 7 in the current
     /// hook-side taxonomy: status, questions, intent, pi-files,
     /// cycle-immutability, tagged-cycle-staged, intent-write-on-topic).
-    /// The orphan-cycle predicate was relocated to `wake` / `begin-cycle`;
-    /// it does not contribute to the count here.
+    /// The orphan-cycle predicate was relocated to `status` /
+    /// `begin-cycle`; it does not contribute to the count here.
     pub checks_run: u32,
 }
 
@@ -688,7 +688,7 @@ pub type ValidateResult<T> = std::result::Result<T, ValidateError>;
 /// hook ran this in every commit and rejected the structural in-progress
 /// state of every open cycle (`cycle-NNN/` exists, tag not yet stamped),
 /// forcing `--no-verify`. Detection remains available — `begin-cycle`
-/// uses it to refuse the resume path, and `wake` surfaces a one-line
+/// uses it to refuse the resume path, and `status` surfaces a one-line
 /// advisory.
 ///
 /// The staged-paths check is *additive* to the post-hoc immutability

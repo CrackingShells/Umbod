@@ -1,4 +1,4 @@
-//! Topic enumeration, ranking, and selection for `umbod wake` and `umbod status`.
+//! Topic enumeration, ranking, and selection for `umbod next` and `umbod status`.
 //!
 //! A *topic* is an umbod unit of work persisted as a directory
 //! `<project_root>/__threads__/<slug>/`. The four PI-owned files
@@ -14,7 +14,7 @@
 //!   semantics" — every mutator under a per-topic advisory lock).
 //! - [`clear_inbox`] — atomic truncate, optionally archiving the old
 //!   contents to a path under the cycle directory.
-//! - [`select_next_topic`] — pure ranking function for `umbod wake` (Step 3).
+//! - [`select_next_topic`] — pure ranking function for `umbod next` (Step 3).
 //!
 //! `_errands/` is treated as a normal topic per the design plan: nothing in
 //! this module special-cases it.
@@ -407,7 +407,7 @@ pub fn clear_inbox(topic: &Topic, archived_to: Option<&Path>) -> TopicsResult<St
 /// per R01's "no cached fields" rule. The concrete implementation lives
 /// in `module_cycles` (later leaf); this trait lets [`select_next_topic`]
 /// be unit-testable in isolation by accepting a stub.
-// TRAIT_OBJECT: ranking takes `&dyn CycleClock` so `umbod wake` can pass
+// TRAIT_OBJECT: ranking takes `&dyn CycleClock` so `umbod next` can pass
 // the production implementation while tests pass a deterministic stub
 // without touching the filesystem. Static dispatch via a generic
 // parameter would force every caller of `select_next_topic` to be
