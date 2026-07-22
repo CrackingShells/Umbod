@@ -286,8 +286,11 @@ Parsing rules:
 | Authoring discipline | LLM asks via `umbod ask`. PI answers via `umbod questions --answer` (or hand-edits as a fallback). LLM never edits an existing question. Pass `--overwrite` to replace an existing answer; `--append` to add a follow-up line below. |
 | Validation | `umbod validate` flags missing Q-ID, duplicate ID, missing `*asked:*` or `*answer:*` lines. |
 
-Open questions hard-block the topic: `umbod begin-cycle` refuses to start
-a new cycle until every open Q is answered or escalated.
+Open hard questions exclude the topic from `umbod next` selection (§4–5)
+— they do not gate `umbod begin-cycle` directly. `begin-cycle` has no
+open-question check of its own; it trusts that `next` already filtered
+on this, so the only way to reach `begin-cycle` with an open hard
+question outstanding is to bypass `next` and pass the topic explicitly.
 
 ## 7. INBOX.md format
 
