@@ -3,6 +3,12 @@
 All notable changes to the `umbod` skill are documented here.
 Only commits that touch `skills/umbod/` (the crate source and skill docs) are included.
 
+## [Unreleased]
+
+### BREAKING CHANGES
+
+- *(umbod-cli)* Remove `umbod wake`. Topic selection is now `umbod next` (read-only preview) → `umbod begin-cycle <topic>`, which performs the checkout and prints the manifest paths that `wake` used to emit. Reactivating a `needs-pi-review` topic now requires an explicit `umbod ack` — there is no more file-signal auto-reactivation. Blocked-ness is derived live from open hard questions at selection/render time (`umbod next`, `umbod show`, `umbod questions`) instead of being persisted as `state: blocked`. The orphan-cycle advisory `wake` used to print now appears in `umbod status`.
+
 ## [0.5.4] - 2026-07-11
 
 ### Bug Fixes
