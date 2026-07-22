@@ -428,7 +428,12 @@ pub trait CycleClock {
 ///   which is consistent with "treat absent as ancient" — but
 ///   first-cycle topics already win on the second key so this only
 ///   tiebreaks within the established-tier slice).
-fn rank_key(topic: &Topic, clock: &dyn CycleClock) -> (u8, u8, SystemTime) {
+///
+/// `pub(crate)` (rather than private) so [`crate::selection::select_ranked`]
+/// can reuse the exact same tuple — the ranking key is unchanged by the
+/// `shared_selection_predicate` consolidation; only the eligibility
+/// filter that runs before this sort moved into `crate::selection`.
+pub(crate) fn rank_key(topic: &Topic, clock: &dyn CycleClock) -> (u8, u8, SystemTime) {
     let priority_rank = match topic.status.priority {
         Priority::High => 0u8,
         Priority::Normal => 1u8,
@@ -444,31 +449,20 @@ fn rank_key(topic: &Topic, clock: &dyn CycleClock) -> (u8, u8, SystemTime) {
 /// Pick the next topic the LLM will work on, per R01's ranking algorithm.
 ///
 /// Steps (matching the design plan §"Topic selection"):
-/// 1. Filter to wake-eligible states: `active` and `pi-reviewed`. The
-///    latter is a topic the PI acked (`umbod ack`) — picked up like
-///    `active` and consumed back to `active` at begin-cycle. Auto-flips
-///    are assumed to have run *before* this function — `select_next_topic`
-///    is pure ranking.
+/// 1. Filter to eligible topics via [`crate::selection::topic_eligibility`]:
+///    `active` and `pi-reviewed` states with zero open hard questions.
+///    The latter is a topic the PI acked (`umbod ack`) — picked up like
+///    `active` and consumed back to `active` at begin-cycle.
 /// 2. Sort by priority (High > Normal > Low).
 /// 3. Within each priority tier, first-cycle topics (no `cycles/` dir)
 ///    win the tiebreak.
 /// 4. Within the established slice, oldest `last_cycle_at` wins.
 ///
-/// Returns `None` iff zero topics are wake-eligible.
+/// Delegates to [`crate::selection::select_ranked`] — the single shared
+/// predicate also used by `commands::pi::next` — so eligibility is
+/// computed in exactly one place (`shared_selection_predicate`
+/// consolidation). Returns `None` iff zero topics are eligible.
 #[must_use]
 pub fn select_next_topic(topics: Vec<Topic>, clock: &dyn CycleClock) -> Option<Topic> {
-    let mut active: Vec<Topic> = topics
-        .into_iter()
-        .filter(|t| {
-            matches!(
-                t.status.state,
-                state::TopicState::Active | state::TopicState::PiReviewed
-            )
-        })
-        .collect();
-    // Stable sort preserves enumeration order (slug-sorted) as the final
-    // tiebreak for fully-equal keys, which keeps `umbod wake` output
-    // deterministic across runs.
-    active.sort_by_key(|t| rank_key(t, clock));
-    active.into_iter().next()
+    crate::selection::select_ranked(topics, clock)
 }

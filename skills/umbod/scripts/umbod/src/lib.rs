@@ -13,6 +13,12 @@ pub mod state;
 #[path = "topics.rs"]
 pub mod topics;
 
+/// Shared read-only topic-selection predicate consumed by
+/// `topics::select_next_topic` and `commands::pi::next`. See
+/// `src/selection.rs` module docs.
+#[path = "selection.rs"]
+pub mod selection;
+
 #[path = "questions.rs"]
 pub mod questions;
 
