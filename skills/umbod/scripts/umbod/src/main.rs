@@ -41,6 +41,13 @@ mod state;
 // dead_code until the wake / ask / status handlers wire them in.
 #[allow(dead_code)]
 mod topics;
+// Shared read-only topic-selection predicate consumed by
+// `topics::select_next_topic` and `commands::pi::next`. Exposed via
+// `lib.rs` so integration tests can drive it directly; `dead_code` is
+// suppressed for symmetry with the other shared modules pending
+// broader call-site adoption.
+#[allow(dead_code)]
+mod selection;
 #[allow(dead_code)]
 mod questions;
 #[allow(dead_code)]
