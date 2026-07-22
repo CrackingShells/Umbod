@@ -3,7 +3,10 @@
 //! Renders one row per topic with: state, priority, last-cycle outcome,
 //! open-question count, escalation flag, age since the most recent PI
 //! signal, and the stall-counter status (coloured words at threshold-1
-//! and threshold — never a glyph).
+//! and threshold — never a glyph). Also surfaces a cross-topic
+//! orphan-cycle advisory (see [`orphan_advisories`]) — the "latest
+//! on-disk cycle is untagged" heads-up that used to live only in the
+//! now-retired `umbod wake`.
 //!
 //! Pure read-side. The handler does not mutate STATUS.
 
@@ -12,10 +15,11 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use anyhow::{Context as _, Result};
+use git2::Repository;
 use serde::Serialize;
 
 use crate::cli::OutputMode;
-use crate::cycles::{cycle_dir_path, latest_cycle, validate_handoff, HandoffFrontmatter};
+use crate::cycles::{cycle_dir_path, detect_orphan_cycle, latest_cycle, validate_handoff, HandoffFrontmatter};
 use crate::questions::count_open;
 use crate::state::{read_stall_counter, Priority, ReviewCadence, StatusFrontmatter, TopicState};
 use crate::topics::{enumerate_topics, Topic};
@@ -85,13 +89,23 @@ pub struct StatusRowView {
 /// Complete typed view of the `umbod status` dashboard.
 ///
 /// This is the single source of truth for all three output modes:
-/// - `--json`: `serde_json::to_string_pretty(&view)` — schema unchanged.
+/// - `--json`: `serde_json::to_string_pretty(&view.rows)` — the
+///   top-level JSON contract stays a plain array of rows (see
+///   [`run_status_to_writer`]); `orphan_advisories` is a human/LLM-only
+///   presentation addition and is not part of the JSON wire shape.
 /// - `--format human`: [`StatusView::to_document`] → [`HumanRenderer`].
 /// - `--format llm`: [`StatusView::to_document`] → [`LlmRenderer`].
 #[derive(Debug, Clone, Serialize)]
 pub struct StatusView {
     /// One row per topic, in enumeration order.
     pub rows: Vec<StatusRowView>,
+    /// Cross-topic orphan-cycle advisories: one line per topic whose
+    /// latest on-disk `cycles/cycle-NNN/` dir lacks its
+    /// `cycle/<slug>/<NNN>` tag (see [`crate::cycles::detect_orphan_cycle`]).
+    /// Empty when no topic has an orphan cycle, or when no git
+    /// repository is discoverable (best-effort: a missing repo is not
+    /// fatal for `status`).
+    pub orphan_advisories: Vec<String>,
 }
 
 impl StatusView {
@@ -223,6 +237,12 @@ impl StatusView {
             }
         }
 
+        // Cross-topic orphan-cycle advisories, one paragraph per topic
+        // with an untagged latest on-disk cycle.
+        for advisory in &self.orphan_advisories {
+            doc.push(Block::Paragraph(advisory.clone()));
+        }
+
         doc
     }
 }
@@ -331,7 +351,36 @@ fn build_status_view(project_root: &Path, detailed: bool) -> Result<StatusView> 
         rows.push(build_row_view(topic, now, detailed)?);
     }
 
-    Ok(StatusView { rows })
+    // Best-effort repository handle for the orphan-cycle advisory. A
+    // missing git repo is not fatal for `status` — the advisory list
+    // simply collapses to empty.
+    let repo = Repository::discover(project_root).ok();
+    let orphan_advisories = repo.map_or_else(Vec::new, |repo| build_orphan_advisories(&topics, &repo));
+
+    Ok(StatusView { rows, orphan_advisories })
+}
+
+/// Build one advisory line per topic whose latest on-disk cycle lacks
+/// its `cycle/<slug>/<NNN>` tag.
+///
+/// Mirrors the pre-retirement `umbod wake` orphan-advisory relocation:
+/// detection still happens (now in `status`), so the PI sees the same
+/// "recover with begin-cycle --resume or --abort-prior" heads-up
+/// without a dedicated `wake` command. Failures from
+/// [`detect_orphan_cycle`] degrade to "no advisory for this topic"
+/// rather than a hard error — `status` is a best-effort dashboard.
+fn build_orphan_advisories(topics: &[Topic], repo: &Repository) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for topic in topics {
+        if let Ok(Some(n)) = detect_orphan_cycle(topic, repo) {
+            out.push(format!(
+                "note: {slug} has an open cycle-{n:03} dir from a prior unsealed cycle; \
+                 recover with begin-cycle --resume or --abort-prior",
+                slug = topic.slug,
+            ));
+        }
+    }
+    out
 }
 
 /// Build one [`StatusRowView`] for `topic`.
