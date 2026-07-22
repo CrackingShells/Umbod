@@ -15,7 +15,7 @@
 **Implementation Logic**:
 Create a small read-only module (e.g. `src/selection.rs`) exposing `topic_eligibility(topic, repo) -> Eligibility` and `select_ranked(topics, clock) -> Option<&Topic>`. Eligibility is: eligible iff `state ∈ {Active, PiReviewed}` AND `state::count_open_hard_questions(root) == 0`; otherwise excluded with a reason — `needs-pi-review` → "run `umbod ack`"; open hard Q → "blocked: N open hard question(s)" (derived, not a persisted state); `paused`/`stalled`/`closed` → their respective reasons. Ranking key unchanged: `(priority, first-cycle bump, last-cycle mtime)`. **Remove the `needs-pi-review → active` `is_resolution_shaped()` reactivation entirely.** Point `topics::select_next_topic` (`src/topics.rs:444-474`) at this predicate.
 **Deliverables**: `src/selection.rs` (`Eligibility` enum, `topic_eligibility`, `select_ranked`); `src/topics.rs::select_next_topic` delegating to `selection`.
-**Consistency Checks**: `cd skills/umbod/scripts/umbod && cargo test --release selection topic_selection` (expected: PASS)
+**Consistency Checks**: `cd skills/umbod/scripts/umbod && cargo test --release selection` (expected: PASS)
 **Commit**: `refactor(umbod-selection): consolidate read-only eligibility predicate`
 
 ## Step 2: Route `umbod next` through the shared predicate
