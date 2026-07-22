@@ -416,9 +416,9 @@ fn relax_readonly(dir: &Path) {
 /// and `summary` are forwarded to [`format_message`] to build the commit
 /// header.
 ///
-/// `pub(crate)` so other `llm` command handlers (e.g. `wake`'s
-/// auto-flip persistence) can reuse the same durable-commit primitive
-/// rather than re-implementing the stage/tree/commit sequence.
+/// `pub(crate)` so other `llm` command handlers can reuse the same
+/// durable-commit primitive rather than re-implementing the
+/// stage/tree/commit sequence.
 ///
 /// libgit2 commits do not run hooks; this matches the bypass used
 /// throughout the `llm` command family for cycle-boundary commits.

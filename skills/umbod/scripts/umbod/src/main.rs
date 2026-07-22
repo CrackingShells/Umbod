@@ -268,7 +268,6 @@ fn dispatch(args: Cli) -> Result<()> {
         ),
 
         // LLM cycle
-        Command::Wake { dry_run } => commands::llm::wake(dry_run, mode, &color),
         Command::Diff { topic, from, to } => commands::llm::diff(&topic, from, to, mode, &color),
         Command::BeginCycle {
             topic,

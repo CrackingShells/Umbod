@@ -2,14 +2,14 @@
 //!
 //! Single source of truth for "is this topic eligible for the next
 //! cycle, and if not, why". Consumed by [`crate::topics::select_next_topic`]
-//! (the ranking pipeline used by `umbod wake`) and by
+//! (the ranking pipeline used by topic selection) and by
 //! [`crate::commands::pi::next`] (the read-only `umbod next` preview +
 //! trace). Before this module existed the eligibility/flip logic was
-//! triplicated across `state::auto_flip`, `commands::pi::next`, and
-//! `commands::pi::status`; this module is the one place `topics` and
-//! `next` compute it going forward (`state::auto_flip` and
-//! `commands::pi::status::preview_next_flips` still exist for `umbod
-//! wake` / `umbod status` — a later roadmap leaf retires them).
+//! triplicated across the (now-retired) state-machine auto-flip engine,
+//! `commands::pi::next`, and `commands::pi::status`; this module is the
+//! one place `topics` and `next` compute it going forward. The
+//! state-machine auto-flip engine and its `status`-side preview have
+//! since been retired (see the `retire_wake_autoflip` roadmap leaf).
 //!
 //! This module is intentionally pure and read-only: no STATUS
 //! mutation, no git access, no auto-flip application. In particular the

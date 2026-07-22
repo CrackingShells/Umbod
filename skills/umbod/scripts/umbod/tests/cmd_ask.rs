@@ -8,20 +8,17 @@
 //! - ask mid-cycle stamps `*asked: cycle-N*`;
 //! - ask pre-cycle (no `cycles/` dir) omits the `asked:` line entirely;
 //! - unknown topic surfaces a clear diagnostic;
-//! - default ask records `*priority: soft*` and does not flip an
-//!   active topic to `blocked`;
-//! - `--hard` ask records `*priority: hard*` and the wake-time
-//!   auto-flip predicate flips the topic to `blocked`;
-//! - legacy QUESTIONS.md without a priority line is observed as hard
-//!   and gates the FSM;
-//! - a blocked topic with one hard + one soft open question unblocks
-//!   the moment the hard one is answered (soft does not gate
-//!   unblock).
+//! - default ask records `*priority: soft*`;
+//! - `--hard` ask records `*priority: hard*`.
 //!
 //! The handler does no git work, so each test runs against a plain
 //! `tempfile::tempdir()` with a synthetic `__threads__/<slug>/` layout.
+//!
+//! Coverage for how soft/hard question priority interacts with the
+//! (now-retired) state-machine auto-flip engine used to live here too;
+//! it was removed when `wake` + `state::auto_flip` were retired (see
+//! the `retire_wake_autoflip` roadmap leaf) and is not reproduced here.
 
-use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
@@ -30,10 +27,7 @@ use umbod::cli::OutputMode;
 use umbod::commands::llm::ask::run_ask;
 use umbod::questions::{parse_questions, QuestionPriority};
 use umbod::ux::color::ColorConfig;
-use umbod::state::{
-    auto_flip, AutoFlipEvent, Priority, ReviewCadence, SnapshotLoader, StatusFrontmatter,
-    TopicState,
-};
+use umbod::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
 
 const TOPIC: &str = "alpha";
 
@@ -180,20 +174,8 @@ fn cmd_ask_unknown_topic_errors() {
 }
 
 // ----------------------------------------------------------------------------
-// Soft / hard priority + FSM observation
+// Soft / hard priority
 // ----------------------------------------------------------------------------
-
-/// Empty in-memory snapshot loader for `auto_flip` invocations: the
-/// blocked-vs-active rules in scope here read live `QUESTIONS.md` and
-/// never touch git snapshots.
-#[derive(Default)]
-struct EmptySnapshots;
-
-impl SnapshotLoader for EmptySnapshots {
-    fn load_snapshot(&self, _topic: &str, _cycle: u32) -> anyhow::Result<HashMap<String, Vec<u8>>> {
-        Ok(HashMap::new())
-    }
-}
 
 fn topic_root(root: &Path, slug: &str) -> std::path::PathBuf {
     root.join("__threads__").join(slug)
@@ -230,117 +212,4 @@ fn ask_hard_writes_hard_priority() {
     );
     let qs = parse_questions(&topic_root(dir.path(), TOPIC).join("QUESTIONS.md")).unwrap();
     assert_eq!(qs[0].priority, QuestionPriority::Hard);
-}
-
-#[test]
-fn ask_default_does_not_block_active_topic() {
-    // Soft `umbod ask` records a steering question without halting the
-    // cycle: the wake-time auto-flip predicate must observe the topic
-    // as still-active, not flip it to blocked.
-    let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
-
-    run_ask(TOPIC, "steering?", false, dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap();
-
-    let mut status = default_status(TOPIC, TopicState::Active);
-    let snaps = EmptySnapshots;
-    let events = auto_flip(&topic_root(dir.path(), TOPIC), &mut status, &snaps).unwrap();
-    assert_eq!(
-        status.state,
-        TopicState::Active,
-        "soft ask must not flip topic to blocked"
-    );
-    assert!(
-        !events
-            .iter()
-            .any(|e| matches!(e, AutoFlipEvent::ActiveToBlocked { .. })),
-        "no ActiveToBlocked event expected for soft-only Q list, got: {events:?}"
-    );
-}
-
-#[test]
-fn ask_hard_blocks_active_topic() {
-    // Hard `umbod ask` preserves the legacy "cycle cannot proceed"
-    // semantic: the wake-time predicate flips the topic to blocked.
-    let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
-
-    run_ask(TOPIC, "blocking?", true, dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap();
-
-    let mut status = default_status(TOPIC, TopicState::Active);
-    let snaps = EmptySnapshots;
-    let events = auto_flip(&topic_root(dir.path(), TOPIC), &mut status, &snaps).unwrap();
-    assert_eq!(
-        status.state,
-        TopicState::Blocked,
-        "hard ask must flip topic to blocked"
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, AutoFlipEvent::ActiveToBlocked { hard_open: 1 })),
-        "expected ActiveToBlocked event, got: {events:?}"
-    );
-}
-
-#[test]
-fn legacy_question_without_priority_treated_as_hard() {
-    // A QUESTIONS.md authored before the priority field existed must
-    // continue to gate the FSM. The parser defaults to Hard on missing
-    // line, so an Active topic with such a Q derives to Blocked.
-    let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
-
-    let qpath = topic_root(dir.path(), TOPIC).join("QUESTIONS.md");
-    fs::write(
-        &qpath,
-        "# Questions\n\n## Q-001 legacy?\n*asked: cycle-1*\n*answer:*\n",
-    )
-    .unwrap();
-
-    let mut status = default_status(TOPIC, TopicState::Active);
-    let snaps = EmptySnapshots;
-    let events = auto_flip(&topic_root(dir.path(), TOPIC), &mut status, &snaps).unwrap();
-    assert_eq!(
-        status.state,
-        TopicState::Blocked,
-        "legacy unmarked open Q must still flip to blocked"
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, AutoFlipEvent::ActiveToBlocked { .. })),
-        "expected ActiveToBlocked event for legacy file, got: {events:?}"
-    );
-}
-
-#[test]
-fn soft_questions_do_not_gate_unblock() {
-    // Topic is Blocked with one hard + one soft open Q. PI answers the
-    // hard one; the next auto_flip pass must re-activate the topic
-    // even though the soft Q remains open.
-    let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Blocked));
-
-    let qpath = topic_root(dir.path(), TOPIC).join("QUESTIONS.md");
-    fs::write(
-        &qpath,
-        "# Questions\n\n\
-## Q-001 hard one?\n*priority: hard*\n*answer:* yes — answered.\n\n\
-## Q-002 soft one?\n*priority: soft*\n*answer:*\n",
-    )
-    .unwrap();
-
-    let mut status = default_status(TOPIC, TopicState::Blocked);
-    let snaps = EmptySnapshots;
-    let events = auto_flip(&topic_root(dir.path(), TOPIC), &mut status, &snaps).unwrap();
-    assert_eq!(
-        status.state,
-        TopicState::Active,
-        "blocked → active must fire when only soft Qs remain open"
-    );
-    assert!(
-        events.contains(&AutoFlipEvent::BlockedToActive),
-        "expected BlockedToActive event, got: {events:?}"
-    );
 }
