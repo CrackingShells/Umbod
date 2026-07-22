@@ -1,0 +1,43 @@
+# Post-code docs + tests
+
+## Context
+Behavior-complete level. Depends on the code cleanup leaves (`fsm_and_blocked_cleanup` + `derive_blocked_display`). Contains parallel test realignment and doc rewrites, then routines + release deeper.
+
+## Goal
+Lock the code with an aligned test suite and rewrite user-facing docs to the `next → begin-cycle` path.
+
+## Pre-conditions
+- [ ] `fsm_and_blocked_cleanup` + `derive_blocked_display` merged; suite green
+
+## Success Gates
+- ✅ `cargo test --release` green with the realigned suite; skill + CLI docs describe `next → begin-cycle`; no `umbod wake` in docs [run]
+
+## Status
+```mermaid
+graph TD
+    test_realignment[Test realignment]:::planned
+    skill_flow_docs[Skill flow docs]:::planned
+    cli_reference_docs[CLI reference docs]:::planned
+    post_docs[Post-docs routines]:::planned
+    classDef done       fill:#166534,color:#bbf7d0
+    classDef inprogress fill:#854d0e,color:#fef08a
+    classDef planned    fill:#374151,color:#e5e7eb
+    classDef amendment  fill:#1e3a5f,color:#bfdbfe
+    classDef blocked    fill:#7f1d1d,color:#fecaca
+```
+
+## Nodes
+| Node | Type | Status |
+|:-----|:-----|:-------|
+| `test_realignment.md` | 📄 Leaf Task | ⬜ Planned |
+| `skill_flow_docs.md` | 📄 Leaf Task | ⬜ Planned |
+| `cli_reference_docs.md` | 📄 Leaf Task | ⬜ Planned |
+| `post_docs/` | 📁 Directory | ⬜ Planned |
+
+## Amendment Log
+| ID | Date | Source | Nodes Added | Rationale |
+|:---|:-----|:-------|:------------|:----------|
+
+## Progress
+| Node | Branch | Commits | Notes |
+|:-----|:-------|:--------|:------|
