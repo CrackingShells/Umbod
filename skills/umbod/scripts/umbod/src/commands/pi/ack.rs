@@ -5,10 +5,11 @@
 //! 1. **State step.** On a `needs-pi-review` topic, ack drives the FSM
 //!    edge `needs-pi-review → pi-reviewed` ([`crate::state::Trigger::PiAck`])
 //!    and resets the stall counter. The persisted `pi-reviewed` state is
-//!    what makes the topic wake-eligible again (consumed back to `active`
-//!    at the next `umbod begin-cycle`); there is no inferred marker. On any
-//!    other accepted state (`active` / already-`pi-reviewed` / `blocked` /
-//!    `stalled`) ack leaves the state untouched and only commits edits.
+//!    what makes the topic selection-eligible again (consumed back to
+//!    `active` at the next `umbod begin-cycle`); there is no inferred
+//!    marker. On any other accepted state (`active` / already-`pi-reviewed`
+//!    / `stalled`, and `blocked` for legacy topics) ack leaves the state
+//!    untouched and only commits edits.
 //!
 //! 2. **Commit step.** After the (optional) state write, the handler
 //!    commits any pending edits to the four PI-mailbox files
@@ -143,18 +144,16 @@ pub fn run_ack_as(topic: &str, project_root: &Path, author: Option<&AuthorOverri
                  reactivate it."
             ));
         }
-        // EXPLICIT: every other state accepts the ack. Only
-        // `needs-pi-review` carries an FSM transition (→ `pi-reviewed`,
-        // below); `active` / already-`pi-reviewed` / `blocked` / `stalled`
-        // accept the ack as a commit of pending PI edits but leave the
-        // state untouched (there is no `PiAck` edge from them, and the
-        // marker that used to be written is gone). In particular `stalled`
-        // is NOT lifted by ack — only `umbod resume` exits it.
-        TopicState::Active
-        | TopicState::NeedsPiReview
-        | TopicState::PiReviewed
-        | TopicState::Blocked
-        | TopicState::Stalled => {}
+        // EXPLICIT: every other state accepts the ack as a commit of
+        // pending PI edits. Only `needs-pi-review` carries an FSM
+        // transition (→ `pi-reviewed`, below); the rest leave the state
+        // untouched (there is no `PiAck` edge from them, and the marker
+        // that used to be written is gone). In particular `stalled` is
+        // NOT lifted by ack — only `umbod resume` exits it. `blocked` is
+        // included here only for legacy topics carrying that persisted
+        // state from before auto-flip was retired — nothing produces it
+        // going forward.
+        _ => {}
     }
 
     // Synchronous FSM transition: an explicit `umbod ack` on a topic

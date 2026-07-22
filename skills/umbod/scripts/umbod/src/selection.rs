@@ -64,10 +64,11 @@ impl Eligibility {
 ///   excluded ("blocked: N open hard question(s)"). This is *derived*
 ///   from `QUESTIONS.md` content at evaluation time, not a persisted
 ///   FSM state.
-/// - `blocked` (the persisted state some topics still carry from a
-///   prior `umbod wake` auto-flip) → excluded with the same derived
-///   "blocked: N open hard question(s)" reason, since hard-question
-///   count — not the persisted label — is the actual gate.
+/// - `blocked` (the persisted state some legacy topics still carry
+///   from before auto-flip was retired) → excluded with the same
+///   derived "blocked: N open hard question(s)" reason, since
+///   hard-question count — not the persisted label — is the actual
+///   gate.
 /// - `paused` / `stalled` / `closed` → excluded with their respective
 ///   PI-facing reasons.
 ///

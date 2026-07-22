@@ -34,14 +34,6 @@ fn state_transitions_legal_active_to_needs_pi_review_via_proposed_resolution() {
 }
 
 #[test]
-fn state_transitions_legal_active_to_blocked_via_llm_ask() {
-    assert_eq!(
-        can_transition(TopicState::Active, Trigger::LlmAsk),
-        Ok(TopicState::Blocked)
-    );
-}
-
-#[test]
 fn state_transitions_legal_active_to_paused_via_umbod_pause() {
     assert_eq!(
         can_transition(TopicState::Active, Trigger::UmbodPause),
@@ -98,30 +90,6 @@ fn state_transitions_legal_pi_reviewed_to_closed_via_umbod_close() {
 }
 
 #[test]
-fn state_transitions_legal_needs_pi_review_to_active_via_question_answered() {
-    assert_eq!(
-        can_transition(TopicState::NeedsPiReview, Trigger::QuestionAnswered),
-        Ok(TopicState::Active)
-    );
-}
-
-#[test]
-fn state_transitions_legal_needs_pi_review_to_active_via_intent_revised() {
-    assert_eq!(
-        can_transition(TopicState::NeedsPiReview, Trigger::IntentRevised),
-        Ok(TopicState::Active)
-    );
-}
-
-#[test]
-fn state_transitions_legal_needs_pi_review_to_active_via_inbox_re_cycle() {
-    assert_eq!(
-        can_transition(TopicState::NeedsPiReview, Trigger::InboxReCycle),
-        Ok(TopicState::Active)
-    );
-}
-
-#[test]
 fn state_transitions_legal_needs_pi_review_to_paused() {
     assert_eq!(
         can_transition(TopicState::NeedsPiReview, Trigger::UmbodPause),
@@ -142,14 +110,6 @@ fn state_transitions_legal_needs_pi_review_to_stalled() {
     assert_eq!(
         can_transition(TopicState::NeedsPiReview, Trigger::StallThresholdReached),
         Ok(TopicState::Stalled)
-    );
-}
-
-#[test]
-fn state_transitions_legal_blocked_to_active_via_question_answered() {
-    assert_eq!(
-        can_transition(TopicState::Blocked, Trigger::QuestionAnswered),
-        Ok(TopicState::Active)
     );
 }
 
@@ -228,18 +188,14 @@ fn state_transitions_illegal_active_to_active_via_pi_ack() {
 #[test]
 fn state_transitions_illegal_stalled_does_not_auto_flip_on_signal() {
     // Per design plan: stalled does NOT auto-flip on resolution-shaped
-    // signal — only `umbod resume` exits.
-    for trigger in [
-        Trigger::PiAck,
-        Trigger::QuestionAnswered,
-        Trigger::IntentRevised,
-        Trigger::InboxReCycle,
-    ] {
-        assert!(
-            can_transition(TopicState::Stalled, trigger).is_err(),
-            "Stalled must not auto-flip on {trigger:?}"
-        );
-    }
+    // signal — only `umbod resume` exits. `PiAck` is the only remaining
+    // trigger that could plausibly be confused for a resolution signal;
+    // the resolution-shaped `SignalClass` variants are a distinct type
+    // that never reaches `can_transition` (see `state::SignalClass`).
+    assert!(
+        can_transition(TopicState::Stalled, Trigger::PiAck).is_err(),
+        "Stalled must not auto-flip on PiAck"
+    );
 }
 
 #[test]
@@ -251,7 +207,6 @@ fn state_transitions_illegal_closed_terminal_for_most_triggers() {
         Trigger::UmbodPause,
         Trigger::UmbodResume,
         Trigger::UmbodClose,
-        Trigger::LlmAsk,
         Trigger::StallThresholdReached,
     ] {
         assert!(
@@ -262,16 +217,10 @@ fn state_transitions_illegal_closed_terminal_for_most_triggers() {
 }
 
 #[test]
-fn state_transitions_illegal_paused_ignores_resolution_signals() {
-    // Paused is PI intent — it cannot be lifted by content signals,
-    // only by `umbod resume` or `umbod close`.
-    for trigger in [
-        Trigger::PiAck,
-        Trigger::QuestionAnswered,
-        Trigger::IntentRevised,
-        Trigger::InboxReCycle,
-        Trigger::CycleCompleted,
-    ] {
+fn state_transitions_illegal_paused_ignores_other_triggers() {
+    // Paused is PI intent — it cannot be lifted by any trigger other
+    // than `umbod resume` or `umbod close`.
+    for trigger in [Trigger::PiAck, Trigger::CycleCompleted] {
         assert!(
             can_transition(TopicState::Paused, trigger).is_err(),
             "Paused must reject {trigger:?}"
@@ -281,8 +230,9 @@ fn state_transitions_illegal_paused_ignores_resolution_signals() {
 
 #[test]
 fn state_transitions_illegal_blocked_to_active_via_pi_ack() {
-    // Blocked only exits via QuestionAnswered (after all questions filled),
-    // not via the generic `umbod ack` signal.
+    // Blocked has no reactivation edge at all now (the auto-flip
+    // `QuestionAnswered` trigger that used to exit it was removed); the
+    // generic `umbod ack` signal does not apply to it either.
     assert!(can_transition(TopicState::Blocked, Trigger::PiAck).is_err());
 }
 
@@ -292,11 +242,7 @@ fn state_transitions_illegal_pi_reviewed_rejects_non_consume_triggers() {
     // UmbodPause, or UmbodClose. Everything else is a caller bug.
     for trigger in [
         Trigger::PiAck,
-        Trigger::QuestionAnswered,
-        Trigger::IntentRevised,
-        Trigger::InboxReCycle,
         Trigger::CycleCompleted,
-        Trigger::LlmAsk,
         Trigger::UmbodResume,
         Trigger::UmbodReopen,
         Trigger::EscalationTriggered,

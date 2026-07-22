@@ -37,8 +37,9 @@ mod gitignore;
 #[allow(dead_code)]
 mod state;
 // `topics` and `questions` are exercised via `lib.rs` and integration
-// tests; the binary's command handlers do not yet call them. Suppress
-// dead_code until the wake / ask / status handlers wire them in.
+// tests, and directly by several command handlers (`ask`, `status`,
+// `next`, `inbox-ack`, and others). `dead_code` suppression is kept
+// for symmetry with the other shared modules below.
 #[allow(dead_code)]
 mod topics;
 // Shared read-only topic-selection predicate consumed by

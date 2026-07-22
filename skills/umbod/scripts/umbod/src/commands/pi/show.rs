@@ -270,7 +270,7 @@ impl ShowView {
                 items: inbox_items,
             });
             inbox_blocks.push(Block::Paragraph(
-                "(pass the full id from `umbod show --json` / `umbod wake --json` \
+                "(pass the full id from `umbod show --json` \
                  to `umbod inbox-ack --items <id>`)"
                     .to_owned(),
             ));

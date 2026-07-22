@@ -41,7 +41,7 @@ pub struct OkEnvelope<'a> {
     /// Subcommand name (kebab-case), e.g. `"init"` or `"begin-cycle"`.
     pub command: &'a str,
     /// Topic slug touched by the command. `None` for cross-topic
-    /// commands (`validate`, `wake --dry-run`).
+    /// commands (e.g. `validate`, `status`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub topic: Option<&'a str>,
     /// Free-form per-command payload.

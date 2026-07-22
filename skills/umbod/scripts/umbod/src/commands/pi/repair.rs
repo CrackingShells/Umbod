@@ -6,7 +6,8 @@
 //! addition to the four codes [`fix_violations`] handles project-wide,
 //! `repair` will recreate a missing INTENT.md *as an empty
 //! placeholder* — the PI must still author the brief afterward, but
-//! the placeholder unblocks downstream commands like `umbod wake`. The
+//! the placeholder unblocks downstream commands like `umbod next` and
+//! `umbod begin-cycle`. The
 //! protocol's "PI authors the brief" rule is preserved by leaving the
 //! placeholder body intentionally blank with a `# Brief\n\n<PI fills
 //! this in>\n` skeleton — identical to what `umbod init` writes.

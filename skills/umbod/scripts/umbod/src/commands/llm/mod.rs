@@ -130,8 +130,9 @@ pub fn abort_cycle(topic: &str, mode: OutputMode, color: &ColorConfig) -> Result
 /// `umbod ask <topic> "<question>" [--hard]` shim — see [`ask::run_ask`].
 ///
 /// `hard` mirrors the clap flag: `false` (default) records the question
-/// as soft (cycle keeps running); `true` records it as hard so the next
-/// `umbod wake` flips the topic to `blocked`.
+/// as soft (cycle keeps running); `true` records it as hard so the
+/// topic is excluded from selection as (derived) `blocked` until
+/// answered.
 ///
 /// # Errors
 ///
