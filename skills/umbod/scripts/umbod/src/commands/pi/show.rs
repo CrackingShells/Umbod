@@ -134,8 +134,29 @@ impl ShowView {
         )
         .unwrap_or(TopicState::Active);
 
+        // Derive blocked-ness at render time from open hard questions —
+        // `Blocked` is no longer a persisted state (nothing writes it),
+        // so the "blocked" cue must be recomputed here rather than read
+        // off `state_typed` directly, mirroring the
+        // `selection::topic_eligibility` predicate: only an `Active` /
+        // `PiReviewed` topic can be overlaid as blocked; every other
+        // state (including a stale on-disk `Blocked` from before this
+        // migration) passes through unchanged.
+        let open_hard_count = self
+            .questions
+            .iter()
+            .filter(|q| q.is_open && q.priority == "hard")
+            .count();
+        let derived_state = if matches!(state_typed, TopicState::Active | TopicState::PiReviewed)
+            && open_hard_count > 0
+        {
+            TopicState::Blocked
+        } else {
+            state_typed
+        };
+
         let mut doc = Document::new(Some(self.topic.clone()));
-        doc.with_accent(Field::State(state_typed));
+        doc.with_accent(Field::State(derived_state));
 
         // Section: Status (KeyValues)
         let fm = &self.frontmatter;
@@ -154,6 +175,7 @@ impl ShowView {
         };
         let mut status_kv: Vec<(String, Field)> = vec![
             ("state".to_owned(), Field::State(state_typed)),
+            ("derived_state".to_owned(), Field::State(derived_state)),
             ("priority".to_owned(), Field::Priority(priority_typed)),
             ("review_cadence".to_owned(), Field::Plain(cadence_str.to_owned())),
             (
@@ -565,11 +587,16 @@ mod tests {
             handoff: "handoff text\n".to_owned(),
             worklog: "worklog text\n".to_owned(),
             open_questions: 1,
+            // NOTE: `soft` by default so this base fixture is NOT derived
+            // as blocked (see `to_document_has_state_accent`); tests that
+            // care about the derived-blocked overlay build their own
+            // hard-priority question (see
+            // `to_document_hard_open_question_derives_blocked_accent`).
             questions: vec![ShowQuestion {
                 id: "Q-001".to_owned(),
                 prompt: "Is the sky blue?".to_owned(),
                 asked_cycle: Some(1),
-                priority: "hard".to_owned(),
+                priority: "soft".to_owned(),
                 answer: None,
                 is_open: true,
             }],
@@ -590,6 +617,60 @@ mod tests {
             doc.accent,
             Some(Field::State(TopicState::Active)),
             "document accent must be Field::State(Active) for active topic",
+        );
+    }
+
+    #[test]
+    fn to_document_hard_open_question_derives_blocked_accent() {
+        // `Blocked` is no longer persisted (nothing writes it now); an
+        // `active` topic with an open *hard* question must still render
+        // as blocked, derived at render time from the question list.
+        let mut view = minimal_view();
+        view.questions[0].priority = "hard".to_owned();
+        let doc = view.to_document();
+        assert_eq!(
+            doc.accent,
+            Some(Field::State(TopicState::Blocked)),
+            "active topic with an open hard question must derive a Blocked accent",
+        );
+
+        let status_section = doc.blocks.iter().find(|b| {
+            matches!(b, Block::Section { title, .. } if title == "Status")
+        });
+        let Some(Block::Section { blocks, .. }) = status_section else {
+            panic!("Status section must exist");
+        };
+        let Some(Block::KeyValues(pairs)) =
+            blocks.iter().find(|b| matches!(b, Block::KeyValues(_)))
+        else {
+            panic!("Status KeyValues block must exist");
+        };
+        let derived = pairs.iter().find(|(k, _)| k == "derived_state");
+        assert_eq!(
+            derived.map(|(_, v)| v.clone()),
+            Some(Field::State(TopicState::Blocked)),
+            "Status KeyValues must carry a derived_state=blocked row; got: {pairs:?}",
+        );
+        // The raw persisted `state` row is left untouched (still active) —
+        // only the derived overlay reflects the open hard question.
+        let raw_state = pairs.iter().find(|(k, _)| k == "state");
+        assert_eq!(
+            raw_state.map(|(_, v)| v.clone()),
+            Some(Field::State(TopicState::Active)),
+            "the persisted `state` row must remain untouched; got: {pairs:?}",
+        );
+    }
+
+    #[test]
+    fn to_document_soft_open_question_does_not_derive_blocked() {
+        // The base fixture carries a `soft` open question — soft
+        // questions must never gate the derived-blocked overlay.
+        let view = minimal_view();
+        let doc = view.to_document();
+        assert_eq!(
+            doc.accent,
+            Some(Field::State(TopicState::Active)),
+            "a soft open question must not derive a Blocked accent",
         );
     }
 

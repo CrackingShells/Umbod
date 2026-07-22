@@ -216,6 +216,72 @@ fn show_human_section_headings_present() {
 }
 
 #[test]
+fn show_human_renders_blocked_for_open_hard_question() {
+    // `Blocked` is no longer persisted (nothing writes it now): an
+    // `active` topic on disk with an open *hard* question must still
+    // render as blocked, derived at render time.
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "gamma");
+    fs::write(
+        dir.path()
+            .join("__threads__")
+            .join("gamma")
+            .join("QUESTIONS.md"),
+        "# Questions\n\n## Q-001 dtype budget?\n*asked: cycle-001*\n*priority: hard*\n*answer:*\n\n",
+    )
+    .unwrap();
+
+    let mut buf: Vec<u8> = Vec::new();
+    run_show_to(dir.path(), "gamma", OutputMode::Human, &ColorConfig::disabled(), &mut buf)
+        .expect("show (human) must succeed for a topic with an open hard question");
+    let stdout = String::from_utf8(buf).expect("show stdout must be UTF-8");
+
+    assert!(
+        stdout.contains("derived_state"),
+        "human show must surface a derived_state row; got:\n{stdout}",
+    );
+    assert!(
+        stdout.contains("blocked"),
+        "an active topic with an open hard question must render blocked; got:\n{stdout}",
+    );
+    // The raw persisted state is left untouched alongside the overlay.
+    assert!(
+        stdout.contains("active"),
+        "the persisted `state` row must still read active; got:\n{stdout}",
+    );
+}
+
+#[test]
+fn show_json_frontmatter_state_stays_persisted_when_blocked_derived() {
+    // The top-level JSON `frontmatter.state` is the raw persisted FSM
+    // state (a machine-readable contract); the derived-blocked overlay
+    // is a render-time-only cue and must not perturb it.
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "delta");
+    fs::write(
+        dir.path()
+            .join("__threads__")
+            .join("delta")
+            .join("QUESTIONS.md"),
+        "# Questions\n\n## Q-001 dtype budget?\n*asked: cycle-001*\n*priority: hard*\n*answer:*\n\n",
+    )
+    .unwrap();
+
+    let mut buf: Vec<u8> = Vec::new();
+    run_show_to(dir.path(), "delta", OutputMode::Json, &ColorConfig::disabled(), &mut buf)
+        .expect("show --json must succeed");
+    let stdout = String::from_utf8(buf).expect("show stdout must be UTF-8");
+    let json: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
+    assert_eq!(
+        json["frontmatter"]["state"].as_str(),
+        Some("active"),
+        "frontmatter.state must stay the raw persisted state; got {json}",
+    );
+}
+
+#[test]
 fn show_llm_mode_is_uncoloured_and_has_topic_and_sections() {
     let dir = tempdir().unwrap();
     let _repo = init_repo_with_main_commit(dir.path());
