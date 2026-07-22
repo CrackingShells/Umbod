@@ -19,7 +19,7 @@ Standardize topic selection on `umbod next`; delete `wake`, the `auto_flip` muta
 ## Status
 ```mermaid
 graph TD
-    shared_selection_predicate[Shared selection predicate]:::planned
+    shared_selection_predicate[Shared selection predicate]:::inprogress
     post_predicate[Post-predicate integration]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -31,7 +31,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `shared_selection_predicate.md` | 📄 Leaf Task | ⬜ Planned |
+| `shared_selection_predicate.md` | 📄 Leaf Task | 🔄 In Progress |
 | `post_predicate/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
