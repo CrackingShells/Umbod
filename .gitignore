@@ -1,4 +1,6 @@
 .DS_Store
 **/.DS_Store
 skills/umbod/scripts/umbod/target/
-tests/
+# Root-level throwaway sandbox dirs only (test_1/, test_2/, ...).
+# Anchored to root so it does NOT match the crate's own skills/.../tests/.
+/tests/
