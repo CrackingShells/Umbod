@@ -2,31 +2,22 @@
 //!
 //! Renders one row per topic with: state, priority, last-cycle outcome,
 //! open-question count, escalation flag, age since the most recent PI
-//! signal, the auto-flips that *would* fire on the next wake (preview),
-//! and the stall-counter status (coloured words at threshold-1 and threshold —
-//! never a glyph).
+//! signal, and the stall-counter status (coloured words at threshold-1
+//! and threshold — never a glyph).
 //!
-//! Pure read-side. The handler does not mutate STATUS; auto-flip
-//! preview is computed via [`crate::state::classify_signal`] against
-//! the latest cycle's snapshot ref so the PI sees the same answer
-//! `umbod wake` would surface, without touching the FSM.
+//! Pure read-side. The handler does not mutate STATUS.
 
 use std::fs;
 use std::path::Path;
 use std::time::SystemTime;
 
 use anyhow::{Context as _, Result};
-use git2::Repository;
 use serde::Serialize;
 
 use crate::cli::OutputMode;
 use crate::cycles::{cycle_dir_path, latest_cycle, validate_handoff, HandoffFrontmatter};
-use crate::git_ops::GitSnapshotLoader;
 use crate::questions::count_open;
-use crate::state::{
-    classify_signal, count_open_hard_questions, read_stall_counter, AutoFlipEvent, Priority,
-    ReviewCadence, SignalClass, StatusFrontmatter, TopicState,
-};
+use crate::state::{read_stall_counter, Priority, ReviewCadence, StatusFrontmatter, TopicState};
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
 use crate::ux::render::doc::{Block, Document, Field, Severity};
@@ -86,8 +77,6 @@ pub struct StatusRowView {
     pub stall_counter: u32,
     /// Stall threshold from STATUS.
     pub stall_threshold: u32,
-    /// Auto-flips that would fire on the next wake (empty when none).
-    pub next_flips: Vec<String>,
     /// Optional STATUS frontmatter dump; `null` unless `--detailed`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frontmatter: Option<StatusFrontmatterView>,
@@ -131,7 +120,6 @@ impl StatusView {
             "escalated".to_owned(),
             "age(days)".to_owned(),
             "stall".to_owned(),
-            "next-flips".to_owned(),
         ];
 
         let rows: Vec<Vec<Field>> = self
@@ -170,13 +158,6 @@ impl StatusView {
                 // age column.
                 let age_str = row.age_days.map_or_else(|| "-".to_owned(), |d| d.to_string());
 
-                // next-flips column.
-                let flips_str = if row.next_flips.is_empty() {
-                    "-".to_owned()
-                } else {
-                    row.next_flips.join(", ")
-                };
-
                 vec![
                     Field::Id(row.slug.clone()),
                     Field::State(state_typed),
@@ -190,7 +171,6 @@ impl StatusView {
                     escalated_field,
                     Field::Plain(age_str),
                     stall_field,
-                    Field::Plain(flips_str),
                 ]
             })
             .collect();
@@ -260,9 +240,7 @@ impl StatusView {
 ///
 /// Returns [`anyhow::Error`] when:
 /// - `__threads__/` cannot be enumerated;
-/// - any topic's STATUS / QUESTIONS file fails to parse;
-/// - the underlying git repository cannot be discovered (auto-flip
-///   preview opens it via [`Repository::discover`]).
+/// - any topic's STATUS / QUESTIONS file fails to parse.
 pub fn run_status(
     project_root: &Path,
     detailed: bool,
@@ -284,7 +262,6 @@ pub fn run_status(
 /// Returns [`anyhow::Error`] when:
 /// - `__threads__/` cannot be enumerated;
 /// - any topic's STATUS / QUESTIONS file fails to parse;
-/// - the underlying git repository cannot be discovered;
 /// - writing to `out` fails.
 pub fn run_status_to<W: std::io::Write>(
     project_root: &Path,
@@ -348,15 +325,10 @@ fn build_status_view(project_root: &Path, detailed: bool) -> Result<StatusView> 
         )
     })?;
 
-    // Best-effort repository handle for auto-flip preview. A missing
-    // git repo is not fatal for `status` — the preview column simply
-    // collapses to `()`.
-    let repo = Repository::discover(project_root).ok();
-
     let now = SystemTime::now();
     let mut rows: Vec<StatusRowView> = Vec::with_capacity(topics.len());
     for topic in &topics {
-        rows.push(build_row_view(topic, repo.as_ref(), now, detailed)?);
+        rows.push(build_row_view(topic, now, detailed)?);
     }
 
     Ok(StatusView { rows })
@@ -367,12 +339,7 @@ fn build_status_view(project_root: &Path, detailed: bool) -> Result<StatusView> 
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] when status parsing fails.
-fn build_row_view(
-    topic: &Topic,
-    repo: Option<&Repository>,
-    now: SystemTime,
-    detailed: bool,
-) -> Result<StatusRowView> {
+fn build_row_view(topic: &Topic, now: SystemTime, detailed: bool) -> Result<StatusRowView> {
     let last_cycle = latest_cycle(topic).ok().flatten();
     let last_outcome = last_cycle
         .and_then(|n| {
@@ -392,7 +359,6 @@ fn build_row_view(
     let stall_counter = read_stall_counter(&topic.root).unwrap_or(0);
     let stall_threshold = topic.status.stall_threshold;
     let age_days = compute_age_days(topic, now);
-    let next_flips = preview_next_flips(topic, repo);
 
     let fm = &topic.status;
     let state_str = format!("{}", fm.state);
@@ -415,7 +381,6 @@ fn build_row_view(
         age_days,
         stall_counter,
         stall_threshold,
-        next_flips,
         frontmatter,
     })
 }
@@ -469,51 +434,6 @@ fn stall_field(row: &StatusRowView) -> Field {
 }
 
 // ---------------------------------------------------------------------------
-// Auto-flip preview
-// ---------------------------------------------------------------------------
-
-/// Preview which auto-flips would fire on the next wake without
-/// mutating any state. Returns short string tags for the table.
-fn preview_next_flips(topic: &Topic, repo: Option<&Repository>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let status = &topic.status;
-    match status.state {
-        TopicState::NeedsPiReview => {
-            if let Some(repo) = repo {
-                let loader = GitSnapshotLoader::new(repo);
-                if let Ok(signal) = classify_signal(&topic.root, &topic.slug, &loader) {
-                    if signal.is_resolution_shaped() {
-                        let evt = AutoFlipEvent::NeedsPiReviewToActive { signal };
-                        out.push(flip_label(&evt));
-                    }
-                }
-            }
-        }
-        TopicState::Blocked => {
-            // Parity with the real wake auto-flip: only *hard* open questions
-            // gate the unblock.
-            if count_open_hard_questions(&topic.root).unwrap_or(0) == 0 {
-                out.push(flip_label(&AutoFlipEvent::BlockedToActive));
-            }
-        }
-        TopicState::Active => {
-            let counter = read_stall_counter(&topic.root).unwrap_or(0);
-            if counter >= status.stall_threshold {
-                out.push(flip_label(&AutoFlipEvent::FlippedToStalled { counter }));
-            }
-        }
-        // PiReviewed is consumed at begin-cycle, not at wake — no flip to
-        // preview here.
-        TopicState::PiReviewed => {}
-        // EXPLICIT: Stalled / Paused / Closed have no auto-flips by
-        // design (R01 "B2 brake against deferred-decision spirals" and
-        // PI-intent states must not be lifted by filesystem signals).
-        TopicState::Stalled | TopicState::Paused | TopicState::Closed => {}
-    }
-    out
-}
-
-// ---------------------------------------------------------------------------
 // Private helpers
 // ---------------------------------------------------------------------------
 
@@ -539,35 +459,6 @@ fn compute_age_days(topic: &Topic, now: SystemTime) -> Option<u64> {
     // CAST: `as_secs()` returns u64; dividing by 86_400 stays in u64.
     // No truncation since both operands are u64.
     Some(elapsed.as_secs() / 86_400)
-}
-
-/// Short human-readable label for an auto-flip event.
-fn flip_label(evt: &AutoFlipEvent) -> String {
-    match evt {
-        AutoFlipEvent::NeedsPiReviewToActive { signal } => {
-            format!("needs-pi-review→active ({})", signal_label(signal))
-        }
-        AutoFlipEvent::BlockedToActive => {
-            "blocked→active (all hard questions answered)".to_owned()
-        }
-        AutoFlipEvent::ActiveToBlocked { hard_open } => {
-            format!("active→blocked (hard open: {hard_open})")
-        }
-        AutoFlipEvent::FlippedToStalled { counter } => {
-            format!("active→stalled (counter={counter})")
-        }
-    }
-}
-
-/// Short label for a [`SignalClass`].
-fn signal_label(s: &SignalClass) -> &'static str {
-    match s {
-        SignalClass::QuestionAnswered { .. } => "question-answered",
-        SignalClass::IntentRevised => "intent-revised",
-        SignalClass::InboxReCycle { .. } => "inbox-re-cycle",
-        SignalClass::Ambient => "ambient",
-        SignalClass::None => "none",
-    }
 }
 
 /// String label for a HANDOFF outcome (matches the kebab-case YAML form).
