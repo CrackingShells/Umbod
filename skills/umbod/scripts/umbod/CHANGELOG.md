@@ -3,7 +3,7 @@
 All notable changes to the `umbod` skill are documented here.
 Only commits that touch `skills/umbod/` (the crate source and skill docs) are included.
 
-## [Unreleased]
+## [0.6.0] - 2026-07-22
 
 ### BREAKING CHANGES
 

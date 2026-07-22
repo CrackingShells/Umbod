@@ -1,6 +1,6 @@
 [package]
 name = "umbod"
-version = "0.5.4"
+version = "0.6.0"
 edition = "2021"
 description = "umbod CLI: enforces topic FSM and folder protocol for delegated-agency async work cycles"
 license = "MIT OR Apache-2.0"
