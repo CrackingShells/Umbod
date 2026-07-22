@@ -23,7 +23,6 @@ pub mod begin_cycle;
 pub mod diff;
 pub mod finish_cycle;
 pub mod inbox_ack;
-pub mod wake;
 
 /// Resolve the project root from the process cwd.
 ///
@@ -39,17 +38,6 @@ pub mod wake;
 /// the cwd was deleted out from under the process).
 fn cwd_project_root() -> Result<PathBuf> {
     std::env::current_dir().context("failed to read current working directory")
-}
-
-/// `umbod wake [--dry-run]` shim — see [`wake::run_wake_to`].
-///
-/// # Errors
-///
-/// Propagates any error from [`wake::run_wake_to`].
-pub fn wake(dry_run: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> {
-    let root = cwd_project_root()?;
-    let mut stdout = std::io::stdout();
-    wake::run_wake_to(&root, dry_run, mode, color, &mut stdout)
 }
 
 /// `umbod diff <topic> [--from N] [--to N]` shim — see [`diff::run_diff_to`].

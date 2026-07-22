@@ -412,14 +412,6 @@ pub enum Command {
     },
 
     // ----- LLM cycle -----
-    /// Topic-selection pipeline for the next cycle.
-    #[command(next_help_heading = "LLM cycle", about = "[LLM] Pick next topic + manifest")]
-    Wake {
-        /// Print what would happen without switching branch or recording state.
-        #[arg(long)]
-        dry_run: bool,
-    },
-
     /// Diff PI edits to INTENT/INBOX/QUESTIONS/STATUS across cycle snapshots.
     #[command(next_help_heading = "LLM cycle", about = "[LLM] Diff PI edits across cycles")]
     Diff {
