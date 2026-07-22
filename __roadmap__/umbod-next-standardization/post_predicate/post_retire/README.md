@@ -16,7 +16,7 @@ Remove dead FSM machinery and guarantee no display silently loses blocked-ness n
 ```mermaid
 graph TD
     fsm_and_blocked_cleanup[FSM + blocked cleanup]:::done
-    derive_blocked_display[Derive-blocked display]:::inprogress
+    derive_blocked_display[Derive-blocked display]:::done
     post_code[Post-code docs + tests]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -29,7 +29,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `fsm_and_blocked_cleanup.md` | 📄 Leaf Task | ✅ Done |
-| `derive_blocked_display.md` | 📄 Leaf Task | 🔄 In Progress |
+| `derive_blocked_display.md` | 📄 Leaf Task | ✅ Done |
 | `post_code/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
