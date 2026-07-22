@@ -8,7 +8,7 @@
 //! `(state, trigger)` pair or a [`TransitionError`] otherwise.
 //!
 //! This module is intentionally pure: no filesystem, no git, no clock —
-//! callers (e.g. `umbod wake`, `umbod finish-cycle`) are responsible for
+//! callers (e.g. `umbod next`, `umbod finish-cycle`) are responsible for
 //! observing the world and synthesising the right [`Trigger`].
 
 use serde::{Deserialize, Serialize};
@@ -26,8 +26,8 @@ use std::path::Path;
 /// persisted state rather than a signal inferred lazily at wake).
 // EXHAUSTIVE: the FSM is closed by design — adding an eighth state would be
 // a protocol change requiring coordinated edits to STATUS.md schema, the
-// transition table, the auto-flip predicates, and `umbod wake` topic
-// selection. Every match on `TopicState` must therefore be checked
+// transition table, the signal-classification predicates, and `umbod next`
+// topic selection. Every match on `TopicState` must therefore be checked
 // exhaustively at compile time so a future addition cannot silently slip
 // past a stale arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -79,12 +79,6 @@ impl fmt::Display for TopicState {
 pub enum Trigger {
     /// PI ran `umbod ack <topic>` (explicit "I reviewed, continue").
     PiAck,
-    /// PI filled an `*answer:*` block in QUESTIONS.md.
-    QuestionAnswered,
-    /// PI revised INTENT.md (content-hash diff against begin-cycle snapshot).
-    IntentRevised,
-    /// PI appended an INBOX entry tagged `re: cycle-NNN`.
-    InboxReCycle,
     /// LLM finished a cycle under per-cycle / on-milestones cadence.
     CycleCompleted,
     /// LLM ran `umbod begin-cycle` on a `pi-reviewed` topic, consuming the
@@ -100,8 +94,6 @@ pub enum Trigger {
     UmbodReopen,
     /// Stall counter reached `stall_threshold`.
     StallThresholdReached,
-    /// LLM ran `umbod ask` adding a new open question.
-    LlmAsk,
     /// LLM raised an escalation in HANDOFF (cycle-done with escalation flag).
     EscalationTriggered,
     /// LLM marked `proposed_resolution: true` in STATUS frontmatter.
@@ -141,25 +133,21 @@ pub const fn can_transition(
 ) -> Result<TopicState, TransitionError> {
     use TopicState::{Active, Blocked, Closed, NeedsPiReview, Paused, PiReviewed, Stalled};
     use Trigger::{
-        CycleCompleted, CycleStarted, EscalationTriggered, IntentRevised, InboxReCycle, LlmAsk,
-        PiAck, ProposedResolution, QuestionAnswered, StallThresholdReached, UmbodClose, UmbodPause,
-        UmbodResume, UmbodReopen,
+        CycleCompleted, CycleStarted, EscalationTriggered, PiAck, ProposedResolution,
+        StallThresholdReached, UmbodClose, UmbodPause, UmbodResume, UmbodReopen,
     };
 
     let next = match (from, trigger) {
         // From Active
         (Active, CycleCompleted) => NeedsPiReview,
-        (Active, LlmAsk) => Blocked,
         (Active, EscalationTriggered | ProposedResolution) => NeedsPiReview,
         (Active, UmbodPause) => Paused,
         (Active, UmbodClose) => Closed,
         (Active, StallThresholdReached) => Stalled,
 
         // From NeedsPiReview — an explicit `umbod ack` moves to the persisted
-        // `pi-reviewed` state; the other resolution-shaped *signals* (detected
-        // lazily at wake from PI content edits) reactivate straight to active.
+        // `pi-reviewed` state.
         (NeedsPiReview, PiAck) => PiReviewed,
-        (NeedsPiReview, QuestionAnswered | IntentRevised | InboxReCycle) => Active,
         (NeedsPiReview, UmbodPause) => Paused,
         (NeedsPiReview, UmbodClose) => Closed,
         (NeedsPiReview, StallThresholdReached) => Stalled,
@@ -171,10 +159,9 @@ pub const fn can_transition(
         (PiReviewed, UmbodPause) => Paused,
         (PiReviewed, UmbodClose) => Closed,
 
-        // From Blocked — answering all open questions reactivates.
-        // QuestionAnswered triggers blocked → active only when the caller has
-        // already verified `count_open == 0`; the FSM itself trusts the trigger.
-        (Blocked, QuestionAnswered) => Active,
+        // From Blocked — legacy state only (nothing produces it anymore; kept
+        // for parse/display of pre-existing STATUS.md files). PI lifecycle
+        // controls still apply so a legacy-blocked topic isn't stranded.
         (Blocked, UmbodPause) => Paused,
         (Blocked, UmbodClose) => Closed,
 
