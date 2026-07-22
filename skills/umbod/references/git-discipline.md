@@ -170,7 +170,7 @@ flowchart LR
 
 Both are required. The commit alone is not enough — without the tag, the
 cycle boundary is not discoverable by `git tag --list 'cycle/*'` or by
-the auto-flip / replay machinery. The tag alone is not enough either —
+the replay machinery. The tag alone is not enough either —
 the dedicated `chore` commit is what guarantees the cycle dir is
 self-contained at that exact tree state, with no other unrelated changes
 mixed in.
@@ -228,16 +228,18 @@ sequenceDiagram
 
 `umbod begin-cycle` captures the live PI files — `INTENT.md`, `INBOX.md`,
 `QUESTIONS.md`, `STATUS.md` — into a tree-only commit at the ref
-`refs/umbod/snapshots/<slug>/<NNN>`. The next cycle's `umbod wake`
-content-hashes the live files against this snapshot to detect
-resolution-shaped signals (per `folder-spec.md` §5).
+`refs/umbod/snapshots/<slug>/<NNN>`. This same cycle's `umbod
+finish-cycle` content-hashes the live files against this snapshot to
+classify PI activity for the stall counter (per `folder-spec.md` §5);
+`umbod diff` reads the same snapshot to produce the PI-edit diff for the
+next cycle's manifest.
 
 Why a separate ref namespace:
 
 | Property | Mechanism | Why it matters |
 |----------|-----------|----------------|
 | Out of `git log` | refs live under `refs/umbod/`, not `refs/heads/` or `refs/tags/` | snapshots don't pollute the narrative history a stakeholder reads |
-| Reachable for `umbod diff` | `git diff <snap-N> <snap-N+1>` reads both refs, produces PI-edit diff for the wake-up manifest | precise diffs supersede mtime guesses on sync-mounted drives |
+| Reachable for `umbod diff` | `git diff <snap-N> <snap-N+1>` reads both refs, produces PI-edit diff for the cycle-start manifest | precise diffs supersede mtime guesses on sync-mounted drives |
 | Persistent across topic branch switches | refs live in the bare `.git/`, not tied to any particular checkout | survives a `git checkout` to a different branch, and survives `umbod close` of a topic that may be `umbod reopen`'d later |
 
 **`git gc` warning.** Snapshot commits are reachable only via the
@@ -274,5 +276,5 @@ no `--force`, no `--no-verify` path through the cycle boundary.
 
 - `folder-spec.md` — file roles, STATUS schema, the seven-state FSM
 - `cycle-protocol.md` — the per-cycle 6-step script
-- `umbod-cli.md` — `init`, `wake`, `begin-cycle`, `finish-cycle`, `close`,
+- `umbod-cli.md` — `init`, `next`, `begin-cycle`, `finish-cycle`, `close`,
   `diff` command details

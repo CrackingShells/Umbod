@@ -1,20 +1,21 @@
 # Cycle Protocol
 
-The per-cycle script the LLM runs on every wake. Six steps, each delegating
-all structural concerns to a single `umbod` invocation. For the substrate
-schema (STATUS fields, FSM, auto-flip semantics) see `folder-spec.md`. For
-the verifier prompt template see `verifier-mandate.md`. For LLM-side use-case
-clusters and command incantations (including the per-session agent
-identity setup) see `umbod-patterns.md` §0. For the `cycle-NNN`
-tag mechanics and the commit authorship model see `git-discipline.md`. For canonical per-command CLI detail
-beyond `umbod <cmd> --help`, see `../scripts/umbod/docs/cli.md`.
+The per-cycle script the LLM runs to start and close out a cycle. Six
+steps, each delegating all structural concerns to a single `umbod`
+invocation. For the substrate schema (STATUS fields, FSM, derived-blocked
+semantics) see `folder-spec.md`. For the verifier prompt template see
+`verifier-mandate.md`. For LLM-side use-case clusters and command
+incantations (including the per-session agent identity setup) see
+`umbod-patterns.md` §0. For the `cycle-NNN` tag mechanics and the commit
+authorship model see `git-discipline.md`. For canonical per-command CLI
+detail beyond `umbod <cmd> --help`, see `../scripts/umbod/docs/cli.md`.
 
 ## Contents
 
 - 1. The principle
 - 2. Step 0 — Topic selection
-- 3. Step 1 — Wake-up manifest
-- 4. Step 2 — Hard-block + begin-cycle
+- 3. Step 1 — Read the manifest
+- 4. Step 2 — begin-cycle
 - 5. Step 3 — Decide
 - 6. Step 4 — Execute
 - 7. Step 5 — Finish-cycle
@@ -32,7 +33,7 @@ manages.
 
 ```mermaid
 flowchart LR
-    S0[umbod wake] --> S1[read manifest]
+    S0[umbod next] --> S1[read manifest + umbod diff]
     S1 --> S2[umbod begin-cycle]
     S2 --> S3[decide]
     S3 --> S4[execute + verify]
@@ -45,30 +46,38 @@ free-form judgement happens *between* CLI calls, never instead of them.
 
 ## 2. Step 0 — Topic selection
 
-Run `umbod wake`. The CLI handles enumeration of `__threads__/<topic>/`,
-auto-flip evaluation (per `folder-spec.md` §5), and priority ranking.
-Returns the chosen topic, the `topic/<slug>` branch name, and the
-manifest paths to read in the documented order.
-`umbod wake` does not change cwd and does not check out `topic/<slug>`; `umbod begin-cycle` performs the checkout.
-The LLM does no filesystem work in this step beyond reading the returned manifest.
+Run `umbod next --json`. The CLI is a pure, read-only predicate over
+`__threads__/<topic>/`: it evaluates the single shared eligibility rule
+(`folder-spec.md` §4–5 — state ∈ {`active`, `pi-reviewed`} AND zero open
+hard questions) against every topic, ranks the eligible ones by priority
+then recency, and returns the winner. There is no STATUS mutation, no
+branch checkout, and no auto-flip step — selection no longer performs any
+persisted-state transition (`folder-spec.md` §5).
 
 | Output field | Meaning |
 |--------------|---------|
-| `topic` | The chosen topic slug (or `no_eligible_topic`) |
-| `branch` | The `topic/<slug>` branch `umbod begin-cycle` will check out if HEAD is not already there |
-| `manifest_paths` | Resolved absolute paths for the read order in §3 |
-| `auto_flips` | Which `needs-pi-review → active` or `blocked → active` flips fired |
+| `winner` / `chosen` | The selected topic slug (both fields carry the same value); `null` when no topic is eligible |
+| `trace` / `ranking` (only with `--explain`) | Per-candidate state, priority, and `excluded_reason` (`null` when eligible) |
 
-If the output is `no_eligible_topic`, exit cleanly — no `begin-cycle`, no
-report. The PI will see the empty wake in their next `umbod status`.
+`umbod next` does not print manifest paths, does not change cwd, and does
+not check out `topic/<slug>`; `umbod begin-cycle` performs the checkout
+and is the command that prints `manifest_paths` (§4). The LLM does no
+filesystem work in this step beyond parsing `next`'s output.
 
-## 3. Step 1 — Wake-up manifest
+If `winner` is `null`, exit cleanly — no `begin-cycle`, no report. The PI
+will see the empty cycle in their next `umbod status`.
+
+## 3. Step 1 — Read the manifest
 
 Read in this exact order. The order is bounded and deterministic so cycles
-are replayable; do not skip ahead and do not re-read out of order.
+are replayable; do not skip ahead and do not re-read out of order. Items
+1–6 live at fixed conventional paths under `__threads__/<slug>/`; `umbod
+begin-cycle` (§4) independently prints that same subset back as
+`manifest_paths` once it opens the cycle — a record of exactly which files
+it snapshotted — but you do not need to wait for that step to read them.
 
 ```
-Wake-up manifest checklist (copy and tick off as you read):
+Manifest checklist (copy and tick off as you read):
 
 - [ ] 1. STATUS.md — full
 - [ ] 2. INTENT.md — full (revisions are the strongest PI signal)
@@ -83,29 +92,38 @@ Wake-up manifest checklist (copy and tick off as you read):
 
 Items 1–4 are the live PI↔LLM channels. Items 5–6 anchor continuity.
 Items 7–8 surface artifacts and decomposition context without pulling
-their full bodies into the cycle. Item 9 is the authoritative diff of PI
-intent since last cycle — it supersedes any guesswork from mtimes.
+their full bodies into the cycle. Item 9 is the one CLI invocation in this
+list — run `umbod diff <slug>`, the authoritative diff of PI intent since
+last cycle; it supersedes any guesswork from mtimes.
 
-## 4. Step 2 — Hard-block + begin-cycle
+## 4. Step 2 — begin-cycle
 
 Run `umbod begin-cycle <topic>`. The CLI checks out `topic/<slug>` if
 HEAD is not already there (refusing only if the tracked working tree is
-dirty), so cycle artifacts always land on the right branch. Then the CLI
-auto-checks the hard-block (`folder-spec.md` §6: any open Q with empty
-`*answer:*` blocks the cycle). Two paths:
+dirty), so cycle artifacts always land on the right branch; it also syncs
+any new PI-branch activity into the topic branch before proceeding. There
+is no separate hard-block check inside `begin-cycle` — hard-question
+exclusion is enforced upstream, at `umbod next` selection time
+(`folder-spec.md` §4–5: a topic with any open hard question is never the
+`winner`). Call `begin-cycle` only on a topic `next` actually selected;
+the command trusts that precondition and does not re-verify it.
 
 ```mermaid
 flowchart TD
-    BC[umbod begin-cycle] --> HB{open Q?}
-    HB -- yes --> FCB[umbod finish-cycle<br/>--outcome blocked-on-questions]
-    FCB --> EXIT1[exit cleanly]
-    HB -- no --> SNAP[CLI snapshots PI files<br/>refs/umbod/snapshots/&lt;topic&gt;/&lt;NNN&gt;]
-    SNAP --> PROCEED[proceed to Step 3]
+    N[umbod next] --> BC[umbod begin-cycle &lt;winner&gt;]
+    BC --> SNAP[CLI snapshots PI files<br/>refs/umbod/snapshots/&lt;topic&gt;/&lt;NNN&gt;]
+    SNAP --> MAN[prints cycle number,<br/>branch, manifest_paths]
+    MAN --> PROCEED[proceed to Step 3]
 ```
 
-The snapshot at this step is what the next cycle's `umbod wake` will
-content-hash against to detect resolution-shaped signals. There is no
-manual snapshot management; the CLI handles it.
+If a hard question opens up mid-cycle (Step 4), that is a deliberate LLM
+choice via `umbod ask --hard` — `begin-cycle` does not detect it after the
+fact. The cycle instead ends explicitly via `umbod finish-cycle --outcome
+blocked-on-questions` (§7).
+
+The PI-file snapshot taken here is what `umbod diff` walks on the next
+cycle to detect resolution-shaped signals. There is no manual snapshot
+management; the CLI handles it.
 
 ## 5. Step 3 — Decide
 
@@ -116,7 +134,7 @@ mutually exclusive — handle each that applies, in this order:
 |-----------|--------|
 | First cycle (no `cycle-(N-1)`) | Optionally produce an analysis-style report scoping the work; see `writing-reports`. |
 | PI revised `INTENT.md` (visible in `umbod diff`) | Integrate the scope change before doing new substantive work. |
-| `INBOX.md` has new entries | File each: next-cycle work / new question (promote a PI question via `umbod ask`; soft default — see `umbod-patterns.md` §2) / acknowledged-no-action. Then `umbod inbox-ack --items <sha256>,...` to record consumption (atomic). Ids surfaced in `wake --json` `inbox` array. |
+| `INBOX.md` has new entries | File each: next-cycle work / new question (promote a PI question via `umbod ask`; soft default — see `umbod-patterns.md` §2) / acknowledged-no-action. Then `umbod inbox-ack --items <sha256>,...` to record consumption (atomic). Ids surfaced in `umbod show --json` `inbox` array. |
 | You identified a steering decision the PI must make | `umbod ask <topic> "..."` (soft default) records it to QUESTIONS.md and the `umbod questions` dashboard without halting the cycle. Use `--hard` only if the cycle truly cannot proceed. **Never bury steering questions in report bodies** — see `honesty-contract.md` §6. |
 | Promote-to-Code trigger met | `umbod finish-cycle --outcome escalated --escalation-reason "..."` and exit. |
 
@@ -193,7 +211,7 @@ branch's life (see `git-discipline.md` §2).
 |---------|-------------|------------------------------|
 | `open` | Routine cycle done, more work next time | Per cadence: `per-cycle` → `needs-pi-review`; `on-milestones` → stay `active`. Increments stall counter unless a resolution-shaped signal was seen this cycle. |
 | `proposed-resolution` | LLM judges topic complete | `needs-pi-review` + `proposed_resolution: true`. PI confirms via `umbod close`. |
-| `blocked-on-questions` | Open Q exists in `QUESTIONS.md` | `state → blocked`. Auto-flips back to `active` when every Q is answered (`folder-spec.md` §5). |
+| `blocked-on-questions` | An open hard question remains after the cycle | `needs-pi-review`, under **either** cadence (this outcome always counts as a milestone). The persisted state is never `blocked` — `Blocked` is dead code that nothing writes any more (`folder-spec.md` §5). The PI must `umbod ack` before the topic is selectable again, and it stays excluded from `umbod next` (derived-blocked, `folder-spec.md` §4) until the hard question is also answered. |
 | `escalated` | Promote-to-Code trigger met | `needs-pi-review` + `escalation_reason` populated. PI reads, decides, either reopens or closes. |
 
 The stall counter is per-topic and lives outside `STATUS.md` (see
@@ -213,7 +231,7 @@ If either bound is exceeded, the LLM exits the cycle with
 `outcome: open` plus a `WORKLOG.md` note recording which bound fired and
 the partial state of work. The next cycle picks up where this one left
 off. Bounded exit is a *feature* — it caps blast radius, keeps cycles
-replayable, and prevents one runaway wake from monopolising the topic.
+replayable, and prevents one runaway cycle from monopolising the topic.
 
 ```mermaid
 flowchart LR
@@ -225,7 +243,7 @@ flowchart LR
 
 ## See also
 
-- `folder-spec.md` — STATUS schema, FSM, auto-flip semantics, file roles
+- `folder-spec.md` — STATUS schema, FSM, derived-blocked semantics, file roles
 - `umbod-patterns.md` — LLM-side cookbook with copy-paste incantations for every step
 - `honesty-contract.md` — claim-tagging, outcome discipline, escalation triggers, the steering-question anti-pattern
 - `verifier-mandate.md` — verifier sub-agent prompt template + verdict format

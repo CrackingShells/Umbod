@@ -120,7 +120,7 @@ Write the trigger verbatim into `--escalation-reason`:
 | Trigger | Example |
 |---------|---------|
 | Tight back-and-forth needed within one cycle that async can't support | Iterative debugging that needs PI eyes between every attempt. |
-| Hard deadline within the next cycle window | Submission due before the next wake. |
+| Hard deadline within the next cycle window | Submission due before the next cycle begins. |
 | Irreversible action required | Delete production data, send public communication, publish a release. |
 | Tooling the async runtime can't run | Interactive UIs, GUI debuggers, secret-prompted ops. |
 | Conceptual decision the PI has deferred multiple cycles | Combine with the stall counter (`folder-spec.md` §5); escalate before the stall fires so the PI sees the trigger explicitly. |
@@ -148,8 +148,9 @@ choose the right shape:
 - **"I cannot proceed without an answer"** → `umbod ask <topic> "..."
   --hard` (or end the cycle with `umbod finish-cycle --outcome
   blocked-on-questions`, or `--outcome escalated` for a higher-level
-  problem). Hard ask flips the topic to `blocked` at the next wake;
-  the agent stops on that topic until the PI answers.
+  problem). Hard ask does not flip any STATUS field — it makes `umbod
+  next` exclude the topic from selection (a derived check on open hard
+  questions, `folder-spec.md` §5) until the PI answers.
 
 Picking the wrong shape is itself a failure mode: filing every
 question as `--hard` halts cycles unnecessarily and trains the PI to
