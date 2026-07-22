@@ -55,7 +55,7 @@ per-repo pattern for agent identity. The setting governs:
 
 ## 1. Quick reference
 
-Twenty-two commands. The audience tag is the *primary* caller; commands
+Twenty-three commands. The audience tag is the *primary* caller; commands
 tagged Shared are intended to be useful to both.
 
 | Command | Audience | Purpose |
@@ -66,6 +66,7 @@ tagged Shared are intended to be useful to both.
 | `reopen` | PI | Re-enter a `closed` topic (requires `--confirm`). |
 | `close` | PI | Mark a topic done; merge `topic/<slug>` into the PI working branch. |
 | `priority` | PI | Set `priority: high|normal|low` in STATUS. |
+| `doctor` | Shared | Diagnose binary staleness and environment sanity. |
 | `status` | PI | Per-topic dashboard ("morning-coffee command"). |
 | `show` | PI | Full STATUS, latest cycle outcome, open Qs, recent commits. |
 | `next` | Shared | Read-only topic-selection step; names the topic the LLM should pass to `begin-cycle`. |
@@ -413,6 +414,29 @@ refused.
 ---
 
 ## 5. PI read
+
+### `umbod doctor` — diagnose binary staleness and environment
+
+**Audience**: Shared
+
+**Synopsis**: `umbod doctor`
+
+**Behavior**: Checks whether the installed binary matches the current
+HEAD of its source directory and reports environment sanity (PI working
+branch, agent identity, current branch). A stale binary is the usual
+cause of prompt↔CLI drift ("unrecognized subcommand / flag"), so this is
+the first thing to run when the CLI behaves unexpectedly.
+
+**Exit codes**:
+- 0: healthy — or the only issue is a dirty source tree, which is
+  emitted as a warning rather than a failure.
+- 7 (`E_REFUSED`): the binary is stale (its build SHA differs from HEAD
+  at the source dir) or the source directory is unknown; rebuild with
+  `cargo install --path <source>` and re-run.
+
+**Examples**:
+
+    $ umbod doctor
 
 ### `umbod status` — per-topic dashboard
 
