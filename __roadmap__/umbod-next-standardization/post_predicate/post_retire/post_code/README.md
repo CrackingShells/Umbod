@@ -18,7 +18,7 @@ graph TD
     test_realignment[Test realignment]:::done
     skill_flow_docs[Skill flow docs]:::done
     cli_reference_docs[CLI reference docs]:::done
-    post_docs[Post-docs routines]:::planned
+    post_docs[Post-docs routines]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -32,7 +32,7 @@ graph TD
 | `test_realignment.md` | 📄 Leaf Task | ✅ Done |
 | `skill_flow_docs.md` | 📄 Leaf Task | ✅ Done |
 | `cli_reference_docs.md` | 📄 Leaf Task | ✅ Done |
-| `post_docs/` | 📁 Directory | ⬜ Planned |
+| `post_docs/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

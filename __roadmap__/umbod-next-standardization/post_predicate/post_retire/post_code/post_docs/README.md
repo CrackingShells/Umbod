@@ -16,7 +16,7 @@ Realign the umbod-setup routines/evals to the new verb surface, then cut the rel
 ```mermaid
 graph TD
     setup_routines[Setup routines]:::done
-    post_routines[Release]:::planned
+    post_routines[Release]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -28,7 +28,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `setup_routines.md` | 📄 Leaf Task | ✅ Done |
-| `post_routines/` | 📁 Directory | ⬜ Planned |
+| `post_routines/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
