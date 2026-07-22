@@ -15,9 +15,9 @@ Lock the code with an aligned test suite and rewrite user-facing docs to the `ne
 ## Status
 ```mermaid
 graph TD
-    test_realignment[Test realignment]:::planned
-    skill_flow_docs[Skill flow docs]:::planned
-    cli_reference_docs[CLI reference docs]:::planned
+    test_realignment[Test realignment]:::inprogress
+    skill_flow_docs[Skill flow docs]:::inprogress
+    cli_reference_docs[CLI reference docs]:::inprogress
     post_docs[Post-docs routines]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -29,9 +29,9 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `test_realignment.md` | 📄 Leaf Task | ⬜ Planned |
-| `skill_flow_docs.md` | 📄 Leaf Task | ⬜ Planned |
-| `cli_reference_docs.md` | 📄 Leaf Task | ⬜ Planned |
+| `test_realignment.md` | 📄 Leaf Task | 🔄 In Progress |
+| `skill_flow_docs.md` | 📄 Leaf Task | 🔄 In Progress |
+| `cli_reference_docs.md` | 📄 Leaf Task | 🔄 In Progress |
 | `post_docs/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
