@@ -250,4 +250,45 @@ mod tests {
             assert!(!topic_eligibility(&topic).is_eligible(), "{slug} must be excluded");
         }
     }
+
+    #[test]
+    fn topic_eligibility_soft_only_is_eligible() {
+        // A `*priority: soft*` open question surfaces in `umbod questions`
+        // but must not gate the FSM — only *hard* open questions count
+        // towards `state::count_open_hard_questions`.
+        let (_dir, root) = tmp_root();
+        let topic = make_topic(&root, "alpha", TopicState::Active);
+        fs::write(
+            &topic.questions_path,
+            "# Questions\n\n## Q-001 Soft steering question?\n*priority: soft*\n*answer:*\n\n",
+        )
+        .unwrap();
+        assert_eq!(
+            topic_eligibility(&topic),
+            Eligibility::Eligible,
+            "a soft-only open question must not exclude the topic",
+        );
+    }
+
+    #[test]
+    fn topic_eligibility_legacy_no_priority_is_excluded() {
+        // `QUESTIONS.md` authored before the `*priority:*` field existed
+        // carries no priority line at all for its open question. Per
+        // `QuestionPriority::default` this parses as `Hard` (the legacy
+        // behaviour), so it must still gate selection exactly like an
+        // explicit `*priority: hard*` line would.
+        let (_dir, root) = tmp_root();
+        let topic = make_topic(&root, "alpha", TopicState::Active);
+        fs::write(
+            &topic.questions_path,
+            "# Questions\n\n## Q-001 Legacy question with no priority line?\n*answer:*\n\n",
+        )
+        .unwrap();
+        let elig = topic_eligibility(&topic);
+        assert!(
+            !elig.is_eligible(),
+            "a legacy no-priority open question must be treated as hard and exclude",
+        );
+        assert_eq!(elig.reason(), Some("blocked: 1 open hard question(s)"));
+    }
 }
