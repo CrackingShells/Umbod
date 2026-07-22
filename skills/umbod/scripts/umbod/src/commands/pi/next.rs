@@ -1,10 +1,13 @@
-//! `umbod next [--explain]` — preview the next-wake topic selection.
+//! `umbod next [--explain]` — preview the next topic selection.
 //!
-//! Pure preview: reads STATUS, applies auto-flip *predicates* (without
-//! mutating the FSM), filters to `Active`, ranks, and reports the
-//! winner. With `--explain` the renderer prints the full ranking trace
-//! (priority bucket, last-cycle mtime, fired auto-flip predicates,
-//! per-candidate inclusion / exclusion rationale).
+//! Pure, read-only preview: reads STATUS, evaluates every topic through
+//! the shared [`crate::selection::topic_eligibility`] predicate, ranks
+//! the eligible ones via [`crate::selection::select_ranked`], and
+//! reports the winner. No STATUS mutation and no auto-flip preview —
+//! a `needs-pi-review` topic stays excluded until an explicit `umbod
+//! ack` (see the `selection` module docs). With `--explain` the
+//! renderer prints the full ranking trace (priority bucket, last-cycle
+//! mtime, per-candidate inclusion / exclusion rationale).
 //!
 //! ## Architecture
 //!
@@ -18,17 +21,13 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use anyhow::{Context as _, Result};
-use git2::Repository;
 use serde::Serialize;
 
 use crate::cli::OutputMode;
 use crate::cycles::last_cycle_mtime as cycles_last_cycle_mtime;
-use crate::git_ops::GitSnapshotLoader;
-use crate::state::{
-    classify_signal, count_open_hard_questions, read_stall_counter, Priority, SignalClass,
-    TopicState,
-};
-use crate::topics::{enumerate_topics, Topic};
+use crate::selection::topic_eligibility;
+use crate::state::{Priority, TopicState};
+use crate::topics::{enumerate_topics, select_next_topic, CycleClock, Topic};
 use crate::ux::color::ColorConfig;
 use crate::ux::render::doc::{Block, Document, Field};
 use crate::ux::render::human::HumanRenderer;
@@ -40,23 +39,22 @@ use crate::ux::render::llm::LlmRenderer;
 
 /// Per-candidate row in the ranking trace (surfaced under `--explain`).
 ///
-/// Field names and ordering match the legacy `json!{…}` payload
-/// exactly so the JSON contract stays byte-stable.
+/// Post-`shared_selection_predicate`: no `state_after_preview` /
+/// `fired_flips` fields — there is no preview auto-flip step any more,
+/// only the shared read-only [`crate::selection::topic_eligibility`]
+/// predicate.
 #[derive(Debug, Clone, Serialize)]
 pub struct NextCandidateView {
     /// Topic slug.
     pub topic: String,
-    /// FSM state before the preview auto-flip (kebab-case).
+    /// FSM state as persisted in `STATUS.md` (kebab-case).
     pub state_before: String,
-    /// FSM state after applying preview auto-flip predicates (kebab-case).
-    pub state_after_preview: String,
     /// Priority label (`"high"` / `"normal"` / `"low"`).
     pub priority: String,
     /// `true` when no cycle directory exists for this topic yet.
     pub first_cycle: bool,
-    /// Short human-readable labels for each auto-flip predicate that fired.
-    pub fired_flips: Vec<String>,
-    /// Reason the candidate was excluded, `null` when eligible.
+    /// Reason the candidate was excluded (from
+    /// [`crate::selection::Eligibility`]), `null` when eligible.
     pub excluded_reason: Option<String>,
 }
 
@@ -70,8 +68,8 @@ pub struct NextCandidateView {
 /// - `--format llm`: [`NextView::to_document`] → [`LlmRenderer`].
 #[derive(Debug, Clone, Serialize)]
 pub struct NextView {
-    /// Topic slug of the winning candidate, `null` when no eligible
-    /// Active topics remain after the preview auto-flip.
+    /// Topic slug of the winning candidate, `null` when no topic is
+    /// eligible (see [`crate::selection::topic_eligibility`]).
     pub winner: Option<String>,
     /// Alias for `winner` added in the cmd_ux_polish sweep;
     /// both fields are always populated identically.
@@ -93,22 +91,22 @@ impl NextView {
     /// data is re-expressed as semantic blocks.
     #[must_use]
     pub fn to_document(&self) -> Document {
-        // Document accent is always Active (green): winners are wake-eligible
-        // (Active / PiReviewed) and the green tier signals the PI to proceed.
-        // When there is no winner, Active keeps the gutter colour neutral —
-        // absence of active topics is not an error state.
+        // Document accent is always Active (green): winners are selection-
+        // eligible (Active / PiReviewed with no open hard questions) and the
+        // green tier signals the PI to proceed. When there is no winner,
+        // Active keeps the gutter colour neutral — absence of eligible
+        // topics is not an error state.
         let winner_state = TopicState::Active;
 
         let title = match &self.winner {
-            Some(w) => format!("next-wake winner: {w}"),
-            None => "next-wake winner: (none — no Active topics after auto-flip preview)"
-                .to_owned(),
+            Some(w) => format!("next selection: {w}"),
+            None => "next selection: (none — no eligible topics)".to_owned(),
         };
 
         let mut doc = Document::new(Some(title));
         // Document accent: winner's state hues the gutter bar via Field::State.
         // When there is no winner the accent is still Active (green) because
-        // absence of active topics is not an error — the gutter stays neutral.
+        // absence of eligible topics is not an error — the gutter stays neutral.
         doc.with_accent(Field::State(winner_state));
 
         // Under --explain: one section per candidate.
@@ -116,17 +114,6 @@ impl NextView {
             let trace_items: Vec<String> = candidates
                 .iter()
                 .map(|c| {
-                    // Use `→` for preview auto-flip transitions (canon-allowed glyph).
-                    let state_line = if c.state_before == c.state_after_preview {
-                        c.state_before.clone()
-                    } else {
-                        format!("{} → preview {}", c.state_before, c.state_after_preview)
-                    };
-                    let flips = if c.fired_flips.is_empty() {
-                        "(none)".to_owned()
-                    } else {
-                        c.fired_flips.join(", ")
-                    };
                     let selection = match (&self.winner, &c.excluded_reason) {
                         (Some(w), None) if w == &c.topic => {
                             "selected: yes (priority + tiebreak winner)".to_owned()
@@ -137,11 +124,10 @@ impl NextView {
                         (_, Some(reason)) => format!("excluded: {reason}"),
                     };
                     format!(
-                        "{slug} [{state}] priority={prio}  auto-flips: {flips}  {sel}",
+                        "{slug} [{state}] priority={prio}  {sel}",
                         slug = c.topic,
-                        state = state_line,
+                        state = c.state_before,
                         prio = c.priority,
-                        flips = flips,
                         sel = selection,
                     )
                 })
@@ -170,15 +156,17 @@ impl NextView {
 // ---------------------------------------------------------------------------
 
 /// Per-candidate ranking trace surfaced under `--explain`.
+///
+/// No `last_cycle_mtime` field: the winner is now computed independently
+/// via [`pick_winner`] → [`select_next_topic`] → `selection::select_ranked`
+/// (which owns the ranking-key mtime probe internally), so this display
+/// row only needs the fields the trace text / JSON actually surfaces.
 #[derive(Debug, Clone)]
 struct CandidateTrace {
     slug: String,
     state_before: TopicState,
-    state_after_preview: TopicState,
     priority: Priority,
-    last_cycle_mtime: Option<SystemTime>,
     is_first_cycle: bool,
-    fired_flips: Vec<String>,
     excluded_reason: Option<String>,
 }
 
@@ -193,8 +181,7 @@ struct CandidateTrace {
 ///
 /// # Errors
 ///
-/// Returns [`anyhow::Error`] when topic enumeration fails. Auto-flip
-/// preview tolerates a missing git repository.
+/// Returns [`anyhow::Error`] when topic enumeration fails.
 pub fn run_next(
     project_root: &Path,
     explain: bool,
@@ -226,17 +213,13 @@ pub fn run_next_to<W: std::io::Write>(
 ) -> Result<()> {
     let topics = enumerate_topics(project_root)
         .with_context(|| format!("failed to enumerate topics under `{}`", project_root.display()))?;
-    let repo = Repository::discover(project_root).ok();
 
-    let mut traces: Vec<CandidateTrace> = Vec::with_capacity(topics.len());
-    for topic in &topics {
-        traces.push(build_trace(topic, repo.as_ref())?);
-    }
+    let traces: Vec<CandidateTrace> = topics.iter().map(build_trace).collect();
 
-    // Pick the winner: among traces with no exclusion reason, sort by
-    // `(priority_rank, first_cycle_bump, last_cycle_mtime)` and take
-    // the first.
-    let winner = pick_winner(&traces);
+    // The winner is computed by the same shared, single-sourced ranking
+    // pipeline `umbod wake` uses (`selection::select_ranked` via
+    // `topics::select_next_topic`) — not re-derived from the trace rows.
+    let winner = pick_winner(topics.clone());
     let view = build_next_view(&traces, winner.as_deref(), explain);
 
     match mode {
@@ -265,99 +248,39 @@ pub fn run_next_to<W: std::io::Write>(
 // Data gathering
 // ---------------------------------------------------------------------------
 
-/// Build a [`CandidateTrace`] for `topic`, applying auto-flip predicates
-/// without mutating any state.
-fn build_trace(topic: &Topic, repo: Option<&Repository>) -> Result<CandidateTrace> {
-    let mut state_after = topic.status.state;
-    let mut fired_flips: Vec<String> = Vec::new();
+/// Build a [`CandidateTrace`] for `topic` from the shared
+/// [`topic_eligibility`] predicate. Purely read-only — no STATUS
+/// mutation, no auto-flip preview.
+fn build_trace(topic: &Topic) -> CandidateTrace {
+    let excluded_reason = topic_eligibility(topic).reason().map(ToOwned::to_owned);
 
-    match topic.status.state {
-        TopicState::NeedsPiReview => {
-            if let Some(repo) = repo {
-                let loader = GitSnapshotLoader::new(repo);
-                if let Ok(signal) = classify_signal(&topic.root, &topic.slug, &loader) {
-                    if signal.is_resolution_shaped() {
-                        state_after = TopicState::Active;
-                        fired_flips.push(format!(
-                            "needs-pi-review→active ({sig})",
-                            sig = signal_label(&signal),
-                        ));
-                    }
-                }
-            }
-        }
-        TopicState::Blocked => {
-            // Parity with the real wake auto-flip: only *hard* open questions
-            // gate the unblock (soft questions are steering notes).
-            if count_open_hard_questions(&topic.root).unwrap_or(0) == 0 {
-                state_after = TopicState::Active;
-                fired_flips.push("blocked→active (no open hard questions)".to_owned());
-            }
-        }
-        TopicState::Active => {
-            let counter = read_stall_counter(&topic.root).unwrap_or(0);
-            if counter >= topic.status.stall_threshold {
-                state_after = TopicState::Stalled;
-                fired_flips.push(format!("active→stalled (counter={counter})"));
-            }
-        }
-        // PiReviewed is wake-eligible (consumed at begin-cycle, not at wake),
-        // so it is not flipped in the preview — it ranks alongside `active`.
-        TopicState::PiReviewed => {}
-        // EXPLICIT: terminal / PI-intent states have no auto-flip path.
-        TopicState::Stalled | TopicState::Paused | TopicState::Closed => {}
-    }
-
-    let excluded_reason = match state_after {
-        TopicState::Active | TopicState::PiReviewed => None,
-        TopicState::NeedsPiReview => Some("state needs-pi-review (run `umbod ack`)".to_owned()),
-        TopicState::Blocked => Some("state blocked (open questions remain)".to_owned()),
-        TopicState::Paused => Some("state paused (run `umbod resume`)".to_owned()),
-        TopicState::Stalled => Some("state stalled (run `umbod resume`)".to_owned()),
-        TopicState::Closed => Some("state closed".to_owned()),
-    };
-
-    Ok(CandidateTrace {
+    CandidateTrace {
         slug: topic.slug.clone(),
         state_before: topic.status.state,
-        state_after_preview: state_after,
         priority: topic.status.priority,
-        last_cycle_mtime: cycles_last_cycle_mtime(topic).ok().flatten(),
         is_first_cycle: topic.is_first_cycle(),
-        fired_flips,
         excluded_reason,
-    })
-}
-
-/// Determine the winner from `traces` using the same ordering as
-/// [`crate::topics::select_next_topic`] but operating on the *previewed*
-/// post-auto-flip state.
-fn pick_winner(traces: &[CandidateTrace]) -> Option<String> {
-    let mut active: Vec<&CandidateTrace> = traces
-        .iter()
-        .filter(|t| t.excluded_reason.is_none())
-        .collect();
-    active.sort_by_key(|t| {
-        let priority_rank = match t.priority {
-            Priority::High => 0u8,
-            Priority::Normal => 1u8,
-            Priority::Low => 2u8,
-        };
-        let first_cycle_bump = if t.is_first_cycle { 0u8 } else { 1u8 };
-        let mtime = t.last_cycle_mtime.unwrap_or(SystemTime::UNIX_EPOCH);
-        (priority_rank, first_cycle_bump, mtime)
-    });
-    active.first().map(|t| t.slug.clone())
-}
-
-fn signal_label(s: &SignalClass) -> &'static str {
-    match s {
-        SignalClass::QuestionAnswered { .. } => "question-answered",
-        SignalClass::IntentRevised => "intent-revised",
-        SignalClass::InboxReCycle { .. } => "inbox-re-cycle",
-        SignalClass::Ambient => "ambient",
-        SignalClass::None => "none",
     }
+}
+
+/// Adapter feeding the production cycle-mtime probe to
+/// [`crate::selection::select_ranked`] (via [`select_next_topic`]).
+/// Mirrors `commands::llm::wake::FsCycleClock` — kept as its own
+/// one-line impl here rather than shared, since it is a trivial
+/// filesystem-probe adapter, not selection business logic.
+struct FsCycleClock;
+
+impl CycleClock for FsCycleClock {
+    fn last_cycle_mtime(&self, topic: &Topic) -> Option<SystemTime> {
+        cycles_last_cycle_mtime(topic).ok().flatten()
+    }
+}
+
+/// Determine the winner among `topics` via the single shared selection
+/// pipeline ([`crate::selection::select_ranked`], through
+/// [`select_next_topic`]) — the same one `umbod wake` uses.
+fn pick_winner(topics: Vec<Topic>) -> Option<String> {
+    select_next_topic(topics, &FsCycleClock).map(|t| t.slug)
 }
 
 fn priority_str(p: Priority) -> &'static str {
@@ -385,10 +308,8 @@ fn build_next_view(traces: &[CandidateTrace], winner: Option<&str>, explain: boo
             .map(|t| NextCandidateView {
                 topic: t.slug.clone(),
                 state_before: format!("{}", t.state_before),
-                state_after_preview: format!("{}", t.state_after_preview),
                 priority: priority_str(t.priority).to_owned(),
                 first_cycle: t.is_first_cycle,
-                fired_flips: t.fired_flips.clone(),
                 excluded_reason: t.excluded_reason.clone(),
             })
             .collect();
@@ -445,19 +366,15 @@ mod tests {
                 NextCandidateView {
                     topic: winner.to_owned(),
                     state_before: "active".to_owned(),
-                    state_after_preview: "active".to_owned(),
                     priority: "high".to_owned(),
                     first_cycle: false,
-                    fired_flips: vec![],
                     excluded_reason: None,
                 },
                 NextCandidateView {
                     topic: "beta".to_owned(),
                     state_before: "paused".to_owned(),
-                    state_after_preview: "paused".to_owned(),
                     priority: "normal".to_owned(),
                     first_cycle: false,
-                    fired_flips: vec![],
                     excluded_reason: Some("state paused (run `umbod resume`)".to_owned()),
                 },
             ]),
