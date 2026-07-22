@@ -91,7 +91,12 @@ pub struct DigestQuestionView {
 pub struct DigestRowView {
     /// Topic slug.
     pub topic: String,
-    /// Current FSM state (kebab-case string e.g. `"active"`).
+    /// Display state (kebab-case string e.g. `"active"`): the persisted
+    /// FSM state with a derived `"blocked"` overlay applied when the
+    /// topic has at least one open hard question (see
+    /// [`derive_display_state`]). `Blocked` is no longer written by any
+    /// code path, so this field — not the raw persisted state — is the
+    /// one PI-facing consumers should read for the blocked cue.
     pub state: String,
     /// Latest HANDOFF.next_decision text, or `null` when the topic
     /// has not finished a cycle.
@@ -112,7 +117,9 @@ pub struct DigestRowView {
 pub struct TableRowView {
     /// Topic slug.
     pub topic: String,
-    /// Topic FSM state (kebab-case string).
+    /// Topic display state (kebab-case string): the persisted FSM state
+    /// with a derived `"blocked"` overlay applied per
+    /// [`derive_display_state`] — see [`DigestRowView::state`] for why.
     pub topic_state: String,
     /// Question ID (e.g. `"Q-001"`).
     pub id: String,
@@ -394,6 +401,29 @@ fn parse_state(s: &str) -> TopicState {
         .unwrap_or(TopicState::Active)
 }
 
+/// Derive the display state for a topic: overlay `Blocked` onto an
+/// `Active` / `PiReviewed` persisted state when it carries at least one
+/// open *hard* question.
+///
+/// `Blocked` is no longer a persisted STATUS state (nothing writes it
+/// now that the wake-time auto-flip engine has been retired), so the
+/// digest header and table `topic_state` field must recompute the
+/// "blocked" cue at read time rather than trusting the raw persisted
+/// state — otherwise a topic with an open hard question would silently
+/// read as plain `active`. Mirrors
+/// [`crate::selection::topic_eligibility`]: every other persisted state
+/// (including a stale on-disk `Blocked` left over from before this
+/// migration, or `needs-pi-review` / `paused` / `stalled` / `closed`)
+/// passes through unchanged — only `Active` / `PiReviewed` topics can be
+/// overlaid.
+fn derive_display_state(persisted: TopicState, open_hard_count: usize) -> TopicState {
+    if matches!(persisted, TopicState::Active | TopicState::PiReviewed) && open_hard_count > 0 {
+        TopicState::Blocked
+    } else {
+        persisted
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Data gathering — digest
 // ---------------------------------------------------------------------------
@@ -403,7 +433,9 @@ fn parse_state(s: &str) -> TopicState {
 struct DigestRow {
     /// Topic slug.
     slug: String,
-    /// Current FSM state.
+    /// Display state — [`derive_display_state`] applied to the persisted
+    /// FSM state, so `Blocked` is present here whenever the topic has an
+    /// open hard question even though nothing wrote it to disk.
     state: TopicState,
     /// Latest HANDOFF.next_decision text, or `None` when the topic
     /// has not finished a cycle.
@@ -412,8 +444,11 @@ struct DigestRow {
     latest_cycle: Option<u32>,
     /// Open questions for the topic, in parser order.
     open_questions: Vec<Question>,
-    /// Stalled-topic reminder text (only populated when
-    /// `state == Stalled`).
+    /// Stalled-topic reminder text (only populated when the *persisted*
+    /// state is `Stalled` — `stall_message` is deliberately keyed off the
+    /// raw persisted state, not `state` above, since `Stalled` remains a
+    /// real finish-cycle-owned persisted state untouched by the
+    /// derived-blocked overlay).
     stall_message: Option<String>,
 }
 
@@ -425,7 +460,9 @@ fn build_digest_row(topic: &Topic) -> Result<DigestRow> {
             topic.slug,
         )
     })?;
+    let open_hard_count = questions.iter().filter(|q| q.is_open_hard()).count();
     let open_questions: Vec<Question> = questions.into_iter().filter(Question::is_open).collect();
+    let display_state = derive_display_state(topic.status.state, open_hard_count);
 
     let last_cycle_n = latest_cycle(topic).ok().flatten();
     let next_decision = last_cycle_n
@@ -448,7 +485,7 @@ fn build_digest_row(topic: &Topic) -> Result<DigestRow> {
 
     Ok(DigestRow {
         slug: topic.slug.clone(),
-        state: topic.status.state,
+        state: display_state,
         next_decision,
         latest_cycle: last_cycle_n,
         open_questions,
@@ -497,7 +534,8 @@ fn digest_row_to_view(row: &DigestRow) -> DigestRowView {
 struct Row {
     /// Topic slug.
     slug: String,
-    /// Topic state (drives the row's color tier).
+    /// Display state — [`derive_display_state`] applied to the topic's
+    /// persisted FSM state (see [`DigestRow::state`] for the rationale).
     state: TopicState,
     /// The question to render.
     question: Question,
@@ -531,10 +569,15 @@ fn row_to_view(row: &Row) -> TableRowView {
     }
 }
 
-fn build_row(topic: &Topic, question: Question) -> Row {
+/// Build a [`Row`] for `question` under `topic`, carrying `display_state`
+/// — the topic's [`derive_display_state`]-derived state, computed once
+/// per topic by the caller from that topic's full question list (not
+/// re-derived per-question, since it depends on the *topic's* open hard
+/// question count, not any single row's question).
+fn build_row(topic: &Topic, question: Question, display_state: TopicState) -> Row {
     Row {
         slug: topic.slug.clone(),
-        state: topic.status.state,
+        state: display_state,
         question,
     }
 }
@@ -771,8 +814,10 @@ pub fn run_questions_to<W: std::io::Write>(
                 topic.slug,
             )
         })?;
+        let open_hard_count = qs.iter().filter(|q| q.is_open_hard()).count();
+        let display_state = derive_display_state(topic.status.state, open_hard_count);
         for q in qs {
-            rows.push(build_row(topic, q));
+            rows.push(build_row(topic, q, display_state));
         }
     }
 
