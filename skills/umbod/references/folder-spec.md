@@ -1,10 +1,10 @@
 # Folder Spec
 
 The canonical layout of a `__threads__/<topic>/` directory: which files exist,
-who writes them, the schema of `STATUS.md`, the seven-state FSM, the auto-flip
-rules, and the `_errands` convention. This document is the substrate spec.
-For per-cycle execution see `cycle-protocol.md`; for branching see
-`git-discipline.md`.
+who writes them, the schema of `STATUS.md`, the seven-state FSM, selection
+eligibility and the derived-blocked rule, and the `_errands` convention.
+This document is the substrate spec. For per-cycle execution see
+`cycle-protocol.md`; for branching see `git-discipline.md`.
 
 ## Contents
 
@@ -12,7 +12,7 @@ For per-cycle execution see `cycle-protocol.md`; for branching see
 - 2. Role asymmetry
 - 3. STATUS.md schema
 - 4. State machine
-- 5. Auto-flip rules
+- 5. Selection eligibility and the stall-counter signal
 - 6. QUESTIONS.md format
 - 7. INBOX.md format
 - 8. Cycle dir immutability
@@ -76,7 +76,7 @@ the PI working branch and inherited by `topic/<slug>`.
 
 | File | PI writes | LLM writes |
 |------|-----------|------------|
-| `STATUS.md` | explicit overrides → `paused` / `closed` / `active`; priority; `stall_threshold`; `review_cadence` | auto-updates after every cycle: `state` (→ `needs-pi-review` / `blocked` / `active`), `escalation_reason`, `proposed_resolution` |
+| `STATUS.md` | explicit overrides → `paused` / `closed` / `active`; priority; `stall_threshold`; `review_cadence`; `ack` → `pi-reviewed` | auto-updates after every cycle: `state` (→ `needs-pi-review`, or `stalled` at the brake, or stays `active` under `on-milestones`), `escalation_reason`, `proposed_resolution` |
 | `INTENT.md` | initial brief + revisions (each revision is a resolution-shaped signal) | reads only |
 | `INBOX.md` | append unstructured notes (or `umbod inbox --append`) | reads, acks via `umbod inbox-ack`, never edits in place |
 | `QUESTIONS.md` | answers via `umbod questions --topic <t> --id <Q-NNN> --answer "..."` (auto-signs with PI + date); hand-editing is the documented fallback | asks via `umbod ask` (auto-incremented Q-NNN); never hand-edits |
@@ -118,7 +118,7 @@ Field meanings:
 |-------|--------|---------|
 | `topic` | `umbod init` | Identity; must match folder name. `umbod validate` flags drift. |
 | `state` | PI override or LLM auto-update | The FSM state (§4). |
-| `priority` | PI (`umbod priority`) | Drives topic-selection ranking on wake. |
+| `priority` | PI (`umbod priority`) | Drives topic-selection ranking at `umbod next`. |
 | `review_cadence` | PI | `per-cycle` requests review after every cycle; `on-milestones` only on cycle outcomes that mark a milestone. |
 | `stall_threshold` | PI | Per-topic stall counter ceiling. Default 3; raise for slow topics, lower for time-critical. |
 | `escalation_reason` | LLM | One-line reason when `outcome: escalated`. |
@@ -130,8 +130,9 @@ Field meanings:
 - `last_cycle_at` ← `mtime` of the highest-numbered `HANDOFF.md`
 - `last_pi_signal_at` ← `max(mtime)` over the four top-level files
 
-mtimes here are used only for ordering wake-ups; they are never the basis
-for auto-flip decisions (§5).
+mtimes here are used only for ranking candidates at `umbod next`; they are
+never the basis for eligibility or state-transition decisions (§5) —
+those are content-hash- or count-based, never mtime-based.
 
 ## 4. State machine
 
@@ -142,96 +143,117 @@ command fires which transition) is in `cycle-protocol.md`.
 stateDiagram-v2
     [*] --> needs_pi_review: umbod init
     active --> needs_pi_review: LLM finish-cycle (per cadence)
-    active --> blocked: LLM umbod ask (open Q)
-    needs_pi_review --> pi_reviewed: umbod ack (explicit)
-    needs_pi_review --> active: content resolution signal (auto-flip)
+    needs_pi_review --> pi_reviewed: umbod ack (explicit — the only way out of needs-pi-review)
     pi_reviewed --> active: umbod begin-cycle (consumes input)
     pi_reviewed --> paused: umbod pause
     pi_reviewed --> closed: umbod close
-    blocked --> active: every hard Q answered (auto-flip)
     active --> stalled: N cycle-done w/o resolution signal
     stalled --> active: umbod resume (only)
     active --> paused: umbod pause
     paused --> active: umbod resume
     active --> closed: umbod close
     needs_pi_review --> closed: umbod close
-    blocked --> closed: umbod close
     paused --> closed: umbod close
     stalled --> closed: umbod close
     closed --> active: umbod reopen --confirm
+    blocked --> paused: umbod pause (legacy topics only)
+    blocked --> closed: umbod close (legacy topics only)
 ```
 
-| State | Meaning | Picked up on wake? | Set by |
-|-------|---------|--------------------|--------|
-| `active` | Work it. | yes | PI override; `begin-cycle` consuming `pi-reviewed`; auto-flip from `needs-pi-review` (content signal) or `blocked` |
-| `needs-pi-review` | Freshly scaffolded by `umbod init` (onboarding gate — awaiting first PI review), or LLM finished a cycle (per-cycle cadence), or hit a milestone. | no | `umbod init`; LLM at `finish-cycle` |
-| `pi-reviewed` | PI ran `umbod ack`: their input is waiting for the LLM to pick up. Picked up like `active` and consumed back to `active` at `begin-cycle`. | yes | PI (`umbod ack`) |
-| `blocked` | An open hard question is in `QUESTIONS.md`. | no | LLM mid-cycle via `umbod ask` |
+| State | Meaning | Selected by `umbod next`? | Set by |
+|-------|---------|---------------------------|--------|
+| `active` | Work it (subject to the hard-question check below). | yes, if zero open hard questions | PI override; `begin-cycle` consuming `pi-reviewed` |
+| `needs-pi-review` | Freshly scaffolded by `umbod init` (onboarding gate — awaiting first PI review), or LLM finished a cycle (per-cycle cadence, or a milestone outcome under `on-milestones`). | **never** — always excluded ("run `umbod ack`"), regardless of file edits | `umbod init`; LLM at `finish-cycle` |
+| `pi-reviewed` | PI ran `umbod ack`: their input is waiting for the LLM to pick up. Selected exactly like `active` (same hard-question check) and consumed back to `active` at `begin-cycle`. | yes, if zero open hard questions | PI (`umbod ack`) |
+| `blocked` | **Legacy only.** Nothing in the current CLI writes this state any more — kept solely so `umbod validate`/the STATUS parser don't choke on a pre-existing `STATUS.md` from before this migration. | never | nothing (dead as an output) |
 | `paused` | PI parked the topic. | no | PI (`umbod pause`) |
 | `stalled` | N consecutive `cycle-done` outcomes without a resolution-shaped PI signal — the deferred-decision brake. | no | LLM auto-set at `finish-cycle`; only `umbod resume` exits |
 | `closed` | Done. | no, ever | PI (`umbod close`) |
 
-`umbod wake` evaluates auto-flips before topic selection, so freshly
-flipped topics become eligible the same wake-up. `pi-reviewed` is itself
-not auto-flipped at wake — it is already eligible and is consumed to
+`umbod next` is a pure read-only predicate, evaluated fresh on every
+invocation — there is no flip step before it and no persisted-state
+mutation as a side effect of selection. `needs-pi-review` is *never*
+reactivated by a file edit (a PI revision to `INTENT.md`, an `INBOX.md`
+append, an answered question — none of it): the PI must run `umbod ack`
+explicitly, which is the only edge out of `needs-pi-review`. Once acked,
+`pi-reviewed` is eligible exactly like `active`; it is consumed to
 `active` only when `begin-cycle` starts the cycle that incorporates the
 PI input.
 
-## 5. Auto-flip rules
+## 5. Selection eligibility and the stall-counter signal
 
-Auto-flip is the mechanism that lets the PI resume a topic by doing the
-natural thing — answering, revising, posting `re:` feedback — instead of
-running an explicit "resume" command. State and content stay coupled.
+There is no auto-flip step any more: no CLI invocation enumerates every
+topic and mutates STATUS as a side effect of scanning for PI activity.
+Reactivation and the hard-question gate are two independent, narrower
+mechanisms, and neither of them is a background scan:
 
-Explicit `umbod ack` is **not** an auto-flip: it sets the persisted
-`pi-reviewed` state synchronously (see §4) rather than leaving a signal to
-be inferred at the next wake. The signals below are the *content* edits the
-PI makes without running a command, which still auto-resume the topic.
+1. **Reactivating `needs-pi-review`** is **always** an explicit PI action:
+   `umbod ack`. No file edit — not answering a question, not revising
+   `INTENT.md`, not an `INBOX.md` append — reactivates a `needs-pi-review`
+   topic by itself. `umbod next` excludes it (reason: `"run \`umbod
+   ack\`"`) until the PI runs that command (§4's state table).
+2. **Selection eligibility** for `active`/`pi-reviewed` topics is
+   additionally gated, at every `umbod next` call, by a **derived**,
+   read-only check: zero open hard questions in `QUESTIONS.md` (§6's
+   open-iff-empty rule). This is computed fresh on every call — not
+   cached, not flipped, not a STATUS field. Answering the last open hard
+   question makes the topic selectable on the very next `umbod next`
+   call; there is no separate "unblock" command and no `blocked` state
+   is ever written (§4).
 
-**Content-hash predicate (sync-safe).** mtime is unreliable on iCloud,
-Dropbox, and VirtioFS shares: sync events rewrite mtimes without content
-changes. The CLI snapshots PI files at `begin-cycle` into a hidden ref
-(`refs/umbod/snapshots/<topic>/<NNN>`) and compares **content hashes**
-against the current files at `wake`.
+Content-hash comparison (sync-safe) is still how the CLI diffs PI
+activity, but it now drives only the **stall counter**, never
+reactivation. mtime is unreliable on iCloud, Dropbox, and VirtioFS
+shares: sync events rewrite mtimes without content changes. The CLI
+snapshots PI files at `begin-cycle` into a hidden ref
+(`refs/umbod/snapshots/<topic>/<NNN>`) and, at the *next*
+`finish-cycle`, compares **content hashes** against the current files to
+classify what happened since that snapshot.
 
-**Resolution-shaped signals.** Only these auto-flip `needs-pi-review →
-active`:
+**Resolution-shaped signals (stall-counter input only).** `umbod
+finish-cycle` classifies PI activity since the `begin-cycle` snapshot
+into one of these classes. The classification no longer flips any
+STATUS field — it only decides whether the stall counter increments or
+resets:
 
 | Class | Detection | Resolution-shaped? |
 |-------|-----------|--------------------|
 | `QuestionAnswered` — an open Q in `QUESTIONS.md` got a non-empty `*answer:*` | content-hash + parse | yes |
 | `IntentRevised` — `INTENT.md` content-hash changed | content-hash | yes |
 | `InboxReCycle` — `INBOX.md` got a new entry tagged `re: cycle-NNN[/path]` | regex on INBOX | yes |
-| `Ambient` — bare `INBOX.md` entry, untagged | content-hash | **no** — noted but does not auto-resume |
+| `Ambient` — bare `INBOX.md` entry, untagged | content-hash | **no** — noted but does not reset the stall counter |
 | `None` — no PI activity since snapshot | (nothing) | no |
 
-The `Ambient` exclusion is load-bearing: it prevents low-value cycles
-around a deferred decision just because the PI dropped an unrelated note.
+The `Ambient` exclusion is load-bearing: it prevents the stall counter
+from silently resetting just because the PI dropped an unrelated note.
 
 **The rules:**
 
-1. `needs-pi-review → active` iff any **resolution-shaped** content signal
-   above was observed since the snapshot at `begin-cycle` of the most recent
-   cycle. (Explicit `umbod ack` instead lands the topic in `pi-reviewed`,
-   which is consumed to `active` at `begin-cycle`.)
-2. `blocked → active` iff every **hard** Q in `QUESTIONS.md` has a non-empty
-   `*answer:*` block (open-iff-empty rule, §6). Soft questions do not gate.
+1. `needs-pi-review → pi-reviewed` happens **only** via explicit `umbod
+   ack` — never from a content signal. `pi-reviewed → active` happens
+   only via `umbod begin-cycle` consuming the topic it opens a cycle for.
+2. Hard-question exclusion (the reason `umbod next` reports for a topic
+   with an open hard Q) is **derived** at every selection/display call
+   from `count_open_hard_questions` — not a persisted `blocked → active`
+   FSM edge. There is nothing to "flip back": the derived reason simply
+   stops applying once every hard Q is answered.
 3. `stalled` does **NOT** auto-flip. Only `umbod resume <topic>` exits this
    state — forces explicit PI acknowledgement of the stall.
-4. `pi-reviewed` is **NOT** auto-flipped at wake. It is already wake-eligible
-   and is consumed to `active` by `begin-cycle`.
+4. `pi-reviewed` is selection-eligible exactly like `active` (rule 2
+   applies identically) and is consumed to `active` by `begin-cycle`.
 
 **Stall-counter mechanics.** A hidden per-topic counter
-`cycle-done-without-resolution`:
+`cycle-done-without-resolution`, updated at `finish-cycle`:
 
-- Increments at `finish-cycle` when `outcome == cycle-done` and no
-  resolution-shaped signal occurred during the cycle.
-- Resets to 0 on any resolution-shaped signal, and by `umbod ack` (which is
-  itself a resolution). Because `ack` no longer leaves a persistent marker,
-  this reset is a one-time event — the brake resumes climbing on the next
-  unresolved cycle and is never permanently defeated.
-- At `stall_threshold` (default 3): `state → stalled`, `wake` skips the
-  topic until `umbod resume`.
+- Increments when `outcome == open` and the classification above is
+  `Ambient` or `None`.
+- Resets to 0 otherwise (any resolution-shaped signal, or any outcome
+  other than `open`), and by `umbod ack` (which is itself a resolution).
+  Because `ack` no longer leaves a persistent marker, this reset is a
+  one-time event — the brake resumes climbing on the next unresolved
+  cycle and is never permanently defeated.
+- At `stall_threshold` (default 3): `finish-cycle` sets `state →
+  stalled`; `umbod next` excludes the topic until `umbod resume`.
 
 `umbod status` and `umbod questions` surface the counter so the PI sees the
 yellow warning *before* the stall fires.
@@ -290,7 +312,7 @@ Rules:
 | Append-only by PI | Either by editing the file or via `umbod inbox <topic> --append "<text>"` (atomic, race-safe). |
 | LLM-consumed | LLM reads, files items into next-cycle work or into `QUESTIONS.md`, then runs `umbod inbox-ack --items i1,i2,...`; the CLI atomically clears acked items. |
 | `re: cycle-NNN[/path]` prefix | Tags an entry as referencing a finalized cycle. Counts as the `InboxReCycle` resolution-shaped signal (§5). The optional `/path` narrows to a sub-artifact. |
-| Untagged entries | Counted as `Ambient` — not resolution-shaped; do not auto-flip `needs-pi-review`. |
+| Untagged entries | Counted as `Ambient` — not resolution-shaped, so they do not reset the stall counter (§5). No `INBOX.md` entry, tagged or not, reactivates `needs-pi-review` — only explicit `umbod ack` does. |
 
 The two-phase ack model (LLM declares what it filed; CLI clears
 atomically) means the PI can see in the next cycle's `WORKLOG.md` exactly
@@ -309,7 +331,7 @@ flowchart LR
     WORK --> FC[umbod finish-cycle]
     FC --> IM[cycles/cycle-NNN/* sealed]
     IM -.PI wants to comment.-> INBOX[append to INBOX.md with 're: cycle-NNN']
-    INBOX --> NEXT[LLM picks up next wake]
+    INBOX --> NEXT[umbod next picks it up next cycle]
 ```
 
 The "one cycle = one immutable diff" property is load-bearing for
@@ -331,10 +353,11 @@ ceremony in practice:
 - `INTENT.md` is a one-liner: "ad-hoc errands that don't warrant a topic."
 - The PI just appends to `INBOX.md`: `umbod inbox _errands --append "draft reply to JST PO about deadline"`.
 - A freshly-created `_errands` topic — like any topic — starts in
-  `needs-pi-review` (§4) and needs one PI signal before its first wake
-  pickup: `umbod ack` or an `INTENT.md` edit. A bare `INBOX.md` append is
-  classified `Ambient` (§5) and does **not** auto-flip it. After that first
-  acknowledgement, the LLM picks up errands like any other topic on wake.
+  `needs-pi-review` (§4) and needs an explicit `umbod ack` before its
+  first pickup by `umbod next` — an `INTENT.md` edit or an `INBOX.md`
+  append does **not** reactivate it by itself (§5); only `ack` does.
+  After that first acknowledgement, `umbod next` picks up errands like
+  any other topic.
 - Each errand resolves in ≤1 cycle by convention; if one starts to grow,
   promote it to its own topic via `umbod init <slug>`.
 
@@ -370,7 +393,7 @@ small files) and keeps project content authoritative in one place.
 
 ## See also
 
-- `cycle-protocol.md` — wake → diff → begin-cycle → execute → finish-cycle,
-  with the exact triggers for each FSM transition.
+- `cycle-protocol.md` — next → read manifest → diff → begin-cycle →
+  execute → finish-cycle, with the exact triggers for each FSM transition.
 - `git-discipline.md` — `topic/<slug>` branches, begin-cycle checkout,
   `cycle/<topic>/NNN` tags, the pre-commit hook, merge-on-close.
