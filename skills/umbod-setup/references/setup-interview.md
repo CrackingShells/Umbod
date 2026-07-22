@@ -56,7 +56,7 @@ it", present the mapping table and ask the PI to pick a pattern. Do not
 assign a cron expression unilaterally.
 
 **Input 5 — priority.** Default is `normal`. Acceptable values: `high`,
-`normal`, `low`. This feeds STATUS.md and determines wake-time ranking.
+`normal`, `low`. This feeds STATUS.md and determines `umbod next` ranking.
 
 ## Cadence to cron mapping
 

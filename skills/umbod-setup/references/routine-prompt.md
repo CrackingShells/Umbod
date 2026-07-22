@@ -28,10 +28,10 @@ Daily working session on the <PROJECT> project (<one-line description>).
 Work from <PATH>.
 
 1. Invoke the /umbod skill.
-2. Loop: while a wake-eligible topic remains that you have not yet worked on
-   this session, run one full cycle for it per the skill's protocol
-   (read manifest → begin-cycle → work → dispatch verifier sub-agent →
-   finish-cycle with outcome). Stop when none remain.
+2. Loop: while `umbod next` still names an eligible topic you have not yet
+   worked on this session, run one full cycle for it per the skill's protocol
+   (select via umbod next → read manifest → begin-cycle → work → dispatch
+   verifier sub-agent → finish-cycle with outcome). Stop when none remain.
 3. Report per topic: slug, cycle number, verifier verdict, next-decision
    summary. If none was eligible, say so.
 
@@ -54,7 +54,7 @@ Before scheduling, adapt the template:
 Autonomous runs benefit from structured output. In the loop body, prefer:
 
 ```bash
-umbod wake --json       # machine-readable wake manifest
+umbod next --json       # machine-readable next-selection manifest
 umbod status            # per-topic dashboard if needed
 ```
 
@@ -81,7 +81,7 @@ on the installed CLI — the prompt must be corrected before scheduling.
 **Example verbs to validate (verify each against your installed CLI):**
 
 ```bash
-umbod wake --help
+umbod next --help
 umbod begin-cycle --help
 umbod finish-cycle --help
 umbod diff --help
@@ -91,13 +91,6 @@ umbod inbox-ack --help
 
 Do not hardcode this list. Read the template you authored and validate every
 verb that appears in it.
-
-### Known drift cases (from the usd-bio knowledge-transfer report)
-
-The cloned usd-bio routine contained `umbod wake <topic-slug>` (positional
-slug). Per cli.md §7, `umbod wake [--dry-run]` accepts no positional argument
-— `wake` auto-picks the topic. Any prompt containing `umbod wake <slug>` must
-be corrected to `umbod wake` before scheduling.
 
 A prompt containing a verb that fails `--help` is a setup error, not a
 runtime error — fix it at A7, not after the first failed cron run.
@@ -117,7 +110,7 @@ change — no per-topic schedules, no `umbod` engineering work.
 Add a self-gating instruction to the loop body. Example phrasing:
 
 ```
-For each wake-eligible topic:
+For each topic `umbod next` names as eligible:
   - Check the topic's declared cadence (stored in STATUS.md or INTENT.md).
   - Check the last cycle's close timestamp (from HANDOFF.md or git tag).
   - If the elapsed time since the last cycle is less than the declared cadence,
@@ -126,8 +119,8 @@ For each wake-eligible topic:
 ```
 
 The cadence value is the PI's answer from interview input 4. The LLM reads it
-from the topic files at wake time and applies the gating logic itself — no
-CLI flag, no external state.
+from the topic files at selection time and applies the gating logic itself —
+no CLI flag, no external state.
 
 ## Scheduling methodology
 
