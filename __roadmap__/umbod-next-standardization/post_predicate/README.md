@@ -15,7 +15,7 @@ With selection consolidated into one read-only predicate, remove the now-redunda
 ## Status
 ```mermaid
 graph TD
-    retire_wake_autoflip[Retire wake + auto_flip]:::inprogress
+    retire_wake_autoflip[Retire wake + auto_flip]:::done
     post_retire[Post-retire cleanup]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -27,7 +27,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `retire_wake_autoflip.md` | 📄 Leaf Task | 🔄 In Progress |
+| `retire_wake_autoflip.md` | 📄 Leaf Task | ✅ Done |
 | `post_retire/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log

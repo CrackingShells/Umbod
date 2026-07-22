@@ -22,5 +22,5 @@ In `commands/pi/show.rs:128-138`, compute a derived-blocked overlay from `state:
 **Implementation Logic**:
 In `commands/shared/questions.rs`, derive blocked-ness for the digest header/state field (`digest_to_document`, `build_digest_row`, `:181-247,421-457,483`) and `TableRowView.topic_state` (`:112-129,512`) from open hard questions rather than the raw persisted state. Leave `stall_message` (`:438-447`) unchanged (`Stalled` remains a finish-cycle-owned persisted state).
 **Deliverables**: `src/commands/shared/questions.rs` (`digest_to_document`, `build_digest_row`, `TableRowView`).
-**Consistency Checks**: `cd skills/umbod/scripts/umbod && cargo test --release cmd_questions questions` (expected: PASS)
+**Consistency Checks**: `cd skills/umbod/scripts/umbod && cargo test --release questions` (expected: PASS)
 **Commit**: `fix(umbod-questions): derive blocked-ness in digest and table`
