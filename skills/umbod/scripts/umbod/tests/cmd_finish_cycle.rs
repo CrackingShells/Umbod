@@ -14,7 +14,7 @@ use tempfile::tempdir;
 use umbod::cli::{CycleOutcome, OutputMode};
 use umbod::commands::llm::begin_cycle::run_begin_cycle;
 use umbod::commands::llm::finish_cycle::{run_finish_cycle, FinishCycleArgs};
-use umbod::cycles::cycle_dir_path;
+use umbod::cycles::{cycle_dir_path, render_worklog_template};
 use umbod::git_ops::cycle_tag_name;
 use umbod::state::{parse_status, read_stall_counter, write_status, ReviewCadence, TopicState};
 use umbod::topics::enumerate_topics;
@@ -475,21 +475,34 @@ fn finish_cycle_illegal_transition_writes_no_files() {
         "refusal should mention the active-start invariant"
     );
 
-    // The cycle files must NOT exist: the transition-validation error
-    // must fire before write_cycle_files, not after.
+    // HANDOFF.md / ARTIFACTS.md must NOT exist: the transition-validation
+    // error must fire before write_cycle_files, not after.
     let topic = enumerate_topics(dir.path())
         .unwrap()
         .into_iter()
         .find(|t| t.slug == "alpha")
         .unwrap();
     let cycle_dir = cycle_dir_path(&topic, 0);
-    for name in ["HANDOFF.md", "ARTIFACTS.md", "WORKLOG.md"] {
+    for name in ["HANDOFF.md", "ARTIFACTS.md"] {
         assert!(
             !cycle_dir.join(name).exists(),
             "expected `{name}` to NOT exist under {} after an illegal-transition refusal",
             cycle_dir.display()
         );
     }
+    // WORKLOG.md DOES exist — begin-cycle plants a writable template in
+    // every fresh cycle dir regardless of what finish-cycle does later —
+    // but its content must still be the untouched begin-cycle template,
+    // proving finish-cycle's `write_cycle_files` never ran.
+    let worklog_content = fs::read_to_string(cycle_dir.join("WORKLOG.md")).expect(
+        "WORKLOG.md must exist under the cycle dir (planted by begin-cycle), even after an \
+         illegal-transition refusal",
+    );
+    assert_eq!(
+        worklog_content,
+        render_worklog_template("alpha", 0),
+        "WORKLOG.md must still be the begin-cycle template; write_cycle_files must not have run"
+    );
 }
 
 #[test]

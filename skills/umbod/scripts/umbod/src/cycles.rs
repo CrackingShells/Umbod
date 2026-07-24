@@ -155,6 +155,48 @@ pub fn cycle_dir_path(topic: &Topic, n: u32) -> PathBuf {
     topic.cycles_dir.join(cycle_dir_name(n))
 }
 
+/// Canonical WORKLOG.md skeleton, embedded at compile time.
+///
+/// Carries `{{slug}}` / `{{cycle}}` placeholders substituted by
+/// [`render_worklog_template`]. Kept as a standalone asset (rather than
+/// an inline string literal) so the skeleton's prose can be edited
+/// without touching Rust source.
+const WORKLOG_TEMPLATE_ASSET: &str = include_str!("assets/worklog_template.md");
+
+/// Render the canonical WORKLOG.md skeleton for `slug` / `cycle_n`.
+///
+/// Substitutes `{{slug}}` with `slug` verbatim and `{{cycle}}` with the
+/// zero-padded cycle number using the same `{n:03}` formatting as
+/// [`cycle_dir_name`], so the rendered heading reads `cycle-NNN` in
+/// lockstep with the directory name. `begin-cycle` writes this to a
+/// fresh cycle dir's `WORKLOG.md` (writable, not sealed); the agent
+/// then fills in the section bodies during the cycle.
+#[must_use]
+pub fn render_worklog_template(slug: &str, cycle_n: u32) -> String {
+    let cycle_str = cycle_dir_name(cycle_n)
+        .strip_prefix("cycle-")
+        .map_or_else(|| format!("{cycle_n:03}"), ToOwned::to_owned);
+    WORKLOG_TEMPLATE_ASSET
+        .replace("{{slug}}", slug)
+        .replace("{{cycle}}", &cycle_str)
+}
+
+/// `true` iff `bytes` is unauthored — either empty/whitespace-only, or
+/// byte-identical to the freshly rendered template for `slug` /
+/// `cycle_n`.
+///
+/// Used to distinguish "the agent never touched WORKLOG.md this cycle"
+/// from "the agent wrote something" without relying on a separate
+/// sentinel file. A single extra byte (or any edit at all) flips this
+/// to `false`.
+#[must_use]
+pub fn worklog_is_unauthored(bytes: &[u8], slug: &str, cycle_n: u32) -> bool {
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return true;
+    }
+    bytes == render_worklog_template(slug, cycle_n).as_bytes()
+}
+
 /// Iterate `cycles/cycle-NNN/` subdirs of `topic` and return every
 /// successfully-parsed cycle number.
 ///
@@ -880,6 +922,45 @@ pub fn check_cycle_immutability(
                 computed_hex = hex_lower(&computed),
             ),
         })
+    }
+}
+
+#[cfg(test)]
+mod worklog_template_tests {
+    use super::{render_worklog_template, worklog_is_unauthored};
+
+    #[test]
+    fn render_worklog_template_substitutes_slug_and_cycle() {
+        let rendered = render_worklog_template("finish-cycle-worklog", 7);
+        assert!(
+            rendered.contains("finish-cycle-worklog"),
+            "rendered template missing slug: {rendered}"
+        );
+        assert!(
+            rendered.contains("cycle-007"),
+            "rendered template missing zero-padded cycle: {rendered}"
+        );
+        assert!(!rendered.contains("{{slug}}"));
+        assert!(!rendered.contains("{{cycle}}"));
+    }
+
+    #[test]
+    fn worklog_is_unauthored_true_for_template_and_empty() {
+        let rendered = render_worklog_template("some-topic", 0);
+        assert!(worklog_is_unauthored(
+            rendered.as_bytes(),
+            "some-topic",
+            0
+        ));
+        assert!(worklog_is_unauthored(b"", "some-topic", 0));
+        assert!(worklog_is_unauthored(b"   \n\t\n", "some-topic", 0));
+    }
+
+    #[test]
+    fn worklog_is_unauthored_false_after_edit() {
+        let mut rendered = render_worklog_template("some-topic", 0).into_bytes();
+        rendered.push(b'x');
+        assert!(!worklog_is_unauthored(&rendered, "some-topic", 0));
     }
 }
 
