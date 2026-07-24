@@ -86,8 +86,9 @@ by what the cycle's situation makes load-bearing:
   trail) — the items the cycle declared it would respond to.
 - `__threads__/<topic>/cycles/cycle-(N-1)/HANDOFF.md` — what the prior
   cycle promised would happen next (null on the first cycle).
-- `__threads__/<topic>/cycles/cycle-N/WORKLOG.md` — the running record
-  of what the current cycle did.
+- `__threads__/<topic>/cycles/cycle-N/WORKLOG.md` — the live, running
+  record of what the current cycle did, read before `umbod finish-cycle`
+  seals it.
 - `__roadmap__/<topic>/` — the formal task graph, if present.
 - **The full touched-file set the verifier enumerates itself**, via one
   bounded `git diff --stat <cycle-start-ref>..HEAD` or `umbod diff`

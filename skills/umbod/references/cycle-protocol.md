@@ -108,11 +108,16 @@ exclusion is enforced upstream, at `umbod next` selection time
 `winner`). Call `begin-cycle` only on a topic `next` actually selected;
 the command trusts that precondition and does not re-verify it.
 
+`begin-cycle` also writes `cycles/cycle-NNN/WORKLOG.md` from a template
+and commits it immediately — a writable, tracked file the LLM edits
+directly across Step 3 and Step 4 as the cycle's running record.
+
 ```mermaid
 flowchart TD
     N[umbod next] --> BC[umbod begin-cycle &lt;winner&gt;]
     BC --> SNAP[CLI snapshots PI files<br/>refs/umbod/snapshots/&lt;topic&gt;/&lt;NNN&gt;]
-    SNAP --> MAN[prints cycle number,<br/>branch, manifest_paths]
+    SNAP --> WL[commits cycle-NNN/WORKLOG.md<br/>template, writable]
+    WL --> MAN[prints cycle number,<br/>branch, manifest_paths]
     MAN --> PROCEED[proceed to Step 3]
 ```
 
@@ -138,9 +143,10 @@ mutually exclusive — handle each that applies, in this order:
 | You identified a steering decision the PI must make | `umbod ask <topic> "..."` (soft default) records it to QUESTIONS.md and the `umbod questions` dashboard without halting the cycle. Use `--hard` only if the cycle truly cannot proceed. **Never bury steering questions in report bodies** — see `honesty-contract.md` §6. |
 | Promote-to-Code trigger met | `umbod finish-cycle --outcome escalated --escalation-reason "..."` and exit. |
 
-The decide step produces a one-paragraph plan recorded in `WORKLOG.md`
-during execution. It does not produce side effects beyond `umbod ask` and
-`umbod inbox-ack`.
+The decide step produces a one-paragraph plan the LLM writes directly
+into `cycles/cycle-NNN/WORKLOG.md` — the file `begin-cycle` already
+created and committed — as execution gets under way. It does not produce
+side effects beyond `umbod ask` and `umbod inbox-ack`.
 
 ## 6. Step 4 — Execute
 
@@ -192,13 +198,16 @@ flowchart LR
 
 Run `umbod finish-cycle`. See `umbod-patterns.md` §4 for the runnable
 incantation per outcome (`open` / `proposed-resolution` /
-`blocked-on-questions` / `escalated`).
+`blocked-on-questions` / `escalated`). The command refuses to run if
+`cycles/cycle-NNN/WORKLOG.md` was never authored — an untouched template
+does not count as a worklog.
 
 The CLI then handles, in one atomic step: drift check (PI files
-content-hash vs. snapshot), immutable cycle file writes, STATUS update
-per cadence policy, optional roadmap update via `dirtree-rdm`, final
-commit, and `cycle/<topic>/NNN` tag (see `git-discipline.md`). The LLM
-does not stage, commit, or tag by hand.
+content-hash vs. snapshot), sealing the authored `WORKLOG.md` read-only
+and content-hashing it, immutable cycle file writes for the rest of
+`cycles/cycle-NNN/`, STATUS update per cadence policy, optional roadmap
+update via `dirtree-rdm`, final commit, and `cycle/<topic>/NNN` tag (see
+`git-discipline.md`). The LLM does not stage, commit, or tag by hand.
 
 `finish-cycle` does not change the current checkout: it leaves HEAD on
 `topic/<slug>` as `begin-cycle` placed it. End-of-topic close
@@ -227,17 +236,18 @@ A cycle is bounded in two ways:
 | Tool calls | ~50 | `umbod` config (per-topic override allowed) |
 | Wall time | 30 min | `umbod` config (per-topic override allowed) |
 
-If either bound is exceeded, the LLM exits the cycle with
-`outcome: open` plus a `WORKLOG.md` note recording which bound fired and
-the partial state of work. The next cycle picks up where this one left
-off. Bounded exit is a *feature* — it caps blast radius, keeps cycles
-replayable, and prevents one runaway cycle from monopolising the topic.
+If either bound is exceeded, the LLM writes a note directly into the
+live `cycles/cycle-NNN/WORKLOG.md` recording which bound fired and the
+partial state of work, then exits the cycle with `outcome: open`. The
+next cycle picks up where this one left off. Bounded exit is a *feature*
+— it caps blast radius, keeps cycles replayable, and prevents one
+runaway cycle from monopolising the topic.
 
 ```mermaid
 flowchart LR
     EX[execute] --> CHK{bound hit?}
     CHK -- no --> CONT[continue]
-    CHK -- yes --> NOTE[WORKLOG note:<br/>bound + partial state]
+    CHK -- yes --> NOTE[write note in<br/>cycle-NNN/WORKLOG.md]
     NOTE --> FCO[umbod finish-cycle<br/>--outcome open]
 ```
 
