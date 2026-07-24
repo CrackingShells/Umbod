@@ -415,8 +415,8 @@ pub struct HandoffFrontmatter {
 /// CLI handler in a later leaf will distil `Command::FinishCycle` into
 /// a [`FinishCycleArgs`] and pass it here.
 ///
-/// Borrows are `&str` / `&[String]` / `&Path` rather than owned values
-/// so the CLI layer can pass without cloning.
+/// Borrows are `&str` / `&[String]` rather than owned values so the CLI
+/// layer can pass without cloning.
 #[derive(Debug, Clone, Copy)]
 pub struct FinishCycleArgs<'a> {
     /// `next_decision` text recorded verbatim in HANDOFF.
@@ -425,9 +425,6 @@ pub struct FinishCycleArgs<'a> {
     pub artifacts: &'a [String],
     /// `__roadmap__/` references touched this cycle.
     pub roadmap_refs: &'a [String],
-    /// Path to the worklog file authored during the cycle. Its bytes are
-    /// copied verbatim into `<cycle_dir>/WORKLOG.md`.
-    pub worklog_file: &'a Path,
     /// Cycle outcome — drives the FSM and is recorded in HANDOFF.
     pub outcome: Outcome,
 }
@@ -453,8 +450,9 @@ fn validate_handoff_fields(fm: &HandoffFrontmatter) -> std::result::Result<(), S
 /// 2. Render HANDOFF.md = `--- yaml ---` + a brief outcome-summary body.
 /// 3. Render ARTIFACTS.md = a stable bullet list of artifact paths and
 ///    roadmap refs (consumed by `umbod log` and `umbod search-reports`).
-/// 4. Read the worklog file from `args.worklog_file` and copy its bytes
-///    verbatim into `<cycle_dir>/WORKLOG.md`.
+/// 4. Verify `<cycle_dir>/WORKLOG.md` already exists (written in place by
+///    `umbod begin-cycle`) and seal it read-only — its bytes are not
+///    re-read or overwritten.
 /// 5. After every successful write, set the file to read-only
 ///    (`0o444` on Unix, `set_readonly(true)` on Windows). The chmod is
 ///    advisory — the immutability hash in Step 3 is the load-bearing
@@ -473,14 +471,13 @@ fn validate_handoff_fields(fm: &HandoffFrontmatter) -> std::result::Result<(), S
 /// - [`CyclesError::Yaml`] when serde_yaml refuses to serialise the
 ///   frontmatter (essentially impossible for the closed schema).
 /// - [`CyclesError::Io`] for any I/O failure: missing cycle dir,
-///   missing worklog file, write failure, chmod failure.
+///   missing WORKLOG.md, write failure, chmod failure.
 ///
 /// # Memory
 ///
-/// Reads the worklog file fully into memory before writing it. WORKLOG
-/// files are typically a few KiB of LLM reasoning trail; bounded
-/// memory cost. The HANDOFF and ARTIFACTS files are produced by string
-/// concatenation in-memory.
+/// The HANDOFF and ARTIFACTS files are produced by string concatenation
+/// in-memory. WORKLOG.md is sealed in place and never read into memory
+/// by this function.
 pub fn write_cycle_files(
     topic: &Topic,
     n: u32,
@@ -531,10 +528,23 @@ pub fn write_cycle_files(
     write_then_readonly(&artifacts_path, artifacts_md.as_bytes())?;
 
     // --- WORKLOG.md ---------------------------------------------------------
-    let worklog_bytes = fs::read(args.worklog_file)
-        .map_err(|source| io_err(args.worklog_file, source))?;
+    // WORKLOG.md is no longer copied in from an external source path: since
+    // `umbod begin-cycle` writes+commits a writable in-place WORKLOG.md
+    // template for every fresh cycle, the file is already present on disk
+    // by the time `finish-cycle` runs. We seal it as-is — verify it exists,
+    // then chmod it read-only — without re-reading or overwriting its
+    // bytes, so whatever the LLM authored in place is what ships.
     let worklog_path = cycle_dir.join("WORKLOG.md");
-    write_then_readonly(&worklog_path, &worklog_bytes)?;
+    if !worklog_path.is_file() {
+        return Err(io_err(
+            &worklog_path,
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "WORKLOG.md must already exist in the cycle dir (written by begin-cycle) before finish-cycle can seal it",
+            ),
+        ));
+    }
+    set_readonly(&worklog_path)?;
 
     Ok(())
 }
