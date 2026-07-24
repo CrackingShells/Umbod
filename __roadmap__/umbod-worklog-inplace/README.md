@@ -23,7 +23,7 @@ Make `cycles/cycle-NNN/WORKLOG.md` a writable, tracked file the agent edits in p
 ## Status
 ```mermaid
 graph TD
-    begin_template[begin-cycle WORKLOG template asset + write/commit]:::planned
+    begin_template[begin-cycle WORKLOG template asset + write/commit]:::inprogress
     finish[finish-cycle in-place model]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -35,7 +35,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `begin_template.md` | 📄 Leaf Task | ⬜ Planned |
+| `begin_template.md` | 📄 Leaf Task | 🔄 In Progress |
 | `finish/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
