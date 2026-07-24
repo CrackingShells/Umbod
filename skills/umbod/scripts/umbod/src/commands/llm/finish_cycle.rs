@@ -10,7 +10,7 @@
 //!    side effect so the agent sees the refuse even if the cycle would
 //!    otherwise succeed.
 //! 1. Acquire the per-topic exclusive flock.
-//! 2. Two inline sub-steps, ordered to close an atomicity gap:
+//! 2. Three inline sub-steps, ordered to close an atomicity gap:
 //!    - **2a — validate the STATUS transition** ([`parse_status`] +
 //!      [`apply_cadence_and_outcome`], routed through
 //!      [`can_transition`]) BEFORE writing any cycle file. Both are
@@ -25,6 +25,12 @@
 //!
 //!      Outcome side-effects also set `proposed_resolution: true` and
 //!      the `escalation_reason` field where applicable.
+//!    - **2a½ — unauthored-WORKLOG refusal gate** ([`worklog_is_unauthored`]).
+//!      Runs after the transition validation (so an illegal transition
+//!      still refuses at the FSM check) and before any cycle file is
+//!      written. Refuses when `WORKLOG.md` is still byte-identical to
+//!      the begin-cycle template (or empty/whitespace-only) — the agent
+//!      must author the cycle's narrative before finish-cycle seals it.
 //!    - **2b — write the immutable triple** via [`write_cycle_files`]
 //!      (which chmods them read-only). No STATUS mutation is persisted
 //!      yet — that is deferred to step 4 so the stall-counter brake can
@@ -75,8 +81,8 @@ use serde::Serialize;
 use crate::cli::{CycleOutcome, OutputMode};
 use crate::commits::{format_message, CommitType};
 use crate::cycles::{
-    cycle_dir_path, compute_cycle_dir_hash, latest_cycle, store_cycle_hash, write_cycle_files,
-    FinishCycleArgs as LibFinishCycleArgs,
+    cycle_dir_path, compute_cycle_dir_hash, latest_cycle, store_cycle_hash, worklog_is_unauthored,
+    write_cycle_files, FinishCycleArgs as LibFinishCycleArgs,
 };
 use crate::git_ops::{
     cycle_tag_name, merge_no_ff, tag_cycle, GitSnapshotLoader, MergeOptions, MergeOutcome,
@@ -313,6 +319,35 @@ pub fn run_finish_cycle_as(
     })?;
     let mut new_status = status;
     apply_cadence_and_outcome(&mut new_status, args)?;
+
+    // -- Unauthored-WORKLOG refusal gate --------------------------------
+    //
+    // Runs AFTER the STATUS-transition validation above (so an illegal
+    // transition still refuses at the FSM check, preserving
+    // `finish_cycle_illegal_transition_writes_no_files`) and BEFORE
+    // `write_cycle_files` (so a refusal here leaves no HANDOFF/ARTIFACTS
+    // behind either). `begin-cycle` plants a writable WORKLOG.md
+    // template in every fresh cycle dir; if the agent never touched it
+    // this cycle (still byte-identical to the template, or
+    // empty/whitespace-only), finish-cycle refuses rather than sealing
+    // an empty narrative. This is a pure read plus a byte comparison —
+    // no side effects — so the refusal is cheap and leaves the tree
+    // exactly as the agent left it.
+    let active_worklog_path = cycle_dir_path(topic, cycle_n).join("WORKLOG.md");
+    let active_worklog_bytes = fs::read(&active_worklog_path).with_context(|| {
+        format!(
+            "failed to read WORKLOG.md at `{}` for the unauthored-WORKLOG gate",
+            active_worklog_path.display()
+        )
+    })?;
+    if worklog_is_unauthored(&active_worklog_bytes, &topic.slug, cycle_n) {
+        return Err(UmbodError::Refused(format!(
+            "WORKLOG.md at `{}` is unauthored (still the begin-cycle template, or empty); \
+             author this cycle's narrative in place before running finish-cycle",
+            active_worklog_path.display()
+        ))
+        .into());
+    }
 
     // -- 2b. Write HANDOFF / ARTIFACTS / WORKLOG -----------------------------
     //
