@@ -12,7 +12,10 @@ use git2::Repository;
 use tempfile::tempdir;
 use umbod::cli::OutputMode;
 use umbod::commands::llm::begin_cycle::run_begin_cycle;
-use umbod::cycles::{create_cycle_dir, cycle_dir_path, latest_cycle, next_cycle_number};
+use umbod::cycles::{
+    create_cycle_dir, cycle_dir_name, cycle_dir_path, latest_cycle, next_cycle_number,
+    render_worklog_template,
+};
 use umbod::git_ops::{snapshot_ref_name, tag_cycle};
 use umbod::state::{parse_status, TopicState};
 use umbod::topics::enumerate_topics;
@@ -891,5 +894,172 @@ fn begin_cycle_commits_pi_reviewed_flip() {
         TopicState::Active,
         "STATUS must remain `active` after `git checkout --` because the flip was \
          committed durably, not left as an uncommitted working-tree edit"
+    );
+}
+
+// --- WORKLOG template (begin-template leaf) ---------------------------------
+
+/// Hand-edit a cycle dir's `WORKLOG.md` to `body` in place.
+///
+/// Mirrors what an agent does mid-cycle: the file is writable (begin-cycle
+/// never seals it), so a plain overwrite is all that is needed.
+fn edit_worklog_in_place(cycle_dir: &Path, body: &str) {
+    fs::write(cycle_dir.join("WORKLOG.md"), body).unwrap();
+}
+
+#[test]
+fn begin_cycle_writes_writable_tracked_worklog_template() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+    checkout_topic_branch(&repo, "alpha");
+
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
+        .expect("begin-cycle must succeed");
+
+    let topic = enumerate_topics(dir.path())
+        .unwrap()
+        .into_iter()
+        .find(|t| t.slug == "alpha")
+        .unwrap();
+    let worklog_path = cycle_dir_path(&topic, 0).join("WORKLOG.md");
+    assert!(worklog_path.is_file(), "WORKLOG.md must exist after begin-cycle");
+
+    // (a) writable: mode is exactly 0o644, not the 0o444 finish-cycle seals.
+    let mode = fs::metadata(&worklog_path).unwrap().permissions().mode();
+    assert_eq!(
+        mode & 0o777,
+        0o644,
+        "fresh-cycle WORKLOG.md must be writable at 0o644, got {mode:o}"
+    );
+
+    // (b) tracked and clean: `git status` reports nothing outstanding for it.
+    let mut opts = git2::StatusOptions::new();
+    opts.include_untracked(true).include_ignored(false);
+    let statuses = repo.statuses(Some(&mut opts)).unwrap();
+    let worklog_rel = "__threads__/alpha/cycles/cycle-000/WORKLOG.md";
+    let is_offender = statuses.iter().any(|e| e.path() == Some(worklog_rel));
+    assert!(
+        !is_offender,
+        "WORKLOG.md must be tracked and clean (committed by begin-cycle), but `git status` \
+         reports it as dirty/untracked at `{worklog_rel}`"
+    );
+}
+
+#[test]
+fn begin_cycle_template_carries_slug_and_cycle() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+    scaffold_topic_in_main(dir.path(), "bravo");
+
+    // alpha: plain first cycle → cycle-000.
+    checkout_topic_branch(&repo, "alpha");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
+        .expect("begin-cycle alpha must succeed");
+
+    // bravo: seed two prior *tagged* (non-orphan) cycle dirs so the next
+    // fresh begin-cycle lands on cycle-002 — exercises the zero-padded
+    // substitution at a cycle number where naive `{n}` formatting would
+    // diverge from `{n:03}`.
+    checkout_topic_branch(&repo, "bravo");
+    {
+        let bravo = enumerate_topics(dir.path())
+            .unwrap()
+            .into_iter()
+            .find(|t| t.slug == "bravo")
+            .unwrap();
+        create_cycle_dir(&bravo, 0).unwrap();
+        create_cycle_dir(&bravo, 1).unwrap();
+        let head_oid = repo.head().unwrap().peel_to_commit().unwrap().id();
+        tag_cycle(&repo, "bravo", 0, head_oid).unwrap();
+        tag_cycle(&repo, "bravo", 1, head_oid).unwrap();
+    }
+    run_begin_cycle(dir.path(), "bravo", false, false, OutputMode::Human, &ColorConfig::disabled())
+        .expect("begin-cycle bravo must succeed past the seeded non-orphan cycles");
+
+    for (slug, other_slug, cycle_n) in [("alpha", "bravo", 0u32), ("bravo", "alpha", 2u32)] {
+        let topic = enumerate_topics(dir.path())
+            .unwrap()
+            .into_iter()
+            .find(|t| t.slug == slug)
+            .unwrap();
+        let worklog_path = cycle_dir_path(&topic, cycle_n).join("WORKLOG.md");
+        let content = fs::read_to_string(&worklog_path)
+            .unwrap_or_else(|e| panic!("failed to read `{}`: {e}", worklog_path.display()));
+        assert!(
+            content.contains(slug),
+            "WORKLOG for `{slug}` cycle-{cycle_n:03} must contain its own slug; got:\n{content}"
+        );
+        let cycle_tag = cycle_dir_name(cycle_n);
+        assert!(
+            content.contains(&cycle_tag),
+            "WORKLOG for `{slug}` must contain `{cycle_tag}`; got:\n{content}"
+        );
+        assert!(
+            !content.contains(other_slug),
+            "WORKLOG for `{slug}` must not contain the other topic's slug `{other_slug}`; got:\n{content}"
+        );
+        assert_eq!(
+            content,
+            render_worklog_template(slug, cycle_n),
+            "WORKLOG content must match the canonical rendered template exactly"
+        );
+    }
+}
+
+#[test]
+fn begin_cycle_resume_preserves_edited_worklog_and_mode() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+    checkout_topic_branch(&repo, "alpha");
+
+    // Begin cycle-000 for real (writes + commits the writable template).
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
+        .expect("begin-cycle must succeed");
+
+    let topic = enumerate_topics(dir.path())
+        .unwrap()
+        .into_iter()
+        .find(|t| t.slug == "alpha")
+        .unwrap();
+    let cycle_dir = cycle_dir_path(&topic, 0);
+
+    // The agent hand-edits WORKLOG.md mid-cycle...
+    let distinctive_body = "distinctive continuity notes: 0xC0FFEE\n";
+    edit_worklog_in_place(&cycle_dir, distinctive_body);
+
+    // ...then the process crashes: no `finish-cycle` ever runs, so
+    // `cycle/alpha/0` is never tagged and cycle-000 is an orphan on the
+    // next begin-cycle attempt.
+    let err = run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("orphan"),
+        "expected the untagged cycle-000 to be detected as an orphan, got: {err}"
+    );
+
+    // `--resume` takes ownership of the orphan without touching WORKLOG.md.
+    run_begin_cycle(dir.path(), "alpha", true, false, OutputMode::Human, &ColorConfig::disabled())
+        .expect("begin-cycle --resume must succeed");
+
+    let worklog_path = cycle_dir.join("WORKLOG.md");
+    let bytes_after = fs::read(&worklog_path).unwrap();
+    assert_eq!(
+        bytes_after,
+        distinctive_body.as_bytes(),
+        "resume must preserve the hand-edited WORKLOG bytes byte-for-byte"
+    );
+
+    let mode = fs::metadata(&worklog_path).unwrap().permissions().mode();
+    assert_eq!(
+        mode & 0o777,
+        0o644,
+        "resume must not change WORKLOG.md's mode away from writable 0o644, got {mode:o}"
     );
 }
