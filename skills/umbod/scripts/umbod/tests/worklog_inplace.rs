@@ -421,3 +421,311 @@ fn finish_seals_worklog_0444_with_agent_bytes() {
         "sealed WORKLOG content must equal the agent-authored bytes exactly"
     );
 }
+
+// =============================================================================
+// Step 2 — Reclaim-split + L3-exemption scope
+// =============================================================================
+
+/// Plant a pre-tag-orphan cycle dir (mirrors
+/// `tests/cmd_finish_cycle.rs::plant_pretag_orphan_cycle_dir`), but with
+/// `WORKLOG.md` carrying genuinely agent-authored content — distinct
+/// from HANDOFF/ARTIFACTS's stale markers — so a test can assert "H/A
+/// nuked, W survived" in one shot (R1).
+fn plant_pretag_orphan_with_authored_worklog(topic_root: &Path, cycle_n: u32, authored_worklog: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let cycle_dir = topic_root
+        .join("cycles")
+        .join(format!("cycle-{cycle_n:03}"));
+    fs::create_dir_all(&cycle_dir).unwrap();
+    let files: [(&str, &str); 3] = [
+        ("HANDOFF.md", "---\nstale: true\n---\nSTALE HANDOFF\n"),
+        ("ARTIFACTS.md", "STALE ARTIFACTS\n"),
+        ("WORKLOG.md", authored_worklog),
+    ];
+    for (name, body) in files {
+        let p = cycle_dir.join(name);
+        fs::write(&p, body).unwrap();
+        let mut perms = fs::metadata(&p).unwrap().permissions();
+        perms.set_mode(0o444);
+        fs::set_permissions(&p, perms).unwrap();
+    }
+}
+
+/// **R1 (the most important test).** Construct a crash-retry scenario:
+/// a pre-tag orphan cycle dir where HANDOFF/ARTIFACTS carry stale
+/// crash-artifact markers and WORKLOG carries genuinely-authored,
+/// distinctly-marked pre-crash content. `finish-cycle`'s reclaim path
+/// must unlink the stale HANDOFF/ARTIFACTS (which `write_cycle_files`
+/// then regenerates fresh) while leaving WORKLOG's bytes byte-identical
+/// to the agent's authored content — never rewritten, never reverted to
+/// the begin-cycle template. A regression that fails to carve WORKLOG
+/// out of the reclaim loop re-introduces exactly the data-loss bug this
+/// refactor exists to fix.
+///
+/// Capturing the reclaim log line (`reclaim_pre_tag_orphan`'s
+/// `eprintln!`) is not attempted here: these tests call
+/// `run_finish_cycle` in-process (no binary spawn to pipe stderr from),
+/// and there is no stderr-capture dev-dependency in this crate; adding
+/// one for a single assertion isn't worth the churn when the
+/// preservation invariant below is the load-bearing check the spec
+/// calls "the critical part."
+#[test]
+fn reclaim_preserves_worklog_and_logs_synthesized_removals() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
+        .expect("begin-cycle");
+
+    let topic_root = dir.path().join("__threads__").join("alpha");
+    let authored = "AGENT AUTHORED CONTENT — pre-crash narrative, marker 0xC0FFEE\n";
+    plant_pretag_orphan_with_authored_worklog(&topic_root, 0, authored);
+
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
+    let out = run_finish_cycle(&args, dir.path())
+        .expect("finish-cycle must reclaim the pre-tag orphan and succeed");
+    assert_eq!(out.cycle, 0);
+
+    let cycle_dir = cycle_dir_for(dir.path(), "alpha", 0);
+
+    // HANDOFF / ARTIFACTS: stale placeholders removed, fresh content
+    // written in their place — proves reclaim actually unlinked them
+    // (defeating the 0o444 bits) rather than the command merely
+    // returning Ok over untouched stale files.
+    let handoff = fs::read_to_string(cycle_dir.join("HANDOFF.md")).unwrap();
+    assert!(
+        !handoff.contains("STALE HANDOFF"),
+        "expected fresh HANDOFF.md content, got stale placeholder: {handoff}"
+    );
+    assert!(
+        handoff.contains("pick the next thing"),
+        "expected fresh HANDOFF.md to contain the real next_decision, got: {handoff}"
+    );
+    let artifacts = fs::read_to_string(cycle_dir.join("ARTIFACTS.md")).unwrap();
+    assert!(
+        !artifacts.contains("STALE ARTIFACTS"),
+        "expected fresh ARTIFACTS.md content, got stale placeholder: {artifacts}"
+    );
+
+    // WORKLOG: byte-identical survival of the agent's authored content.
+    let worklog = fs::read_to_string(cycle_dir.join("WORKLOG.md")).unwrap();
+    assert_eq!(
+        worklog, authored,
+        "reclaim must preserve the agent-authored WORKLOG byte-for-byte — not rewrite, not revert"
+    );
+    assert_ne!(
+        worklog,
+        render_worklog_template("alpha", 0),
+        "preserved WORKLOG must not have been reset to the fresh begin-cycle template"
+    );
+}
+
+/// **The sharpest new edge.** A fresh, never-crashed cycle (WORKLOG
+/// present from begin-cycle, HANDOFF/ARTIFACTS absent) must NOT be
+/// diagnosed as a pre-tag orphan.
+///
+/// `pre_tag_orphan_engaged` is private to
+/// `src/commands/llm/finish_cycle.rs`, so it cannot be unit-tested
+/// directly from this integration-test crate. Instead this exploits an
+/// observable side effect of the reclaim path it gates: if a regression
+/// reverted the predicate to "any cycle-dir file exists" (which is
+/// always true now, since `begin-cycle` always plants WORKLOG.md),
+/// `reclaim_pre_tag_orphan` would run BEFORE the L3 honesty gate and
+/// unconditionally force-checkout an uncommitted STATUS.md back to
+/// HEAD's committed copy when the two differ (see that function's
+/// "uncommitted STATUS.md" handling). That silent revert would make the
+/// L3 gate see a clean tree and let `finish-cycle` SUCCEED — masking a
+/// genuine uncommitted STATUS.md edit. With the predicate correctly
+/// `false` for a fresh cycle, reclaim never runs, the stray edit stays
+/// dirty, and the L3 gate refuses naming it.
+#[test]
+fn fresh_cycle_not_diagnosed_as_pretag_orphan() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
+        .expect("begin-cycle");
+
+    // Author the active WORKLOG (uncommitted is fine — it's L3-exempt
+    // regardless) so a successful finish is otherwise reachable.
+    let cycle_dir = cycle_dir_for(dir.path(), "alpha", 0);
+    edit_worklog_in_place(&cycle_dir, "authored narrative, not a template\n");
+
+    // Hand-edit STATUS.md's body text (not the frontmatter) so the
+    // on-disk bytes differ from HEAD's committed copy, WITHOUT
+    // committing — a harmless, meaning-preserving stray edit.
+    let status_path = dir.path().join("__threads__").join("alpha").join("STATUS.md");
+    let original_status = fs::read_to_string(&status_path).unwrap();
+    let mut perturbed_status = original_status.clone();
+    perturbed_status.push_str("\n<!-- stray uncommitted edit -->\n");
+    fs::write(&status_path, &perturbed_status).unwrap();
+
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
+    let err = run_finish_cycle(&args, dir.path()).expect_err(
+        "finish-cycle must refuse: a fresh cycle must not be diagnosed as a pre-tag orphan, so \
+         the stray uncommitted STATUS.md edit is never silently reverted by reclaim and must \
+         still trip the L3 honesty gate",
+    );
+    let msg = err.to_string();
+    assert!(
+        msg.contains("untraced files") && msg.contains("__threads__/alpha/STATUS.md"),
+        "expected L3-gate refusal naming the stray STATUS.md edit, got: {msg}"
+    );
+
+    // The stray edit must still be on disk, byte-for-byte — proof
+    // reclaim never force-checked it out from HEAD.
+    let status_after = fs::read_to_string(&status_path).unwrap();
+    assert_eq!(
+        status_after, perturbed_status,
+        "STATUS.md must remain the stray uncommitted edit; reclaim must not have run"
+    );
+}
+
+/// **R3, table-driven.** The L3 clean-tree gate's WORKLOG exemption
+/// must apply to EXACTLY the active cycle's own WORKLOG path — never a
+/// stray file, another topic's WORKLOG, or a stale cycle's WORKLOG in
+/// the same topic. Each row below builds its own fixture (the concrete
+/// setup differs too much across rows — single-topic vs. two-topic,
+/// single-cycle vs. two-cycle — for a literal `(path, bool)` table, but
+/// the assertion shape is uniform: pass, or refuse naming the offender).
+#[test]
+fn l3_gate_exempts_only_active_worklog() {
+    enum Row {
+        /// Only the active cycle's own WORKLOG is dirty → finish passes.
+        OnlyActiveWorklogDirty,
+        /// A stray file elsewhere → refuses, naming it.
+        StrayFileElsewhere,
+        /// A DIFFERENT topic's uncommitted WORKLOG → refuses, naming it.
+        OtherTopicsUncommittedWorklog,
+        /// A STALE cycle's uncommitted WORKLOG (this topic's cycle 0,
+        /// while finishing cycle 1) → refuses, naming it.
+        StaleCycleUncommittedWorklog,
+    }
+
+    for row in [
+        Row::OnlyActiveWorklogDirty,
+        Row::StrayFileElsewhere,
+        Row::OtherTopicsUncommittedWorklog,
+        Row::StaleCycleUncommittedWorklog,
+    ] {
+        let dir = tempdir().unwrap();
+        let repo = init_repo_with_main_commit(dir.path());
+
+        match row {
+            Row::OnlyActiveWorklogDirty => {
+                scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+                checkout_topic_branch(&repo, "alpha");
+                run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
+                    .expect("begin-cycle alpha 0");
+
+                let cycle_dir = cycle_dir_for(dir.path(), "alpha", 0);
+                edit_worklog_in_place(&cycle_dir, "authored, left uncommitted on purpose\n");
+
+                let args = finish_args("alpha", CycleOutcome::Open, None, false);
+                run_finish_cycle(&args, dir.path()).expect(
+                    "row OnlyActiveWorklogDirty: finish must pass — only the active WORKLOG is dirty",
+                );
+            }
+            Row::StrayFileElsewhere => {
+                scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+                checkout_topic_branch(&repo, "alpha");
+                run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
+                    .expect("begin-cycle alpha 0");
+
+                let cycle_dir = cycle_dir_for(dir.path(), "alpha", 0);
+                edit_worklog_in_place(&cycle_dir, "authored\n");
+                commit_workdir(dir.path(), "agent: author worklog");
+
+                let data_dir = dir.path().join("data");
+                fs::create_dir_all(&data_dir).unwrap();
+                fs::write(data_dir.join("foo.txt"), "stray scratch data\n").unwrap();
+
+                let args = finish_args("alpha", CycleOutcome::Open, None, false);
+                let err = run_finish_cycle(&args, dir.path())
+                    .expect_err("row StrayFileElsewhere: finish must refuse naming data/foo.txt");
+                let msg = err.to_string();
+                assert!(
+                    msg.contains("untraced files") && msg.contains("data/foo.txt"),
+                    "got: {msg}"
+                );
+            }
+            Row::OtherTopicsUncommittedWorklog => {
+                // Both topics scaffolded on `main` before any topic
+                // checkout, mirroring `begin_cycle_template_carries_slug_and_cycle`.
+                scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+                scaffold_topic_in_main(dir.path(), "beta", "per-cycle", 3);
+
+                checkout_topic_branch(&repo, "alpha");
+                run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
+                    .expect("begin-cycle alpha 0");
+                let alpha_cycle_dir = cycle_dir_for(dir.path(), "alpha", 0);
+                edit_worklog_in_place(&alpha_cycle_dir, "alpha authored\n");
+                commit_workdir(dir.path(), "agent: author alpha worklog");
+
+                checkout_topic_branch(&repo, "beta");
+                run_begin_cycle(dir.path(), "beta", false, false, OutputMode::Human, &ColorConfig::disabled())
+                    .expect("begin-cycle beta 0");
+                let beta_cycle_dir = cycle_dir_for(dir.path(), "beta", 0);
+                edit_worklog_in_place(&beta_cycle_dir, "beta's uncommitted narrative\n");
+                // deliberately NOT committed.
+
+                checkout_topic_branch(&repo, "alpha");
+
+                let args = finish_args("alpha", CycleOutcome::Open, None, false);
+                let err = run_finish_cycle(&args, dir.path()).expect_err(
+                    "row OtherTopicsUncommittedWorklog: finish alpha must refuse naming beta's \
+                     dirty WORKLOG",
+                );
+                let msg = err.to_string();
+                assert!(
+                    msg.contains("untraced files")
+                        && msg.contains("__threads__/beta/cycles/cycle-000/WORKLOG.md"),
+                    "got: {msg}"
+                );
+            }
+            Row::StaleCycleUncommittedWorklog => {
+                use std::os::unix::fs::PermissionsExt as _;
+
+                scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+                checkout_topic_branch(&repo, "alpha");
+
+                run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
+                    .expect("begin-cycle alpha 0");
+                let cycle0_dir = cycle_dir_for(dir.path(), "alpha", 0);
+                edit_worklog_in_place(&cycle0_dir, "cycle 0 authored\n");
+                commit_workdir(dir.path(), "agent: author cycle 0 worklog");
+                let args0 = finish_args("alpha", CycleOutcome::Open, None, false);
+                run_finish_cycle(&args0, dir.path()).expect("finish cycle 0 must succeed");
+
+                run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
+                    .expect("begin-cycle alpha 1");
+                let cycle1_dir = cycle_dir_for(dir.path(), "alpha", 1);
+                edit_worklog_in_place(&cycle1_dir, "cycle 1 authored\n");
+                commit_workdir(dir.path(), "agent: author cycle 1 worklog");
+
+                // Hand-edit cycle 0's SEALED WORKLOG (0o444) uncommitted
+                // — relax the mode first so the write can land.
+                let cycle0_worklog = cycle0_dir.join("WORKLOG.md");
+                let mut perms = fs::metadata(&cycle0_worklog).unwrap().permissions();
+                perms.set_mode(0o644);
+                fs::set_permissions(&cycle0_worklog, perms).unwrap();
+                fs::write(&cycle0_worklog, "cycle 0 authored — stale uncommitted tamper\n").unwrap();
+
+                let args1 = finish_args("alpha", CycleOutcome::Open, None, false);
+                let err = run_finish_cycle(&args1, dir.path()).expect_err(
+                    "row StaleCycleUncommittedWorklog: finish cycle 1 must refuse naming cycle \
+                     0's stale dirty WORKLOG",
+                );
+                let msg = err.to_string();
+                assert!(
+                    msg.contains("untraced files")
+                        && msg.contains("__threads__/alpha/cycles/cycle-000/WORKLOG.md"),
+                    "got: {msg}"
+                );
+            }
+        }
+    }
+}
