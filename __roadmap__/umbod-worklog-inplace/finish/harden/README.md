@@ -16,7 +16,7 @@ The refactor is safe and complete: no unauthored worklogs, no false L3 refusals,
 ```mermaid
 graph TD
     safety_gates[Unauthored gate + L3 exemption + reclaim split]:::done
-    finalize[Tests, docs, release]:::planned
+    finalize[Tests, docs, release]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -28,7 +28,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `safety_gates.md` | 📄 Leaf Task | ✅ Done |
-| `finalize/` | 📁 Directory | ⬜ Planned |
+| `finalize/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

@@ -15,7 +15,7 @@ Land v0.7.0 with a synced Cargo.lock and a regenerated CHANGELOG documenting the
 ## Status
 ```mermaid
 graph TD
-    version_bump[cliff flip + 0.7.0 + CHANGELOG]:::planned
+    version_bump[cliff flip + 0.7.0 + CHANGELOG]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -26,7 +26,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `version_bump.md` | 📄 Leaf Task | ⬜ Planned |
+| `version_bump.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
