@@ -15,7 +15,7 @@ Verify the refactor with risk-driven tests, align all docs to the in-place model
 ## Status
 ```mermaid
 graph TD
-    regression_suite[Net-new adversarial regression tests]:::planned
+    regression_suite[Net-new adversarial regression tests]:::inprogress
     docs_intent[cycle-protocol + verifier-mandate docs]:::planned
     docs_reference[patterns/cli/folder/git-discipline docs]:::planned
     release[Release]:::planned
@@ -29,7 +29,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `regression_suite.md` | 📄 Leaf Task | ⬜ Planned |
+| `regression_suite.md` | 📄 Leaf Task | 🔄 In Progress |
 | `docs_intent.md` | 📄 Leaf Task | ⬜ Planned |
 | `docs_reference.md` | 📄 Leaf Task | ⬜ Planned |
 | `release/` | 📁 Directory | ⬜ Planned |
