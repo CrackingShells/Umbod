@@ -527,7 +527,7 @@ fn pre_tag_orphan_engaged(repo: &Repository, topic: &Topic, cycle_n: u32) -> Res
         return Ok(false);
     }
     let cycle_dir = cycle_dir_path(topic, cycle_n);
-    let any_finish_cycle_file_exists = ["HANDOFF.md", "ARTIFACTS.md"]
+    let any_finish_cycle_file_exists = crate::cycles::FINISH_SYNTHESIZED_FILES
         .iter()
         .any(|name| cycle_dir.join(name).exists());
     Ok(any_finish_cycle_file_exists)
@@ -536,31 +536,32 @@ fn pre_tag_orphan_engaged(repo: &Repository, topic: &Topic, cycle_n: u32) -> Res
 /// Reclaim a pre-tag orphan cycle dir so `finish-cycle` can retry
 /// cleanly.
 ///
-/// Three independent crash artifacts are cleaned up here:
+/// Independent crash artifacts are cleaned up here:
 ///
-/// 1. **Untracked `HANDOFF.md` / `ARTIFACTS.md`.** These two names in
-///    [`crate::cycles::CYCLE_FILES`] are only ever written by
-///    `write_cycle_files` and only ever committed by the close-commit
-///    that stamps the cycle tag — by construction a pre-tag orphan means
-///    that commit never happened, so any copy on disk is an untracked
-///    crash artifact. For each present: relax its read-only bit, then
-///    unlink it. The cycle directory itself is kept (mirrors
+/// 1. **Untracked `HANDOFF.md` / `ARTIFACTS.md`.**
+///    [`crate::cycles::FINISH_SYNTHESIZED_FILES`] are only ever written
+///    by `write_cycle_files` and only ever committed by the
+///    close-commit that stamps the cycle tag — by construction a
+///    pre-tag orphan means that commit never happened, so any copy on
+///    disk is an untracked crash artifact. For each present: relax its
+///    read-only bit, unlink it, and log the removal (no silent
+///    deletion — the agent should know a stale artifact was cleared).
+///    The cycle directory itself is kept (mirrors
 ///    [`create_cycle_dir`][cd]'s contract that the dir pre-exists for
 ///    [`write_cycle_files`]).
-/// 2. **Possibly-tracked `WORKLOG.md`.** Unlike the other two,
-///    `begin-cycle` commits a writable WORKLOG template into every fresh
-///    cycle dir (see [`crate::cycles::render_worklog_template`]), so by
-///    the time a crash lands `WORKLOG.md` is typically already tracked
-///    at HEAD. A blind unlink here would leave a dangling "file deleted"
-///    diff against that committed blob and trip the L3 gate this
-///    function exists to keep clean. So: if HEAD has a committed blob at
-///    this path, force a path-scoped `checkout_head` restoring it to
-///    that version (mirrors the STATUS.md handling below) instead of
-///    deleting; only when HEAD has no such blob (e.g. an orphan resumed
-///    via `begin-cycle --resume`, whose fresh-template commit never
-///    ran — see the `resumed` branch in
-///    `crate::commands::llm::begin_cycle::run_begin_cycle_as`) does it
-///    fall back to a plain unlink.
+/// 2. **`WORKLOG.md` is NEVER deleted or restored.** Unlike HANDOFF /
+///    ARTIFACTS, `WORKLOG.md` is authored by the agent in place over
+///    the course of the cycle; `write_cycle_files` only verifies it
+///    exists and chmods it read-only — it never rewrites the bytes. On
+///    a crash between that seal and the close commit, the on-disk
+///    WORKLOG.md IS the agent's authored work. A prior version of this
+///    function restored it from HEAD's committed template (or unlinked
+///    it when no committed blob existed) — that is a data-loss bug: it
+///    would silently discard everything the agent wrote this cycle on
+///    every retry. The fix: reclaim only relaxes WORKLOG's read-only
+///    bit, so the retry's `write_cycle_files` can re-verify and re-seal
+///    the exact same bytes. Nothing about WORKLOG is ever unlinked or
+///    checked out from HEAD here.
 /// 3. **Uncommitted STATUS.md.** If the working-tree `STATUS.md`
 ///    differs from HEAD's committed copy, force a path-scoped
 ///    `checkout_head` restoring only `__threads__/<slug>/STATUS.md` to
@@ -578,11 +579,11 @@ fn pre_tag_orphan_engaged(repo: &Repository, topic: &Topic, cycle_n: u32) -> Res
 ///
 /// Returns [`anyhow::Error`] for any I/O failure relaxing permissions
 /// or unlinking a cycle file, or any libgit2 failure reading HEAD's
-/// committed blobs or performing the scoped checkouts.
+/// committed blobs or performing the scoped STATUS.md checkout.
 fn reclaim_pre_tag_orphan(repo: &Repository, topic: &Topic, cycle_n: u32) -> Result<()> {
     let cycle_dir = cycle_dir_path(topic, cycle_n);
 
-    for name in ["HANDOFF.md", "ARTIFACTS.md"] {
+    for name in crate::cycles::FINISH_SYNTHESIZED_FILES {
         let path = cycle_dir.join(name);
         if !path.exists() {
             continue;
@@ -591,30 +592,21 @@ fn reclaim_pre_tag_orphan(repo: &Repository, topic: &Topic, cycle_n: u32) -> Res
             .with_context(|| format!("failed to relax read-only bit on `{}`", path.display()))?;
         fs::remove_file(&path)
             .with_context(|| format!("failed to remove stale cycle file `{}`", path.display()))?;
+        eprintln!(
+            "umbod: finish-cycle: reclaimed pre-tag orphan — removed stale `{}`",
+            path.display()
+        );
     }
 
+    // WORKLOG.md is never unlinked or restored: it is authored by the
+    // agent in place and only sealed (chmod 0o444, bytes untouched) by
+    // `write_cycle_files`. Relaxing the read-only bit is the entire
+    // extent of reclaim's WORKLOG handling — see point 2 above.
     let worklog_path = cycle_dir.join("WORKLOG.md");
     if worklog_path.exists() {
         relax_readonly_file(&worklog_path).with_context(|| {
             format!("failed to relax read-only bit on `{}`", worklog_path.display())
         })?;
-        let worklog_rel = format!(
-            "__threads__/{slug}/cycles/{cyc}/WORKLOG.md",
-            slug = topic.slug,
-            cyc = crate::cycles::cycle_dir_name(cycle_n),
-        );
-        if read_head_blob(repo, &worklog_rel)?.is_some() {
-            let mut co = git2::build::CheckoutBuilder::new();
-            co.path(&worklog_rel);
-            co.force();
-            repo.checkout_head(Some(&mut co)).with_context(|| {
-                format!("failed to restore `{worklog_rel}` from HEAD during pre-tag orphan reclaim")
-            })?;
-        } else {
-            fs::remove_file(&worklog_path).with_context(|| {
-                format!("failed to remove stale cycle file `{}`", worklog_path.display())
-            })?;
-        }
     }
 
     let status_rel = format!("__threads__/{}/STATUS.md", topic.slug);

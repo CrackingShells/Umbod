@@ -694,6 +694,20 @@ fn find_closing_fence(s: &str) -> Option<usize> {
 /// §"Cycle dir immutability".
 pub const CYCLE_FILES: [&str; 3] = ["HANDOFF.md", "ARTIFACTS.md", "WORKLOG.md"];
 
+/// Filenames `finish-cycle` itself synthesizes fresh into the cycle dir
+/// on every run — as opposed to `WORKLOG.md`, which the agent authors
+/// in place over the course of the cycle and `write_cycle_files` only
+/// seals (never rewrites).
+///
+/// Single source of truth for
+/// [`crate::commands::llm::finish_cycle::pre_tag_orphan_engaged`] and
+/// [`crate::commands::llm::finish_cycle::reclaim_pre_tag_orphan`]: a
+/// pre-tag orphan's `HANDOFF.md` / `ARTIFACTS.md` are always safe to
+/// unlink and regenerate (they hold nothing the agent could not
+/// reproduce by re-running finish-cycle), but `WORKLOG.md` is handled
+/// separately by those callers and is never deleted or restored.
+pub const FINISH_SYNTHESIZED_FILES: [&str; 2] = ["HANDOFF.md", "ARTIFACTS.md"];
+
 /// Compute the SHA-256 hash of the three per-cycle files in `cycle_dir`.
 ///
 /// Reads `HANDOFF.md`, `ARTIFACTS.md`, `WORKLOG.md` from `cycle_dir` in
