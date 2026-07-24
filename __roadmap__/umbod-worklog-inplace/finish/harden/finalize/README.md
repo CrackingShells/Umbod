@@ -17,7 +17,7 @@ Verify the refactor with risk-driven tests, align all docs to the in-place model
 graph TD
     regression_suite[Net-new adversarial regression tests]:::done
     docs_intent[cycle-protocol + verifier-mandate docs]:::done
-    docs_reference[patterns/cli/folder/git-discipline docs]:::inprogress
+    docs_reference[patterns/cli/folder/git-discipline docs]:::done
     release[Release]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -31,7 +31,7 @@ graph TD
 |:-----|:-----|:-------|
 | `regression_suite.md` | 📄 Leaf Task | ✅ Done |
 | `docs_intent.md` | 📄 Leaf Task | ✅ Done |
-| `docs_reference.md` | 📄 Leaf Task | 🔄 In Progress |
+| `docs_reference.md` | 📄 Leaf Task | ✅ Done |
 | `release/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
