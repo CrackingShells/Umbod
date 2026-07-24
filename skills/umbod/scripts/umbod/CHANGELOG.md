@@ -3,6 +3,27 @@
 All notable changes to the `umbod` skill are documented here.
 Only commits that touch `skills/umbod/` (the crate source and skill docs) are included.
 
+## [0.7.0] - 2026-07-24
+
+### BREAKING CHANGES
+
+- *(umbod-cli)* Remove the `umbod finish-cycle --worklog <path>` flag. The cycle WORKLOG is now a first-class, agent-owned source file: `begin-cycle` creates a writable `cycles/cycle-NNN/WORKLOG.md` template (tracked from birth), the agent edits it in place during the cycle, and `finish-cycle` seals it (read-only + content-hash + commit) rather than copying bytes from an external path. `finish-cycle` refuses if the WORKLOG was left unauthored (empty, or unchanged from the template). The pre-tag orphan reclaim now only relaxes the WORKLOG's read-only bit — it never deletes or restores it — closing a recurring silent data-loss failure mode where a legitimately agent-authored WORKLOG could be removed before it was read.
+
+### Features
+
+- *(umbod-cycles)* Add WORKLOG template asset and render/unauthored helpers
+- *(umbod-begin-cycle)* Write and commit a writable WORKLOG template on fresh cycles
+- *(umbod-finish-cycle)* Refuse an unauthored WORKLOG before writing any cycle files
+
+### Bug Fixes
+
+- *(umbod-finish-cycle)* Exempt the active cycle WORKLOG from the L3 clean-tree gate
+- *(umbod-finish-cycle)* Scope pre-tag reclaim to synthesized files, preserve and log WORKLOG
+
+### Refactor
+
+- *(umbod-cycles)* Seal the in-place WORKLOG instead of copying from a source path
+
 ## [0.6.0] - 2026-07-22
 
 ### BREAKING CHANGES
