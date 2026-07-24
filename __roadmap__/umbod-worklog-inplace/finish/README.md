@@ -15,7 +15,7 @@ The finish-cycle half of the campaign: switch WORKLOG from a `--worklog` copy-in
 ## Status
 ```mermaid
 graph TD
-    inplace_seal[Remove --worklog; seal WORKLOG in place]:::planned
+    inplace_seal[Remove --worklog; seal WORKLOG in place]:::inprogress
     harden[Safety gates + reclaim split]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -27,7 +27,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `inplace_seal.md` | 📄 Leaf Task | ⬜ Planned |
+| `inplace_seal.md` | 📄 Leaf Task | 🔄 In Progress |
 | `harden/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
