@@ -632,20 +632,33 @@ fn begin_cycle_is_noop_when_main_unchanged() {
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
         .expect("begin-cycle must succeed when main is unchanged");
 
-    // The sync step must have been a no-op: no new merge commit was
-    // synthesised on topic/alpha (topic's tip is the same OID as
-    // before — or it advanced solely due to side effects of begin-cycle
-    // outside the sync, which currently are none on disk before the
-    // cycle dir is written).
+    // The sync step must have been a no-op: no new *merge* commit was
+    // synthesised on topic/alpha. `topic/alpha`'s tip does still advance
+    // by exactly one commit — the fresh-cycle WORKLOG-template commit
+    // begin-cycle always makes (see `commit_paths` in
+    // `begin_cycle.rs`) — so assert that shape precisely instead of
+    // requiring byte-identical tips: a single-parent commit stacked
+    // directly on the pre-call tip, not a merge.
     let topic_tip_after = repo
         .find_reference("refs/heads/topic/alpha")
         .unwrap()
         .peel_to_commit()
         .unwrap()
         .id();
-    assert_eq!(
+    assert_ne!(
         topic_tip_after, topic_tip_before,
-        "begin-cycle must not move topic when main is unchanged",
+        "begin-cycle must still commit the fresh-cycle WORKLOG template on top of the prior tip",
+    );
+    let after_commit = repo.find_commit(topic_tip_after).unwrap();
+    assert_eq!(
+        after_commit.parent_count(),
+        1,
+        "begin-cycle must not synthesise a merge commit when main is unchanged",
+    );
+    assert_eq!(
+        after_commit.parent_id(0).unwrap(),
+        topic_tip_before,
+        "begin-cycle's only new commit must sit directly on the pre-call topic tip",
     );
 }
 
