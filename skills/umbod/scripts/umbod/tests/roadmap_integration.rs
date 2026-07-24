@@ -193,27 +193,21 @@ fn dirtree_status_of(script: &Path, project_root: &Path, node_path: &str) -> Str
         .to_ascii_lowercase()
 }
 
-/// Build a [`FinishCycleArgs`] for the test topic. `worklog_file` is
-/// written under `dir` so a fresh tempdir is enough for each test.
+/// Build a [`FinishCycleArgs`] for the test topic. WORKLOG.md is not
+/// supplied here: `begin-cycle` already planted a writable in-place
+/// template in the cycle dir, and `finish-cycle` seals it as-is.
 fn finish_args(
-    dir: &Path,
+    _dir: &Path,
     outcome: CycleOutcome,
     roadmap_refs: Vec<String>,
     escalation_reason: Option<&str>,
 ) -> FinishCycleArgs {
-    // Honesty-contract L3 gate: keep the worklog out of the project
-    // tree so finish-cycle does not refuse on a non-artifact untraced
-    // file. Production agents follow the same `/tmp/...` convention.
-    let worklog = dir.join(".umbod").join("test-worklog.md");
-    fs::create_dir_all(worklog.parent().unwrap()).unwrap();
-    fs::write(&worklog, "# Worklog\nWork.\n").unwrap();
     FinishCycleArgs {
         topic: TOPIC.to_owned(),
         outcome,
         next_decision: "next".to_owned(),
         artifacts: vec![],
         roadmap_refs,
-        worklog_file: worklog,
         escalation_reason: escalation_reason.map(str::to_owned),
         no_tag: false,
     }

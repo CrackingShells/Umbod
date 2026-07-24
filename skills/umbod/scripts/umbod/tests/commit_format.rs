@@ -215,20 +215,15 @@ fn umbod_authored_commits_conform_to_conventional_commits_regex() {
     //    four PI files with the same commit on `main`, so the
     //    snapshot capture reads the same tree.
     run_begin_cycle(root, TOPIC, false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
-    // The worklog source file must live outside the project tree so
-    // the honesty-contract L3 gate does not refuse on it. In
-    // production agents follow the same convention (see
-    // `references/umbod-patterns.md` §4 — `/tmp/worklog-<slug>-...`).
-    let worklog_holder = tempdir().unwrap();
-    let worklog = worklog_holder.path().join("worklog.md");
-    fs::write(&worklog, "# Worklog\n").unwrap();
+    // WORKLOG.md is not supplied here: `begin-cycle` already planted a
+    // writable in-place template in the cycle dir, and `finish-cycle`
+    // seals it as-is.
     let args = FinishCycleArgs {
         topic: TOPIC.to_owned(),
         outcome: CycleOutcome::Open,
         next_decision: "next".to_owned(),
         artifacts: vec![],
         roadmap_refs: vec![],
-        worklog_file: worklog,
         escalation_reason: None,
         no_tag: false,
     };

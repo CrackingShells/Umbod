@@ -59,14 +59,14 @@
 //! reconciliation, but is no longer consulted as a finish-cycle gate.
 //!
 //! The CLI variant in [`crate::cli::Command::FinishCycle`] carries owned
-//! Strings and a [`PathBuf`]; [`FinishCycleArgs`] mirrors that shape so
-//! the dispatch layer can hand its fields directly to [`run_finish_cycle`]
-//! without per-call cloning. Inside `run_finish_cycle` we project to the
+//! Strings; [`FinishCycleArgs`] mirrors that shape so the dispatch layer
+//! can hand its fields directly to [`run_finish_cycle`] without
+//! per-call cloning. Inside `run_finish_cycle` we project to the
 //! library-side [`crate::cycles::FinishCycleArgs`] (which borrows) for
 //! the [`write_cycle_files`] call.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{anyhow, Context as _, Result};
 use git2::Repository;
@@ -113,9 +113,6 @@ pub struct FinishCycleArgs {
     /// `__roadmap__/` references touched this cycle. Used for the
     /// best-effort `dirtree-rdm` invocation.
     pub roadmap_refs: Vec<String>,
-    /// Path to a worklog file authored during the cycle. Bytes are
-    /// copied verbatim into `<cycle_dir>/WORKLOG.md`.
-    pub worklog_file: PathBuf,
     /// Required when `outcome == Escalated`; surfaces in STATUS.
     pub escalation_reason: Option<String>,
     /// Skip the lightweight cycle tag (rare; crash-recovery only).
@@ -329,7 +326,6 @@ pub fn run_finish_cycle_as(
         next_decision: args.next_decision.as_str(),
         artifacts: args.artifacts.as_slice(),
         roadmap_refs: args.roadmap_refs.as_slice(),
-        worklog_file: args.worklog_file.as_path(),
         outcome: args.outcome,
     };
     write_cycle_files(topic, cycle_n, lib_args)
@@ -1242,7 +1238,6 @@ pub fn run_and_print(
     next_decision: &str,
     artifacts: &[String],
     roadmap_refs: &[String],
-    worklog_file: &Path,
     escalation_reason: Option<&str>,
     no_tag: bool,
     mode: OutputMode,
@@ -1255,7 +1250,6 @@ pub fn run_and_print(
         next_decision,
         artifacts,
         roadmap_refs,
-        worklog_file,
         escalation_reason,
         no_tag,
         None,
@@ -1284,7 +1278,6 @@ pub fn run_and_print_as(
     next_decision: &str,
     artifacts: &[String],
     roadmap_refs: &[String],
-    worklog_file: &Path,
     escalation_reason: Option<&str>,
     no_tag: bool,
     author: Option<&AuthorOverride>,
@@ -1297,7 +1290,6 @@ pub fn run_and_print_as(
         next_decision: next_decision.to_owned(),
         artifacts: artifacts.to_vec(),
         roadmap_refs: roadmap_refs.to_vec(),
-        worklog_file: worklog_file.to_owned(),
         escalation_reason: escalation_reason.map(str::to_owned),
         no_tag,
     };

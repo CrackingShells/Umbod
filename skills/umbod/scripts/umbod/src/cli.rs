@@ -17,7 +17,6 @@
 
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 
 /// Output format selected via `--format` or the legacy `--json` alias.
 ///
@@ -455,18 +454,6 @@ pub enum Command {
         /// Comma-separated `__roadmap__/` references for `dirtree-rdm`.
         #[arg(long, value_delimiter = ',')]
         roadmap_refs: Vec<String>,
-        /// Path to a worklog file authored during the cycle.
-        ///
-        /// Takes a filesystem PATH (not inline content). Write your
-        /// reasoning trail to a temp file first, then point this flag
-        /// at it; the CLI copies the file's bytes verbatim into
-        /// `cycles/cycle-NNN/WORKLOG.md`. The flag is named `--worklog`
-        /// (not `--worklog-file`) for homogeneity with the other
-        /// finish-cycle flags (`--artifacts`, `--next-decision`,
-        /// `--escalation-reason`, …), none of which carry a `-file`
-        /// suffix.
-        #[arg(long)]
-        worklog: PathBuf,
         /// Required when `--outcome escalated`; free-text rationale.
         #[arg(long)]
         escalation_reason: Option<String>,

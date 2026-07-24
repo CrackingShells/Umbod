@@ -12,8 +12,8 @@ use std::path::Path;
 use tempfile::tempdir;
 use umbod::cli::CycleOutcome;
 use umbod::cycles::{
-    create_cycle_dir, validate_handoff, write_cycle_files, CyclesError, FinishCycleArgs,
-    HandoffFrontmatter, Outcome,
+    create_cycle_dir, cycle_dir_path, validate_handoff, write_cycle_files, CyclesError,
+    FinishCycleArgs, HandoffFrontmatter, Outcome,
 };
 use umbod::topics::{enumerate_topics, Topic};
 
@@ -38,27 +38,28 @@ fn scaffold_topic(project_root: &Path, slug: &str) -> Topic {
         .expect("topic enumerable")
 }
 
-fn write_worklog(dir: &Path, body: &str) -> std::path::PathBuf {
-    let p = dir.join("worklog.tmp.md");
-    fs::write(&p, body).unwrap();
-    p
+/// Hand-author `<cycle_dir>/WORKLOG.md` in place with `body`, mirroring
+/// what an agent (or `begin-cycle`'s template) leaves on disk before
+/// `finish-cycle` seals it. `write_cycle_files` no longer copies bytes
+/// in from an external source path — it seals whatever is already at
+/// `<cycle_dir>/WORKLOG.md` — so every happy-path test must seed this
+/// file itself once `create_cycle_dir` has made the directory.
+fn seed_worklog(cycle_dir: &Path, body: &str) {
+    fs::write(cycle_dir.join("WORKLOG.md"), body).unwrap();
 }
 
-// Wrapper that prepares a worklog fixture and produces FinishCycleArgs
-// pointing at it. Returns the worklog path so the test can assert the
-// copied bytes match.
-fn args_with_worklog<'a>(
+// Wrapper that produces FinishCycleArgs without a worklog path — the
+// library no longer takes one; WORKLOG.md is sealed in place.
+fn args_no_worklog<'a>(
     next_decision: &'a str,
     artifacts: &'a [String],
     roadmap_refs: &'a [String],
-    worklog_path: &'a Path,
     outcome: Outcome,
 ) -> FinishCycleArgs<'a> {
     FinishCycleArgs {
         next_decision,
         artifacts,
         roadmap_refs,
-        worklog_file: worklog_path,
         outcome,
     }
 }
@@ -70,14 +71,13 @@ fn handoff_io_writes_frontmatter_with_kebab_case_outcome() {
     let dir = tempdir().unwrap();
     let topic = scaffold_topic(dir.path(), "alpha");
     create_cycle_dir(&topic, 0).unwrap();
-    let worklog = write_worklog(dir.path(), "## reasoning trail\nstep 1\n");
+    seed_worklog(&cycle_dir_path(&topic, 0), "## reasoning trail\nstep 1\n");
     let artifacts = vec!["__reports__/alpha/r1.md".to_owned()];
     let roadmap_refs = vec!["__roadmap__/alpha/leaf.md".to_owned()];
-    let a = args_with_worklog(
+    let a = args_no_worklog(
         "investigate frame skew",
         &artifacts,
         &roadmap_refs,
-        &worklog,
         Outcome::ProposedResolution,
     );
     write_cycle_files(&topic, 0, a).unwrap();
@@ -102,13 +102,13 @@ fn handoff_io_writes_artifacts_and_roadmap_refs_lists() {
     let dir = tempdir().unwrap();
     let topic = scaffold_topic(dir.path(), "alpha");
     create_cycle_dir(&topic, 1).unwrap();
-    let worklog = write_worklog(dir.path(), "trail\n");
+    seed_worklog(&cycle_dir_path(&topic, 1), "trail\n");
     let artifacts = vec![
         "__reports__/alpha/architecture.md".to_owned(),
         "src/foo.rs".to_owned(),
     ];
     let roadmap_refs = vec!["__roadmap__/alpha/step-1.md".to_owned()];
-    let a = args_with_worklog("next", &artifacts, &roadmap_refs, &worklog, Outcome::Open);
+    let a = args_no_worklog("next", &artifacts, &roadmap_refs, Outcome::Open);
     write_cycle_files(&topic, 1, a).unwrap();
 
     let body = fs::read_to_string(topic.cycles_dir.join("cycle-001").join("ARTIFACTS.md")).unwrap();
@@ -122,9 +122,9 @@ fn handoff_io_writes_artifacts_placeholder_when_empty() {
     let dir = tempdir().unwrap();
     let topic = scaffold_topic(dir.path(), "alpha");
     create_cycle_dir(&topic, 0).unwrap();
-    let worklog = write_worklog(dir.path(), "trail\n");
+    seed_worklog(&cycle_dir_path(&topic, 0), "trail\n");
     let empty: Vec<String> = Vec::new();
-    let a = args_with_worklog("next", &empty, &empty, &worklog, Outcome::Open);
+    let a = args_no_worklog("next", &empty, &empty, Outcome::Open);
     write_cycle_files(&topic, 0, a).unwrap();
 
     let body = fs::read_to_string(topic.cycles_dir.join("cycle-000").join("ARTIFACTS.md")).unwrap();
@@ -133,18 +133,24 @@ fn handoff_io_writes_artifacts_placeholder_when_empty() {
 }
 
 #[test]
-fn handoff_io_copies_worklog_bytes_verbatim() {
+fn handoff_io_seals_existing_worklog_verbatim() {
+    // Renamed from `handoff_io_copies_worklog_bytes_verbatim`: since
+    // `write_cycle_files` no longer copies bytes in from an external
+    // source path, this now pins the sealing half of that contract —
+    // whatever body is already at `<cycle_dir>/WORKLOG.md` when
+    // finish-cycle runs must survive untouched (not re-rendered, not
+    // truncated), byte for byte.
     let dir = tempdir().unwrap();
     let topic = scaffold_topic(dir.path(), "alpha");
     create_cycle_dir(&topic, 0).unwrap();
     let body = "line A\nline B\n# heading\nfinal\n";
-    let worklog = write_worklog(dir.path(), body);
+    seed_worklog(&cycle_dir_path(&topic, 0), body);
     let empty: Vec<String> = Vec::new();
-    let a = args_with_worklog("decide", &empty, &empty, &worklog, Outcome::Open);
+    let a = args_no_worklog("decide", &empty, &empty, Outcome::Open);
     write_cycle_files(&topic, 0, a).unwrap();
 
-    let copied = fs::read_to_string(topic.cycles_dir.join("cycle-000").join("WORKLOG.md")).unwrap();
-    assert_eq!(copied, body);
+    let sealed = fs::read_to_string(topic.cycles_dir.join("cycle-000").join("WORKLOG.md")).unwrap();
+    assert_eq!(sealed, body);
 }
 
 #[test]
@@ -154,9 +160,9 @@ fn handoff_io_files_are_chmod_read_only_on_unix() {
     let dir = tempdir().unwrap();
     let topic = scaffold_topic(dir.path(), "alpha");
     create_cycle_dir(&topic, 0).unwrap();
-    let worklog = write_worklog(dir.path(), "trail\n");
+    seed_worklog(&cycle_dir_path(&topic, 0), "trail\n");
     let empty: Vec<String> = Vec::new();
-    let a = args_with_worklog("decide", &empty, &empty, &worklog, Outcome::Open);
+    let a = args_no_worklog("decide", &empty, &empty, Outcome::Open);
     write_cycle_files(&topic, 0, a).unwrap();
 
     for name in ["HANDOFF.md", "ARTIFACTS.md", "WORKLOG.md"] {
@@ -173,10 +179,10 @@ fn handoff_io_validate_round_trip_returns_typed_frontmatter() {
     let dir = tempdir().unwrap();
     let topic = scaffold_topic(dir.path(), "alpha");
     create_cycle_dir(&topic, 3).unwrap();
-    let worklog = write_worklog(dir.path(), "trail\n");
+    seed_worklog(&cycle_dir_path(&topic, 3), "trail\n");
     let artifacts = vec!["a.md".to_owned()];
     let roadmap_refs = vec!["r.md".to_owned()];
-    let a = args_with_worklog("D", &artifacts, &roadmap_refs, &worklog, Outcome::BlockedOnQuestions);
+    let a = args_no_worklog("D", &artifacts, &roadmap_refs, Outcome::BlockedOnQuestions);
     write_cycle_files(&topic, 3, a).unwrap();
 
     let path = topic.cycles_dir.join("cycle-003").join("HANDOFF.md");
@@ -231,9 +237,8 @@ fn handoff_io_validate_rejects_empty_topic() {
 fn handoff_io_write_refuses_when_cycle_dir_missing() {
     let dir = tempdir().unwrap();
     let topic = scaffold_topic(dir.path(), "alpha");
-    let worklog = write_worklog(dir.path(), "trail\n");
     let empty: Vec<String> = Vec::new();
-    let a = args_with_worklog("decide", &empty, &empty, &worklog, Outcome::Open);
+    let a = args_no_worklog("decide", &empty, &empty, Outcome::Open);
     // Note: we never called create_cycle_dir, so cycle-000 is absent.
     let err = write_cycle_files(&topic, 0, a).unwrap_err();
     assert!(matches!(err, CyclesError::Io { .. }), "got: {err:?}");
@@ -244,9 +249,11 @@ fn handoff_io_write_refuses_when_next_decision_blank() {
     let dir = tempdir().unwrap();
     let topic = scaffold_topic(dir.path(), "alpha");
     create_cycle_dir(&topic, 0).unwrap();
-    let worklog = write_worklog(dir.path(), "trail\n");
+    // No WORKLOG.md seeded either — irrelevant here, since field
+    // validation runs before the WORKLOG existence check and must be
+    // the error surfaced.
     let empty: Vec<String> = Vec::new();
-    let a = args_with_worklog("   ", &empty, &empty, &worklog, Outcome::Open);
+    let a = args_no_worklog("   ", &empty, &empty, Outcome::Open);
     let err = write_cycle_files(&topic, 0, a).unwrap_err();
     assert!(
         matches!(err, CyclesError::InvalidHandoff { .. }),

@@ -74,11 +74,7 @@ fn scaffold_topic_in_main(main_root: &Path, slug: &str) {
     // untraced non-artifact files. Commit the scaffolded topic and
     // plant the umbod-managed `.gitignore` entries so the fixture
     // matches what `umbod init` would leave in production.
-    fs::write(
-        main_root.join(".gitignore"),
-        ".umbod/\nworklog.md\nworklog*.md\n",
-    )
-    .unwrap();
+    fs::write(main_root.join(".gitignore"), ".umbod/\n").unwrap();
     let repo = git2::Repository::open(main_root).expect("open repo");
     let mut idx = repo.index().expect("index");
     idx.add_all(["."].iter(), git2::IndexAddOption::DEFAULT, None)
@@ -152,16 +148,16 @@ fn cmd_abort_cycle_refuses_on_tagged_cycle() {
 
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
-    // Run finish-cycle (with tag) to finalize cycle-000.
-    let worklog = dir.path().join("worklog.md");
-    fs::write(&worklog, "# log\n").unwrap();
+    // Run finish-cycle (with tag) to finalize cycle-000. WORKLOG.md is
+    // not supplied here: `begin-cycle` already planted a writable
+    // in-place template in the cycle dir, and `finish-cycle` seals it
+    // as-is.
     let args = FinishCycleArgs {
         topic: "alpha".to_owned(),
         outcome: CycleOutcome::Open,
         next_decision: "next".to_owned(),
         artifacts: vec![],
         roadmap_refs: vec![],
-        worklog_file: worklog,
         escalation_reason: None,
         no_tag: false,
     };

@@ -17,7 +17,7 @@ use tempfile::tempdir;
 use umbod::cli::OutputMode;
 use umbod::commands::pi::show::run_show_to;
 use umbod::commands::pi::status::run_status_to;
-use umbod::cycles::{create_cycle_dir, write_cycle_files, FinishCycleArgs, Outcome};
+use umbod::cycles::{create_cycle_dir, cycle_dir_path, write_cycle_files, FinishCycleArgs, Outcome};
 use umbod::state::{write_stall_counter, Priority, ReviewCadence, StatusFrontmatter, TopicState};
 use umbod::topics::enumerate_topics;
 use umbod::ux::color::{detect_for_writer, ColorConfig};
@@ -125,14 +125,14 @@ fn finalize_cycle_without_tag(root: &Path, slug: &str, n: u32) {
         .find(|t| t.slug == slug)
         .expect("topic enumerable");
     create_cycle_dir(&topic, n).unwrap();
-    let worklog = root.join("wl.md");
-    fs::write(&worklog, "trail\n").unwrap();
+    // `write_cycle_files` seals whatever is already at
+    // `<cycle_dir>/WORKLOG.md` in place; seed it before finalizing.
+    fs::write(cycle_dir_path(&topic, n).join("WORKLOG.md"), "trail\n").unwrap();
     let empty: Vec<String> = Vec::new();
     let args = FinishCycleArgs {
         next_decision: "decide",
         artifacts: &empty,
         roadmap_refs: &empty,
-        worklog_file: &worklog,
         outcome: Outcome::Open,
     };
     write_cycle_files(&topic, n, args).unwrap();
