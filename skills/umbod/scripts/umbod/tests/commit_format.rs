@@ -215,9 +215,19 @@ fn umbod_authored_commits_conform_to_conventional_commits_regex() {
     //    four PI files with the same commit on `main`, so the
     //    snapshot capture reads the same tree.
     run_begin_cycle(root, TOPIC, false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
-    // WORKLOG.md is not supplied here: `begin-cycle` already planted a
-    // writable in-place template in the cycle dir, and `finish-cycle`
-    // seals it as-is.
+    // `begin-cycle` already planted a writable in-place WORKLOG.md
+    // template in the cycle dir; `finish-cycle` now refuses unless it
+    // has been authored (the unauthored-WORKLOG gate), so append a
+    // non-template line before closing the cycle.
+    let worklog_path = root
+        .join("__threads__")
+        .join(TOPIC)
+        .join("cycles")
+        .join("cycle-000")
+        .join("WORKLOG.md");
+    let mut worklog_content = fs::read_to_string(&worklog_path).unwrap_or_default();
+    worklog_content.push_str("\nAuthored by the test fixture for this cycle.\n");
+    fs::write(&worklog_path, worklog_content).unwrap();
     let args = FinishCycleArgs {
         topic: TOPIC.to_owned(),
         outcome: CycleOutcome::Open,

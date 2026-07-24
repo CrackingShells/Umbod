@@ -30,6 +30,7 @@ use umbod::commands::pi::ack::run_ack_as;
 use umbod::commands::pi::init::run_init_as;
 use umbod::commands::pi::pause::run_pause_as;
 use umbod::commands::pi::priority::run_priority_as;
+use umbod::cycles::cycle_dir_path;
 use umbod::git_ops::{cycle_tag_name, snapshot_ref_name};
 use umbod::identity::AuthorOverride;
 use umbod::topics::append_inbox;
@@ -175,9 +176,6 @@ fn ref_author(repo: &Repository, ref_name: &str) -> (String, String) {
 }
 
 /// Build a `FinishCycleArgs` for the test slug with sensible defaults.
-/// WORKLOG.md is not supplied here: `begin-cycle` already planted a
-/// writable in-place template in the cycle dir, and `finish-cycle`
-/// seals it as-is.
 fn finish_args(slug: &str) -> FinishCycleArgs {
     FinishCycleArgs {
         topic: slug.to_owned(),
@@ -188,6 +186,22 @@ fn finish_args(slug: &str) -> FinishCycleArgs {
         escalation_reason: None,
         no_tag: false,
     }
+}
+
+/// Author the active cycle's `WORKLOG.md` in place with non-template
+/// content, deliberately left UNCOMMITTED. `finish-cycle` now refuses
+/// when `WORKLOG.md` is still byte-identical to the begin-cycle
+/// template (the unauthored-WORKLOG gate).
+fn author_worklog(dir: &Path, slug: &str, cycle_n: u32) {
+    let topic = enumerate_topics(dir)
+        .unwrap()
+        .into_iter()
+        .find(|t| t.slug == slug)
+        .unwrap();
+    let worklog_path = cycle_dir_path(&topic, cycle_n).join("WORKLOG.md");
+    let mut content = fs::read_to_string(&worklog_path).unwrap_or_default();
+    content.push_str("\nAuthored by the test fixture for this cycle.\n");
+    fs::write(&worklog_path, content).unwrap();
 }
 
 // ---------------------------------------------------------------------------
@@ -397,6 +411,7 @@ fn agent_commands_use_umbod_agent_config() {
     );
 
     // -- finish-cycle: close commit + merge-back + cycle-hash ref -----------
+    author_worklog(dir.path(), slug, 0);
     let args = finish_args(slug);
     run_finish_cycle_as(&args, dir.path(), None).expect("finish-cycle must succeed");
 
@@ -509,6 +524,7 @@ fn agent_command_author_override() {
     );
 
     // finish-cycle with a different override.
+    author_worklog(dir.path(), slug, 0);
     let args = finish_args(slug);
     let ovr2 = AuthorOverride {
         name: "Finish Override".to_owned(),
@@ -574,6 +590,7 @@ fn agent_fallback_is_umbod_not_user() {
     );
 
     // finish-cycle close commit must also be synthetic umbod.
+    author_worklog(dir.path(), slug, 0);
     let args = finish_args(slug);
     run_finish_cycle_as(&args, dir.path(), None).expect("finish-cycle must succeed");
 

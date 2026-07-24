@@ -180,9 +180,21 @@ fn cmd_next_begin_flow_happy_path() {
     let next_after_begin = run_next_json(project_root);
     assert_eq!(next_after_begin["winner"], TOPIC);
 
-    // Step 3: `umbod finish-cycle` closes the cycle. WORKLOG.md is not
-    // supplied here: `begin-cycle` already planted a writable in-place
-    // template in the cycle dir, and `finish-cycle` seals it as-is.
+    // Step 3: `umbod finish-cycle` closes the cycle. `begin-cycle`
+    // already planted a writable in-place WORKLOG.md template in the
+    // cycle dir; `finish-cycle` now refuses unless it has been authored
+    // (the unauthored-WORKLOG gate), so append a non-template line
+    // before closing the cycle.
+    let topic_for_worklog = enumerate_topics(project_root)
+        .unwrap()
+        .into_iter()
+        .find(|t| t.slug == TOPIC)
+        .unwrap();
+    let worklog_path = cycle_dir_path(&topic_for_worklog, 0).join("WORKLOG.md");
+    let mut worklog_content = fs::read_to_string(&worklog_path).unwrap_or_default();
+    worklog_content.push_str("\nAuthored by the test fixture for this cycle.\n");
+    fs::write(&worklog_path, worklog_content).unwrap();
+
     let args = FinishCycleArgs {
         topic: TOPIC.to_owned(),
         outcome: CycleOutcome::Open,
