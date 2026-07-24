@@ -323,10 +323,16 @@ which items were consumed and how.
 
 ## 8. Cycle dir immutability
 
-Once `umbod finish-cycle` writes `cycles/cycle-NNN/{HANDOFF,WORKLOG,ARTIFACTS}.md`,
-those files are read-only. The pre-commit hook checks content hashes
-against the cycle's tag (`cycle/<topic-slug>/NNN`) and rejects commits
-that mutate finalized cycle files.
+`umbod begin-cycle` creates `cycles/cycle-NNN/WORKLOG.md` writable, and
+the agent edits it in place as the cycle proceeds — it is a tracked,
+committed file from the start, not a late arrival. `umbod finish-cycle`
+writes `HANDOFF.md` and `ARTIFACTS.md` alongside it and seals all three:
+`WORKLOG.md` is sealed as authored (refusing first if it was never
+touched this cycle), `HANDOFF.md` and `ARTIFACTS.md` are written fresh.
+Once sealed, `cycles/cycle-NNN/{HANDOFF,WORKLOG,ARTIFACTS}.md` are
+read-only. The pre-commit hook checks content hashes against the
+cycle's tag (`cycle/<topic-slug>/NNN`) and rejects commits that mutate
+finalized cycle files.
 
 ```mermaid
 flowchart LR
