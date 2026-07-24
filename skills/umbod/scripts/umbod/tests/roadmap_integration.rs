@@ -193,15 +193,29 @@ fn dirtree_status_of(script: &Path, project_root: &Path, node_path: &str) -> Str
         .to_ascii_lowercase()
 }
 
-/// Build a [`FinishCycleArgs`] for the test topic. WORKLOG.md is not
-/// supplied here: `begin-cycle` already planted a writable in-place
-/// template in the cycle dir, and `finish-cycle` seals it as-is.
+/// Build a [`FinishCycleArgs`] for the test topic.
+///
+/// `begin-cycle` already planted a writable in-place WORKLOG.md
+/// template in cycle-000's dir; `finish-cycle` now refuses unless it
+/// has been authored (the unauthored-WORKLOG gate), so this appends a
+/// non-template line before returning the args every call site uses to
+/// close cycle-000.
 fn finish_args(
-    _dir: &Path,
+    dir: &Path,
     outcome: CycleOutcome,
     roadmap_refs: Vec<String>,
     escalation_reason: Option<&str>,
 ) -> FinishCycleArgs {
+    let worklog_path = dir
+        .join("__threads__")
+        .join(TOPIC)
+        .join("cycles")
+        .join("cycle-000")
+        .join("WORKLOG.md");
+    let mut worklog_content = fs::read_to_string(&worklog_path).unwrap_or_default();
+    worklog_content.push_str("\nAuthored by the test fixture for this cycle.\n");
+    fs::write(&worklog_path, worklog_content).unwrap();
+
     FinishCycleArgs {
         topic: TOPIC.to_owned(),
         outcome,

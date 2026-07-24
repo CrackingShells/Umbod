@@ -113,6 +113,22 @@ fn checkout_topic_branch(repo: &Repository, slug: &str) {
     repo.set_head(&branch_ref).unwrap();
 }
 
+/// Author the active cycle's `WORKLOG.md` in place with non-template
+/// content, deliberately left UNCOMMITTED. `finish-cycle` now refuses
+/// when `WORKLOG.md` is still byte-identical to the begin-cycle
+/// template (the unauthored-WORKLOG gate).
+fn author_worklog(dir: &Path, slug: &str, cycle_n: u32) {
+    let topic = enumerate_topics(dir)
+        .unwrap()
+        .into_iter()
+        .find(|t| t.slug == slug)
+        .unwrap();
+    let worklog_path = cycle_dir_path(&topic, cycle_n).join("WORKLOG.md");
+    let mut content = fs::read_to_string(&worklog_path).unwrap_or_default();
+    content.push_str("\nAuthored by the test fixture for this cycle.\n");
+    fs::write(&worklog_path, content).unwrap();
+}
+
 // --- happy path: abort after begin-cycle ------------------------------------
 
 #[test]
@@ -147,11 +163,9 @@ fn cmd_abort_cycle_refuses_on_tagged_cycle() {
     checkout_topic_branch(&repo, "alpha");
 
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
+    author_worklog(dir.path(), "alpha", 0);
 
-    // Run finish-cycle (with tag) to finalize cycle-000. WORKLOG.md is
-    // not supplied here: `begin-cycle` already planted a writable
-    // in-place template in the cycle dir, and `finish-cycle` seals it
-    // as-is.
+    // Run finish-cycle (with tag) to finalize cycle-000.
     let args = FinishCycleArgs {
         topic: "alpha".to_owned(),
         outcome: CycleOutcome::Open,
