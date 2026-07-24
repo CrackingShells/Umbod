@@ -160,6 +160,12 @@ reproduces the cycle's end state byte-for-byte.
 | Final commit | `chore(<slug>): close cycle-NNN` | only `__threads__/<slug>/cycles/cycle-NNN/{HANDOFF,WORKLOG,ARTIFACTS}.md` and the corresponding STATUS update |
 | Lightweight tag | `cycle/<slug>/<NNN>` | points at the final commit |
 
+`WORKLOG.md` is tracked and committed from `begin-cycle` onward — the
+agent edits it in place across the cycle's mid-cycle commits, same as
+any other file it touches. What the close commit stages is its final
+sealed state (now read-only) alongside the freshly-written `HANDOFF.md`
+and `ARTIFACTS.md`, not a first-time write.
+
 ```mermaid
 flowchart LR
     M1[mid-cycle commit] --> M2[mid-cycle commit]
