@@ -1005,16 +1005,18 @@ happens here, at cycle-open time, once a topic is actually committed to.
       --next-decision "<text>" \
       --artifacts <path,path,...> \
       --roadmap-refs <ref,ref,...> \
-      --worklog <path> \
       [--escalation-reason "<text>"] \
       [--no-tag]
 
 **Behavior**: Step 5 of the cycle script. Performs, in one atomic
 transaction: **L3 honesty-contract gate** (refuses on any untraced,
-non-gitignored file in the working tree — see Exit codes below); drift
-check (content-hash of PI files against the snapshot captured at
-`begin-cycle`); writes `cycles/cycle-NNN/{HANDOFF, WORKLOG,
-ARTIFACTS}.md`; updates `STATUS.md` per the cadence policy
+non-gitignored file in the working tree — see Exit codes below); refuses
+if `cycles/cycle-NNN/WORKLOG.md` — created writable by `begin-cycle` and
+edited in place by the agent through the cycle — was never authored;
+drift check (content-hash of PI files against the snapshot captured at
+`begin-cycle`); seals `WORKLOG.md` (read-only + hash) and writes
+`cycles/cycle-NNN/{HANDOFF, ARTIFACTS}.md`; updates `STATUS.md` per the
+cadence policy
 (`per-cycle` → `needs-pi-review`, `on-milestones` → stay `active`);
 optionally updates `__roadmap__/` via the `dirtree-rdm` integration;
 emits the boundary commit `chore(<slug>): close cycle-NNN`; tags
@@ -1053,7 +1055,6 @@ retry. The cycle tag pointer is never re-stamped.
   so the close commit stages each ref plus every `README.md` from the
   ref's directory up to `__roadmap__/<topic>/`. Refs outside
   `__roadmap__/<slug>/` are recorded but not staged (stderr warning).
-- `--worklog <path>`: path to the WORKLOG file authored during the cycle.
 - `--escalation-reason <text>`: required when `--outcome escalated`; rejected otherwise.
 - `--no-tag`: skip the `cycle/<topic>/NNN` tag (rare; for crash recovery only).
 
@@ -1069,7 +1070,7 @@ retry. The cycle tag pointer is never re-stamped.
   working branch manually then re-run `umbod finish-cycle` to complete the
   merge — re-run safety skips the L3 gate / close commit / tag steps when
   both the close commit AND tag for cycle-NNN are already present.
-- 4 (`E_NOTFOUND`): topic / cycle / worklog file not found.
+- 4 (`E_NOTFOUND`): topic / cycle not found.
 - 5 (`E_CONCURRENT`): drift detected — a PI file's content hash changed
   versus the `begin-cycle` snapshot. The LLM should re-read the PI
   channel (`umbod diff`) and either fold the change in or exit with a
@@ -1077,8 +1078,11 @@ retry. The cycle tag pointer is never re-stamped.
 - 7 (`E_REFUSED`): outcome inconsistent with state (e.g.
   `--outcome escalated` without `--escalation-reason`; pre-commit hook
   refused), OR the L3 honesty-contract gate refused on untraced
-  working-tree state. Diagnostic on stderr names up to 10 offending
-  paths; only gitignored paths are exempt.
+  working-tree state (diagnostic on stderr names up to 10 offending
+  paths; only gitignored paths are exempt), OR `cycles/cycle-NNN/WORKLOG.md`
+  is unauthored — still byte-identical to the `begin-cycle` template, or
+  empty/whitespace-only. Author the cycle's narrative in place before
+  re-running.
 - 8 (`E_ARGUMENT`): unknown outcome value or malformed flag set.
 
 **Examples**:
@@ -1087,8 +1091,7 @@ retry. The cycle tag pointer is never re-stamped.
         --outcome open \
         --next-decision "scan literature for canonical knot variants" \
         --artifacts __reports__/crp-structure-function/r03-knowledge.md \
-        --roadmap-refs crp-survey/L02 \
-        --worklog /tmp/worklog-cycle-003.md
+        --roadmap-refs crp-survey/L02
     cycle-003 closed; tag cycle/crp-structure-function/003 pushed; STATUS → needs-pi-review
 
 **See also**: `../../../references/cycle-protocol.md` §7 (Step 5), `../../../references/honesty-contract.md`

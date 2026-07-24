@@ -88,8 +88,12 @@ umbod diff <slug>
 umbod begin-cycle <slug>
 ```
 
-After `begin-cycle`, you own `cycles/cycle-NNN/`. Write WORKLOG/HANDOFF/
-ARTIFACTS only via `umbod finish-cycle`; never hand-edit them.
+After `begin-cycle`, you own `cycles/cycle-NNN/`. `begin-cycle` creates a
+writable `WORKLOG.md` template there — edit it in place as the cycle
+proceeds, the same way you'd keep a lab notebook. `umbod finish-cycle`
+seals it (read-only + hash + commit) and refuses if it was never
+authored; HANDOFF and ARTIFACTS are written by `finish-cycle` itself —
+never hand-edit any of the three.
 
 ## 2. I have a question for the PI
 
@@ -184,8 +188,7 @@ disposition; the outcome must match what the verifier sub-agent saw
 umbod finish-cycle <slug> \
     --outcome open \
     --next-decision "PI to confirm next-cycle scope or revise INTENT" \
-    --artifacts "__reports__/<slug>/03-intermediate_result_v1.md" \
-    --worklog /tmp/worklog-<slug>-cycle-NNN.md
+    --artifacts "__reports__/<slug>/03-intermediate_result_v1.md"
 
 # I judge the topic complete. Sets proposed_resolution: true. PI confirms
 # by running `umbod close <slug>`. Use sparingly — labelling a cycle
@@ -194,8 +197,7 @@ umbod finish-cycle <slug> \
 umbod finish-cycle <slug> \
     --outcome proposed-resolution \
     --next-decision "PI confirm-and-close" \
-    --artifacts "__reports__/<slug>/04-knowledge_transfer_v0.md" \
-    --worklog /tmp/worklog-<slug>-cycle-NNN.md
+    --artifacts "__reports__/<slug>/04-knowledge_transfer_v0.md"
 
 # A hard question is open and the cycle cannot proceed. Pair with
 # `umbod ask --hard` (see §2). STATUS → needs-pi-review, never `blocked`
@@ -204,19 +206,14 @@ umbod finish-cycle <slug> \
 # folder-spec.md §5) until the hard question is also answered.
 umbod finish-cycle <slug> \
     --outcome blocked-on-questions \
-    --next-decision "answer Q-005, Q-007 in QUESTIONS.md" \
-    --worklog /tmp/worklog-<slug>-cycle-NNN.md
+    --next-decision "answer Q-005, Q-007 in QUESTIONS.md"
 
 # Promote-to-Code trigger met (see honesty-contract §5). Producing more
 # artifacts after this point is a contract violation.
 umbod finish-cycle <slug> \
     --outcome escalated \
-    --escalation-reason "irreversible: PI must approve before publish" \
-    --worklog /tmp/worklog-<slug>-cycle-NNN.md
+    --escalation-reason "irreversible: PI must approve before publish"
 ```
-
-`--worklog` takes a path, not piped argv. Write to a temp file first,
-then point to it; this avoids fragile shell-quoting on multi-line content.
 
 ## 5. I escalated and need to stop
 
@@ -230,8 +227,7 @@ dilutes it. See `honesty-contract.md` §5 (triggers) and §6 (anti-pattern).
 # progress-shaped output that papers over the unresolved decision.
 umbod finish-cycle <slug> \
     --outcome escalated \
-    --escalation-reason "tight back-and-forth needed; async cannot support" \
-    --worklog /tmp/worklog-<slug>-cycle-NNN.md
+    --escalation-reason "tight back-and-forth needed; async cannot support"
 # → cycle-NNN closed; STATUS: needs-pi-review with escalation_reason set.
 # Stop. The PI sees the escalation in `umbod status` (cycle outcome column).
 ```
