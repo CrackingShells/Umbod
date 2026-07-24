@@ -5,12 +5,14 @@
 //! per-topic flock at `<root>/__threads__/<slug>/.umbod/cycle.lock`:
 //!
 //! 0. **L3 honesty-contract gate.** Refuse on any untraced
-//!    (non-gitignored) file in the working tree (see
-//!    [`assert_clean_working_tree`]). The gate fires before any other
-//!    side effect so the agent sees the refuse even if the cycle would
-//!    otherwise succeed.
+//!    (non-gitignored) file in the working tree, EXCEPT the active
+//!    cycle's own `WORKLOG.md` (see [`assert_clean_working_tree`]),
+//!    which the agent authors in place and is not required to commit
+//!    before finish-cycle. The gate fires before any other side effect
+//!    so the agent sees the refuse even if the cycle would otherwise
+//!    succeed.
 //! 1. Acquire the per-topic exclusive flock.
-//! 2. Two inline sub-steps, ordered to close an atomicity gap:
+//! 2. Three inline sub-steps, ordered to close an atomicity gap:
 //!    - **2a — validate the STATUS transition** ([`parse_status`] +
 //!      [`apply_cadence_and_outcome`], routed through
 //!      [`can_transition`]) BEFORE writing any cycle file. Both are
@@ -25,6 +27,12 @@
 //!
 //!      Outcome side-effects also set `proposed_resolution: true` and
 //!      the `escalation_reason` field where applicable.
+//!    - **2a½ — unauthored-WORKLOG refusal gate** ([`worklog_is_unauthored`]).
+//!      Runs after the transition validation (so an illegal transition
+//!      still refuses at the FSM check) and before any cycle file is
+//!      written. Refuses when `WORKLOG.md` is still byte-identical to
+//!      the begin-cycle template (or empty/whitespace-only) — the agent
+//!      must author the cycle's narrative before finish-cycle seals it.
 //!    - **2b — write the immutable triple** via [`write_cycle_files`]
 //!      (which chmods them read-only). No STATUS mutation is persisted
 //!      yet — that is deferred to step 4 so the stall-counter brake can
@@ -59,14 +67,14 @@
 //! reconciliation, but is no longer consulted as a finish-cycle gate.
 //!
 //! The CLI variant in [`crate::cli::Command::FinishCycle`] carries owned
-//! Strings and a [`PathBuf`]; [`FinishCycleArgs`] mirrors that shape so
-//! the dispatch layer can hand its fields directly to [`run_finish_cycle`]
-//! without per-call cloning. Inside `run_finish_cycle` we project to the
+//! Strings; [`FinishCycleArgs`] mirrors that shape so the dispatch layer
+//! can hand its fields directly to [`run_finish_cycle`] without
+//! per-call cloning. Inside `run_finish_cycle` we project to the
 //! library-side [`crate::cycles::FinishCycleArgs`] (which borrows) for
 //! the [`write_cycle_files`] call.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{anyhow, Context as _, Result};
 use git2::Repository;
@@ -75,8 +83,8 @@ use serde::Serialize;
 use crate::cli::{CycleOutcome, OutputMode};
 use crate::commits::{format_message, CommitType};
 use crate::cycles::{
-    cycle_dir_path, compute_cycle_dir_hash, latest_cycle, store_cycle_hash, write_cycle_files,
-    FinishCycleArgs as LibFinishCycleArgs,
+    cycle_dir_path, compute_cycle_dir_hash, latest_cycle, store_cycle_hash, worklog_is_unauthored,
+    write_cycle_files, FinishCycleArgs as LibFinishCycleArgs,
 };
 use crate::git_ops::{
     cycle_tag_name, merge_no_ff, tag_cycle, GitSnapshotLoader, MergeOptions, MergeOutcome,
@@ -113,9 +121,6 @@ pub struct FinishCycleArgs {
     /// `__roadmap__/` references touched this cycle. Used for the
     /// best-effort `dirtree-rdm` invocation.
     pub roadmap_refs: Vec<String>,
-    /// Path to a worklog file authored during the cycle. Bytes are
-    /// copied verbatim into `<cycle_dir>/WORKLOG.md`.
-    pub worklog_file: PathBuf,
     /// Required when `outcome == Escalated`; surfaces in STATUS.
     pub escalation_reason: Option<String>,
     /// Skip the lightweight cycle tag (rare; crash-recovery only).
@@ -290,12 +295,27 @@ pub fn run_finish_cycle_as(
     // The honesty contract requires every artifact to trace to a commit
     // hash. Before doing any work, enumerate the working tree and refuse
     // if any uncommitted, non-gitignored file exists. Only gitignored
-    // paths are exempt (untracked exploratory state the PI deliberately
-    // ignored); every other path the agent (or its sub-agents) produced
-    // must be committed before finish-cycle. How to commit is the
-    // agent's concern — the CLI states the requirement, not the
-    // mechanism.
-    assert_clean_working_tree(&repo)?;
+    // paths and the ACTIVE cycle's own `WORKLOG.md` are exempt; every
+    // other path the agent (or its sub-agents) produced must be
+    // committed before finish-cycle. How to commit is the agent's
+    // concern — the CLI states the requirement, not the mechanism.
+    //
+    // The WORKLOG exemption exists because `begin-cycle` commits a
+    // writable in-place template and the agent then edits it in place
+    // over the course of the cycle; `write_cycle_files` seals those
+    // edits without ever requiring them to be committed first (the
+    // close commit at step 7 is what commits the sealed bytes). Without
+    // this exemption an authored-but-uncommitted WORKLOG would always
+    // trip the L3 gate, which would defeat the whole in-place-authoring
+    // design. The exempt path is matched as a full relative-path string
+    // (never a suffix/prefix), so another topic's or a stale cycle's
+    // WORKLOG is never accidentally exempted.
+    let active_worklog_rel = format!(
+        "__threads__/{slug}/cycles/{cyc}/WORKLOG.md",
+        slug = topic.slug,
+        cyc = crate::cycles::cycle_dir_name(cycle_n),
+    );
+    assert_clean_working_tree(&repo, Some(active_worklog_rel.as_str()))?;
 
     // -- 1. Per-topic exclusive flock ---------------------------------------
     let _lock_guard = acquire_cycle_lock(topic)?;
@@ -317,6 +337,35 @@ pub fn run_finish_cycle_as(
     let mut new_status = status;
     apply_cadence_and_outcome(&mut new_status, args)?;
 
+    // -- Unauthored-WORKLOG refusal gate --------------------------------
+    //
+    // Runs AFTER the STATUS-transition validation above (so an illegal
+    // transition still refuses at the FSM check, preserving
+    // `finish_cycle_illegal_transition_writes_no_files`) and BEFORE
+    // `write_cycle_files` (so a refusal here leaves no HANDOFF/ARTIFACTS
+    // behind either). `begin-cycle` plants a writable WORKLOG.md
+    // template in every fresh cycle dir; if the agent never touched it
+    // this cycle (still byte-identical to the template, or
+    // empty/whitespace-only), finish-cycle refuses rather than sealing
+    // an empty narrative. This is a pure read plus a byte comparison —
+    // no side effects — so the refusal is cheap and leaves the tree
+    // exactly as the agent left it.
+    let active_worklog_path = cycle_dir_path(topic, cycle_n).join("WORKLOG.md");
+    let active_worklog_bytes = fs::read(&active_worklog_path).with_context(|| {
+        format!(
+            "failed to read WORKLOG.md at `{}` for the unauthored-WORKLOG gate",
+            active_worklog_path.display()
+        )
+    })?;
+    if worklog_is_unauthored(&active_worklog_bytes, &topic.slug, cycle_n) {
+        return Err(UmbodError::Refused(format!(
+            "WORKLOG.md at `{}` is unauthored (still the begin-cycle template, or empty); \
+             author this cycle's narrative in place before running finish-cycle",
+            active_worklog_path.display()
+        ))
+        .into());
+    }
+
     // -- 2b. Write HANDOFF / ARTIFACTS / WORKLOG -----------------------------
     //
     // Working assumption: the PI does not co-edit while a cycle is in
@@ -329,7 +378,6 @@ pub fn run_finish_cycle_as(
         next_decision: args.next_decision.as_str(),
         artifacts: args.artifacts.as_slice(),
         roadmap_refs: args.roadmap_refs.as_slice(),
-        worklog_file: args.worklog_file.as_path(),
         outcome: args.outcome,
     };
     write_cycle_files(topic, cycle_n, lib_args)
@@ -449,9 +497,8 @@ fn re_run_safety_engaged(repo: &Repository, slug: &str, cycle: u32) -> Result<bo
 
 /// Return `true` when cycle `cycle_n` of `topic` is a pre-tag orphan:
 /// the cycle tag/close-commit pair is absent (i.e.
-/// [`re_run_safety_engaged`] is `false`) but at least one of
-/// [`crate::cycles::CYCLE_FILES`] already exists in the cycle
-/// directory.
+/// [`re_run_safety_engaged`] is `false`) but `HANDOFF.md` or
+/// `ARTIFACTS.md` already exists in the cycle directory.
 ///
 /// This is the exact complement of `re_run_safety_engaged` restricted
 /// to the "some cycle-dir file already exists" sub-case: a prior
@@ -459,6 +506,17 @@ fn re_run_safety_engaged(repo: &Repository, slug: &str, cycle: u32) -> Result<bo
 /// the close commit / tag. Mutually exclusive with
 /// [`re_run_safety_engaged`] by construction — the tag cannot exist in
 /// both branches at once.
+///
+/// Deliberately narrower than "any of [`crate::cycles::CYCLE_FILES`]
+/// exists": `begin-cycle` now plants a writable WORKLOG.md template in
+/// every fresh cycle dir (see
+/// [`crate::cycles::render_worklog_template`]), so a cycle dir with only
+/// `WORKLOG.md` on disk is the normal in-progress-cycle state, not a
+/// crash artifact. `write_cycle_files` always writes `HANDOFF.md` before
+/// `ARTIFACTS.md` before `WORKLOG.md`, so a genuine pre-tag orphan (a
+/// crash mid-`write_cycle_files`) always leaves at least `HANDOFF.md` on
+/// disk — checking `HANDOFF.md`/`ARTIFACTS.md` alone still catches every
+/// real orphan while no longer misfiring on the begin-cycle template.
 ///
 /// # Errors
 ///
@@ -469,23 +527,42 @@ fn pre_tag_orphan_engaged(repo: &Repository, topic: &Topic, cycle_n: u32) -> Res
         return Ok(false);
     }
     let cycle_dir = cycle_dir_path(topic, cycle_n);
-    let any_file_exists = crate::cycles::CYCLE_FILES
+    let any_finish_cycle_file_exists = crate::cycles::FINISH_SYNTHESIZED_FILES
         .iter()
         .any(|name| cycle_dir.join(name).exists());
-    Ok(any_file_exists)
+    Ok(any_finish_cycle_file_exists)
 }
 
 /// Reclaim a pre-tag orphan cycle dir so `finish-cycle` can retry
 /// cleanly.
 ///
-/// Two independent crash artifacts are cleaned up here:
+/// Independent crash artifacts are cleaned up here:
 ///
-/// 1. **Read-only cycle files.** For each name in
-///    [`crate::cycles::CYCLE_FILES`] present in the cycle directory:
-///    relax its read-only bit, then unlink it. The cycle directory
-///    itself is kept (mirrors [`create_cycle_dir`][cd]'s contract that
-///    the dir pre-exists for [`write_cycle_files`]).
-/// 2. **Uncommitted STATUS.md.** If the working-tree `STATUS.md`
+/// 1. **Untracked `HANDOFF.md` / `ARTIFACTS.md`.**
+///    [`crate::cycles::FINISH_SYNTHESIZED_FILES`] are only ever written
+///    by `write_cycle_files` and only ever committed by the
+///    close-commit that stamps the cycle tag — by construction a
+///    pre-tag orphan means that commit never happened, so any copy on
+///    disk is an untracked crash artifact. For each present: relax its
+///    read-only bit, unlink it, and log the removal (no silent
+///    deletion — the agent should know a stale artifact was cleared).
+///    The cycle directory itself is kept (mirrors
+///    [`create_cycle_dir`][cd]'s contract that the dir pre-exists for
+///    [`write_cycle_files`]).
+/// 2. **`WORKLOG.md` is NEVER deleted or restored.** Unlike HANDOFF /
+///    ARTIFACTS, `WORKLOG.md` is authored by the agent in place over
+///    the course of the cycle; `write_cycle_files` only verifies it
+///    exists and chmods it read-only — it never rewrites the bytes. On
+///    a crash between that seal and the close commit, the on-disk
+///    WORKLOG.md IS the agent's authored work. A prior version of this
+///    function restored it from HEAD's committed template (or unlinked
+///    it when no committed blob existed) — that is a data-loss bug: it
+///    would silently discard everything the agent wrote this cycle on
+///    every retry. The fix: reclaim only relaxes WORKLOG's read-only
+///    bit, so the retry's `write_cycle_files` can re-verify and re-seal
+///    the exact same bytes. Nothing about WORKLOG is ever unlinked or
+///    checked out from HEAD here.
+/// 3. **Uncommitted STATUS.md.** If the working-tree `STATUS.md`
 ///    differs from HEAD's committed copy, force a path-scoped
 ///    `checkout_head` restoring only `__threads__/<slug>/STATUS.md` to
 ///    HEAD's version. This is the sole justification for touching
@@ -502,10 +579,11 @@ fn pre_tag_orphan_engaged(repo: &Repository, topic: &Topic, cycle_n: u32) -> Res
 ///
 /// Returns [`anyhow::Error`] for any I/O failure relaxing permissions
 /// or unlinking a cycle file, or any libgit2 failure reading HEAD's
-/// committed `STATUS.md` or performing the scoped checkout.
+/// committed blobs or performing the scoped STATUS.md checkout.
 fn reclaim_pre_tag_orphan(repo: &Repository, topic: &Topic, cycle_n: u32) -> Result<()> {
     let cycle_dir = cycle_dir_path(topic, cycle_n);
-    for name in crate::cycles::CYCLE_FILES {
+
+    for name in crate::cycles::FINISH_SYNTHESIZED_FILES {
         let path = cycle_dir.join(name);
         if !path.exists() {
             continue;
@@ -514,6 +592,21 @@ fn reclaim_pre_tag_orphan(repo: &Repository, topic: &Topic, cycle_n: u32) -> Res
             .with_context(|| format!("failed to relax read-only bit on `{}`", path.display()))?;
         fs::remove_file(&path)
             .with_context(|| format!("failed to remove stale cycle file `{}`", path.display()))?;
+        eprintln!(
+            "umbod: finish-cycle: reclaimed pre-tag orphan — removed stale `{}`",
+            path.display()
+        );
+    }
+
+    // WORKLOG.md is never unlinked or restored: it is authored by the
+    // agent in place and only sealed (chmod 0o444, bytes untouched) by
+    // `write_cycle_files`. Relaxing the read-only bit is the entire
+    // extent of reclaim's WORKLOG handling — see point 2 above.
+    let worklog_path = cycle_dir.join("WORKLOG.md");
+    if worklog_path.exists() {
+        relax_readonly_file(&worklog_path).with_context(|| {
+            format!("failed to relax read-only bit on `{}`", worklog_path.display())
+        })?;
     }
 
     let status_rel = format!("__threads__/{}/STATUS.md", topic.slug);
@@ -747,13 +840,23 @@ impl Drop for LockGuard {
     }
 }
 
-/// Refuse if the working tree has any uncommitted, non-gitignored files.
+/// Refuse if the working tree has any uncommitted, non-gitignored files,
+/// other than `exempt_rel_path` when given.
 ///
 /// This is the L3 honesty-contract gate: every artifact must trace to
 /// a commit hash, so finish-cycle refuses to close on a tree where the
 /// agent left work uncommitted. Gitignored paths are exempt by
 /// definition (untracked exploratory state the PI deliberately
-/// ignored); every other path is an offender.
+/// ignored); `exempt_rel_path` carves out exactly one additional
+/// path — the active cycle's own `WORKLOG.md`, which the agent authors
+/// in place and is sealed (not committed) by `write_cycle_files`. Every
+/// other path is an offender.
+///
+/// `exempt_rel_path` is matched as a full repo-root-relative path
+/// string (forward-slash form, e.g.
+/// `__threads__/<slug>/cycles/cycle-NNN/WORKLOG.md`) — never a
+/// suffix/prefix/filename match — so another topic's or a stale
+/// cycle's WORKLOG is never accidentally swept into the exemption.
 ///
 /// The check walks `git status` with `include_untracked(true)`,
 /// `recurse_untracked_dirs(true)`, `include_ignored(false)`.
@@ -769,10 +872,10 @@ impl Drop for LockGuard {
 /// # Errors
 ///
 /// - [`UmbodError::Refused`] wrapping the offending-path list when the
-///   tree has any untraced (non-gitignored) files;
+///   tree has any untraced (non-gitignored, non-exempt) files;
 /// - [`anyhow::Error`] from `Repository::statuses` for any libgit2
 ///   failure reading the working-tree status.
-fn assert_clean_working_tree(repo: &Repository) -> Result<()> {
+fn assert_clean_working_tree(repo: &Repository, exempt_rel_path: Option<&str>) -> Result<()> {
     let mut opts = git2::StatusOptions::new();
     opts.include_untracked(true)
         .recurse_untracked_dirs(true)
@@ -791,7 +894,11 @@ fn assert_clean_working_tree(repo: &Repository) -> Result<()> {
         // across platforms. `git2` already returns POSIX-style
         // separators, but normalising here is cheap and keeps the
         // contract explicit.
-        offenders.push(raw_path.replace('\\', "/"));
+        let normalized = raw_path.replace('\\', "/");
+        if exempt_rel_path == Some(normalized.as_str()) {
+            continue;
+        }
+        offenders.push(normalized);
     }
 
     if offenders.is_empty() {
@@ -1189,7 +1296,6 @@ pub fn run_and_print(
     next_decision: &str,
     artifacts: &[String],
     roadmap_refs: &[String],
-    worklog_file: &Path,
     escalation_reason: Option<&str>,
     no_tag: bool,
     mode: OutputMode,
@@ -1202,7 +1308,6 @@ pub fn run_and_print(
         next_decision,
         artifacts,
         roadmap_refs,
-        worklog_file,
         escalation_reason,
         no_tag,
         None,
@@ -1231,7 +1336,6 @@ pub fn run_and_print_as(
     next_decision: &str,
     artifacts: &[String],
     roadmap_refs: &[String],
-    worklog_file: &Path,
     escalation_reason: Option<&str>,
     no_tag: bool,
     author: Option<&AuthorOverride>,
@@ -1244,7 +1348,6 @@ pub fn run_and_print_as(
         next_decision: next_decision.to_owned(),
         artifacts: artifacts.to_vec(),
         roadmap_refs: roadmap_refs.to_vec(),
-        worklog_file: worklog_file.to_owned(),
         escalation_reason: escalation_reason.map(str::to_owned),
         no_tag,
     };

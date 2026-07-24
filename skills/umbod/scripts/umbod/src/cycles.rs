@@ -155,6 +155,48 @@ pub fn cycle_dir_path(topic: &Topic, n: u32) -> PathBuf {
     topic.cycles_dir.join(cycle_dir_name(n))
 }
 
+/// Canonical WORKLOG.md skeleton, embedded at compile time.
+///
+/// Carries `{{slug}}` / `{{cycle}}` placeholders substituted by
+/// [`render_worklog_template`]. Kept as a standalone asset (rather than
+/// an inline string literal) so the skeleton's prose can be edited
+/// without touching Rust source.
+const WORKLOG_TEMPLATE_ASSET: &str = include_str!("assets/worklog_template.md");
+
+/// Render the canonical WORKLOG.md skeleton for `slug` / `cycle_n`.
+///
+/// Substitutes `{{slug}}` with `slug` verbatim and `{{cycle}}` with the
+/// zero-padded cycle number using the same `{n:03}` formatting as
+/// [`cycle_dir_name`], so the rendered heading reads `cycle-NNN` in
+/// lockstep with the directory name. `begin-cycle` writes this to a
+/// fresh cycle dir's `WORKLOG.md` (writable, not sealed); the agent
+/// then fills in the section bodies during the cycle.
+#[must_use]
+pub fn render_worklog_template(slug: &str, cycle_n: u32) -> String {
+    let cycle_str = cycle_dir_name(cycle_n)
+        .strip_prefix("cycle-")
+        .map_or_else(|| format!("{cycle_n:03}"), ToOwned::to_owned);
+    WORKLOG_TEMPLATE_ASSET
+        .replace("{{slug}}", slug)
+        .replace("{{cycle}}", &cycle_str)
+}
+
+/// `true` iff `bytes` is unauthored — either empty/whitespace-only, or
+/// byte-identical to the freshly rendered template for `slug` /
+/// `cycle_n`.
+///
+/// Used to distinguish "the agent never touched WORKLOG.md this cycle"
+/// from "the agent wrote something" without relying on a separate
+/// sentinel file. A single extra byte (or any edit at all) flips this
+/// to `false`.
+#[must_use]
+pub fn worklog_is_unauthored(bytes: &[u8], slug: &str, cycle_n: u32) -> bool {
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return true;
+    }
+    bytes == render_worklog_template(slug, cycle_n).as_bytes()
+}
+
 /// Iterate `cycles/cycle-NNN/` subdirs of `topic` and return every
 /// successfully-parsed cycle number.
 ///
@@ -373,8 +415,8 @@ pub struct HandoffFrontmatter {
 /// CLI handler in a later leaf will distil `Command::FinishCycle` into
 /// a [`FinishCycleArgs`] and pass it here.
 ///
-/// Borrows are `&str` / `&[String]` / `&Path` rather than owned values
-/// so the CLI layer can pass without cloning.
+/// Borrows are `&str` / `&[String]` rather than owned values so the CLI
+/// layer can pass without cloning.
 #[derive(Debug, Clone, Copy)]
 pub struct FinishCycleArgs<'a> {
     /// `next_decision` text recorded verbatim in HANDOFF.
@@ -383,9 +425,6 @@ pub struct FinishCycleArgs<'a> {
     pub artifacts: &'a [String],
     /// `__roadmap__/` references touched this cycle.
     pub roadmap_refs: &'a [String],
-    /// Path to the worklog file authored during the cycle. Its bytes are
-    /// copied verbatim into `<cycle_dir>/WORKLOG.md`.
-    pub worklog_file: &'a Path,
     /// Cycle outcome — drives the FSM and is recorded in HANDOFF.
     pub outcome: Outcome,
 }
@@ -411,8 +450,9 @@ fn validate_handoff_fields(fm: &HandoffFrontmatter) -> std::result::Result<(), S
 /// 2. Render HANDOFF.md = `--- yaml ---` + a brief outcome-summary body.
 /// 3. Render ARTIFACTS.md = a stable bullet list of artifact paths and
 ///    roadmap refs (consumed by `umbod log` and `umbod search-reports`).
-/// 4. Read the worklog file from `args.worklog_file` and copy its bytes
-///    verbatim into `<cycle_dir>/WORKLOG.md`.
+/// 4. Verify `<cycle_dir>/WORKLOG.md` already exists (written in place by
+///    `umbod begin-cycle`) and seal it read-only — its bytes are not
+///    re-read or overwritten.
 /// 5. After every successful write, set the file to read-only
 ///    (`0o444` on Unix, `set_readonly(true)` on Windows). The chmod is
 ///    advisory — the immutability hash in Step 3 is the load-bearing
@@ -431,14 +471,13 @@ fn validate_handoff_fields(fm: &HandoffFrontmatter) -> std::result::Result<(), S
 /// - [`CyclesError::Yaml`] when serde_yaml refuses to serialise the
 ///   frontmatter (essentially impossible for the closed schema).
 /// - [`CyclesError::Io`] for any I/O failure: missing cycle dir,
-///   missing worklog file, write failure, chmod failure.
+///   missing WORKLOG.md, write failure, chmod failure.
 ///
 /// # Memory
 ///
-/// Reads the worklog file fully into memory before writing it. WORKLOG
-/// files are typically a few KiB of LLM reasoning trail; bounded
-/// memory cost. The HANDOFF and ARTIFACTS files are produced by string
-/// concatenation in-memory.
+/// The HANDOFF and ARTIFACTS files are produced by string concatenation
+/// in-memory. WORKLOG.md is sealed in place and never read into memory
+/// by this function.
 pub fn write_cycle_files(
     topic: &Topic,
     n: u32,
@@ -489,10 +528,23 @@ pub fn write_cycle_files(
     write_then_readonly(&artifacts_path, artifacts_md.as_bytes())?;
 
     // --- WORKLOG.md ---------------------------------------------------------
-    let worklog_bytes = fs::read(args.worklog_file)
-        .map_err(|source| io_err(args.worklog_file, source))?;
+    // WORKLOG.md is no longer copied in from an external source path: since
+    // `umbod begin-cycle` writes+commits a writable in-place WORKLOG.md
+    // template for every fresh cycle, the file is already present on disk
+    // by the time `finish-cycle` runs. We seal it as-is — verify it exists,
+    // then chmod it read-only — without re-reading or overwriting its
+    // bytes, so whatever the LLM authored in place is what ships.
     let worklog_path = cycle_dir.join("WORKLOG.md");
-    write_then_readonly(&worklog_path, &worklog_bytes)?;
+    if !worklog_path.is_file() {
+        return Err(io_err(
+            &worklog_path,
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "WORKLOG.md must already exist in the cycle dir (written by begin-cycle) before finish-cycle can seal it",
+            ),
+        ));
+    }
+    set_readonly(&worklog_path)?;
 
     Ok(())
 }
@@ -641,6 +693,20 @@ fn find_closing_fence(s: &str) -> Option<usize> {
 /// protocol-visible change — keep this constant in sync with R01
 /// §"Cycle dir immutability".
 pub const CYCLE_FILES: [&str; 3] = ["HANDOFF.md", "ARTIFACTS.md", "WORKLOG.md"];
+
+/// Filenames `finish-cycle` itself synthesizes fresh into the cycle dir
+/// on every run — as opposed to `WORKLOG.md`, which the agent authors
+/// in place over the course of the cycle and `write_cycle_files` only
+/// seals (never rewrites).
+///
+/// Single source of truth for
+/// [`crate::commands::llm::finish_cycle::pre_tag_orphan_engaged`] and
+/// [`crate::commands::llm::finish_cycle::reclaim_pre_tag_orphan`]: a
+/// pre-tag orphan's `HANDOFF.md` / `ARTIFACTS.md` are always safe to
+/// unlink and regenerate (they hold nothing the agent could not
+/// reproduce by re-running finish-cycle), but `WORKLOG.md` is handled
+/// separately by those callers and is never deleted or restored.
+pub const FINISH_SYNTHESIZED_FILES: [&str; 2] = ["HANDOFF.md", "ARTIFACTS.md"];
 
 /// Compute the SHA-256 hash of the three per-cycle files in `cycle_dir`.
 ///
@@ -880,6 +946,45 @@ pub fn check_cycle_immutability(
                 computed_hex = hex_lower(&computed),
             ),
         })
+    }
+}
+
+#[cfg(test)]
+mod worklog_template_tests {
+    use super::{render_worklog_template, worklog_is_unauthored};
+
+    #[test]
+    fn render_worklog_template_substitutes_slug_and_cycle() {
+        let rendered = render_worklog_template("finish-cycle-worklog", 7);
+        assert!(
+            rendered.contains("finish-cycle-worklog"),
+            "rendered template missing slug: {rendered}"
+        );
+        assert!(
+            rendered.contains("cycle-007"),
+            "rendered template missing zero-padded cycle: {rendered}"
+        );
+        assert!(!rendered.contains("{{slug}}"));
+        assert!(!rendered.contains("{{cycle}}"));
+    }
+
+    #[test]
+    fn worklog_is_unauthored_true_for_template_and_empty() {
+        let rendered = render_worklog_template("some-topic", 0);
+        assert!(worklog_is_unauthored(
+            rendered.as_bytes(),
+            "some-topic",
+            0
+        ));
+        assert!(worklog_is_unauthored(b"", "some-topic", 0));
+        assert!(worklog_is_unauthored(b"   \n\t\n", "some-topic", 0));
+    }
+
+    #[test]
+    fn worklog_is_unauthored_false_after_edit() {
+        let mut rendered = render_worklog_template("some-topic", 0).into_bytes();
+        rendered.push(b'x');
+        assert!(!worklog_is_unauthored(&rendered, "some-topic", 0));
     }
 }
 

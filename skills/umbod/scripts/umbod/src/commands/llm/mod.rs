@@ -15,7 +15,7 @@ use crate::cli::{CycleOutcome, OutputMode};
 use crate::identity::AuthorOverride;
 use crate::ux::color::ColorConfig;
 use anyhow::{Context as _, Result};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub mod abort_cycle;
 pub mod ask;
@@ -79,9 +79,11 @@ pub fn begin_cycle(
 /// — see [`finish_cycle::run_and_print_as`].
 ///
 /// Argument list mirrors the design plan's `umbod finish-cycle` invocation:
-/// outcome, next-decision pointer, artifacts, roadmap refs, worklog file,
-/// optional escalation reason, and the `--no-tag` crash-recovery escape.
-/// `author` overrides the commit author for all cycle-path commits.
+/// outcome, next-decision pointer, artifacts, roadmap refs, optional
+/// escalation reason, and the `--no-tag` crash-recovery escape. WORKLOG.md
+/// is sealed in place (written earlier by `begin-cycle`), not supplied as
+/// a flag. `author` overrides the commit author for all cycle-path
+/// commits.
 ///
 /// # Errors
 ///
@@ -93,7 +95,6 @@ pub fn finish_cycle(
     next_decision: &str,
     artifacts: &[String],
     roadmap_refs: &[String],
-    worklog_file: &Path,
     escalation_reason: Option<&str>,
     no_tag: bool,
     author: Option<&AuthorOverride>,
@@ -108,7 +109,6 @@ pub fn finish_cycle(
         next_decision,
         artifacts,
         roadmap_refs,
-        worklog_file,
         escalation_reason,
         no_tag,
         author,

@@ -30,6 +30,7 @@ use umbod::commands::pi::ack::run_ack_as;
 use umbod::commands::pi::init::run_init_as;
 use umbod::commands::pi::pause::run_pause_as;
 use umbod::commands::pi::priority::run_priority_as;
+use umbod::cycles::cycle_dir_path;
 use umbod::git_ops::{cycle_tag_name, snapshot_ref_name};
 use umbod::identity::AuthorOverride;
 use umbod::topics::append_inbox;
@@ -113,7 +114,7 @@ fn scaffold_topic_manually(dir: &Path, slug: &str, user_name: &str, user_email: 
     fs::write(topic_dir.join("INBOX.md"), "").unwrap();
     fs::write(topic_dir.join("QUESTIONS.md"), "# Questions\n").unwrap();
     // Write a gitignore so finish-cycle's L3 gate is satisfied.
-    let gitignore = ".umbod/\nworklog.md\nworklog*.md\nwl.md\ndraft.md\n";
+    let gitignore = ".umbod/\ndraft.md\n";
     fs::write(dir.join(".gitignore"), gitignore).unwrap();
     commit_workdir(dir, user_name, user_email, "test: scaffold topic");
 }
@@ -174,25 +175,33 @@ fn ref_author(repo: &Repository, ref_name: &str) -> (String, String) {
     )
 }
 
-/// Write a minimal worklog file and return its path.
-fn write_worklog(dir: &Path) -> std::path::PathBuf {
-    let p = dir.join("worklog.md");
-    fs::write(&p, "# Worklog\n\nWork done.\n").unwrap();
-    p
-}
-
 /// Build a `FinishCycleArgs` for the test slug with sensible defaults.
-fn finish_args(slug: &str, worklog: &Path) -> FinishCycleArgs {
+fn finish_args(slug: &str) -> FinishCycleArgs {
     FinishCycleArgs {
         topic: slug.to_owned(),
         outcome: CycleOutcome::Open,
         next_decision: "continue work".to_owned(),
         artifacts: vec![],
         roadmap_refs: vec![],
-        worklog_file: worklog.to_owned(),
         escalation_reason: None,
         no_tag: false,
     }
+}
+
+/// Author the active cycle's `WORKLOG.md` in place with non-template
+/// content, deliberately left UNCOMMITTED. `finish-cycle` now refuses
+/// when `WORKLOG.md` is still byte-identical to the begin-cycle
+/// template (the unauthored-WORKLOG gate).
+fn author_worklog(dir: &Path, slug: &str, cycle_n: u32) {
+    let topic = enumerate_topics(dir)
+        .unwrap()
+        .into_iter()
+        .find(|t| t.slug == slug)
+        .unwrap();
+    let worklog_path = cycle_dir_path(&topic, cycle_n).join("WORKLOG.md");
+    let mut content = fs::read_to_string(&worklog_path).unwrap_or_default();
+    content.push_str("\nAuthored by the test fixture for this cycle.\n");
+    fs::write(&worklog_path, content).unwrap();
 }
 
 // ---------------------------------------------------------------------------
@@ -402,8 +411,8 @@ fn agent_commands_use_umbod_agent_config() {
     );
 
     // -- finish-cycle: close commit + merge-back + cycle-hash ref -----------
-    let worklog = write_worklog(dir.path());
-    let args = finish_args(slug, &worklog);
+    author_worklog(dir.path(), slug, 0);
+    let args = finish_args(slug);
     run_finish_cycle_as(&args, dir.path(), None).expect("finish-cycle must succeed");
 
     // HEAD is still on topic/<slug> after finish-cycle; that tip is the
@@ -515,8 +524,8 @@ fn agent_command_author_override() {
     );
 
     // finish-cycle with a different override.
-    let worklog = write_worklog(dir.path());
-    let args = finish_args(slug, &worklog);
+    author_worklog(dir.path(), slug, 0);
+    let args = finish_args(slug);
     let ovr2 = AuthorOverride {
         name: "Finish Override".to_owned(),
         email: "finish@example.com".to_owned(),
@@ -581,8 +590,8 @@ fn agent_fallback_is_umbod_not_user() {
     );
 
     // finish-cycle close commit must also be synthetic umbod.
-    let worklog = write_worklog(dir.path());
-    let args = finish_args(slug, &worklog);
+    author_worklog(dir.path(), slug, 0);
+    let args = finish_args(slug);
     run_finish_cycle_as(&args, dir.path(), None).expect("finish-cycle must succeed");
 
     let (close_name, close_email) = head_author(&repo);

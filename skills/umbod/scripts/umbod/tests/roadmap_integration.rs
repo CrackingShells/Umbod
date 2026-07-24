@@ -193,27 +193,35 @@ fn dirtree_status_of(script: &Path, project_root: &Path, node_path: &str) -> Str
         .to_ascii_lowercase()
 }
 
-/// Build a [`FinishCycleArgs`] for the test topic. `worklog_file` is
-/// written under `dir` so a fresh tempdir is enough for each test.
+/// Build a [`FinishCycleArgs`] for the test topic.
+///
+/// `begin-cycle` already planted a writable in-place WORKLOG.md
+/// template in cycle-000's dir; `finish-cycle` now refuses unless it
+/// has been authored (the unauthored-WORKLOG gate), so this appends a
+/// non-template line before returning the args every call site uses to
+/// close cycle-000.
 fn finish_args(
     dir: &Path,
     outcome: CycleOutcome,
     roadmap_refs: Vec<String>,
     escalation_reason: Option<&str>,
 ) -> FinishCycleArgs {
-    // Honesty-contract L3 gate: keep the worklog out of the project
-    // tree so finish-cycle does not refuse on a non-artifact untraced
-    // file. Production agents follow the same `/tmp/...` convention.
-    let worklog = dir.join(".umbod").join("test-worklog.md");
-    fs::create_dir_all(worklog.parent().unwrap()).unwrap();
-    fs::write(&worklog, "# Worklog\nWork.\n").unwrap();
+    let worklog_path = dir
+        .join("__threads__")
+        .join(TOPIC)
+        .join("cycles")
+        .join("cycle-000")
+        .join("WORKLOG.md");
+    let mut worklog_content = fs::read_to_string(&worklog_path).unwrap_or_default();
+    worklog_content.push_str("\nAuthored by the test fixture for this cycle.\n");
+    fs::write(&worklog_path, worklog_content).unwrap();
+
     FinishCycleArgs {
         topic: TOPIC.to_owned(),
         outcome,
         next_decision: "next".to_owned(),
         artifacts: vec![],
         roadmap_refs,
-        worklog_file: worklog,
         escalation_reason: escalation_reason.map(str::to_owned),
         no_tag: false,
     }

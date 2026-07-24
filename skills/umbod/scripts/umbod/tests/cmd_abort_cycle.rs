@@ -74,11 +74,7 @@ fn scaffold_topic_in_main(main_root: &Path, slug: &str) {
     // untraced non-artifact files. Commit the scaffolded topic and
     // plant the umbod-managed `.gitignore` entries so the fixture
     // matches what `umbod init` would leave in production.
-    fs::write(
-        main_root.join(".gitignore"),
-        ".umbod/\nworklog.md\nworklog*.md\n",
-    )
-    .unwrap();
+    fs::write(main_root.join(".gitignore"), ".umbod/\n").unwrap();
     let repo = git2::Repository::open(main_root).expect("open repo");
     let mut idx = repo.index().expect("index");
     idx.add_all(["."].iter(), git2::IndexAddOption::DEFAULT, None)
@@ -117,6 +113,22 @@ fn checkout_topic_branch(repo: &Repository, slug: &str) {
     repo.set_head(&branch_ref).unwrap();
 }
 
+/// Author the active cycle's `WORKLOG.md` in place with non-template
+/// content, deliberately left UNCOMMITTED. `finish-cycle` now refuses
+/// when `WORKLOG.md` is still byte-identical to the begin-cycle
+/// template (the unauthored-WORKLOG gate).
+fn author_worklog(dir: &Path, slug: &str, cycle_n: u32) {
+    let topic = enumerate_topics(dir)
+        .unwrap()
+        .into_iter()
+        .find(|t| t.slug == slug)
+        .unwrap();
+    let worklog_path = cycle_dir_path(&topic, cycle_n).join("WORKLOG.md");
+    let mut content = fs::read_to_string(&worklog_path).unwrap_or_default();
+    content.push_str("\nAuthored by the test fixture for this cycle.\n");
+    fs::write(&worklog_path, content).unwrap();
+}
+
 // --- happy path: abort after begin-cycle ------------------------------------
 
 #[test]
@@ -151,17 +163,15 @@ fn cmd_abort_cycle_refuses_on_tagged_cycle() {
     checkout_topic_branch(&repo, "alpha");
 
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
+    author_worklog(dir.path(), "alpha", 0);
 
     // Run finish-cycle (with tag) to finalize cycle-000.
-    let worklog = dir.path().join("worklog.md");
-    fs::write(&worklog, "# log\n").unwrap();
     let args = FinishCycleArgs {
         topic: "alpha".to_owned(),
         outcome: CycleOutcome::Open,
         next_decision: "next".to_owned(),
         artifacts: vec![],
         roadmap_refs: vec![],
-        worklog_file: worklog,
         escalation_reason: None,
         no_tag: false,
     };

@@ -10,8 +10,8 @@ use std::path::Path;
 use git2::Repository;
 use tempfile::tempdir;
 use umbod::cycles::{
-    create_cycle_dir, store_cycle_hash_compat as store_cycle_hash, write_cycle_files, FinishCycleArgs,
-    Outcome,
+    create_cycle_dir, cycle_dir_path, store_cycle_hash_compat as store_cycle_hash,
+    write_cycle_files, FinishCycleArgs, Outcome,
 };
 use umbod::topics::{enumerate_topics, Topic};
 use umbod::validate::{
@@ -50,16 +50,16 @@ fn init_repo(dir: &Path) -> Repository {
     repo
 }
 
-fn finalize_cycle(topic: &Topic, n: u32, dir_for_worklog: &Path) {
+fn finalize_cycle(topic: &Topic, n: u32) {
     create_cycle_dir(topic, n).unwrap();
-    let worklog = dir_for_worklog.join("wl.md");
-    fs::write(&worklog, "trail\n").unwrap();
+    // `write_cycle_files` seals whatever is already at
+    // `<cycle_dir>/WORKLOG.md` in place; seed it before finalizing.
+    fs::write(cycle_dir_path(topic, n).join("WORKLOG.md"), "trail\n").unwrap();
     let empty: Vec<String> = Vec::new();
     let args = FinishCycleArgs {
         next_decision: "decide",
         artifacts: &empty,
         roadmap_refs: &empty,
-        worklog_file: &worklog,
         outcome: Outcome::Open,
     };
     write_cycle_files(topic, n, args).unwrap();
@@ -169,7 +169,7 @@ fn validate_checks_orphan_cycles_flags_finalized_dir_without_tag() {
     let dir = tempdir().unwrap();
     let topic = scaffold_topic(dir.path(), "alpha");
     let repo = init_repo(dir.path());
-    finalize_cycle(&topic, 0, dir.path());
+    finalize_cycle(&topic, 0);
     // Tag intentionally omitted → orphan.
     let v = check_orphan_cycles(&topic, &repo).expect_err("orphan must surface");
     assert_eq!(v.len(), 1);
@@ -187,7 +187,7 @@ fn validate_checks_cycle_immutability_passes_for_clean_cycle() {
     let dir = tempdir().unwrap();
     let topic = scaffold_topic(dir.path(), "alpha");
     let repo = init_repo(dir.path());
-    finalize_cycle(&topic, 0, dir.path());
+    finalize_cycle(&topic, 0);
     let cycle_dir = topic.cycles_dir.join("cycle-000");
     let hash = umbod::cycles::compute_cycle_dir_hash(&cycle_dir).unwrap();
     store_cycle_hash(&repo, &topic.slug, 0, &hash).unwrap();
@@ -210,7 +210,7 @@ fn validate_checks_cycle_immutability_flags_drift() {
     let dir = tempdir().unwrap();
     let topic = scaffold_topic(dir.path(), "alpha");
     let repo = init_repo(dir.path());
-    finalize_cycle(&topic, 0, dir.path());
+    finalize_cycle(&topic, 0);
     let cycle_dir = topic.cycles_dir.join("cycle-000");
     let hash = umbod::cycles::compute_cycle_dir_hash(&cycle_dir).unwrap();
     store_cycle_hash(&repo, &topic.slug, 0, &hash).unwrap();

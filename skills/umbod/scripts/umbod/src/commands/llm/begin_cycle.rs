@@ -42,7 +42,8 @@ use serde::Serialize;
 use crate::cli::OutputMode;
 use crate::commits::{format_message, CommitType};
 use crate::cycles::{
-    create_cycle_dir, cycle_dir_path, detect_orphan_cycle, latest_cycle, next_cycle_number,
+    create_cycle_dir, cycle_dir_name, cycle_dir_path, detect_orphan_cycle, latest_cycle,
+    next_cycle_number, render_worklog_template,
 };
 use crate::git_ops::{checkout_topic_branch, merge_no_ff, write_pi_snapshot, MergeOptions, MergeOutcome};
 use crate::identity::{agent_signature, AuthorOverride};
@@ -272,6 +273,40 @@ pub fn run_begin_cycle_as(
             .with_context(|| format!("failed to create cycle dir for topic `{topic}`"))?
     };
 
+    // ---- WORKLOG template (fresh cycles only) -----------------------------
+    // A freshly created cycle dir gets a writable WORKLOG.md skeleton so the
+    // agent has somewhere to write during the cycle without first creating
+    // the file itself. `--resume` takes ownership of an existing (possibly
+    // hand-edited) orphan dir via the `resumed` branch above — no new
+    // directory was created, so this must NOT run and must NOT overwrite
+    // whatever is already on disk. `worklog_rel` is `Some` (the path staged
+    // for the commit below) only on the fresh-cycle path.
+    let worklog_rel: Option<PathBuf> = if resumed {
+        None
+    } else {
+        let worklog_path = cycle_dir.join("WORKLOG.md");
+        let rendered = render_worklog_template(&resolved.slug, cycle_n);
+        fs::write(&worklog_path, rendered.as_bytes()).with_context(|| {
+            format!(
+                "failed to write WORKLOG template to `{}`",
+                worklog_path.display()
+            )
+        })?;
+        set_worklog_writable(&worklog_path).with_context(|| {
+            format!(
+                "failed to set writable mode on `{}`",
+                worklog_path.display()
+            )
+        })?;
+        Some(
+            Path::new("__threads__")
+                .join(&resolved.slug)
+                .join("cycles")
+                .join(cycle_dir_name(cycle_n))
+                .join("WORKLOG.md"),
+        )
+    };
+
     // ---- PI snapshot ref --------------------------------------------------
     write_topic_pi_snapshot(&repo, resolved, cycle_n, &sig)
         .with_context(|| format!("failed to write PI snapshot for topic `{topic}` cycle-{cycle_n:03}"))?;
@@ -282,14 +317,19 @@ pub fn run_begin_cycle_as(
     // so consume the state back to `active` (FSM edge `CycleStarted`). Done
     // AFTER the snapshot write so the snapshot baseline records the
     // `pi-reviewed` STATUS. The working-tree flip to `active` is then
-    // committed immediately via `commit_status_flip` so it survives a
+    // committed immediately via `commit_paths` so it survives a
     // sub-agent's `git checkout -- STATUS.md`; finish-cycle later reads
     // STATUS expecting `active`, not the stale `pi-reviewed` an uncommitted
     // write would leave behind. Re-read from disk because the merge above
     // may have advanced STATUS past the enumerate-time snapshot.
+    //
+    // The fresh-cycle WORKLOG template (`worklog_rel`, if any) rides along
+    // in this same commit when it fires, so a fresh begin that also
+    // consumes `pi-reviewed` produces one commit, not two.
     let status_path = resolved.status_path.clone();
     let (cur_status, body) = parse_status(&status_path)
         .with_context(|| format!("failed to parse STATUS.md for topic `{topic}`"))?;
+    let mut worklog_committed = false;
     if cur_status.state == TopicState::PiReviewed {
         let to = can_transition(cur_status.state, Trigger::CycleStarted)
             .map_err(|e| anyhow!("begin-cycle: cannot consume pi-reviewed for `{topic}`: {e}"))?;
@@ -297,14 +337,43 @@ pub fn run_begin_cycle_as(
         next.state = to;
         write_status(&status_path, &next, &body)
             .with_context(|| format!("failed to write STATUS.md for topic `{topic}`"))?;
-        commit_status_flip(
+
+        let mut rel_paths = vec![Path::new("__threads__").join(&resolved.slug).join("STATUS.md")];
+        if let Some(ref worklog_path) = worklog_rel {
+            rel_paths.push(worklog_path.clone());
+        }
+        commit_paths(
             project_root,
             &resolved.slug,
+            &rel_paths,
             &sig,
             CommitType::Chore,
             "consume pi-reviewed",
         )
         .with_context(|| format!("failed to commit pi-reviewed flip for topic `{topic}`"))?;
+        worklog_committed = worklog_rel.is_some();
+    }
+
+    // ---- Commit the WORKLOG template if it wasn't already committed above --
+    // Guarantees every fresh cycle gets a tracked, committed WORKLOG.md
+    // regardless of the topic's STATUS state — the `consume pi-reviewed`
+    // commit above only fires when the topic happened to be
+    // `pi-reviewed`, so this is the fallback for the (more common) case
+    // where it doesn't.
+    if !worklog_committed {
+        if let Some(worklog_path) = worklog_rel.clone() {
+            commit_paths(
+                project_root,
+                &resolved.slug,
+                &[worklog_path],
+                &sig,
+                CommitType::Chore,
+                &format!("write WORKLOG template for cycle-{cycle_n:03}"),
+            )
+            .with_context(|| {
+                format!("failed to commit WORKLOG template for topic `{topic}` cycle-{cycle_n:03}")
+            })?;
+        }
     }
 
     // ---- Output -----------------------------------------------------------
@@ -406,20 +475,20 @@ fn relax_readonly(dir: &Path) {
     }
 }
 
-/// Stage and commit `__threads__/<slug>/STATUS.md` on HEAD.
+/// Stage `rel_paths` (repo-relative) and commit them on HEAD.
 ///
-/// The canonical durable-STATUS primitive: any STATUS flip that must
-/// survive a sub-agent's `git checkout -- STATUS.md` goes through this
-/// helper rather than a bare [`write_status`] call. Re-opens the
+/// The canonical durable-commit primitive for begin-cycle: any mutation
+/// that must survive a sub-agent's `git checkout -- <path>` goes through
+/// this helper rather than a bare filesystem write. Re-opens the
 /// repository at `project_root` (mirrors `commit_close_cycle` in
 /// `finish_cycle.rs`) so the index points at the right worktree even if
 /// the caller's `Repository` handle was opened elsewhere. `commit_type`
 /// and `summary` are forwarded to [`format_message`] to build the commit
 /// header.
 ///
-/// `pub(crate)` so other `llm` command handlers can reuse the same
-/// durable-commit primitive rather than re-implementing the
-/// stage/tree/commit sequence.
+/// Used for the `consume pi-reviewed` STATUS flip (optionally combined
+/// with the fresh-cycle WORKLOG template in the same commit) and for the
+/// standalone WORKLOG-template commit when no STATUS flip fires.
 ///
 /// libgit2 commits do not run hooks; this matches the bypass used
 /// throughout the `llm` command family for cycle-boundary commits.
@@ -428,33 +497,33 @@ fn relax_readonly(dir: &Path) {
 ///
 /// Returns [`anyhow::Error`] for any libgit2 failure (open, index, tree,
 /// commit).
-pub(crate) fn commit_status_flip(
+fn commit_paths(
     project_root: &Path,
     slug: &str,
+    rel_paths: &[PathBuf],
     sig: &git2::Signature<'_>,
     commit_type: CommitType,
     summary: &str,
 ) -> Result<git2::Oid> {
     let scoped = Repository::open(project_root).with_context(|| {
         format!(
-            "failed to re-open repo at `{}` for status-flip commit",
+            "failed to re-open repo at `{}` for commit",
             project_root.display()
         )
     })?;
-    let mut index = scoped
-        .index()
-        .context("failed to load index for status-flip commit")?;
+    let mut index = scoped.index().context("failed to load index for commit")?;
 
-    let status_rel = Path::new("__threads__").join(slug).join("STATUS.md");
-    index
-        .add_path(&status_rel)
-        .with_context(|| format!("failed to stage `{}`", status_rel.display()))?;
+    for rel in rel_paths {
+        index
+            .add_path(rel)
+            .with_context(|| format!("failed to stage `{}`", rel.display()))?;
+    }
 
     index.write().context("failed to write index")?;
     let tree_oid = index.write_tree().context("failed to write tree")?;
     let tree = scoped
         .find_tree(tree_oid)
-        .context("failed to look up tree for status-flip commit")?;
+        .context("failed to look up tree for commit")?;
 
     let parent_commit = scoped.head().ok().and_then(|h| h.peel_to_commit().ok());
     // BORROW: collect a `Vec<&Commit>` so the libgit2 API can take a
@@ -464,8 +533,48 @@ pub(crate) fn commit_status_flip(
     let message = format_message(commit_type, slug, summary);
     let oid = scoped
         .commit(Some("HEAD"), sig, sig, &message, &tree, &parents)
-        .context("failed to create status-flip commit")?;
+        .context("failed to create commit")?;
     Ok(oid)
+}
+
+/// Set `path`'s mode to `0o644` (rw-r--r--) on Unix, or clear the
+/// read-only bit on other platforms.
+///
+/// The fresh-cycle WORKLOG.md template must stay writable — unlike the
+/// sealed HANDOFF/ARTIFACTS/WORKLOG trio `finish-cycle` writes at the end
+/// of a cycle (see [`crate::cycles::write_cycle_files`]'s read-only
+/// chmod), this file is meant for the agent to keep editing throughout
+/// the cycle. `fs::write` alone would leave the mode subject to the
+/// process umask; this makes it deterministic.
+///
+/// # Errors
+///
+/// Returns [`anyhow::Error`] for any I/O failure reading or writing the
+/// file's permissions.
+#[cfg(unix)]
+fn set_worklog_writable(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut perms = fs::metadata(path)
+        .with_context(|| format!("failed to stat `{}`", path.display()))?
+        .permissions();
+    // CAST: 0o644 is a fixed POSIX file-mode constant (rw-r--r--); not
+    // arithmetic, so no truncation/lossless concerns.
+    perms.set_mode(0o644);
+    fs::set_permissions(path, perms)
+        .with_context(|| format!("failed to chmod `{}`", path.display()))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn set_worklog_writable(path: &Path) -> Result<()> {
+    let mut perms = fs::metadata(path)
+        .with_context(|| format!("failed to stat `{}`", path.display()))?
+        .permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    fs::set_permissions(path, perms)
+        .with_context(|| format!("failed to chmod `{}`", path.display()))?;
+    Ok(())
 }
 
 /// Find the [`Topic`] matching `slug`.
