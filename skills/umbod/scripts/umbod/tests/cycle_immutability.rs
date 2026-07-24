@@ -11,9 +11,9 @@ use std::path::Path;
 use git2::Repository;
 use tempfile::tempdir;
 use umbod::cycles::{
-    check_cycle_immutability, compute_cycle_dir_hash, create_cycle_dir, cycle_hash_ref_name,
-    load_cycle_hash, store_cycle_hash_compat as store_cycle_hash, write_cycle_files, CyclesError,
-    FinishCycleArgs, Outcome,
+    check_cycle_immutability, compute_cycle_dir_hash, create_cycle_dir, cycle_dir_path,
+    cycle_hash_ref_name, load_cycle_hash, store_cycle_hash_compat as store_cycle_hash,
+    write_cycle_files, CyclesError, FinishCycleArgs, Outcome,
 };
 use umbod::topics::{enumerate_topics, Topic};
 
@@ -48,16 +48,18 @@ fn init_repo(dir: &Path) -> Repository {
     repo
 }
 
-fn finalize_cycle(topic: &Topic, n: u32, dir_for_worklog: &Path) {
+fn finalize_cycle(topic: &Topic, n: u32) {
     create_cycle_dir(topic, n).unwrap();
-    let worklog = dir_for_worklog.join("wl.md");
-    fs::write(&worklog, "trail\n").unwrap();
+    // `write_cycle_files` seals whatever is already at
+    // `<cycle_dir>/WORKLOG.md` in place; it no longer copies bytes in
+    // from an external source path, so this fixture must seed the file
+    // itself before finalizing.
+    fs::write(cycle_dir_path(topic, n).join("WORKLOG.md"), "trail\n").unwrap();
     let empty: Vec<String> = Vec::new();
     let args = FinishCycleArgs {
         next_decision: "decide",
         artifacts: &empty,
         roadmap_refs: &empty,
-        worklog_file: &worklog,
         outcome: Outcome::Open,
     };
     write_cycle_files(topic, n, args).unwrap();
@@ -84,7 +86,7 @@ fn make_writable(path: &Path) {
 fn cycle_immutability_compute_hash_is_deterministic() {
     let dir = tempdir().unwrap();
     let topic = scaffold_topic(dir.path(), "alpha");
-    finalize_cycle(&topic, 0, dir.path());
+    finalize_cycle(&topic, 0);
     let cycle_dir = topic.cycles_dir.join("cycle-000");
     let h1 = compute_cycle_dir_hash(&cycle_dir).unwrap();
     let h2 = compute_cycle_dir_hash(&cycle_dir).unwrap();
@@ -108,7 +110,7 @@ fn cycle_immutability_store_then_load_roundtrip() {
     let dir = tempdir().unwrap();
     let repo = init_repo(dir.path());
     let topic = scaffold_topic(dir.path(), "alpha");
-    finalize_cycle(&topic, 0, dir.path());
+    finalize_cycle(&topic, 0);
     let cycle_dir = topic.cycles_dir.join("cycle-000");
     let h = compute_cycle_dir_hash(&cycle_dir).unwrap();
     store_cycle_hash(&repo, "alpha", 0, &h).unwrap();
@@ -129,7 +131,7 @@ fn cycle_immutability_check_passes_after_store() {
     let dir = tempdir().unwrap();
     let repo = init_repo(dir.path());
     let topic = scaffold_topic(dir.path(), "alpha");
-    finalize_cycle(&topic, 0, dir.path());
+    finalize_cycle(&topic, 0);
     let cycle_dir = topic.cycles_dir.join("cycle-000");
     let h = compute_cycle_dir_hash(&cycle_dir).unwrap();
     store_cycle_hash(&repo, "alpha", 0, &h).unwrap();
@@ -143,7 +145,7 @@ fn cycle_immutability_check_detects_handoff_edit() {
     let dir = tempdir().unwrap();
     let repo = init_repo(dir.path());
     let topic = scaffold_topic(dir.path(), "alpha");
-    finalize_cycle(&topic, 0, dir.path());
+    finalize_cycle(&topic, 0);
     let cycle_dir = topic.cycles_dir.join("cycle-000");
     let h = compute_cycle_dir_hash(&cycle_dir).unwrap();
     store_cycle_hash(&repo, "alpha", 0, &h).unwrap();
@@ -167,7 +169,7 @@ fn cycle_immutability_check_detects_artifacts_edit() {
     let dir = tempdir().unwrap();
     let repo = init_repo(dir.path());
     let topic = scaffold_topic(dir.path(), "alpha");
-    finalize_cycle(&topic, 0, dir.path());
+    finalize_cycle(&topic, 0);
     let cycle_dir = topic.cycles_dir.join("cycle-000");
     let h = compute_cycle_dir_hash(&cycle_dir).unwrap();
     store_cycle_hash(&repo, "alpha", 0, &h).unwrap();
@@ -188,7 +190,7 @@ fn cycle_immutability_check_detects_worklog_edit() {
     let dir = tempdir().unwrap();
     let repo = init_repo(dir.path());
     let topic = scaffold_topic(dir.path(), "alpha");
-    finalize_cycle(&topic, 0, dir.path());
+    finalize_cycle(&topic, 0);
     let cycle_dir = topic.cycles_dir.join("cycle-000");
     let h = compute_cycle_dir_hash(&cycle_dir).unwrap();
     store_cycle_hash(&repo, "alpha", 0, &h).unwrap();
@@ -209,7 +211,7 @@ fn cycle_immutability_check_drifts_when_ref_missing() {
     let dir = tempdir().unwrap();
     let repo = init_repo(dir.path());
     let topic = scaffold_topic(dir.path(), "alpha");
-    finalize_cycle(&topic, 0, dir.path());
+    finalize_cycle(&topic, 0);
     // Note: never stored the hash.
     let err = check_cycle_immutability(&topic, &repo, 0).unwrap_err();
     assert!(
@@ -223,8 +225,8 @@ fn cycle_immutability_distinct_cycles_have_distinct_refs() {
     let dir = tempdir().unwrap();
     let repo = init_repo(dir.path());
     let topic = scaffold_topic(dir.path(), "alpha");
-    finalize_cycle(&topic, 0, dir.path());
-    finalize_cycle(&topic, 1, dir.path());
+    finalize_cycle(&topic, 0);
+    finalize_cycle(&topic, 1);
     let h0 = compute_cycle_dir_hash(&topic.cycles_dir.join("cycle-000")).unwrap();
     let h1 = compute_cycle_dir_hash(&topic.cycles_dir.join("cycle-001")).unwrap();
     store_cycle_hash(&repo, "alpha", 0, &h0).unwrap();

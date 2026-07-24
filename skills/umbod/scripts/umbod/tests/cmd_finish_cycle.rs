@@ -74,24 +74,23 @@ fn scaffold_topic_in_main(main_root: &Path, slug: &str, cadence: &str, threshold
     fs::write(topic_dir.join("QUESTIONS.md"), "# Questions\n").unwrap();
     // Honesty-contract L3 gate: finish-cycle refuses on a tree with
     // untraced non-artifact files. Commit the scaffolded topic and
-    // gitignore the test worklog so the fixture is clean by the time
-    // run_finish_cycle walks the working tree.
+    // gitignore the test fixture's scratch files so the tree is clean
+    // by the time run_finish_cycle walks the working tree.
     write_test_gitignore(main_root);
     commit_workdir(main_root, "test: scaffold topic for fixture");
 }
 
 /// Write the test fixture's `.gitignore`. Entries cover ephemeral
-/// scratch files the tests create at the project root (worklogs, draft
+/// scratch files the tests create at the project root (`wl.md`, draft
 /// markdown) so the finish-cycle L3 gate treats them as exempt.
 fn write_test_gitignore(main_root: &Path) {
     // Mirrors the umbod-managed gitignore block planted by `umbod init`
     // in production (`.umbod/` for runtime state under topic dirs) and
     // adds the scratch files this test suite creates at the project
-    // root (worklog, draft markdown).
+    // root (`wl.md`, used by `finish_cycle_allows_gitignored_files` to
+    // exercise the L3 gate's gitignore exemption; draft markdown).
     let body = "\
         .umbod/\n\
-        worklog.md\n\
-        worklog*.md\n\
         wl.md\n\
         draft.md\n\
     ";
@@ -117,12 +116,6 @@ fn commit_workdir(main_root: &Path, summary: &str) {
         .expect("commit");
 }
 
-fn write_worklog(dir: &Path) -> std::path::PathBuf {
-    let p = dir.join("worklog.md");
-    fs::write(&p, "# Worklog\n\nWork items here.\n").unwrap();
-    p
-}
-
 /// Create branch `topic/<slug>` from current HEAD and switch HEAD onto
 /// it. `run_begin_cycle` refuses unless HEAD is on this branch — every
 /// test that drives the LLM cycle pipeline must call this before
@@ -143,7 +136,6 @@ fn checkout_topic_branch(repo: &Repository, slug: &str) {
 fn finish_args(
     slug: &str,
     outcome: CycleOutcome,
-    worklog: &Path,
     escalation_reason: Option<&str>,
     no_tag: bool,
 ) -> FinishCycleArgs {
@@ -153,7 +145,6 @@ fn finish_args(
         next_decision: "pick the next thing".to_owned(),
         artifacts: vec!["__reports__/foo.md".to_owned()],
         roadmap_refs: vec![],
-        worklog_file: worklog.to_owned(),
         escalation_reason: escalation_reason.map(str::to_owned),
         no_tag,
     }
@@ -169,8 +160,7 @@ fn cmd_finish_cycle_per_cycle_open_flips_needs_pi_review() {
     checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
-    let worklog = write_worklog(dir.path());
-    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
     let out = run_finish_cycle(&args, dir.path()).expect("finish-cycle must succeed");
 
     assert_eq!(out.cycle, 0);
@@ -208,11 +198,9 @@ fn cmd_finish_cycle_proposed_resolution_sets_flag() {
     checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
-    let worklog = write_worklog(dir.path());
     let args = finish_args(
         "alpha",
         CycleOutcome::ProposedResolution,
-        &worklog,
         None,
         false,
     );
@@ -239,11 +227,9 @@ fn cmd_finish_cycle_blocked_on_questions_flips_to_review() {
     checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
-    let worklog = write_worklog(dir.path());
     let args = finish_args(
         "alpha",
         CycleOutcome::BlockedOnQuestions,
-        &worklog,
         None,
         false,
     );
@@ -261,8 +247,7 @@ fn cmd_finish_cycle_escalated_requires_escalation_reason() {
     checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
-    let worklog = write_worklog(dir.path());
-    let args = finish_args("alpha", CycleOutcome::Escalated, &worklog, None, false);
+    let args = finish_args("alpha", CycleOutcome::Escalated, None, false);
     let err = run_finish_cycle(&args, dir.path()).unwrap_err();
     assert!(
         err.to_string().contains("escalation"),
@@ -278,11 +263,9 @@ fn cmd_finish_cycle_escalated_records_reason_in_status() {
     checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
-    let worklog = write_worklog(dir.path());
     let args = finish_args(
         "alpha",
         CycleOutcome::Escalated,
-        &worklog,
         Some("promote-to-Code irreversible action"),
         false,
     );
@@ -311,8 +294,7 @@ fn cmd_finish_cycle_on_milestones_open_keeps_active() {
     checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
-    let worklog = write_worklog(dir.path());
-    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
     let out = run_finish_cycle(&args, dir.path()).expect("finish-cycle");
     assert_eq!(
         out.state,
@@ -329,11 +311,9 @@ fn cmd_finish_cycle_on_milestones_escalated_flips_to_review() {
     checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
-    let worklog = write_worklog(dir.path());
     let args = finish_args(
         "alpha",
         CycleOutcome::Escalated,
-        &worklog,
         Some("milestone hit"),
         false,
     );
@@ -351,8 +331,7 @@ fn cmd_finish_cycle_stall_counter_increments_on_open_no_signal() {
     checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
-    let worklog = write_worklog(dir.path());
-    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
     let out = run_finish_cycle(&args, dir.path()).expect("finish-cycle");
     assert_eq!(out.stall_counter, 1);
 
@@ -375,8 +354,7 @@ fn cmd_finish_cycle_stall_counter_resets_on_resolution_signal_then_increments_ag
 
     // Cycle 0: Open + no signal → counter=1.
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle 0");
-    let worklog = write_worklog(dir.path());
-    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
     let out0 = run_finish_cycle(&args, dir.path()).expect("finish-cycle 0");
     assert_eq!(out0.stall_counter, 1);
 
@@ -387,7 +365,7 @@ fn cmd_finish_cycle_stall_counter_resets_on_resolution_signal_then_increments_ag
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle 1");
     fs::write(topic_root.join("INTENT.md"), "# Brief\n\nrevised direction\n").unwrap();
     commit_workdir(dir.path(), "pi: revise INTENT");
-    let args1 = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let args1 = finish_args("alpha", CycleOutcome::Open, None, false);
     let out1 = run_finish_cycle(&args1, dir.path()).expect("finish-cycle 1");
     assert_eq!(
         out1.stall_counter, 0,
@@ -400,7 +378,7 @@ fn cmd_finish_cycle_stall_counter_resets_on_resolution_signal_then_increments_ag
     // brake could never fire. With the marker retired, a one-time resolution
     // signal does not linger.
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle 2");
-    let args2 = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let args2 = finish_args("alpha", CycleOutcome::Open, None, false);
     let out2 = run_finish_cycle(&args2, dir.path()).expect("finish-cycle 2");
     assert_eq!(
         out2.stall_counter, 1,
@@ -427,8 +405,7 @@ fn cmd_finish_cycle_from_non_active_state_refuses() {
     write_status(&status_path, &fm, &body).unwrap();
     commit_workdir(dir.path(), "test: corrupt state to blocked");
 
-    let worklog = write_worklog(dir.path());
-    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
     let err = run_finish_cycle(&args, dir.path())
         .expect_err("finish-cycle from a non-active state must refuse");
     let msg = err.to_string();
@@ -466,8 +443,7 @@ fn finish_cycle_illegal_transition_writes_no_files() {
     write_status(&status_path, &fm, &body).unwrap();
     commit_workdir(dir.path(), "test: corrupt state to blocked");
 
-    let worklog = write_worklog(dir.path());
-    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
     let err = run_finish_cycle(&args, dir.path())
         .expect_err("finish-cycle from a non-active state must refuse");
     assert!(
@@ -512,11 +488,10 @@ fn cmd_finish_cycle_counter_threshold_flips_to_stalled() {
     scaffold_topic_in_main(dir.path(), "alpha", "on-milestones", 2);
     checkout_topic_branch(&repo, "alpha");
 
-    let worklog = write_worklog(dir.path());
 
     // Cycle 0: Open → counter=1, threshold=2 not yet reached, state stays Active.
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle 0");
-    let args0 = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let args0 = finish_args("alpha", CycleOutcome::Open, None, false);
     let out0 = run_finish_cycle(&args0, dir.path()).expect("finish-cycle 0");
     assert_eq!(out0.stall_counter, 1);
     assert!(!out0.stalled);
@@ -524,7 +499,7 @@ fn cmd_finish_cycle_counter_threshold_flips_to_stalled() {
 
     // Cycle 1: Open → counter=2 ≥ threshold=2, flip to Stalled.
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle 1");
-    let args1 = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let args1 = finish_args("alpha", CycleOutcome::Open, None, false);
     let out1 = run_finish_cycle(&args1, dir.path()).expect("finish-cycle 1");
     assert_eq!(out1.stall_counter, 2);
     assert!(out1.stalled);
@@ -541,8 +516,7 @@ fn cmd_finish_cycle_no_tag_skips_cycle_tag() {
     checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
-    let worklog = write_worklog(dir.path());
-    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, true);
+    let args = finish_args("alpha", CycleOutcome::Open, None, true);
     let out = run_finish_cycle(&args, dir.path()).expect("finish-cycle");
     assert!(!out.tagged);
 
@@ -578,8 +552,7 @@ fn cmd_finish_cycle_records_artifacts_in_pointer_file() {
     fs::write(dir.path().join(draft_rel), "draft body\n").unwrap();
     commit_workdir(dir.path(), "test: pre-commit artifacts before finish-cycle");
 
-    let worklog = write_worklog(dir.path());
-    let mut args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let mut args = finish_args("alpha", CycleOutcome::Open, None, false);
     args.artifacts = vec![report_rel.to_owned(), draft_rel.to_owned()];
     let _out = run_finish_cycle(&args, dir.path()).expect("finish-cycle must succeed");
 
@@ -613,8 +586,7 @@ fn cmd_finish_cycle_replay_from_git_via_tag() {
     checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
-    let worklog = write_worklog(dir.path());
-    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
     let out = run_finish_cycle(&args, dir.path()).expect("finish-cycle");
     assert!(out.tagged);
 
@@ -661,8 +633,7 @@ fn finish_cycle_refuses_with_uncommitted_files() {
     fs::create_dir(&data_dir).unwrap();
     fs::write(data_dir.join("foo.txt"), "scratch data the agent forgot to commit").unwrap();
 
-    let worklog = write_worklog(dir.path());
-    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
     let err = run_finish_cycle(&args, dir.path()).unwrap_err();
     let msg = err.to_string();
     assert!(
@@ -690,8 +661,7 @@ fn finish_cycle_refuses_with_uncommitted_under_reports_prefix() {
     fs::create_dir_all(&reports_dir).unwrap();
     fs::write(reports_dir.join("03-result.md"), "# cycle report\n").unwrap();
 
-    let worklog = write_worklog(dir.path());
-    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
     let err = run_finish_cycle(&args, dir.path()).unwrap_err();
     let msg = err.to_string();
     assert!(
@@ -716,8 +686,7 @@ fn finish_cycle_refuses_with_uncommitted_under_roadmap_prefix() {
     fs::create_dir_all(&roadmap_dir).unwrap();
     fs::write(roadmap_dir.join("leaf.md"), "# leaf task\n").unwrap();
 
-    let worklog = write_worklog(dir.path());
-    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
     let err = run_finish_cycle(&args, dir.path()).unwrap_err();
     let msg = err.to_string();
     assert!(
@@ -739,8 +708,7 @@ fn finish_cycle_allows_gitignored_files() {
     // does not surface it, so the L3 gate must not refuse.
     fs::write(dir.path().join("wl.md"), "untracked but gitignored scratch\n").unwrap();
 
-    let worklog = write_worklog(dir.path());
-    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
     run_finish_cycle(&args, dir.path()).expect("L3 gate must exempt gitignored files");
 }
 
@@ -817,8 +785,7 @@ fn finish_cycle_merges_open_outcome_to_main() {
 
     let main_before = main_tip(&repo);
 
-    let worklog = write_worklog(dir.path());
-    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
     run_finish_cycle(&args, dir.path()).expect("finish-cycle must merge to main");
 
     let main_after = main_tip(&repo);
@@ -847,11 +814,9 @@ fn finish_cycle_merges_proposed_resolution_to_main() {
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     let main_before = main_tip(&repo);
-    let worklog = write_worklog(dir.path());
     let args = finish_args(
         "alpha",
         CycleOutcome::ProposedResolution,
-        &worklog,
         None,
         false,
     );
@@ -875,11 +840,9 @@ fn finish_cycle_merges_escalated_to_main() {
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     let main_before = main_tip(&repo);
-    let worklog = write_worklog(dir.path());
     let args = finish_args(
         "alpha",
         CycleOutcome::Escalated,
-        &worklog,
         Some("PI must decide direction"),
         false,
     );
@@ -899,11 +862,9 @@ fn finish_cycle_merges_blocked_on_questions_to_main() {
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
     let main_before = main_tip(&repo);
-    let worklog = write_worklog(dir.path());
     let args = finish_args(
         "alpha",
         CycleOutcome::BlockedOnQuestions,
-        &worklog,
         None,
         false,
     );
@@ -941,8 +902,7 @@ fn finish_cycle_refuses_on_merge_conflict_and_preserves_topic_state() {
     commit_workdir(dir.path(), "test: topic-side edit");
 
     let main_before = main_tip(&repo);
-    let worklog = write_worklog(dir.path());
-    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
     let err = run_finish_cycle(&args, dir.path()).unwrap_err();
     let msg = err.to_string();
     assert!(
@@ -986,8 +946,7 @@ fn finish_cycle_resumes_merge_after_pi_resolves_conflict() {
     fs::write(dir.path().join("data/shared.txt"), "topic-side\n").unwrap();
     commit_workdir(dir.path(), "test: topic-side edit");
 
-    let worklog = write_worklog(dir.path());
-    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
     let err = run_finish_cycle(&args, dir.path()).unwrap_err();
     assert!(err.to_string().contains("conflicts"));
 
@@ -1144,8 +1103,7 @@ fn finish_cycle_merges_back_to_configured_branch() {
     )
     .expect("begin-cycle must succeed");
 
-    let worklog = write_worklog(dir.path());
-    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
     run_finish_cycle(&args, dir.path()).expect("finish-cycle must succeed");
 
     // `dev` must have advanced to a 2-parent merge commit.
@@ -1221,8 +1179,7 @@ fn finish_cycle_reclaims_pre_tag_orphan() {
     let topic_root = dir.path().join("__threads__").join("alpha");
     plant_pretag_orphan_cycle_dir(&topic_root, 0);
 
-    let worklog = write_worklog(dir.path());
-    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
     let out = run_finish_cycle(&args, dir.path())
         .expect("finish-cycle must reclaim a pre-tag orphan and succeed");
     assert_eq!(out.cycle, 0);
@@ -1283,8 +1240,7 @@ fn finish_cycle_reclaims_uncommitted_status_crash() {
     write_status(&status_path, &fm, &body).unwrap();
     // Deliberately NOT committed — this is the crash artifact under test.
 
-    let worklog = write_worklog(dir.path());
-    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
     let out = run_finish_cycle(&args, dir.path()).expect(
         "finish-cycle must reclaim a pre-tag orphan even when STATUS.md was left \
          modified-uncommitted by the crashed prior run",
@@ -1302,8 +1258,7 @@ fn finish_cycle_does_not_reclaim_tagged_cycle() {
     checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
 
-    let worklog = write_worklog(dir.path());
-    let args = finish_args("alpha", CycleOutcome::Open, &worklog, None, false);
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
     run_finish_cycle(&args, dir.path()).expect("finish-cycle must succeed and tag cycle 0");
 
     // The cycle is now fully tagged + closed. Snapshot the finalized

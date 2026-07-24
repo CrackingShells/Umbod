@@ -66,7 +66,7 @@ fn init_repo_with_main_commit(dir: &Path) -> Repository {
 }
 
 fn write_test_gitignore(main_root: &Path) {
-    fs::write(main_root.join(".gitignore"), ".umbod/\nworklog.md\n").unwrap();
+    fs::write(main_root.join(".gitignore"), ".umbod/\n").unwrap();
 }
 
 fn commit_workdir(main_root: &Path, summary: &str) {
@@ -121,12 +121,6 @@ fn checkout_topic_branch(repo: &Repository, slug: &str) {
     }
     let branch_ref = format!("refs/heads/{branch_name}");
     repo.set_head(&branch_ref).unwrap();
-}
-
-fn write_worklog(dir: &Path) -> std::path::PathBuf {
-    let p = dir.join("worklog.md");
-    fs::write(&p, "# Worklog\n\nWork items here.\n").unwrap();
-    p
 }
 
 fn run_next_json(root: &Path) -> Value {
@@ -186,15 +180,15 @@ fn cmd_next_begin_flow_happy_path() {
     let next_after_begin = run_next_json(project_root);
     assert_eq!(next_after_begin["winner"], TOPIC);
 
-    // Step 3: `umbod finish-cycle` closes the cycle.
-    let worklog = write_worklog(project_root);
+    // Step 3: `umbod finish-cycle` closes the cycle. WORKLOG.md is not
+    // supplied here: `begin-cycle` already planted a writable in-place
+    // template in the cycle dir, and `finish-cycle` seals it as-is.
     let args = FinishCycleArgs {
         topic: TOPIC.to_owned(),
         outcome: CycleOutcome::Open,
         next_decision: "pick the next thing".to_owned(),
         artifacts: vec![],
         roadmap_refs: vec![],
-        worklog_file: worklog,
         escalation_reason: None,
         no_tag: false,
     };
