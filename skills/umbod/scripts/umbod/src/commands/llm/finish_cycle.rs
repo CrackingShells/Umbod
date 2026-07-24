@@ -5,10 +5,12 @@
 //! per-topic flock at `<root>/__threads__/<slug>/.umbod/cycle.lock`:
 //!
 //! 0. **L3 honesty-contract gate.** Refuse on any untraced
-//!    (non-gitignored) file in the working tree (see
-//!    [`assert_clean_working_tree`]). The gate fires before any other
-//!    side effect so the agent sees the refuse even if the cycle would
-//!    otherwise succeed.
+//!    (non-gitignored) file in the working tree, EXCEPT the active
+//!    cycle's own `WORKLOG.md` (see [`assert_clean_working_tree`]),
+//!    which the agent authors in place and is not required to commit
+//!    before finish-cycle. The gate fires before any other side effect
+//!    so the agent sees the refuse even if the cycle would otherwise
+//!    succeed.
 //! 1. Acquire the per-topic exclusive flock.
 //! 2. Three inline sub-steps, ordered to close an atomicity gap:
 //!    - **2a — validate the STATUS transition** ([`parse_status`] +
@@ -293,12 +295,27 @@ pub fn run_finish_cycle_as(
     // The honesty contract requires every artifact to trace to a commit
     // hash. Before doing any work, enumerate the working tree and refuse
     // if any uncommitted, non-gitignored file exists. Only gitignored
-    // paths are exempt (untracked exploratory state the PI deliberately
-    // ignored); every other path the agent (or its sub-agents) produced
-    // must be committed before finish-cycle. How to commit is the
-    // agent's concern — the CLI states the requirement, not the
-    // mechanism.
-    assert_clean_working_tree(&repo)?;
+    // paths and the ACTIVE cycle's own `WORKLOG.md` are exempt; every
+    // other path the agent (or its sub-agents) produced must be
+    // committed before finish-cycle. How to commit is the agent's
+    // concern — the CLI states the requirement, not the mechanism.
+    //
+    // The WORKLOG exemption exists because `begin-cycle` commits a
+    // writable in-place template and the agent then edits it in place
+    // over the course of the cycle; `write_cycle_files` seals those
+    // edits without ever requiring them to be committed first (the
+    // close commit at step 7 is what commits the sealed bytes). Without
+    // this exemption an authored-but-uncommitted WORKLOG would always
+    // trip the L3 gate, which would defeat the whole in-place-authoring
+    // design. The exempt path is matched as a full relative-path string
+    // (never a suffix/prefix), so another topic's or a stale cycle's
+    // WORKLOG is never accidentally exempted.
+    let active_worklog_rel = format!(
+        "__threads__/{slug}/cycles/{cyc}/WORKLOG.md",
+        slug = topic.slug,
+        cyc = crate::cycles::cycle_dir_name(cycle_n),
+    );
+    assert_clean_working_tree(&repo, Some(active_worklog_rel.as_str()))?;
 
     // -- 1. Per-topic exclusive flock ---------------------------------------
     let _lock_guard = acquire_cycle_lock(topic)?;
@@ -831,13 +848,23 @@ impl Drop for LockGuard {
     }
 }
 
-/// Refuse if the working tree has any uncommitted, non-gitignored files.
+/// Refuse if the working tree has any uncommitted, non-gitignored files,
+/// other than `exempt_rel_path` when given.
 ///
 /// This is the L3 honesty-contract gate: every artifact must trace to
 /// a commit hash, so finish-cycle refuses to close on a tree where the
 /// agent left work uncommitted. Gitignored paths are exempt by
 /// definition (untracked exploratory state the PI deliberately
-/// ignored); every other path is an offender.
+/// ignored); `exempt_rel_path` carves out exactly one additional
+/// path — the active cycle's own `WORKLOG.md`, which the agent authors
+/// in place and is sealed (not committed) by `write_cycle_files`. Every
+/// other path is an offender.
+///
+/// `exempt_rel_path` is matched as a full repo-root-relative path
+/// string (forward-slash form, e.g.
+/// `__threads__/<slug>/cycles/cycle-NNN/WORKLOG.md`) — never a
+/// suffix/prefix/filename match — so another topic's or a stale
+/// cycle's WORKLOG is never accidentally swept into the exemption.
 ///
 /// The check walks `git status` with `include_untracked(true)`,
 /// `recurse_untracked_dirs(true)`, `include_ignored(false)`.
@@ -853,10 +880,10 @@ impl Drop for LockGuard {
 /// # Errors
 ///
 /// - [`UmbodError::Refused`] wrapping the offending-path list when the
-///   tree has any untraced (non-gitignored) files;
+///   tree has any untraced (non-gitignored, non-exempt) files;
 /// - [`anyhow::Error`] from `Repository::statuses` for any libgit2
 ///   failure reading the working-tree status.
-fn assert_clean_working_tree(repo: &Repository) -> Result<()> {
+fn assert_clean_working_tree(repo: &Repository, exempt_rel_path: Option<&str>) -> Result<()> {
     let mut opts = git2::StatusOptions::new();
     opts.include_untracked(true)
         .recurse_untracked_dirs(true)
@@ -875,7 +902,11 @@ fn assert_clean_working_tree(repo: &Repository) -> Result<()> {
         // across platforms. `git2` already returns POSIX-style
         // separators, but normalising here is cheap and keeps the
         // contract explicit.
-        offenders.push(raw_path.replace('\\', "/"));
+        let normalized = raw_path.replace('\\', "/");
+        if exempt_rel_path == Some(normalized.as_str()) {
+            continue;
+        }
+        offenders.push(normalized);
     }
 
     if offenders.is_empty() {
