@@ -762,14 +762,14 @@ fn merge_back_to_pi_branch_or_refuse(
                 "umbod: finish-cycle: fast-forwarded `{branch}` to `{topic_branch}` \
                  (unexpected — ff was not requested)"
             );
-            realign_head_to_pi_branch(repo, &branch);
+            realign_head_to_pi_branch(repo, &branch, &topic_branch);
             Ok(())
         }
         Ok(MergeOutcome::MergeCommitMade { oid }) => {
             eprintln!(
                 "umbod: finish-cycle: merged `{topic_branch}` into `{branch}` ({oid})"
             );
-            realign_head_to_pi_branch(repo, &branch);
+            realign_head_to_pi_branch(repo, &branch, &topic_branch);
             Ok(())
         }
         Ok(MergeOutcome::NoOp) => {
@@ -782,7 +782,7 @@ fn merge_back_to_pi_branch_or_refuse(
             // already carries this cycle while HEAD may still be sat on
             // `topic_branch` — the same misalignment as the other two
             // arms.
-            realign_head_to_pi_branch(repo, &branch);
+            realign_head_to_pi_branch(repo, &branch, &topic_branch);
             Ok(())
         }
         Err(conflict) => {
@@ -833,35 +833,28 @@ fn merge_back_to_pi_branch_or_refuse(
 /// HEAD was left, that the cycle is complete on `branch` regardless, the
 /// manual `git checkout` recovery, and the reason — then execution
 /// continues.
-fn realign_head_to_pi_branch(repo: &Repository, branch: &str) {
-    match checkout_branch(repo, branch) {
+fn realign_head_to_pi_branch(repo: &Repository, branch: &str, topic_branch: &str) {
+    let reason = match checkout_branch(repo, branch) {
         Ok(Ok(())) => {
             eprintln!("umbod: finish-cycle: HEAD realigned to `{branch}`");
+            return;
         }
         Ok(Err(CheckoutBlock::DirtyTree)) => {
-            eprintln!(
-                "umbod: warning: HEAD left off `{branch}` after finish-cycle; the \
-                 cycle is complete on `{branch}` regardless — the working tree has \
-                 uncommitted tracked changes, so run `git checkout {branch}` once it \
-                 is clean to realign manually"
-            );
+            "the working tree has uncommitted tracked changes".to_owned()
         }
         Ok(Err(CheckoutBlock::BranchMissing)) => {
-            eprintln!(
-                "umbod: warning: HEAD left off `{branch}` after finish-cycle; the \
-                 cycle is complete on `{branch}` regardless — `{branch}` does not \
-                 resolve as a local branch (unexpected), so run `git checkout \
-                 {branch}` to realign manually"
-            );
+            format!("`{branch}` does not exist as a local branch (unexpected)")
         }
-        Err(err) => {
-            eprintln!(
-                "umbod: warning: HEAD left off `{branch}` after finish-cycle; the \
-                 cycle is complete on `{branch}` regardless — realigning failed \
-                 ({err}), so run `git checkout {branch}` to realign manually"
-            );
-        }
-    }
+        Err(err) => format!("realigning failed ({err})"),
+    };
+    // None of the paths above moved HEAD — `checkout_branch` gates before
+    // touching the working tree or `HEAD` on both `CheckoutBlock` variants,
+    // and a genuine libgit2 failure means it never got that far either — so
+    // `topic_branch` is genuinely where HEAD still is.
+    eprintln!(
+        "umbod: warning: finish-cycle: HEAD left on `{topic_branch}`; the cycle is \
+         complete on `{branch}` — {reason}; run `git checkout {branch}` to realign"
+    );
 }
 
 // ---------------------------------------------------------------------------
