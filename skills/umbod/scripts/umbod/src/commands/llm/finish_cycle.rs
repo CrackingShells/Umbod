@@ -186,9 +186,10 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
 /// - acquiring the per-topic flock fails;
 /// - any of the cycle-file writes, STATUS write, immutability-hash
 ///   store, final commit, or tag-creation steps fails;
-/// - the topic→main merge-back conflicts — surfaces as
+/// - the topic→PI-branch merge-back conflicts — surfaces as
 ///   [`UmbodError::Conflict`] (`E_CONFLICT`, exit 3); re-run after
-///   resolving on `main`.
+///   resolving on the configured PI working branch (`umbod.pi.branch`,
+///   default `main`).
 #[allow(clippy::too_many_lines)]
 pub fn run_finish_cycle_as(
     args: &FinishCycleArgs,
@@ -239,11 +240,12 @@ pub fn run_finish_cycle_as(
     //
     // If a prior `umbod finish-cycle` invocation got as far as creating
     // the close commit AND stamping the cycle tag (`cycle/<slug>/NNN`),
-    // but failed during the topic→main merge-back (typically a real
-    // conflict the PI must resolve on `main`), the cycle on topic is
-    // already final. Re-running this command after the PI resolves the
-    // conflict on `main` must complete the merge-back WITHOUT re-doing
-    // the L3 gate, the close commit, or the tag — those steps would
+    // but failed during the topic→PI-branch merge-back (typically a
+    // real conflict the PI must resolve on the PI working branch), the
+    // cycle on topic is already final. Re-running this command after
+    // the PI resolves the conflict on the PI working branch must
+    // complete the merge-back WITHOUT re-doing the L3 gate, the close
+    // commit, or the tag — those steps would
     // either refuse on the now-clean tree (the gate sees nothing) or
     // duplicate a tag the repo refuses to recreate.
     //
@@ -440,23 +442,23 @@ pub fn run_finish_cycle_as(
             .with_context(|| format!("failed to tag cycle {cycle_n:03}"))?;
     }
 
-    // -- 9. Cycle-boundary merge-back: topic → main -------------------------
+    // -- 9. Cycle-boundary merge-back: topic → PI branch --------------------
     //
-    // Symmetric counterpart to `begin-cycle`'s `main → topic` sync.
+    // Symmetric counterpart to `begin-cycle`'s PI-branch → topic sync.
     // After the close commit + tag are on the topic branch, fold the
-    // cycle back into `main` so every closed cycle (Open,
+    // cycle back into the PI working branch so every closed cycle (Open,
     // ProposedResolution, BlockedOnQuestions, Escalated) becomes visible
     // there as one inspectable merge.
     //
-    // `ff_when_possible: false` because we want a merge commit on `main`
-    // regardless of topology — the merge is the cycle-boundary signal
-    // the PI inspects in `main`'s log.
+    // `ff_when_possible: false` because we want a merge commit on the PI
+    // branch regardless of topology — the merge is the cycle-boundary
+    // signal the PI inspects in that branch's log.
     //
     // Conflict → return `UmbodError::Conflict`. The close commit + tag
     // remain on topic; the merge is not retried until the PI resolves
-    // on `main` and re-runs `umbod finish-cycle`. Re-run safety is
-    // engaged at the top of this function.
-    merge_back_to_main_or_refuse(&repo, &topic.slug, cycle_n, &sig)?;
+    // on the PI branch and re-runs `umbod finish-cycle`. Re-run safety
+    // is engaged at the top of this function.
+    merge_back_to_pi_branch_or_refuse(&repo, &topic.slug, cycle_n, &sig)?;
 
     // -- 10. Drop flock guard (implicit at function exit) -------------------
     drop(_lock_guard);
@@ -678,11 +680,11 @@ fn read_head_blob(repo: &Repository, rel_path: &str) -> Result<Option<Vec<u8>>> 
 }
 
 /// Re-run mode: skip L3 gate / close commit / tag and retry the
-/// `topic/<slug>` → `main` merge-back.
+/// `topic/<slug>` → PI-branch merge-back.
 ///
 /// The cycle is already final on topic (close commit + tag stamped by
 /// the prior run); only the merge-back remained, and it bailed on a
-/// conflict the PI has since resolved on `main`. We rebuild
+/// conflict the PI has since resolved on the PI branch. We rebuild
 /// `FinishCycleOutput` by reading the persisted STATUS frontmatter +
 /// stall counter so the return type stays intact across both the
 /// fresh and the resumed code path.
@@ -695,7 +697,7 @@ fn resume_merge_back_after_conflict(
 ) -> Result<FinishCycleOutput> {
     let sig = agent_signature(repo, author)
         .with_context(|| "finish-cycle (resume): failed to resolve agent commit signature")?;
-    merge_back_to_main_or_refuse(repo, &topic.slug, cycle, &sig)?;
+    merge_back_to_pi_branch_or_refuse(repo, &topic.slug, cycle, &sig)?;
     let (status, _) = parse_status(&topic.status_path)
         .with_context(|| format!("failed to re-read STATUS.md at `{}`", topic.status_path.display()))?;
     let stall_counter = crate::state::read_stall_counter(&topic.root).unwrap_or(0);
@@ -711,14 +713,15 @@ fn resume_merge_back_after_conflict(
     })
 }
 
-/// Call [`merge_no_ff`] with `topic/<slug>` → `main` discipline and
+/// Call [`merge_no_ff`] with `topic/<slug>` → PI-branch discipline and
 /// map outcomes to the finish-cycle UX.
 ///
 /// Successful merges (FF — impossible here since `ff_when_possible`
-/// is false, MergeCommitMade, NoOp) emit a one-line stderr advisory
+/// is false, MergeCommitMade, NoOp) emit a one-line stderr advisory,
+/// realign HEAD onto the PI branch (see [`realign_head_to_pi_branch`]),
 /// then return `Ok(())`. Conflicts wrap a [`UmbodError::Conflict`]
 /// diagnostic naming the offending paths and the recovery hint
-/// (resolve on `main`, re-run `umbod finish-cycle`).
+/// (resolve on the PI branch, re-run `umbod finish-cycle`).
 ///
 /// `sig` is forwarded to [`merge_no_ff`] as both the author and
 /// committer on any merge commit produced.
@@ -728,7 +731,7 @@ fn resume_merge_back_after_conflict(
 /// - [`UmbodError::Conflict`] (`E_CONFLICT == 3`) when the merge
 ///   conflicts;
 /// - [`anyhow::Error`] for any libgit2 failure walking the refs.
-fn merge_back_to_main_or_refuse(
+fn merge_back_to_pi_branch_or_refuse(
     repo: &Repository,
     slug: &str,
     cycle: u32,
