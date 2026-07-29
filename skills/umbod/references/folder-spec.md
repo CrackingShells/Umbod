@@ -405,4 +405,5 @@ small files) and keeps project content authoritative in one place.
 - `cycle-protocol.md` — next → read manifest → diff → begin-cycle →
   execute → finish-cycle, with the exact triggers for each FSM transition.
 - `git-discipline.md` — `topic/<slug>` branches, begin-cycle checkout,
-  `cycle/<topic>/NNN` tags, the pre-commit hook, merge-on-close.
+  `cycle/<topic>/NNN` tags, the pre-commit hook, the cycle-boundary
+  merge-back.

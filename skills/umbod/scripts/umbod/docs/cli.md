@@ -65,7 +65,7 @@ tagged Shared are intended to be useful to both.
 | `pause` | PI | Park an active topic so it is excluded from topic selection (`umbod next`). |
 | `resume` | PI | Re-enter from `paused` or `stalled`. |
 | `reopen` | PI | Re-enter a `closed` topic (requires `--confirm`). |
-| `close` | PI | Mark a topic done; merge `topic/<slug>` into the PI working branch. |
+| `close` | PI | Mark a topic done (state change only — no merge, no branch deletion). |
 | `priority` | PI | Set `priority: high|normal|low` in STATUS. |
 | `doctor` | Shared | Diagnose binary staleness and environment sanity. |
 | `status` | PI | Per-topic dashboard ("morning-coffee command"). |
@@ -332,10 +332,10 @@ worktree is refused.
 **Synopsis**: `umbod reopen <topic> --confirm`
 
 **Behavior**: Flips `state: closed → active`. `--confirm` is required
-because reopening a closed topic crosses a deliberate boundary (the topic
-branch was already merged into the PI working branch at close). If the topic
-branch was deleted at close, `umbod reopen` re-creates `topic/<slug>` off the
-PI working branch so future cycle commits have a place to land. The
+because reopening a closed topic crosses a deliberate boundary (every cycle
+it ran was already folded into the PI working branch by `finish-cycle`).
+`topic/<slug>` still exists — nothing deletes it at close — so future cycle
+commits already have a place to land, and the
 checkout of `topic/<slug>` will happen at the next `umbod begin-cycle`. Must run on the PI
 working branch (default `main`; see `umbod.pi.branch`); invoking from a
 `topic/<slug>` worktree is refused.
@@ -361,29 +361,35 @@ working branch (default `main`; see `umbod.pi.branch`); invoking from a
 
 **Synopsis**: `umbod close <topic>`
 
-**Behavior**: Sets `state: closed`; runs a `--no-ff` merge of
-`topic/<slug>` into the PI working branch (preserving the cycle topology);
-on a clean merge, deletes the topic branch. `umbod close` does not
-change any checkout. Prompts (or refuses, in
-`--json` mode) if the topic was very recently active. Must run on the
-PI working branch (default `main`; see `umbod.pi.branch`); invoking from
-a `topic/<slug>` worktree is refused.
+**Behavior**: Sets `state: closed`, and nothing else. No merge is performed
+and no branch is deleted: every closed cycle already reached the PI working
+branch through `finish-cycle`'s `--no-ff` merge-back, so nothing is left to
+fold in at close, and `topic/<slug>` survives so the topic stays
+`umbod reopen`-able. `umbod close` does not change any checkout, and it
+never prompts — the CLI is non-interactive by design and exposes no
+`--confirm` on this command. Must run on the PI working branch (default
+`main`; see `umbod.pi.branch`); invoking from a `topic/<slug>` worktree is
+refused.
 
 **Flags**: none on the current surface.
 
 **Exit codes**:
-- 0: closed and merged.
-- 3 (`E_CONFLICT`): merge conflict on `--no-ff` into the PI working branch.
+- 0: topic closed.
 - 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): topic was already closed, the PI working branch is dirty, or invoked off the PI working branch.
+- 7 (`E_REFUSED`): invoked off the PI working branch.
+
+Note: the `E_NOTFOUND` mapping above, and an already-closed topic, currently
+surface as `E_INTERNAL` (15) instead. That is an error-mapping defect in the
+handler, not the intended contract — the codes listed here are what the
+command should return.
 
 **Examples**:
 
     $ umbod close crp-structure-function
-    merged topic/crp-structure-function into main (--no-ff); state → closed
+    closed topic crp-structure-function: needs-pi-review → closed
 
-**See also**: `../../../references/git-discipline.md` §1 (`--no-ff` rationale), §2 (branch
-checkout ownership).
+**See also**: `../../../references/git-discipline.md` §1 (`--no-ff` rationale for
+the cycle-boundary merge-back), §2 (branch checkout ownership).
 
 ### `umbod priority` — set topic priority
 

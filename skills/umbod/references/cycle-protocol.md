@@ -206,7 +206,8 @@ The CLI then handles, in one atomic step: drift check (PI files
 content-hash vs. snapshot), sealing the authored `WORKLOG.md` read-only
 and content-hashing it, immutable cycle file writes for the rest of
 `cycles/cycle-NNN/`, STATUS update per cadence policy, optional roadmap
-update via `dirtree-rdm`, final commit, and `cycle/<topic>/NNN` tag (see
+update via `dirtree-rdm`, final commit, `cycle/<topic>/NNN` tag, and the
+`--no-ff` merge-back of `topic/<slug>` into the PI working branch (see
 `git-discipline.md`). The LLM does not stage, commit, or tag by hand.
 
 After the merge-back lands, `finish-cycle` checks the PI working branch
@@ -217,9 +218,13 @@ the cycle is already complete on the PI working branch by that point. On
 the merge-conflict path nothing is realigned: HEAD stays on
 `topic/<slug>` exactly where `begin-cycle` left it, until the PI resolves
 the conflict on the PI working branch and re-runs `umbod finish-cycle`.
-End-of-topic close
-(`umbod close`) merges `topic/<slug>` `--no-ff` into the PI working branch (default `main`; configurable via `umbod.pi.branch`) and ends the
-branch's life (see `git-discipline.md` §2).
+End-of-topic close (`umbod close`) performs no merge and deletes no
+branch. Every closed cycle has already propagated to the PI working
+branch (default `main`; configurable via `umbod.pi.branch`) through this
+same merge-back, so by the time the PI closes a topic there is nothing
+left to fold in; `close` only flips the topic to `closed`, and
+`topic/<slug>` survives so a closed topic stays `umbod reopen`-able (see
+`git-discipline.md` §1 and §2).
 
 ## 8. Cycle outcomes
 

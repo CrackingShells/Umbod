@@ -30,6 +30,9 @@ gitGraph
     branch topic/crp-structure-function
     commit id: "cycle-001 work"
     commit id: "close cycle-001" tag: "cycle/crp-structure-function/001"
+    checkout main
+    merge topic/crp-structure-function
+    checkout topic/crp-structure-function
     commit id: "cycle-002 work"
     commit id: "close cycle-002" tag: "cycle/crp-structure-function/002"
     checkout main
@@ -38,13 +41,14 @@ gitGraph
 
 | Branch | Lifetime | Created by | Merged how |
 |--------|----------|------------|------------|
-| `main` | permanent | repo init | receives `--no-ff` merges from `topic/<slug>` on `umbod close`; this is the default PI working branch — override per repo via `git config umbod.pi.branch <branch>` |
-| `topic/<slug>` | per topic | `umbod init <slug>` (off the PI working branch, default `main`) at first `begin-cycle` | merged `--no-ff` into the PI working branch on `umbod close <slug>` |
+| `main` | permanent | repo init | receives a `--no-ff` merge from `topic/<slug>` at every cycle boundary, from `umbod finish-cycle`; this is the default PI working branch — override per repo via `git config umbod.pi.branch <branch>` |
+| `topic/<slug>` | per topic, never deleted | `umbod init <slug>` (off the PI working branch, default `main`) at first `begin-cycle` | merged `--no-ff` into the PI working branch by `umbod finish-cycle`, once per closed cycle |
 | `topic/<slug>/roadmap/<roadmap-slug>` | optional, per roadmap | manual or `umbod roadmap branch` when a roadmap warrants isolation (e.g., parallel leaf execution) | merged `--no-ff` back into `topic/<slug>` |
 
 **`--no-ff` is non-negotiable.** A fast-forward erases the cycle topology;
 a `--no-ff` merge keeps the cycle tags discoverable as ancestors of a
-single merge commit on the PI working branch. `umbod close` always passes `--no-ff`.
+single merge commit on the PI working branch. `umbod finish-cycle` always
+passes `--no-ff` on the merge-back.
 
 ## 2. Branch checkout — owned by the `umbod` CLI
 
@@ -60,7 +64,7 @@ main checkout carries `__threads__/<slug>/` directly — `umbod` does not
 maintain any separate worktree path under the project root.
 
 The topic branch's purpose is to isolate cycle commits in git history;
-`umbod close` merges `--no-ff` to the PI working branch (default `main`; see `umbod.pi.branch`) to fold the cycle history back into
+`umbod finish-cycle` merges `--no-ff` to the PI working branch (default `main`; see `umbod.pi.branch`) at each cycle boundary to fold the cycle history back into
 the project narrative. Branch lifecycle is what `umbod` owns about topology;
 the auto-checkout at cycle open is the bridge from wherever the agent starts
 to where cycle commits must land.
@@ -87,8 +91,9 @@ Responsibility split:
 | Scaffold `__threads__/<slug>/` on the PI working branch and commit it | `umbod init` |
 | Check out `topic/<slug>` at begin-cycle (if not already there) | `umbod begin-cycle` |
 | Check the PI working branch back out after the merge-back, best-effort (warns and continues rather than failing the command if blocked) | `umbod finish-cycle` |
-| Merge `topic/<slug>` `--no-ff` into the PI working branch at close | `umbod close` |
-| Delete the topic branch when fully merged | `umbod close` |
+| Merge `topic/<slug>` `--no-ff` into the PI working branch at every cycle boundary | `umbod finish-cycle` |
+| Flip the topic to `closed` (no merge, no branch deletion) | `umbod close` |
+| Delete the topic branch | nobody — topic branches are never deleted, so a closed topic stays `umbod reopen`-able |
 
 The PI never checks out a topic branch directly; they edit on the PI working
 branch. Both the PI and the LLM cycle agent see the same `__threads__/<slug>/`
