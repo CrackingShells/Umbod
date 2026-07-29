@@ -3,6 +3,17 @@
 All notable changes to the `umbod` skill are documented here.
 Only commits that touch `skills/umbod/` (the crate source and skill docs) are included.
 
+## [0.7.2] - 2026-07-29
+
+### Bug Fixes
+
+- *(umbod-ack)* Refresh the on-disk index so ack leaves the repository clean
+- *(umbod-begin-cycle)* Stop sweeping unrelated staged content into protocol commits
+
+### Refactor
+
+- *(umbod-git-ops)* Add a scoped-commit primitive that keeps the on-disk index consistent
+- *(umbod-scoped-commit)* Route init and inbox-ack through the shared primitive
 ## [0.7.1] - 2026-07-29
 
 ### Bug Fixes
