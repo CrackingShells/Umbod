@@ -122,12 +122,33 @@ pub fn create_topic_branch(repo: &Repository, slug: &str) -> GitOpsResult<()> {
     Ok(())
 }
 
-/// Switch HEAD to `topic/<slug>`, or return `Ok(())` if already there.
+/// Expected refusal shape from [`checkout_branch`]'s inner `Result`.
 ///
-/// This is the branch-alignment step `umbod begin-cycle` performs before
-/// the cycle-boundary sync: if HEAD is already on `topic/<slug>` it is a
-/// no-op; otherwise the function gates on a clean tracked tree and then
-/// does a safe checkout of the branch.
+/// Both variants are conditions the primitive detects itself before
+/// touching the working tree or `HEAD`; the caller owns the recovery
+/// hint in its user-facing wording (e.g. `checkout_topic_branch` points
+/// at `umbod begin-cycle`/`umbod init`, a future caller might point
+/// elsewhere), so the enum carries no message of its own.
+// EXHAUSTIVE: these are the only two conditions the primitive itself
+// gates on before checkout. A new variant means a new pre-checkout
+// invariant the primitive is asked to enforce.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckoutBlock {
+    /// The working tree has uncommitted tracked changes (untracked and
+    /// ignored files excluded — see the dirty-tree gate below).
+    DirtyTree,
+    /// `branch_name` does not exist as a local branch.
+    BranchMissing,
+}
+
+/// Switch HEAD to `branch_name`, or return `Ok(Ok(()))` if already there.
+///
+/// This is the generic safe-checkout primitive shared by
+/// [`checkout_topic_branch`] and any future caller that needs the same
+/// semantics under a different branch name: no-op short-circuit when
+/// HEAD already resolves to `branch_name`; otherwise gate on a clean
+/// tracked tree, confirm the branch exists, then perform a non-force
+/// checkout and move `HEAD`.
 ///
 /// The dirty-tree gate uses the same options as [`create_topic_branch`]:
 /// untracked and ignored files are excluded, so an on-disk untracked
@@ -138,23 +159,20 @@ pub fn create_topic_branch(repo: &Repository, slug: &str) -> GitOpsResult<()> {
 /// see (e.g. an unclean index from a prior interrupted merge) surfaces as
 /// an error rather than being silently clobbered.
 ///
+/// The nested `Result` mirrors [`MergeNoFfResult`]: an expected block
+/// ([`CheckoutBlock::DirtyTree`] or [`CheckoutBlock::BranchMissing`]) is
+/// data the caller words for itself, while a genuine libgit2 failure
+/// stays in the outer `Err`.
+///
 /// # Errors
 ///
-/// **Intentionally returns `anyhow::Result` with [`UmbodError::Refused`]
-/// rather than the module's [`GitOpsResult`].** `main.rs` downcasts the
-/// anyhow chain for `UmbodError` (exit code `E_REFUSED`/7); a
-/// `GitOpsError` would map to `E_INTERNAL`/15 instead. This mirrors the
-/// deliberate carve-out [`assert_head_on_working_branch`] already made.
-///
-/// - [`UmbodError::Refused`] when the working tree has uncommitted tracked
-///   changes (recovery: commit or stash, then re-run).
-/// - [`UmbodError::Refused`] when the `topic/<slug>` branch does not exist
-///   (recovery: run `umbod init <slug>` first).
-/// - [`anyhow::Error`] for any libgit2 failure (HEAD unresolvable,
-///   checkout failure).
-pub fn checkout_topic_branch(repo: &Repository, slug: &str) -> Result<()> {
-    let branch_name = format!("topic/{slug}");
-
+/// - Outer [`anyhow::Error`] for any libgit2 failure (HEAD unresolvable,
+///   status read failure, peel or checkout failure, `set_head` failure).
+/// - Inner [`Err(CheckoutBlock::DirtyTree)`] when the working tree has
+///   uncommitted tracked changes.
+/// - Inner [`Err(CheckoutBlock::BranchMissing)`] when `branch_name` does
+///   not exist as a local branch.
+pub fn checkout_branch(repo: &Repository, branch_name: &str) -> Result<Result<(), CheckoutBlock>> {
     // No-op if HEAD is already on the target branch.
     let head = repo
         .head()
@@ -165,7 +183,7 @@ pub fn checkout_topic_branch(repo: &Repository, slug: &str) -> Result<()> {
         .shorthand()
         .map_or_else(|| "<detached>".to_owned(), str::to_owned);
     if current == branch_name {
-        return Ok(());
+        return Ok(Ok(()));
     }
 
     // Gate on dirty tracked tree — same options as `create_topic_branch`.
@@ -173,23 +191,15 @@ pub fn checkout_topic_branch(repo: &Repository, slug: &str) -> Result<()> {
     opts.include_untracked(false).include_ignored(false);
     let statuses = repo
         .statuses(Some(&mut opts))
-        .with_context(|| "checkout_topic_branch: could not read repository status")?;
+        .with_context(|| "checkout_branch: could not read repository status")?;
     if !statuses.is_empty() {
-        return Err(UmbodError::Refused(format!(
-            "working tree has uncommitted tracked changes; commit or stash, \
-             then re-run `umbod begin-cycle {slug}`"
-        ))
-        .into());
+        return Ok(Err(CheckoutBlock::DirtyTree));
     }
 
-    // Resolve the branch. Absent branch → defensive refusal pointing at `umbod init`.
-    let branch = repo
-        .find_branch(&branch_name, git2::BranchType::Local)
-        .map_err(|_| {
-            UmbodError::Refused(format!(
-                "branch `{branch_name}` does not exist; run `umbod init {slug}` first"
-            ))
-        })?;
+    // Resolve the branch. Absent branch → caller-worded refusal.
+    let Ok(branch) = repo.find_branch(branch_name, git2::BranchType::Local) else {
+        return Ok(Err(CheckoutBlock::BranchMissing));
+    };
 
     // Peel the branch ref to its tree object for checkout_tree.
     let branch_ref = branch.into_reference();
@@ -208,7 +218,50 @@ pub fn checkout_topic_branch(repo: &Repository, slug: &str) -> Result<()> {
     repo.set_head(&ref_name)
         .with_context(|| format!("set_head to `{ref_name}` failed"))?;
 
-    Ok(())
+    Ok(Ok(()))
+}
+
+/// Switch HEAD to `topic/<slug>`, or return `Ok(())` if already there.
+///
+/// This is the branch-alignment step `umbod begin-cycle` performs before
+/// the cycle-boundary sync: if HEAD is already on `topic/<slug>` it is a
+/// no-op; otherwise the function gates on a clean tracked tree and then
+/// does a safe checkout of the branch.
+///
+/// Thin wrapper over [`checkout_branch`]: builds the `topic/<slug>`
+/// branch name, delegates the safe-checkout mechanics, and maps
+/// [`CheckoutBlock`] onto the two refusal strings below (unchanged from
+/// before this function was split out).
+///
+/// # Errors
+///
+/// **Intentionally returns `anyhow::Result` with [`UmbodError::Refused`]
+/// rather than the module's [`GitOpsResult`].** `main.rs` downcasts the
+/// anyhow chain for `UmbodError` (exit code `E_REFUSED`/7); a
+/// `GitOpsError` would map to `E_INTERNAL`/15 instead. This mirrors the
+/// deliberate carve-out [`assert_head_on_working_branch`] already made.
+///
+/// - [`UmbodError::Refused`] when the working tree has uncommitted tracked
+///   changes (recovery: commit or stash, then re-run).
+/// - [`UmbodError::Refused`] when the `topic/<slug>` branch does not exist
+///   (recovery: run `umbod init <slug>` first).
+/// - [`anyhow::Error`] for any libgit2 failure (HEAD unresolvable,
+///   checkout failure).
+pub fn checkout_topic_branch(repo: &Repository, slug: &str) -> Result<()> {
+    let branch_name = format!("topic/{slug}");
+
+    match checkout_branch(repo, &branch_name)? {
+        Ok(()) => Ok(()),
+        Err(CheckoutBlock::DirtyTree) => Err(UmbodError::Refused(format!(
+            "working tree has uncommitted tracked changes; commit or stash, \
+             then re-run `umbod begin-cycle {slug}`"
+        ))
+        .into()),
+        Err(CheckoutBlock::BranchMissing) => Err(UmbodError::Refused(format!(
+            "branch `{branch_name}` does not exist; run `umbod init {slug}` first"
+        ))
+        .into()),
+    }
 }
 
 /// Refuse if HEAD of `repo` is not on the configured working branch.

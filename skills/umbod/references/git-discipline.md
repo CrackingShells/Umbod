@@ -46,9 +46,11 @@ gitGraph
 a `--no-ff` merge keeps the cycle tags discoverable as ancestors of a
 single merge commit on the PI working branch. `umbod close` always passes `--no-ff`.
 
-## 2. Branch checkout — owned by `umbod begin-cycle`
+## 2. Branch checkout — owned by the `umbod` CLI
 
-**Branch checkout is owned by `umbod begin-cycle`, not by any external runtime.**
+**Branch checkout is owned by the `umbod` CLI, not by any external runtime.**
+`umbod begin-cycle` checks out `topic/<slug>` on the way in; `umbod
+finish-cycle` checks the PI working branch back out on the way out (see §4b).
 When `umbod begin-cycle` is invoked, if HEAD is not already on `topic/<slug>`
 it checks out that branch automatically, gating on a clean tracked working
 tree — refusing with `E_REFUSED` only if staged or unstaged changes to tracked
@@ -84,6 +86,7 @@ Responsibility split:
 | Create `topic/<slug>` branch off the PI working branch | `umbod init` |
 | Scaffold `__threads__/<slug>/` on the PI working branch and commit it | `umbod init` |
 | Check out `topic/<slug>` at begin-cycle (if not already there) | `umbod begin-cycle` |
+| Check the PI working branch back out after the merge-back, best-effort (warns and continues rather than failing the command if blocked) | `umbod finish-cycle` |
 | Merge `topic/<slug>` `--no-ff` into the PI working branch at close | `umbod close` |
 | Delete the topic branch when fully merged | `umbod close` |
 
@@ -227,7 +230,7 @@ sequenceDiagram
     Worker->>Worker: umbod begin-cycle (merge main into topic)
     Worker->>Worker: cycle work + commits
     Worker->>Worker: umbod finish-cycle (close commit + tag, merge topic back to main)
-    PI->>PI: git checkout main; cycle visible as merge
+    Worker->>Worker: finish-cycle checks main back out (best-effort); cycle visible as merge
 ```
 
 ## 5. Hidden snapshot refs
