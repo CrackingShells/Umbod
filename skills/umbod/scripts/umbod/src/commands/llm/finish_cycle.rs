@@ -87,7 +87,8 @@ use crate::cycles::{
     write_cycle_files, FinishCycleArgs as LibFinishCycleArgs,
 };
 use crate::git_ops::{
-    cycle_tag_name, merge_no_ff, tag_cycle, GitSnapshotLoader, MergeOptions, MergeOutcome,
+    checkout_branch, cycle_tag_name, merge_no_ff, tag_cycle, CheckoutBlock, GitSnapshotLoader,
+    MergeOptions, MergeOutcome,
 };
 use crate::identity::{agent_signature, AuthorOverride};
 use crate::integration::roadmap::{topic_has_roadmap, update_roadmap_node, RoadmapError};
@@ -185,9 +186,10 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
 /// - acquiring the per-topic flock fails;
 /// - any of the cycle-file writes, STATUS write, immutability-hash
 ///   store, final commit, or tag-creation steps fails;
-/// - the topic→main merge-back conflicts — surfaces as
+/// - the topic→PI-branch merge-back conflicts — surfaces as
 ///   [`UmbodError::Conflict`] (`E_CONFLICT`, exit 3); re-run after
-///   resolving on `main`.
+///   resolving on the configured PI working branch (`umbod.pi.branch`,
+///   default `main`).
 #[allow(clippy::too_many_lines)]
 pub fn run_finish_cycle_as(
     args: &FinishCycleArgs,
@@ -238,11 +240,12 @@ pub fn run_finish_cycle_as(
     //
     // If a prior `umbod finish-cycle` invocation got as far as creating
     // the close commit AND stamping the cycle tag (`cycle/<slug>/NNN`),
-    // but failed during the topic→main merge-back (typically a real
-    // conflict the PI must resolve on `main`), the cycle on topic is
-    // already final. Re-running this command after the PI resolves the
-    // conflict on `main` must complete the merge-back WITHOUT re-doing
-    // the L3 gate, the close commit, or the tag — those steps would
+    // but failed during the topic→PI-branch merge-back (typically a
+    // real conflict the PI must resolve on the PI working branch), the
+    // cycle on topic is already final. Re-running this command after
+    // the PI resolves the conflict on the PI working branch must
+    // complete the merge-back WITHOUT re-doing the L3 gate, the close
+    // commit, or the tag — those steps would
     // either refuse on the now-clean tree (the gate sees nothing) or
     // duplicate a tag the repo refuses to recreate.
     //
@@ -439,23 +442,23 @@ pub fn run_finish_cycle_as(
             .with_context(|| format!("failed to tag cycle {cycle_n:03}"))?;
     }
 
-    // -- 9. Cycle-boundary merge-back: topic → main -------------------------
+    // -- 9. Cycle-boundary merge-back: topic → PI branch --------------------
     //
-    // Symmetric counterpart to `begin-cycle`'s `main → topic` sync.
+    // Symmetric counterpart to `begin-cycle`'s PI-branch → topic sync.
     // After the close commit + tag are on the topic branch, fold the
-    // cycle back into `main` so every closed cycle (Open,
+    // cycle back into the PI working branch so every closed cycle (Open,
     // ProposedResolution, BlockedOnQuestions, Escalated) becomes visible
     // there as one inspectable merge.
     //
-    // `ff_when_possible: false` because we want a merge commit on `main`
-    // regardless of topology — the merge is the cycle-boundary signal
-    // the PI inspects in `main`'s log.
+    // `ff_when_possible: false` because we want a merge commit on the PI
+    // branch regardless of topology — the merge is the cycle-boundary
+    // signal the PI inspects in that branch's log.
     //
     // Conflict → return `UmbodError::Conflict`. The close commit + tag
     // remain on topic; the merge is not retried until the PI resolves
-    // on `main` and re-runs `umbod finish-cycle`. Re-run safety is
-    // engaged at the top of this function.
-    merge_back_to_main_or_refuse(&repo, &topic.slug, cycle_n, &sig)?;
+    // on the PI branch and re-runs `umbod finish-cycle`. Re-run safety
+    // is engaged at the top of this function.
+    merge_back_to_pi_branch_or_refuse(&repo, &topic.slug, cycle_n, &sig)?;
 
     // -- 10. Drop flock guard (implicit at function exit) -------------------
     drop(_lock_guard);
@@ -677,11 +680,11 @@ fn read_head_blob(repo: &Repository, rel_path: &str) -> Result<Option<Vec<u8>>> 
 }
 
 /// Re-run mode: skip L3 gate / close commit / tag and retry the
-/// `topic/<slug>` → `main` merge-back.
+/// `topic/<slug>` → PI-branch merge-back.
 ///
 /// The cycle is already final on topic (close commit + tag stamped by
 /// the prior run); only the merge-back remained, and it bailed on a
-/// conflict the PI has since resolved on `main`. We rebuild
+/// conflict the PI has since resolved on the PI branch. We rebuild
 /// `FinishCycleOutput` by reading the persisted STATUS frontmatter +
 /// stall counter so the return type stays intact across both the
 /// fresh and the resumed code path.
@@ -694,10 +697,20 @@ fn resume_merge_back_after_conflict(
 ) -> Result<FinishCycleOutput> {
     let sig = agent_signature(repo, author)
         .with_context(|| "finish-cycle (resume): failed to resolve agent commit signature")?;
-    merge_back_to_main_or_refuse(repo, &topic.slug, cycle, &sig)?;
+    // Read topic's STATUS.md and the stall counter BEFORE the merge-back:
+    // `parse_status` is a plain filesystem read of whatever HEAD's
+    // worktree currently holds, and the merge-back below now realigns
+    // HEAD (and the working tree) onto the PI branch on every success
+    // arm. Reading after that call would return the PI branch's copy of
+    // STATUS.md instead of topic's — and the two are not guaranteed to
+    // agree here, since this whole function only runs after the PI
+    // resolved a merge conflict by hand on the PI branch, and that manual
+    // resolution is not guaranteed to carry topic's close-cycle STATUS
+    // update. Reading first preserves the pre-realignment read source.
     let (status, _) = parse_status(&topic.status_path)
         .with_context(|| format!("failed to re-read STATUS.md at `{}`", topic.status_path.display()))?;
     let stall_counter = crate::state::read_stall_counter(&topic.root).unwrap_or(0);
+    merge_back_to_pi_branch_or_refuse(repo, &topic.slug, cycle, &sig)?;
     let stalled = matches!(status.state, TopicState::Stalled);
     Ok(FinishCycleOutput {
         topic: topic.slug.clone(),
@@ -710,14 +723,15 @@ fn resume_merge_back_after_conflict(
     })
 }
 
-/// Call [`merge_no_ff`] with `topic/<slug>` → `main` discipline and
+/// Call [`merge_no_ff`] with `topic/<slug>` → PI-branch discipline and
 /// map outcomes to the finish-cycle UX.
 ///
 /// Successful merges (FF — impossible here since `ff_when_possible`
-/// is false, MergeCommitMade, NoOp) emit a one-line stderr advisory
+/// is false, MergeCommitMade, NoOp) emit a one-line stderr advisory,
+/// realign HEAD onto the PI branch (see [`realign_head_to_pi_branch`]),
 /// then return `Ok(())`. Conflicts wrap a [`UmbodError::Conflict`]
 /// diagnostic naming the offending paths and the recovery hint
-/// (resolve on `main`, re-run `umbod finish-cycle`).
+/// (resolve on the PI branch, re-run `umbod finish-cycle`).
 ///
 /// `sig` is forwarded to [`merge_no_ff`] as both the author and
 /// committer on any merge commit produced.
@@ -727,7 +741,7 @@ fn resume_merge_back_after_conflict(
 /// - [`UmbodError::Conflict`] (`E_CONFLICT == 3`) when the merge
 ///   conflicts;
 /// - [`anyhow::Error`] for any libgit2 failure walking the refs.
-fn merge_back_to_main_or_refuse(
+fn merge_back_to_pi_branch_or_refuse(
     repo: &Repository,
     slug: &str,
     cycle: u32,
@@ -758,18 +772,27 @@ fn merge_back_to_main_or_refuse(
                 "umbod: finish-cycle: fast-forwarded `{branch}` to `{topic_branch}` \
                  (unexpected — ff was not requested)"
             );
+            realign_head_to_pi_branch(repo, &branch, &topic_branch);
             Ok(())
         }
         Ok(MergeOutcome::MergeCommitMade { oid }) => {
             eprintln!(
                 "umbod: finish-cycle: merged `{topic_branch}` into `{branch}` ({oid})"
             );
+            realign_head_to_pi_branch(repo, &branch, &topic_branch);
             Ok(())
         }
         Ok(MergeOutcome::NoOp) => {
             // The PI branch is already a descendant of topic — typical
             // only when the close commit produced no new content (a rare
-            // shape with `--no-tag` retries). Silent continuation.
+            // shape with `--no-tag` retries). Silent continuation on the
+            // merge advisory itself, but the realignment below still
+            // matters: `merge_no_ff` treats NoOp as "nothing to do" and
+            // never touches HEAD, yet NoOp here means the PI branch
+            // already carries this cycle while HEAD may still be sat on
+            // `topic_branch` — the same misalignment as the other two
+            // arms.
+            realign_head_to_pi_branch(repo, &branch, &topic_branch);
             Ok(())
         }
         Err(conflict) => {
@@ -788,6 +811,81 @@ fn merge_back_to_main_or_refuse(
             .into())
         }
     }
+}
+
+/// Best-effort HEAD realignment after a successful merge-back.
+///
+/// `merge_no_ff`'s doc comment states that it only refreshes HEAD when
+/// HEAD was already on `branch` before the merge, and that "when HEAD is
+/// elsewhere the caller is responsible for re-aligning." Nothing
+/// discharged that responsibility until now: `finish-cycle` normally runs
+/// with HEAD on `topic/<slug>` (begin-cycle checked it out and nothing
+/// checks the PI branch back out in between), so after every closed
+/// cycle `branch` had advanced underneath HEAD while HEAD stayed on
+/// `topic/<slug>` — tripping `assert_head_on_working_branch` on the very
+/// next PI-side command. This helper is that missing re-alignment,
+/// called from all three success arms of the merge-back match above
+/// (`FastForwarded`, `MergeCommitMade`, and `NoOp` — see the comment on
+/// the `NoOp` arm for why it needs realigning too).
+///
+/// Deliberately infallible from the caller's point of view: by the time
+/// this runs, the close commit, the tag, and the merge commit have all
+/// already landed on disk — the cycle IS complete regardless of what
+/// happens here. Turning a blocked or failed checkout into an `Err`
+/// would report a finished cycle as failed and would make finish-cycle's
+/// exit code depend on unrelated worktree state (a dirty tracked file
+/// having nothing to do with the cycle just finished). This mirrors the
+/// existing best-effort postures elsewhere in this module —
+/// `update_roadmap_best_effort`'s `dirtree-rdm` invocation and
+/// `stage_roadmap_ref_mutations`'s foreign-prefix-ref warning both warn
+/// and continue rather than fail the whole command. A blocked or failed
+/// checkout here is logged as one `umbod: warning:` line naming where
+/// HEAD was left, that the cycle is complete on `branch` regardless, the
+/// manual `git checkout` recovery, and the reason — then execution
+/// continues.
+fn realign_head_to_pi_branch(repo: &Repository, branch: &str, topic_branch: &str) {
+    // Best-effort read of HEAD's position before the checkout attempt, so
+    // the success advisory can tell "HEAD moved" apart from "HEAD was
+    // already there" — `checkout_branch` no-ops silently in the latter
+    // case. A failed read just falls through to the checkout attempt
+    // below (reported as "realigned"); this helper stays infallible, so
+    // no error path is added here.
+    let already_on_branch = repo
+        .head()
+        .ok()
+        .and_then(|h| h.shorthand().map(str::to_owned))
+        .is_some_and(|current| current == branch);
+
+    let reason = match checkout_branch(repo, branch) {
+        Ok(Ok(())) => {
+            if already_on_branch {
+                eprintln!("umbod: finish-cycle: HEAD is already on `{branch}`");
+            } else {
+                eprintln!("umbod: finish-cycle: HEAD realigned to `{branch}`");
+            }
+            return;
+        }
+        Ok(Err(CheckoutBlock::DirtyTree)) => {
+            "the working tree has uncommitted tracked changes".to_owned()
+        }
+        Ok(Err(CheckoutBlock::BranchMissing)) => {
+            format!("`{branch}` does not exist as a local branch (unexpected)")
+        }
+        Err(err) => format!("realigning failed ({err})"),
+    };
+    // The HEAD *ref* is still on `topic_branch` on every path into this
+    // warning: `checkout_branch` gates both `CheckoutBlock` variants
+    // before calling `set_head`, and a genuine libgit2 failure surfaces
+    // in the outer `Err` before or at `set_head` too. The one exception is
+    // the working tree, not the ref: `checkout_branch` calls
+    // `checkout_tree` (which can mutate files on disk) before `set_head`
+    // (which moves the ref), so an outer `Err` from `set_head` itself
+    // means the files already match `branch` even though `HEAD` — and
+    // this diagnostic — still name `topic_branch`.
+    eprintln!(
+        "umbod: warning: finish-cycle: HEAD left on `{topic_branch}`; the cycle is \
+         complete on `{branch}` — {reason}; run `git checkout {branch}` to realign"
+    );
 }
 
 // ---------------------------------------------------------------------------
