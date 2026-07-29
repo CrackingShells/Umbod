@@ -19,7 +19,7 @@ Prove the new coverage is falsifiable, then cut v0.7.2 with the repo's rebase-th
 ```mermaid
 graph TD
     falsifiability_proof[Falsifiability proof]:::done
-    release[Release]:::planned
+    release[Release]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -31,7 +31,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `falsifiability_proof.md` | 📄 Leaf Task | ✅ Done |
-| `release/` | 📁 Directory | ⬜ Planned |
+| `release/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

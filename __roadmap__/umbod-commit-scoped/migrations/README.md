@@ -27,7 +27,7 @@ graph TD
     init_migration[init: de-duplicate onto commit_scoped]:::done
     inbox_ack_migration[inbox-ack: de-duplicate onto commit_scoped]:::done
     begin_cycle_scope_discipline[begin-cycle: stop sweeping pre-staged content]:::done
-    hardening[Hardening]:::planned
+    hardening[Hardening]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -43,7 +43,7 @@ graph TD
 | `init_migration.md` | 📄 Leaf Task | ✅ Done |
 | `inbox_ack_migration.md` | 📄 Leaf Task | ✅ Done |
 | `begin_cycle_scope_discipline.md` | 📄 Leaf Task | ✅ Done |
-| `hardening/` | 📁 Directory | ⬜ Planned |
+| `hardening/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

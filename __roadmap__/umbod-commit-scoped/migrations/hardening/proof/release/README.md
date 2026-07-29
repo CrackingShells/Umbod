@@ -18,7 +18,7 @@ v0.7.2 released per `docs/release.md`, with the version bump landing on `main` o
 ## Status
 ```mermaid
 graph TD
-    release_v0_7_2[Cut v0.7.2]:::planned
+    release_v0_7_2[Cut v0.7.2]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -29,7 +29,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `release_v0_7_2.md` | 📄 Leaf Task | ⬜ Planned |
+| `release_v0_7_2.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

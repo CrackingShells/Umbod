@@ -20,7 +20,7 @@ Every command that creates a commit has a test asserting the repository is clean
 ```mermaid
 graph TD
     cleanliness_sweep[Cleanliness assertions across existing tests]:::done
-    proof[Proof and release]:::planned
+    proof[Proof and release]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -32,7 +32,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `cleanliness_sweep.md` | 📄 Leaf Task | ✅ Done |
-| `proof/` | 📁 Directory | ⬜ Planned |
+| `proof/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
