@@ -874,6 +874,53 @@ fn begin_cycle_commits_pi_reviewed_flip() {
     );
 }
 
+#[test]
+fn begin_cycle_ignores_unrelated_staged_changes() {
+    let dir = tempdir().unwrap();
+    let repo = common::init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+
+    // Reachability condition — do not drop this. `checkout_branch`
+    // (`git_ops.rs`) no-ops and returns *before* its own dirty-tree gate
+    // when HEAD is already on the target branch; the gate only fires
+    // when HEAD needs to actually move onto `topic/<slug>`. Putting HEAD
+    // on `topic/alpha` here, before `draft.md` is even staged, is what
+    // makes `begin-cycle`'s branch-alignment step a no-op instead of a
+    // refusal — the same shape a steady-state worker hits every cycle.
+    // Without this, `begin-cycle` would refuse up front on the dirty
+    // tree and this test would pass vacuously against unfixed code too.
+    checkout_topic_branch(&repo, "alpha");
+
+    // Commit STATUS as `pi-reviewed` on the topic branch so begin-cycle
+    // takes its `consume pi-reviewed` branch and calls `commit_paths` —
+    // the function under test — rather than skipping the commit step
+    // entirely.
+    let status_path = dir.path().join("__threads__/alpha/STATUS.md");
+    let content = fs::read_to_string(&status_path).unwrap();
+    fs::write(&status_path, content.replace("state: active", "state: pi-reviewed")).unwrap();
+    commit_status_on_topic_branch(&repo, dir.path(), "alpha", "chore(alpha): mark pi-reviewed");
+
+    // Stage an unrelated file the worker never named to `umbod`, OUTSIDE
+    // `__threads__/`. The begin-cycle commit must not sweep it in.
+    let draft_path = dir.path().join("draft.md");
+    fs::write(&draft_path, "scratch\n").unwrap();
+    {
+        let mut idx = repo.index().unwrap();
+        idx.add_path(Path::new("draft.md")).unwrap();
+        idx.write().unwrap();
+    }
+
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
+        .expect("begin-cycle must succeed");
+
+    let new_head = repo.head().unwrap().peel_to_commit().unwrap().id();
+
+    // `draft.md` must be absent from the new commit's tree AND still
+    // staged in the index with its original blob unchanged — a
+    // subsequent `git commit` would pick it up.
+    common::assert_unrelated_staged_file_untouched(&repo, new_head, "draft.md", b"scratch\n");
+}
+
 // --- WORKLOG template (begin-template leaf) ---------------------------------
 
 /// Hand-edit a cycle dir's `WORKLOG.md` to `body` in place.

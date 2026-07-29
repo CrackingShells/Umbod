@@ -18,14 +18,12 @@
 //! code 1" does not tell you which command in a nine-step session
 //! actually broke.
 //!
-//! `04_scope_discipline` is `#[ignore]`d: it is authored to FAIL
-//! against the current (unfixed) binary — that failure is the
-//! campaign's entry evidence for Defect B (see the script's own
-//! header for the full reproduction and reasoning). Ignoring it keeps
-//! `cargo test` green for every other agent working in this tree
-//! concurrently, while the script itself remains runnable by hand to
-//! observe the failure directly. Un-ignore it from the migration leaf
-//! that lands its fix: `begin_cycle_scope_discipline.md`.
+//! `04_scope_discipline` (Defect B) is no longer ignored:
+//! `begin_cycle_scope_discipline.md` landed the fix
+//! (`begin_cycle::commit_paths` now routes through
+//! `git_ops::commit_scoped`, which builds the commit tree from a fresh
+//! scratch index seeded from `HEAD` rather than the live on-disk
+//! index), so the scenario now passes.
 //!
 //! `05_phantom_dirty_gate` (Defect A) is no longer ignored:
 //! `ack_fix.md` landed the fix (`ack`'s commit step now routes through
@@ -83,14 +81,13 @@ fn e2e_03_multi_cycle() {
     run_scenario("03_multi_cycle.sh");
 }
 
-/// Authored red: FAILS against the current binary (Defect B — see the
-/// script header). Ignored so `cargo test` stays green for concurrent
-/// agents; un-ignore once `begin_cycle_scope_discipline.md` lands the
-/// fix (`run_scenario` will then observe the script pass).
+/// Defect B (scope-discipline leak) fixed by
+/// `begin_cycle_scope_discipline.md`: `begin_cycle::commit_paths` now
+/// routes through `git_ops::commit_scoped`, which builds the commit
+/// tree from a fresh scratch index seeded from `HEAD` rather than the
+/// live on-disk index, so unrelated staged content can no longer ride
+/// into the protocol commit.
 #[test]
-#[ignore = "authored red: Defect B (scope-discipline leak) — expected to fail \
-            until begin_cycle_scope_discipline.md lands; run by hand with \
-            `bash tests/e2e/04_scope_discipline.sh target/release/umbod`"]
 fn e2e_04_scope_discipline() {
     run_scenario("04_scope_discipline.sh");
 }

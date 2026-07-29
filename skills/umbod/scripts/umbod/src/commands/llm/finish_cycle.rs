@@ -1219,6 +1219,43 @@ fn log_roadmap_warning(err: &RoadmapError, node: &str, status: &str) {
 /// [`crate::commands::pi::init`] and tests in temp repos that have no
 /// `umbod` on PATH.
 ///
+/// ## Scope discipline — deliberately NOT migrated to `commit_scoped`
+///
+/// Unlike every other protocol-commit site in the crate (`pi::ack`,
+/// `llm::inbox_ack`, `llm::begin_cycle`'s `commit_paths`), this function
+/// still builds its tree from the *live* on-disk index
+/// (`scoped.index()` → `add_path` → `write_tree()`) rather than
+/// [`crate::git_ops::commit_scoped`]'s fresh scratch index seeded from
+/// `HEAD`. In isolation that shape has the same defect those sibling
+/// sites were migrated to fix: `write_tree()` serialises the *entire*
+/// index, so any unrelated staged file would ride into the close-cycle
+/// commit's tree.
+///
+/// That leak is unreachable here, and only here, because
+/// [`assert_clean_working_tree`] (the L3 gate, `finish_cycle.rs:976`,
+/// `include_untracked(true)`, one exempt path — the active cycle's own
+/// `WORKLOG.md`) runs before `commit_close_cycle` and refuses on any
+/// staged OR unstaged OR untracked file. Verified empirically: staging
+/// an unrelated file ahead of `finish-cycle` makes the L3 gate refuse
+/// with `E_REFUSED: working tree has untraced files` before this
+/// function is ever reached, so the live-index tree it eventually
+/// builds is guaranteed to already match `HEAD` plus exactly the paths
+/// staged below.
+///
+/// The migration is deferred by explicit decision (see
+/// `__reports__/umbod_commit_scoped/01-notice_finish_cycle_scope_v0.md`),
+/// not an oversight: it requires retyping
+/// [`stage_roadmap_ref_mutations`] from mutating a `git2::Index` in
+/// place to returning paths, and that function's silent-skip tolerance
+/// for an absent roadmap file (see its own doc comment) has no
+/// equivalent in `commit_scoped`, whose `add_path` errors and aborts
+/// the whole cycle on a missing path. Retyping it without first adding
+/// coverage for the missing-roadmap-file path would trade a latent,
+/// gate-guarded leak for a *live* risk of crashing a cycle. If the L3
+/// gate is ever relaxed or a new path reaches this commit ahead of it,
+/// this safety property stops holding and the leak goes live — revisit
+/// the migration at that point.
+///
 /// Returns the OID of the new commit so the caller can stamp the
 /// lightweight cycle tag on it.
 ///
