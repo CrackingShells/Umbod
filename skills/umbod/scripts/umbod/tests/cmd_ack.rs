@@ -25,8 +25,9 @@ use std::path::{Path, PathBuf};
 
 use git2::Repository;
 use tempfile::tempdir;
-use umbod::cli::OutputMode;
+use umbod::cli::{OutputMode, PriorityLevel};
 use umbod::commands::pi::ack::run_ack;
+use umbod::commands::pi::priority::run_priority;
 use umbod::state::{
     parse_status, read_stall_counter, write_stall_counter, Priority, ReviewCadence,
     StatusFrontmatter, TopicState,
@@ -214,6 +215,29 @@ fn scaffold_topic_on_main(
     topic_dir
 }
 
+/// Read the bytes of `rel_path` (POSIX-form, e.g.
+/// `__threads__/alpha/QUESTIONS.md`) as it exists in `commit_oid_hex`'s
+/// tree.
+///
+/// Deliberately reads out of the commit object, never the working
+/// tree: the content-reversion defect this backs (see
+/// `ack_then_priority_preserves_acked_content` below) leaves the
+/// working tree holding the correct bytes while the committed
+/// history is wrong, so a worktree read would not observe it.
+fn read_head_blob(repo: &Repository, commit_oid_hex: &str, rel_path: &str) -> Vec<u8> {
+    let oid = git2::Oid::from_str(commit_oid_hex).unwrap();
+    let commit = repo.find_commit(oid).unwrap();
+    let tree = commit.tree().unwrap();
+    let entry = tree.get_path(Path::new(rel_path)).unwrap_or_else(|e| {
+        panic!("path `{rel_path}` not found in commit `{commit_oid_hex}`: {e}")
+    });
+    let object = entry.to_object(repo).unwrap();
+    let blob = object
+        .as_blob()
+        .unwrap_or_else(|| panic!("`{rel_path}` in `{commit_oid_hex}` did not peel to a blob"));
+    blob.content().to_vec()
+}
+
 /// Read HEAD's commit OID as a hex string.
 fn head_oid_hex(repo: &Repository) -> String {
     repo.head()
@@ -291,6 +315,16 @@ fn cmd_ack_commits_pi_edits_when_changed() {
             "commit tree must contain `{want}`; saw {paths:?}"
         );
     }
+
+    // Tracked-only (not `assert_repo_clean_untracked`): this fixture
+    // plants no `.gitignore`, and `reset_stall_counter` writes an
+    // untracked `.umbod/` that an untracked-inclusive scan would flag
+    // for a reason unrelated to the invariant under test. This is the
+    // load-bearing assertion for Defect A (the phantom-dirty index):
+    // without the fix, `ack` leaves the on-disk index holding each PI
+    // file's pre-commit blob, and `git status` reports a phantom `MM`
+    // even though the new HEAD is byte-identical to the worktree.
+    common::assert_repo_clean_tracked(&repo, "after cmd_ack_commits_pi_edits_when_changed");
 }
 
 #[test]
@@ -366,14 +400,139 @@ fn cmd_ack_multiple_runs_idempotent() {
 
     let baseline = head_oid_hex(&repo);
 
-    // Three runs back-to-back with no edits between.
+    // Three runs back-to-back with no edits between. This test's
+    // subject is "no edits ⇒ no commits" (see the HEAD-unchanged
+    // assertion below) — with `Active` and nothing touched, every one
+    // of the three calls takes the `NoChanges` path and never reaches
+    // the commit code at all. The cleanliness assertions after each
+    // run are cheap consistency checks on that no-op path; they CANNOT
+    // catch a partial index-refresh bug (e.g. a fix that only
+    // refreshes on the final commit-producing call), because no commit
+    // ever happens here to refresh in the first place. That property
+    // is covered separately by
+    // `ack_leaves_repo_clean_after_each_of_several_commits`, which
+    // forces every one of its three runs down the commit path.
     run_ack(TOPIC, project_root, OutputMode::Human, &ColorConfig::disabled()).expect("ack #1");
+    common::assert_repo_clean_tracked(&repo, "after cmd_ack_multiple_runs_idempotent ack #1");
     run_ack(TOPIC, project_root, OutputMode::Human, &ColorConfig::disabled()).expect("ack #2");
+    common::assert_repo_clean_tracked(&repo, "after cmd_ack_multiple_runs_idempotent ack #2");
     run_ack(TOPIC, project_root, OutputMode::Human, &ColorConfig::disabled()).expect("ack #3");
+    common::assert_repo_clean_tracked(&repo, "after cmd_ack_multiple_runs_idempotent ack #3");
 
     let after = head_oid_hex(&repo);
     assert_eq!(
         baseline, after,
         "three idempotent acks with no edits → zero new commits"
     );
+}
+
+/// Content-reversion regression guard (ack_fix.md Step 2).
+///
+/// A cleanliness assertion after `ack` (the tests above) does not by
+/// itself prove this property: the stale on-disk index Defect A
+/// leaves behind is silently swept into ANY later command that stages
+/// one path into the LIVE on-disk index and calls
+/// `index.write_tree()` — `priority` (and the whole `state_change`
+/// family) does exactly that for `STATUS.md`. `write_tree()`
+/// serialises the WHOLE index, including the stale pre-ack blobs for
+/// files `ack` committed but never refreshed, so a commit that
+/// touches only `STATUS.md` silently reverts `QUESTIONS.md` in the
+/// committed history. This test acks a real question into
+/// `QUESTIONS.md`, runs `priority`, and asserts the question is STILL
+/// present in the new `HEAD` — read out of the commit tree, never the
+/// working tree (see [`read_head_blob`]'s doc comment for why).
+///
+/// This test is authored to FAIL against pristine (pre-fix) `ack` —
+/// see the leaf's falsifiability gate for the observed failure.
+#[test]
+fn ack_then_priority_preserves_acked_content() {
+    let dir = tempdir().unwrap();
+    let project_root = dir.path();
+    let repo = common::init_repo_with_main_commit(project_root);
+    // `Active` start: ack makes no FSM/STATUS write of its own, so the
+    // only pending PI file below is QUESTIONS.md — isolating the
+    // assertion to a single-file ack commit, the exact shape that
+    // trips the mechanism under test.
+    let topic_dir = scaffold_topic_on_main(&repo, project_root, TOPIC, TopicState::Active);
+
+    let question = "# Questions\n\n- is this cycle blocked on the migration?\n";
+    fs::write(topic_dir.join("QUESTIONS.md"), question).unwrap();
+
+    run_ack(TOPIC, project_root, OutputMode::Human, &ColorConfig::disabled()).expect("ack must succeed");
+
+    let questions_rel = format!("__threads__/{TOPIC}/QUESTIONS.md");
+    let after_ack = head_oid_hex(&repo);
+    assert_eq!(
+        read_head_blob(&repo, &after_ack, &questions_rel),
+        question.as_bytes(),
+        "ack's own commit must contain the question"
+    );
+
+    run_priority(TOPIC, project_root, PriorityLevel::High, OutputMode::Human, &ColorConfig::disabled())
+        .expect("priority must succeed");
+
+    let after_priority = head_oid_hex(&repo);
+    assert_ne!(
+        after_ack, after_priority,
+        "priority must create its own commit"
+    );
+
+    let content = read_head_blob(&repo, &after_priority, &questions_rel);
+    assert_eq!(
+        content,
+        question.as_bytes(),
+        "the acked QUESTIONS.md content must still be present in HEAD after \
+         `priority`; got: {:?}",
+        String::from_utf8_lossy(&content)
+    );
+}
+
+/// Companion to `cmd_ack_multiple_runs_idempotent`, covering the
+/// property that test's comment used to (wrongly) claim to cover: that
+/// the on-disk index is refreshed after EVERY commit-producing `ack`
+/// in a session, not just the last one.
+///
+/// `cmd_ack_multiple_runs_idempotent` cannot exercise this — with no
+/// edits between its three calls, every one of them is a `NoChanges`
+/// no-op that never reaches the commit code the index-refresh guarantee
+/// lives in. This test forces all three calls down the commit path
+/// instead: a different PI file is edited before each of the three
+/// runs, so each `ack` genuinely creates a new `pi-ack(...)` commit,
+/// and cleanliness is asserted (and HEAD's advance checked) after
+/// EVERY one — not only the last — so a fix that refreshes the on-disk
+/// index on only some commit-producing calls is caught at the first
+/// call it skips, not masked by a later call cleaning up after it.
+#[test]
+fn ack_leaves_repo_clean_after_each_of_several_commits() {
+    let dir = tempdir().unwrap();
+    let project_root = dir.path();
+    let repo = common::init_repo_with_main_commit(project_root);
+    // `Active` start: no FSM/STATUS write of its own, so each run's
+    // only pending file is the one edited immediately before it —
+    // isolating each commit to a single-file `pi-ack` commit, same
+    // shape as `ack_then_priority_preserves_acked_content` above.
+    let topic_dir = scaffold_topic_on_main(&repo, project_root, TOPIC, TopicState::Active);
+
+    let mut previous_head = head_oid_hex(&repo);
+
+    for (name, content) in [
+        ("INTENT.md", "# Brief\n\nrevision one\n"),
+        ("INBOX.md", "# Inbox\n\n- item one\n"),
+        ("QUESTIONS.md", "# Questions\n\n- question one\n"),
+    ] {
+        fs::write(topic_dir.join(name), content).unwrap();
+
+        run_ack(TOPIC, project_root, OutputMode::Human, &ColorConfig::disabled())
+            .unwrap_or_else(|e| panic!("ack must succeed while committing {name}: {e}"));
+
+        let new_head = head_oid_hex(&repo);
+        assert_ne!(
+            previous_head, new_head,
+            "editing {name} must produce a new commit, not a no-op — \
+             a future change that silently stops committing must turn \
+             this red"
+        );
+        common::assert_repo_clean_tracked(&repo, &format!("after ack committing {name}"));
+        previous_head = new_head;
+    }
 }

@@ -2,16 +2,15 @@
 # tests/e2e/03_multi_cycle.sh — three consecutive full cycles, CLI-level.
 #
 # Same PI+worker shape as 02_full_cycle.sh, repeated three times in the
-# SAME sandbox/repo. This is the scenario that would catch "phantom
-# dirt blocks the next cycle" if we did not neutralise Defect A: without
-# the `git add -A` after each `ack` (see 01_pi_lifecycle.sh's header for
-# why that is not a weakened assertion), the second cycle's `begin-cycle`
-# would be refused outright — that refusal, on the natural post-ack
-# state (HEAD on `main`, index still holding cycle N's stale PI-file
-# blobs), is exactly 05_phantom_dirty_gate.sh's reproduction. Here we
-# assert the opposite invariant on purpose: with the defect routed
-# around, no command is EVER refused across three consecutive cycles,
-# and the repo is clean at every boundary.
+# SAME sandbox/repo. This is the scenario that would have caught
+# "phantom dirt blocks the next cycle" before `ack_fix.md` landed:
+# without the on-disk index refresh `commit_scoped` now gives `ack`,
+# the second cycle's `begin-cycle` would have been refused outright —
+# that refusal, on the natural post-ack state (HEAD on `main`, index
+# still holding cycle N's stale PI-file blobs), is exactly
+# 05_phantom_dirty_gate.sh's reproduction. We assert the invariant
+# directly here: no command is EVER refused across three consecutive
+# cycles, and the repo is clean at every boundary.
 #
 # inbox-ack is intentionally NOT repeated here (02_full_cycle.sh already
 # covers that path); each cycle here only appends to INBOX before its
@@ -31,7 +30,6 @@ run_umbod init "$TOPIC"
 assert_clean "after init"
 
 run_umbod ack "$TOPIC"
-git add -A  # neutralise Defect A — see 01_pi_lifecycle.sh header
 assert_clean "after initial PI ack"
 
 for n in 0 1 2; do
@@ -61,7 +59,6 @@ for n in 0 1 2; do
     run_umbod inbox --append "cycle $n done, please review" "$TOPIC"
 
     run_umbod ack "$TOPIC"
-    git add -A  # neutralise Defect A — see 01_pi_lifecycle.sh header
     assert_clean "cycle $n: after PI ack"
     assert_all_pi_files_consistent "$TOPIC"
 done

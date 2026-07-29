@@ -6,31 +6,24 @@
 # INBOX entry is populated before the first ack so there is a real
 # entry for the worker to acknowledge mid-cycle.
 #
-# Two things this scenario deliberately does that are NOT weakening
-# any assertion, both explained in full in 01_pi_lifecycle.sh's header
-# (same reasoning, not repeated at length here):
+# One thing this scenario deliberately does that is NOT a workaround,
+# explained in full in 01_pi_lifecycle.sh's header (same reasoning, not
+# repeated at length here): an explicit `git checkout topic/<slug>`
+# before `begin-cycle`, standing in for the worker session.
+# `tests/precommit_e2e.rs`'s own `setup_initialised` fixture does the
+# identical checkout with an identical comment: "the runtime emulates
+# this checkout step before spawning a cycle agent." A worker session's
+# HEAD starts on `topic/<slug>`, never on `main`; PI and worker are
+# different sessions, and `begin-cycle` is never invoked from `main` in
+# production. This checkout is realistic, not evasive.
 #
-#   1. `git add -A` right after every `ack` call, to neutralise
-#      Defect A (the phantom-dirty index) so it cannot confound THIS
-#      scenario. Defect A's dedicated reproduction is
-#      05_phantom_dirty_gate.sh.
-#
-#   2. An explicit `git checkout topic/<slug>` before `begin-cycle`,
-#      standing in for the worker session. This is not a workaround
-#      invented to dodge a bug — `tests/precommit_e2e.rs`'s own
-#      `setup_initialised` fixture does the identical checkout with an
-#      identical comment: "the runtime emulates this checkout step
-#      before spawning a cycle agent." A worker session's HEAD starts
-#      on `topic/<slug>`, never on `main`; PI and worker are different
-#      sessions, and `begin-cycle` is never invoked from `main` in
-#      production. This checkout is realistic, not evasive — it also
-#      happens to be *why* `begin-cycle` is reachable at all right
-#      after `ack`: `checkout_branch` (git_ops.rs) no-ops when HEAD is
-#      already on the target branch, short-circuiting BEFORE its own
-#      dirty-tree gate, so this is the one call shape where a phantom-
-#      dirty index (left on `main` by the PI's `ack`) does not block
-#      the worker. Staying on `main` and calling `begin-cycle` directly
-#      is exactly 05_phantom_dirty_gate.sh's reproduction instead.
+# `ack`'s commit step used to leave the on-disk git index holding each
+# PI file's pre-commit blob (Defect A), so `assert_clean` right after
+# `ack` below used to require a `git add -A` to neutralise it.
+# `ack_fix.md` fixed this by routing `ack`'s commit step through
+# `git_ops::commit_scoped`, which refreshes the on-disk index after
+# committing, so that workaround is gone. Defect A's dedicated
+# reproduction is 05_phantom_dirty_gate.sh.
 #
 # No manual `git commit` occurs anywhere in this scenario (the WORKLOG
 # edit is a plain file write; `finish-cycle` commits it via libgit2),
@@ -52,7 +45,6 @@ assert_clean "after init"
 
 run_umbod inbox --append "please prioritise the migration path" "$TOPIC"
 run_umbod ack "$TOPIC"
-git add -A  # neutralise Defect A — see header
 assert_clean "after PI ack #1"
 assert_all_pi_files_consistent "$TOPIC"
 
@@ -102,7 +94,6 @@ fi
 # --- PI session, again -----------------------------------------------------
 
 run_umbod ack "$TOPIC"
-git add -A  # neutralise Defect A — see header
 assert_clean "after PI ack #2"
 assert_all_pi_files_consistent "$TOPIC"
 

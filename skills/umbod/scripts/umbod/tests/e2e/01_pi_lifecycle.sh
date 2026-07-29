@@ -20,19 +20,14 @@
 # `ack` (which is where the PI's edits actually land on HEAD) and after
 # every subsequent command, all of which commit immediately.
 #
-# `umbod ack` is where Defect A actually fires (verified: even a bare
-# `init` + `ack` with no other PI activity leaves STATUS.md `MM`). To
-# keep this scenario decoupled from that defect, we do exactly what
-# 04_scope_discipline.sh's own reproduction recipe does to neutralise
-# Defect A so it "cannot confound" the scenario under test: `git add
-# -A` right after `ack`. This is not weakening the cleanliness
-# assertion — `assert_clean` still requires a byte-for-byte-honest
-# empty `git status --porcelain`, unconditionally. It is choosing where
-# the defect is exercised: here we route around it deliberately (as an
-# ordinary git command any PI could run) so this scenario tests
-# priority/pause/resume/close/reopen instead of re-litigating Defect A.
-# Once Defect A is fixed, this `git add -A` becomes a genuine no-op
-# (nothing to add) and the scenario is unaffected either way.
+# `umbod ack` used to leave the on-disk git index holding each PI
+# file's pre-commit blob (Defect A), so `git status` reported a
+# phantom `MM` right after `ack` even though the worktree was
+# byte-identical to the new HEAD. `ack_fix.md` fixed this by routing
+# `ack`'s commit step through `git_ops::commit_scoped`, which
+# refreshes the on-disk index after committing — so `assert_clean`
+# right after `ack` below is a real assertion, not a workaround. Defect
+# A's dedicated reproduction is `05_phantom_dirty_gate.sh`.
 
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -72,11 +67,7 @@ fi
 pass "after inbox: INBOX.md + QUESTIONS.md modified-not-committed, as designed"
 
 run_umbod ack "$TOPIC"
-# `ack` is where Defect A fires (unconditionally). Route around it —
-# see header comment — so the rest of this scenario tests what it
-# means to test.
-git add -A
-assert_clean "after ack (Defect A neutralised via git add -A; see header)"
+assert_clean "after ack"
 assert_all_pi_files_consistent "$TOPIC"
 
 run_umbod priority "$TOPIC" high

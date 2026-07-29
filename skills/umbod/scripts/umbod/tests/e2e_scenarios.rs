@@ -18,16 +18,19 @@
 //! code 1" does not tell you which command in a nine-step session
 //! actually broke.
 //!
-//! `04_scope_discipline` and `05_phantom_dirty_gate` are `#[ignore]`d:
-//! both are authored to FAIL against the current (unfixed) binary —
-//! that failure is the campaign's entry evidence for the two defects
-//! under test (see the scripts' own headers for the full reproduction
-//! and reasoning). Ignoring them keeps `cargo test` green for every
-//! other agent working in this tree concurrently, while the scripts
-//! themselves remain runnable by hand to observe the failure directly.
-//! Un-ignore each one from the migration leaf that lands its fix:
-//! `begin_cycle_scope_discipline.md` for `04_scope_discipline`,
-//! `ack_fix.md` for `05_phantom_dirty_gate`.
+//! `04_scope_discipline` is `#[ignore]`d: it is authored to FAIL
+//! against the current (unfixed) binary — that failure is the
+//! campaign's entry evidence for Defect B (see the script's own
+//! header for the full reproduction and reasoning). Ignoring it keeps
+//! `cargo test` green for every other agent working in this tree
+//! concurrently, while the script itself remains runnable by hand to
+//! observe the failure directly. Un-ignore it from the migration leaf
+//! that lands its fix: `begin_cycle_scope_discipline.md`.
+//!
+//! `05_phantom_dirty_gate` (Defect A) is no longer ignored:
+//! `ack_fix.md` landed the fix (`ack`'s commit step now routes through
+//! `git_ops::commit_scoped`, which refreshes the on-disk index after
+//! committing), so the scenario now passes.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -92,14 +95,11 @@ fn e2e_04_scope_discipline() {
     run_scenario("04_scope_discipline.sh");
 }
 
-/// Authored red: FAILS against the current binary (Defect A — see the
-/// script header). Ignored so `cargo test` stays green for concurrent
-/// agents; un-ignore once `ack_fix.md` lands the fix (`run_scenario`
-/// will then observe the script pass).
+/// Defect A (phantom-dirty index) fixed by `ack_fix.md`: `ack`'s
+/// commit step now routes through `git_ops::commit_scoped`, which
+/// refreshes the on-disk index after committing. This is the PI's
+/// reported symptom, executed directly against the real binary.
 #[test]
-#[ignore = "authored red: Defect A (phantom-dirty index) — expected to fail \
-            until ack_fix.md lands; run by hand with \
-            `bash tests/e2e/05_phantom_dirty_gate.sh target/release/umbod`"]
 fn e2e_05_phantom_dirty_gate() {
     run_scenario("05_phantom_dirty_gate.sh");
 }
