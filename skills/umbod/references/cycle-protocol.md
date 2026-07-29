@@ -209,8 +209,15 @@ and content-hashing it, immutable cycle file writes for the rest of
 update via `dirtree-rdm`, final commit, and `cycle/<topic>/NNN` tag (see
 `git-discipline.md`). The LLM does not stage, commit, or tag by hand.
 
-`finish-cycle` does not change the current checkout: it leaves HEAD on
-`topic/<slug>` as `begin-cycle` placed it. End-of-topic close
+After the merge-back lands, `finish-cycle` checks the PI working branch
+back out as its final step — best-effort: a dirty tracked working tree,
+or any other checkout failure, only produces one `umbod: warning:` line
+naming the branch HEAD was left on, and the command still exits 0, since
+the cycle is already complete on the PI working branch by that point. On
+the merge-conflict path nothing is realigned: HEAD stays on
+`topic/<slug>` exactly where `begin-cycle` left it, until the PI resolves
+the conflict on the PI working branch and re-runs `umbod finish-cycle`.
+End-of-topic close
 (`umbod close`) merges `topic/<slug>` `--no-ff` into the PI working branch (default `main`; configurable via `umbod.pi.branch`) and ends the
 branch's life (see `git-discipline.md` §2).
 

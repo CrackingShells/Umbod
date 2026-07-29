@@ -39,7 +39,8 @@ per-repo pattern for agent identity. The setting governs:
 - **`umbod init`**: scaffolds the topic files on the PI working branch and
   cuts `topic/<slug>` from it.
 - **Cycle-boundary merges**: `begin-cycle` syncs `<pi-branch> → topic/<slug>`;
-  `finish-cycle` merges `topic/<slug> → <pi-branch>`.
+  `finish-cycle` merges `topic/<slug> → <pi-branch>` and, as its final step,
+  checks the PI working branch back out (best-effort).
 
 ## Contents
 
@@ -1025,7 +1026,13 @@ emits the boundary commit `chore(<slug>): close cycle-NNN`; tags
 (`git_ops::merge_no_ff` with the fast-forward path disabled) so every
 closed cycle — regardless of outcome (`open`, `proposed-resolution`,
 `blocked-on-questions`, `escalated`) — folds into the PI working branch
-as one inspectable merge commit. The LLM does not stage
+as one inspectable merge commit. As its final step, finish-cycle then
+checks the PI working branch back out — best-effort: a dirty tracked
+working tree, a branch that fails to resolve, or a failed checkout for
+any other reason is not treated as a command failure. Instead finish-cycle
+emits one `umbod: warning:` line naming the branch HEAD was left on and
+still exits 0, because the cycle is already complete by that point (the
+close commit, tag, and merge-back have all landed). The LLM does not stage
 the boundary commit by hand — but it MUST commit its own intra-cycle
 work before invoking this command (the L3 gate refuses otherwise).
 The agent must also dispatch the verifier sub-agent (per
@@ -1034,7 +1041,9 @@ The agent must also dispatch the verifier sub-agent (per
 **Re-run semantic** (conflict recovery). When the topic-to-PI-working-branch
 merge-back step refuses on a content conflict the helper cannot
 auto-resolve, the close commit + cycle tag remain on
-`topic/<slug>` but the PI working branch is untouched. After the PI resolves
+`topic/<slug>` but the PI working branch is untouched. HEAD is untouched too: it stays on `topic/<slug>` exactly where
+`begin-cycle` left it, since the realignment described above only runs on
+a successful merge-back and this path is not one. After the PI resolves
 the conflict on the PI working branch (typically by a manual merge of
 `topic/<slug>` with hand-picked content), re-running `umbod finish-cycle`
 with the same arguments detects the prior close commit + tag and skips the
@@ -1061,7 +1070,10 @@ retry. The cycle tag pointer is never re-stamped.
 **Exit codes**:
 - 0: cycle finalized; tag pushed (unless `--no-tag`); merge-back to
   the PI working branch committed (or was a no-op when the PI working
-  branch already saw the cycle).
+  branch already saw the cycle); HEAD checked back out onto the PI
+  working branch, best-effort — a blocked or failed checkout only
+  emits a stderr warning naming where HEAD was left, it does not
+  change this exit code.
 - 3 (`E_CONFLICT`): the boundary commit raced another writer, OR the
   cycle-boundary topic-back-to-PI-working-branch merge-back refused on a
   content conflict. In the latter case the close commit + cycle tag remain
