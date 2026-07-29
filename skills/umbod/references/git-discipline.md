@@ -84,6 +84,7 @@ Responsibility split:
 | Create `topic/<slug>` branch off the PI working branch | `umbod init` |
 | Scaffold `__threads__/<slug>/` on the PI working branch and commit it | `umbod init` |
 | Check out `topic/<slug>` at begin-cycle (if not already there) | `umbod begin-cycle` |
+| Check the PI working branch back out after the merge-back, best-effort (warns and continues rather than failing the command if blocked) | `umbod finish-cycle` |
 | Merge `topic/<slug>` `--no-ff` into the PI working branch at close | `umbod close` |
 | Delete the topic branch when fully merged | `umbod close` |
 
@@ -227,7 +228,7 @@ sequenceDiagram
     Worker->>Worker: umbod begin-cycle (merge main into topic)
     Worker->>Worker: cycle work + commits
     Worker->>Worker: umbod finish-cycle (close commit + tag, merge topic back to main)
-    PI->>PI: git checkout main; cycle visible as merge
+    Worker->>Worker: finish-cycle checks main back out (best-effort); cycle visible as merge
 ```
 
 ## 5. Hidden snapshot refs
