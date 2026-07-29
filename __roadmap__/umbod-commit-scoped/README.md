@@ -29,7 +29,7 @@ One `git_ops::commit_scoped` primitive owns both scope discipline and on-disk in
 ```mermaid
 graph TD
     commit_scoped_helper[Scoped-commit primitive in git_ops]:::done
-    tests_common_foundation[Shared test fixtures and cleanliness assertion]:::planned
+    tests_common_foundation[Shared test fixtures and cleanliness assertion]:::done
     migrations[Call-site migrations]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -42,7 +42,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `commit_scoped_helper.md` | 📄 Leaf Task | ✅ Done |
-| `tests_common_foundation.md` | 📄 Leaf Task | ⬜ Planned |
+| `tests_common_foundation.md` | 📄 Leaf Task | ✅ Done |
 | `migrations/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
