@@ -17,6 +17,8 @@
 //! - malformed QUESTIONS.md → SchemaInvalid (E_SCHEMA);
 //! - --overwrite + --append clap conflict → caught at CLI level.
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 
@@ -25,7 +27,7 @@ use serde_json::Value;
 use tempfile::tempdir;
 use umbod::cli::OutputMode;
 use umbod::commands::shared::questions::run_questions_to;
-use umbod::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
+use umbod::state::TopicState;
 use umbod::ux::color::ColorConfig;
 use umbod::ux::error::UmbodError;
 
@@ -58,23 +60,11 @@ fn make_handoff(
     fs::write(dir.join("ARTIFACTS.md"), "art\n").unwrap();
 }
 
-fn default_status(slug: &str, state: TopicState) -> StatusFrontmatter {
-    StatusFrontmatter {
-        topic: slug.to_owned(),
-        state,
-        priority: Priority::Normal,
-        review_cadence: ReviewCadence::PerCycle,
-        stall_threshold: 3,
-        escalation_reason: None,
-        proposed_resolution: false,
-    }
-}
-
 /// Lay out a synthetic topic with a custom QUESTIONS.md body.
 fn make_topic_with_questions(root: &Path, slug: &str, state: TopicState, questions_md: &str) {
     let topic_dir = root.join("__threads__").join(slug);
     fs::create_dir_all(&topic_dir).unwrap();
-    let yaml = serde_yaml::to_string(&default_status(slug, state)).unwrap();
+    let yaml = serde_yaml::to_string(&common::default_status(slug, state)).unwrap();
     fs::write(
         topic_dir.join("STATUS.md"),
         format!("---\n{yaml}---\n{slug}: synthetic test topic.\n"),

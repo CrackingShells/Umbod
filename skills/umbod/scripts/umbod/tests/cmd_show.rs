@@ -11,10 +11,11 @@
 //! modes (JSON, human, LLM) derive from `ShowView`; human and LLM
 //! output go through the shared renderers.
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 
-use git2::Repository;
 use tempfile::tempdir;
 use umbod::cli::OutputMode;
 use umbod::commands::llm::inbox_ack::entry_digest;
@@ -22,44 +23,17 @@ use umbod::commands::pi::show::run_show_to;
 use umbod::topics::{append_inbox, enumerate_topics};
 use umbod::ux::color::ColorConfig;
 
-/// Init a tempdir as a git repo with a single `main` commit so
-/// `enumerate_topics` and downstream commands have a real repo to
-/// resolve against. Mirrors the helper in `cmd_wake_diff.rs` but
-/// kept local so this file is self-contained.
-fn init_repo_with_main_commit(dir: &Path) -> Repository {
-    let repo = Repository::init(dir).expect("init");
-    {
-        let mut cfg = repo.config().expect("config");
-        cfg.set_str("user.name", "umbod-test").unwrap();
-        cfg.set_str("user.email", "umbod-test@invalid.local").unwrap();
-    }
-    fs::write(dir.join("README.md"), "init\n").unwrap();
-    {
-        let mut idx = repo.index().expect("index");
-        idx.add_path(Path::new("README.md")).unwrap();
-        idx.write().unwrap();
-        let tree_oid = idx.write_tree().unwrap();
-        let tree = repo.find_tree(tree_oid).unwrap();
-        let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
-        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[]).unwrap();
-    }
-    let current_name: Option<String> = {
-        let head = repo.head().unwrap();
-        head.shorthand().map(str::to_owned)
-    };
-    if let Some(name) = current_name {
-        if name != "main" {
-            let mut branch = repo.find_branch(&name, git2::BranchType::Local).unwrap();
-            branch.rename("main", false).unwrap();
-            repo.set_head("refs/heads/main").unwrap();
-        }
-    }
-    repo
-}
-
 /// Scaffold a topic at `<project>/__threads__/<slug>/` with the
 /// canonical four PI files. Mirrors `cmd_wake_diff.rs` for
 /// cross-test consistency.
+///
+/// NOT moved to `tests/common`: deliberately leaves the scaffold
+/// UNCOMMITTED (no git object touched) because this suite's tests are
+/// about dirty-tree behaviour. Byte-identical to `cmd_wake_diff.rs`'s
+/// and `cmd_begin_cycle.rs`'s copies, but the wider `scaffold_topic_*`
+/// family across the suite has 3+ incompatible signatures (some commit,
+/// some take extra cadence/threshold params, one delegates to
+/// production `run_init_as`), so the family as a whole stays put.
 fn scaffold_topic_in_main(main_root: &Path, slug: &str) {
     let topic_dir = main_root.join("__threads__").join(slug);
     fs::create_dir_all(&topic_dir).unwrap();
@@ -97,7 +71,7 @@ fn topic_with_two_inbox_entries(dir: &Path, slug: &str) {
 #[test]
 fn show_json_includes_inbox_entries_with_ids() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
     topic_with_two_inbox_entries(dir.path(), "alpha");
 
     let mut buf: Vec<u8> = Vec::new();
@@ -147,7 +121,7 @@ fn show_json_includes_inbox_entries_with_ids() {
 #[test]
 fn show_human_includes_short_inbox_ids() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
     topic_with_two_inbox_entries(dir.path(), "alpha");
 
     let mut buf: Vec<u8> = Vec::new();
@@ -198,7 +172,7 @@ fn show_human_includes_short_inbox_ids() {
 #[test]
 fn show_human_section_headings_present() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "beta");
 
     let mut buf: Vec<u8> = Vec::new();
@@ -221,7 +195,7 @@ fn show_human_renders_blocked_for_open_hard_question() {
     // `active` topic on disk with an open *hard* question must still
     // render as blocked, derived at render time.
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "gamma");
     fs::write(
         dir.path()
@@ -258,7 +232,7 @@ fn show_json_frontmatter_state_stays_persisted_when_blocked_derived() {
     // state (a machine-readable contract); the derived-blocked overlay
     // is a render-time-only cue and must not perturb it.
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "delta");
     fs::write(
         dir.path()
@@ -284,7 +258,7 @@ fn show_json_frontmatter_state_stays_persisted_when_blocked_derived() {
 #[test]
 fn show_llm_mode_is_uncoloured_and_has_topic_and_sections() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
     // Add a question so we can check it surfaces in LLM output.
     scaffold_topic_in_main(dir.path(), "llm-test");
     fs::write(

@@ -8,18 +8,13 @@
 //! Each test spawns the `umbod` binary Cargo builds for this test run
 //! (`CARGO_BIN_EXE_umbod`), so `cargo test` is self-contained.
 
-use std::path::PathBuf;
-use std::process::Command;
+mod common;
 
-/// Return the path to the `umbod` binary under test, via Cargo's
-/// `CARGO_BIN_EXE_umbod` (the freshly-built binary for the current profile).
-fn umbod_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_umbod"))
-}
+use std::process::Command;
 
 /// Invoke `umbod <args...>` and return (exit-success, stdout-len).
 fn run(args: &[&str]) -> (bool, usize) {
-    let output = Command::new(umbod_bin())
+    let output = Command::new(common::umbod_bin())
         .args(args)
         .output()
         .expect("failed to spawn umbod binary; run `cargo build --release` first");

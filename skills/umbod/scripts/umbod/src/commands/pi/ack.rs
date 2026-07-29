@@ -24,8 +24,28 @@
 //!    second ack on the resulting `pi-reviewed` topic is a no-op on state
 //!    and, when no PI files differ from `HEAD`, makes no commit. Unrelated
 //!    staged or unstaged changes elsewhere in the working tree are left
-//!    alone — the commit step stages only the four PI files via
-//!    `index.add_path`, never `add_all`.
+//!    alone — [`crate::git_ops::commit_scoped`] builds the commit tree
+//!    from a fresh scratch index seeded from `HEAD`, so content the PI
+//!    happened to have `git add`-ed for some other path is never seeded
+//!    into it and cannot ride into the pi-ack commit.
+//!
+//! ### Index-consistency guarantee
+//!
+//! The commit step is a thin wrapper over
+//! [`crate::git_ops::commit_scoped`], which — unlike a hand-rolled
+//! scratch-index commit — refreshes the repository's on-disk index for
+//! exactly the PI files it just committed. This is not cosmetic: a
+//! commit created via libgit2's `Repository::commit` alone (the
+//! shape this handler used before migrating onto `commit_scoped`)
+//! leaves the on-disk index pointing at each file's PRE-commit blob,
+//! so `git status` reports a phantom `MM` on files that are actually
+//! byte-identical to the new `HEAD`. That phantom dirt trips
+//! `checkout_branch`'s dirty-tree gate on the very next `begin-cycle`,
+//! and the gate's own "commit or stash" recovery hint is
+//! undischargeable in that state — there is genuinely nothing to
+//! commit, and `git add -A && git commit` reports exactly that.
+//! Routing through `commit_scoped` is what makes the repository
+//! actually clean after `ack`, not just apparently committed.
 //!
 //! Refusal rules (mirrors the leaf spec):
 //! - `paused` and `closed` topics require explicit `umbod resume` /
@@ -47,14 +67,13 @@
 //! was already on disk), so the auto-flip classifier's filesystem-
 //! based view remains identical before and after.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context as _, Result};
 use git2::{Repository, Status};
 use serde_json::{json, Value};
 
-use crate::commits::{format_message, CommitType};
+use crate::commits::CommitType;
 use crate::identity::AuthorOverride;
 use crate::state::{
     can_transition, parse_status, reset_stall_counter, write_status, TopicState, Trigger,
@@ -258,96 +277,39 @@ fn commit_pending_pi_edits(repo: &Repository, topic: &str, author: Option<&Autho
         return Ok(CommitOutcome::NoChanges);
     }
 
-    // Build the commit tree by starting from HEAD's tree and
-    // overlaying ONLY the four PI files' working-tree contents. Using
-    // a scratch in-memory `git2::Index` (rather than mutating the
-    // repo's on-disk index) is what gives the ack-commit its "scope
-    // discipline": any other staged changes in the user's index —
-    // e.g. an unrelated `draft.md` already `git add`-ed — are simply
-    // not seeded into our scratch index, so they cannot leak into
-    // the commit's tree. The user's on-disk index file is left
-    // completely untouched; a subsequent manual `git commit` will
-    // still see those staged changes ready to go.
-    //
-    // libgit2's `Index::add_path` resolves the input path against
-    // the index's workdir, which a fresh `Index::new()` does not
-    // have. To stage by content without that ambiguity we go via
-    // `repo.blob(...)` (writes a blob into the repo's odb) and then
-    // construct an `IndexEntry` manually. The repo's `blob` API
-    // takes the bytes directly, so we do not depend on the index
-    // knowing where the workdir lives.
-    let head_tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
-    let mut scratch = git2::Index::new().context("failed to create scratch index")?;
-    if let Some(tree) = &head_tree {
-        scratch
-            .read_tree(tree)
-            .context("failed to seed scratch index from HEAD tree")?;
-    }
-    let workdir = repo
-        .workdir()
-        .ok_or_else(|| anyhow!("repository has no workdir; cannot read PI files"))?;
-    for (_stem, rel) in &pending {
-        let abs = workdir.join(rel);
-        let bytes = fs::read(&abs)
-            .with_context(|| format!("failed to read `{}`", abs.display()))?;
-        let blob_oid = repo
-            .blob(&bytes)
-            .with_context(|| format!("failed to write blob for `{}`", rel.display()))?;
-        // BORROW: `rel.to_string_lossy()` allocates only when the
-        // path contains non-UTF-8 bytes (never the case under
-        // `__threads__/<slug>/<NAME>.md`); the resulting `Cow` is
-        // consumed immediately into the entry's owned byte vec.
-        let path_str = rel.to_string_lossy();
-        // CAST: blob length on a sane filesystem fits in `u32`
-        // (PI files are short markdown). A >4 GiB INTENT.md would
-        // imply a bug elsewhere; truncation here would silently
-        // mismatch the index entry's `file_size` against the blob.
-        #[allow(clippy::cast_possible_truncation)]
-        let file_size = bytes.len() as u32;
-        let entry = git2::IndexEntry {
-            ctime: git2::IndexTime::new(0, 0),
-            mtime: git2::IndexTime::new(0, 0),
-            dev: 0,
-            ino: 0,
-            // EXPLICIT: `0o100_644` is the canonical git mode for a
-            // regular non-executable file blob.
-            mode: 0o100_644,
-            uid: 0,
-            gid: 0,
-            file_size,
-            id: blob_oid,
-            flags: 0,
-            flags_extended: 0,
-            path: path_str.as_bytes().to_vec(),
-        };
-        scratch
-            .add(&entry)
-            .with_context(|| format!("failed to stage `{}` in scratch index", rel.display()))?;
-    }
-    let tree_oid = scratch
-        .write_tree_to(repo)
-        .context("failed to write tree from scratch index")?;
-    let tree = repo.find_tree(tree_oid).context("failed to look up tree")?;
-
     // Attribute the pi-ack commit to the PI's git identity (`user.*`),
     // falling back to the synthetic `umbod` identity when unset. Mirrors
     // `commands::pi::init`.
     let sig = crate::identity::pi_signature(repo, author)?;
 
-    let parent_commit = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
-    let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();
-
     let stems: Vec<&'static str> = pending.iter().map(|(s, _)| *s).collect();
     let summary = build_ack_summary(&stems);
-    let message = format_message(CommitType::PiAck, topic, &summary);
-    let oid = repo
-        .commit(Some("HEAD"), &sig, &sig, &message, &tree, &parents)
-        .context("failed to create pi-ack commit")?;
+    let paths: Vec<PathBuf> = pending.into_iter().map(|(_stem, rel)| rel).collect();
 
-    Ok(CommitOutcome::Committed {
-        sha: oid.to_string(),
-        files: stems,
-    })
+    // `commit_scoped` owns both the tree-building (scratch index
+    // seeded from HEAD, overlaying only `paths` — the scope
+    // discipline the previous inline implementation also had) AND the
+    // post-commit on-disk index refresh the previous implementation
+    // was missing. `paths` is non-empty here (checked above), so
+    // `Ok(None)` cannot occur; the branch is belt-and-braces should
+    // that invariant ever change.
+    let oid = crate::git_ops::commit_scoped(
+        repo,
+        &paths,
+        &sig,
+        CommitType::PiAck,
+        topic,
+        &summary,
+    )
+    .context("failed to create pi-ack commit")?;
+
+    match oid {
+        Some(oid) => Ok(CommitOutcome::Committed {
+            sha: oid.to_string(),
+            files: stems,
+        }),
+        None => Ok(CommitOutcome::NoChanges),
+    }
 }
 
 /// Test whether a [`git2::Status`] flag set indicates a change worth

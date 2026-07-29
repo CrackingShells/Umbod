@@ -16,9 +16,10 @@
 //! that does not yet enforce the precondition (Step 1 of the leaf) and
 //! flip to passing once `assert_head_on_main` is wired in (Step 3).
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use git2::Repository;
 use tempfile::tempdir;
@@ -42,53 +43,6 @@ use umbod::ux::error::UmbodError;
 
 const TOPIC: &str = "demo";
 
-/// Initialise a fresh git repository with a single `main`-branch commit.
-///
-/// Mirrors the helper in `cmd_priority.rs` — set a deterministic
-/// user.name/user.email so libgit2 commits succeed inside the temp
-/// directory regardless of host git config, then rename the initial
-/// branch to `main` if libgit2's default differs.
-fn init_repo_with_main_commit(dir: &Path) -> Repository {
-    let repo = Repository::init(dir).expect("init");
-    {
-        let mut cfg = repo.config().expect("config");
-        cfg.set_str("user.name", "umbod-test").unwrap();
-        cfg.set_str("user.email", "umbod-test@invalid.local").unwrap();
-    }
-    fs::write(dir.join("README.md"), "init\n").unwrap();
-    {
-        let mut idx = repo.index().expect("index");
-        idx.add_path(Path::new("README.md")).unwrap();
-        idx.write().unwrap();
-        let tree_oid = idx.write_tree().unwrap();
-        let tree = repo.find_tree(tree_oid).unwrap();
-        let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
-        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[]).unwrap();
-    }
-    let current_name: Option<String> = {
-        let head = repo.head().unwrap();
-        head.shorthand().map(str::to_owned)
-    };
-    if let Some(name) = current_name {
-        if name != "main" {
-            let mut branch = repo.find_branch(&name, git2::BranchType::Local).unwrap();
-            branch.rename("main", false).unwrap();
-            repo.set_head("refs/heads/main").unwrap();
-        }
-    }
-    repo
-}
-
-/// `true` when the `git` CLI is available on `PATH`.
-///
-/// Some PI handlers (e.g. `ack`'s commit step) probe the working tree
-/// via libgit2 and do not need the CLI, but a few fixtures shell out
-/// to `git` indirectly. We mirror the skip-pattern used by other test
-/// files so CI on minimal containers without `git` does not fail.
-fn git_cli_available() -> bool {
-    Command::new("git").arg("--version").output().is_ok()
-}
-
 /// Scaffold a topic via `umbod init` then check `HEAD` out at
 /// `topic/<slug>`. Returns `(tempdir, project_root)`.
 ///
@@ -99,12 +53,12 @@ fn git_cli_available() -> bool {
 /// `topic/<slug>` so each invocation triggers the refusal that the
 /// tests below assert.
 fn setup_topic_on_branch(slug: &str) -> Option<(tempfile::TempDir, PathBuf)> {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return None;
     }
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
     run_init(slug, dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("init");
     checkout_topic_branch(dir.path(), slug);
     let project_root = dir.path().to_path_buf();
@@ -113,6 +67,13 @@ fn setup_topic_on_branch(slug: &str) -> Option<(tempfile::TempDir, PathBuf)> {
 
 /// Set `HEAD` to `refs/heads/topic/<slug>` and force-checkout that ref's
 /// tree. Mirrors `git checkout topic/<slug>` without shelling out.
+///
+/// NOT moved to `tests/common`: `checkout_topic_branch` has 3
+/// incompatible signatures across the suite — this `(Path, slug)`
+/// HEAD-set-and-checkout form, a `(Repository, slug)` branch-ensure
+/// form used by most other files, and a `(Path)`-only variant using a
+/// module-level `TOPIC` const (`commit_format.rs`, `roadmap_integration.rs`)
+/// — so the family stays put rather than partially consolidating.
 fn checkout_topic_branch(project_root: &Path, slug: &str) {
     let repo = Repository::open(project_root).expect("open project repo");
     let branch_ref = format!("refs/heads/topic/{slug}");
@@ -248,12 +209,12 @@ fn create_and_checkout_branch(dir: &Path, branch: &str) {
 /// - HEAD on `main` → returns `Err(UmbodError::Refused)` naming `dev`.
 #[test]
 fn gate_honors_configured_branch() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
 
     // Scaffold a topic on `main` so the PI files exist.
     run_init(
@@ -332,12 +293,12 @@ fn gate_honors_configured_branch() {
 /// - HEAD on `topic/<slug>` → refused, diagnostic names `main`.
 #[test]
 fn gate_defaults_to_main_when_unset() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
 
     run_init(
         "default-topic",
@@ -420,12 +381,12 @@ fn author_worklog(dir: &Path, slug: &str, cycle_n: u32) {
 /// `gate_defaults_to_main_when_unset` above.
 #[test]
 fn gated_command_succeeds_immediately_after_finish_cycle() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
 
     run_init(
         "cycle-topic",
@@ -471,6 +432,14 @@ fn gated_command_succeeds_immediately_after_finish_cycle() {
         no_tag: false,
     };
     run_finish_cycle(&args, dir.path()).expect("finish-cycle must succeed");
+
+    // Assert cleanliness BEFORE the gated command below, separating
+    // "the repository is genuinely clean" from "the gate happened not
+    // to trip" — two different facts the original assertion below
+    // conflates. `run_init` plants the `.umbod/` gitignore rule, so the
+    // untracked-inclusive form is valid.
+    let repo = Repository::open(dir.path()).unwrap();
+    common::assert_repo_clean_untracked(&repo, "gated_command_succeeds_immediately_after_finish_cycle");
 
     // No manual `git checkout` here — this is the point of the test.
     // `finish-cycle`'s merge-back must already have realigned HEAD onto

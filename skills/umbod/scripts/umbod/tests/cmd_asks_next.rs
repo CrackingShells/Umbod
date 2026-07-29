@@ -5,6 +5,8 @@
 //! (digest) mode — the identical render path that replaced `umbod asks` in the
 //! Step 1 consolidation. The four `next` tests are unchanged.
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 
@@ -13,10 +15,14 @@ use tempfile::tempdir;
 use umbod::cli::OutputMode;
 use umbod::commands::pi::next::run_next_to;
 use umbod::commands::shared::questions::run_questions_to;
-use umbod::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
+use umbod::state::{Priority, StatusFrontmatter, TopicState};
 use umbod::ux::color::ColorConfig;
 
 /// Lay out a synthetic topic at `<root>/__threads__/<slug>/`.
+/// NOT moved to `tests/common`: `STATUS.md`/`INTENT.md` seed content
+/// differs from the other `make_topic` copies -- a real divergence, not
+/// cosmetic -- so the family as a whole stays put. See `cmd_ack.rs`'s
+/// copy for the one pair that IS byte-identical.
 fn make_topic(root: &Path, slug: &str, fm: &StatusFrontmatter) {
     let topic_dir = root.join("__threads__").join(slug);
     fs::create_dir_all(&topic_dir).unwrap();
@@ -60,18 +66,6 @@ fn make_handoff(
     fs::write(dir.join("ARTIFACTS.md"), "art\n").unwrap();
 }
 
-fn default_status(slug: &str, state: TopicState) -> StatusFrontmatter {
-    StatusFrontmatter {
-        topic: slug.to_owned(),
-        state,
-        priority: Priority::Normal,
-        review_cadence: ReviewCadence::PerCycle,
-        stall_threshold: 3,
-        escalation_reason: None,
-        proposed_resolution: false,
-    }
-}
-
 /// Drive the digest path: no filters set → digest mode.
 fn run_digest_str(root: &Path, json: bool) -> String {
     let mode = if json { OutputMode::Json } else { OutputMode::Human };
@@ -110,7 +104,7 @@ fn run_next_str(root: &Path, explain: bool, json: bool) -> String {
 #[test]
 fn cmd_asks_aggregates_open_questions_and_next_decision() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), "alpha", &default_status("alpha", TopicState::Active));
+    make_topic(dir.path(), "alpha", &common::default_status("alpha", TopicState::Active));
     fs::write(
         dir.path().join("__threads__").join("alpha").join("QUESTIONS.md"),
         "# Questions\n\n## Q-001 What dataset?\n*answer:*\n\n",
@@ -142,7 +136,7 @@ fn cmd_asks_surfaces_stalled_reminder() {
     make_topic(
         dir.path(),
         "stuck",
-        &default_status("stuck", TopicState::Stalled),
+        &common::default_status("stuck", TopicState::Stalled),
     );
 
     let raw = run_digest_str(dir.path(), true);
@@ -157,8 +151,8 @@ fn cmd_asks_surfaces_stalled_reminder() {
 #[test]
 fn cmd_asks_human_lists_topic_headers() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), "alpha", &default_status("alpha", TopicState::Active));
-    make_topic(dir.path(), "beta", &default_status("beta", TopicState::Blocked));
+    make_topic(dir.path(), "alpha", &common::default_status("alpha", TopicState::Active));
+    make_topic(dir.path(), "beta", &common::default_status("beta", TopicState::Blocked));
 
     let buf = run_digest_str(dir.path(), false);
     // Section title format: "{slug} [{state}]" — rendered as an h2 heading
@@ -180,8 +174,8 @@ fn cmd_asks_human_lists_topic_headers() {
 #[test]
 fn cmd_next_picks_high_priority_over_normal() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), "low-prio", &default_status("low-prio", TopicState::Active));
-    let mut high = default_status("urgent", TopicState::Active);
+    make_topic(dir.path(), "low-prio", &common::default_status("low-prio", TopicState::Active));
+    let mut high = common::default_status("urgent", TopicState::Active);
     high.priority = Priority::High;
     make_topic(dir.path(), "urgent", &high);
 
@@ -193,8 +187,8 @@ fn cmd_next_picks_high_priority_over_normal() {
 #[test]
 fn cmd_next_returns_null_winner_when_no_active_topics() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), "paused", &default_status("paused", TopicState::Paused));
-    make_topic(dir.path(), "stalled", &default_status("stalled", TopicState::Stalled));
+    make_topic(dir.path(), "paused", &common::default_status("paused", TopicState::Paused));
+    make_topic(dir.path(), "stalled", &common::default_status("stalled", TopicState::Stalled));
 
     let raw = run_next_str(dir.path(), false, true);
     let parsed: Value = serde_json::from_str(&raw).unwrap();
@@ -204,8 +198,8 @@ fn cmd_next_returns_null_winner_when_no_active_topics() {
 #[test]
 fn cmd_next_explain_mode_includes_trace() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), "alpha", &default_status("alpha", TopicState::Active));
-    make_topic(dir.path(), "beta", &default_status("beta", TopicState::Paused));
+    make_topic(dir.path(), "alpha", &common::default_status("alpha", TopicState::Active));
+    make_topic(dir.path(), "beta", &common::default_status("beta", TopicState::Paused));
 
     let raw = run_next_str(dir.path(), true, true);
     let parsed: Value = serde_json::from_str(&raw).unwrap();
@@ -220,7 +214,7 @@ fn cmd_next_explain_mode_includes_trace() {
 #[test]
 fn cmd_next_does_not_mutate_state() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), "alpha", &default_status("alpha", TopicState::Active));
+    make_topic(dir.path(), "alpha", &common::default_status("alpha", TopicState::Active));
 
     // Snapshot STATUS bytes before...
     let status_path = dir.path().join("__threads__").join("alpha").join("STATUS.md");
@@ -233,7 +227,7 @@ fn cmd_next_does_not_mutate_state() {
 #[test]
 fn cmd_next_explain_human_mode_renders_trace_section() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), "alpha", &default_status("alpha", TopicState::Active));
+    make_topic(dir.path(), "alpha", &common::default_status("alpha", TopicState::Active));
     let buf = run_next_str(dir.path(), true, false);
     assert!(buf.contains("ranking trace"));
     assert!(buf.contains("- alpha"));
@@ -243,7 +237,7 @@ fn cmd_next_explain_human_mode_renders_trace_section() {
 #[test]
 fn cmd_next_llm_mode_is_terse_and_uncoloured() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), "alpha", &default_status("alpha", TopicState::Active));
+    make_topic(dir.path(), "alpha", &common::default_status("alpha", TopicState::Active));
 
     let mut buf: Vec<u8> = Vec::new();
     run_next_to(

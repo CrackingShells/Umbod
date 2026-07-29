@@ -11,6 +11,8 @@
 //! spec: the pure [`select_next_topic`] ranking pipeline and the
 //! `umbod next` command surface ([`run_next_to`]).
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 
@@ -19,28 +21,20 @@ use tempfile::tempdir;
 use umbod::cli::OutputMode;
 use umbod::commands::pi::ack::run_ack;
 use umbod::commands::pi::next::run_next_to;
-use umbod::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
+use umbod::state::{StatusFrontmatter, TopicState};
 use umbod::topics::{enumerate_topics, select_next_topic, CycleClock, Topic};
 use umbod::ux::color::ColorConfig;
 
 // --- fixtures ----------------------------------------------------------------
 
-fn default_status(slug: &str, state: TopicState) -> StatusFrontmatter {
-    StatusFrontmatter {
-        topic: slug.to_owned(),
-        state,
-        priority: Priority::Normal,
-        review_cadence: ReviewCadence::PerCycle,
-        stall_threshold: 3,
-        escalation_reason: None,
-        proposed_resolution: false,
-    }
-}
-
 /// Lay out a synthetic topic at `<root>/__threads__/<slug>/` plus a
 /// `cycles/cycle-001/` directory (so a resolution-shaped edit has a
 /// baseline cycle to be classified against, mirroring real topics that
 /// have completed at least one cycle before landing in `needs-pi-review`).
+/// NOT moved to `tests/common`: byte-identical to `cmd_ack.rs`'s copy
+/// -- see that file's doc comment for why even this identical pair is
+/// left in place rather than partially consolidating the 8-copy
+/// `make_topic` family.
 fn make_topic(root: &Path, slug: &str, fm: &StatusFrontmatter) {
     let topic_dir = root.join("__threads__").join(slug);
     fs::create_dir_all(topic_dir.join("cycles").join("cycle-001")).unwrap();
@@ -100,7 +94,7 @@ fn run_next_json(root: &Path) -> Value {
 #[test]
 fn selection_semantics_needs_pi_review_excluded_via_select_next_topic_until_ack() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), "alpha", &default_status("alpha", TopicState::NeedsPiReview));
+    make_topic(dir.path(), "alpha", &common::default_status("alpha", TopicState::NeedsPiReview));
     write_resolution_shaped_edit(dir.path(), "alpha");
 
     let topics = enumerate_topics(dir.path()).unwrap();
@@ -122,7 +116,7 @@ fn selection_semantics_needs_pi_review_excluded_via_select_next_topic_until_ack(
 #[test]
 fn selection_semantics_needs_pi_review_excluded_via_umbod_next_until_ack() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), "alpha", &default_status("alpha", TopicState::NeedsPiReview));
+    make_topic(dir.path(), "alpha", &common::default_status("alpha", TopicState::NeedsPiReview));
     write_resolution_shaped_edit(dir.path(), "alpha");
 
     let before = run_next_json(dir.path());
@@ -148,9 +142,9 @@ fn selection_semantics_needs_pi_review_excluded_via_umbod_next_until_ack() {
 #[test]
 fn selection_semantics_open_hard_question_excludes_via_select_next_topic() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), "blocked-ish", &default_status("blocked-ish", TopicState::Active));
+    make_topic(dir.path(), "blocked-ish", &common::default_status("blocked-ish", TopicState::Active));
     write_open_hard_question(dir.path(), "blocked-ish");
-    make_topic(dir.path(), "clear", &default_status("clear", TopicState::Active));
+    make_topic(dir.path(), "clear", &common::default_status("clear", TopicState::Active));
 
     let topics = enumerate_topics(dir.path()).unwrap();
     let clock = StubClock;
@@ -165,9 +159,9 @@ fn selection_semantics_open_hard_question_excludes_via_select_next_topic() {
 #[test]
 fn selection_semantics_open_hard_question_excludes_via_umbod_next() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), "blocked-ish", &default_status("blocked-ish", TopicState::PiReviewed));
+    make_topic(dir.path(), "blocked-ish", &common::default_status("blocked-ish", TopicState::PiReviewed));
     write_open_hard_question(dir.path(), "blocked-ish");
-    make_topic(dir.path(), "clear", &default_status("clear", TopicState::Active));
+    make_topic(dir.path(), "clear", &common::default_status("clear", TopicState::Active));
 
     let mut buf: Vec<u8> = Vec::new();
     run_next_to(

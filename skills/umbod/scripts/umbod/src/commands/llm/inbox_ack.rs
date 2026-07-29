@@ -86,7 +86,7 @@ use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
 use crate::cli::OutputMode;
-use crate::commits::{format_message, CommitType};
+use crate::commits::CommitType;
 use crate::cycles::{cycle_dir_path, latest_cycle, next_cycle_number};
 use crate::identity::AuthorOverride;
 use crate::topics::{enumerate_topics, Topic};
@@ -575,25 +575,27 @@ fn render_inbox(kept: &[&str]) -> String {
 }
 
 /// Build and create the `chore(<slug>): consume <N> inbox item(s) for
-/// cycle-NNN` audit-trail commit on the current branch via libgit2.
+/// cycle-NNN` audit-trail commit on the current branch.
 ///
-/// The commit's tree is HEAD's tree with two paths overlaid:
+/// Delegates to [`crate::git_ops::commit_scoped`], the shared
+/// scoped-commit primitive, naming exactly two repo-relative paths:
 /// - `__threads__/<slug>/INBOX.md` (now-cleared content);
 /// - `__threads__/<slug>/cycles/cycle-NNN/INBOX-consumed.md` (the
-///   archive that `ack_under_lock` just wrote).
+///   archive that `ack_under_lock` just wrote, under a CYCLE
+///   SUBDIRECTORY rather than the topic root — `commit_scoped` is
+///   specified to assume nothing beyond "repo-relative path", and
+///   this call site is what proves that in practice).
 ///
 /// All other paths (including unrelated staged changes the PI may
 /// have in their on-disk index) are inherited verbatim from HEAD's
-/// tree because we use a *scratch* `git2::Index` seeded from HEAD —
-/// the on-disk index is never read for the commit's tree.
+/// tree, because `commit_scoped` builds the commit tree from a fresh
+/// scratch index seeded from HEAD and never reads the on-disk index.
 ///
-/// libgit2 commits do not run hooks, mirroring the bypass used by
-/// [`crate::commands::pi::init`] / [`crate::commands::pi::ack`].
-///
-/// After the commit, the on-disk index is refreshed for the two
-/// committed paths so the working-tree view of `git status` (and any
-/// later `repo.statuses` call within this same process) does not
-/// flag them as `INDEX_DELETED` against the new HEAD tree.
+/// This command signs the commit with
+/// [`crate::identity::agent_signature`] (LLM-attributed), where
+/// `init` / `ack` use `pi_signature` (PI-attributed) — that
+/// difference rides entirely on the `sig` argument passed to
+/// `commit_scoped`.
 ///
 /// Returns `(Some(sha), [INBOX_rel, INBOX-consumed_rel])` on success.
 fn commit_inbox_ack(
@@ -623,128 +625,31 @@ fn commit_inbox_ack(
     // `__threads__/<slug>/`.
     let topic_rel = Path::new("__threads__").join(&topic.slug);
     let inbox_rel = topic_rel.join("INBOX.md");
-    let archive_abs = cycle_dir_path(topic, cycle_n).join("INBOX-consumed.md");
     let archive_rel = topic_rel
         .join("cycles")
         .join(crate::cycles::cycle_dir_name(cycle_n))
         .join("INBOX-consumed.md");
 
-    // Seed the scratch index from HEAD's tree — same idiom as
-    // `commands::pi::ack::commit_pending_pi_edits`. The first ack on a
-    // freshly-initialised repo with no HEAD yet results in an empty
-    // scratch index; the two overlay entries become the entire tree.
-    let head_tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
-    let mut scratch = git2::Index::new().context("failed to create scratch index")?;
-    if let Some(tree) = &head_tree {
-        scratch
-            .read_tree(tree)
-            .context("failed to seed scratch index from HEAD tree")?;
-    }
-
-    // Overlay both paths via `repo.blob` + manual `IndexEntry`. We
-    // cannot rely on `Index::add_path` here because a fresh
-    // `Index::new()` has no workdir association; the blob-based form
-    // makes the staging filesystem-independent.
-    let inbox_abs = topic.inbox_path.clone();
-    overlay_path_into_scratch(repo, &mut scratch, &inbox_rel, &inbox_abs)
-        .with_context(|| format!("failed to overlay `{}` into scratch index", inbox_rel.display()))?;
-    overlay_path_into_scratch(repo, &mut scratch, &archive_rel, &archive_abs)
-        .with_context(|| format!("failed to overlay `{}` into scratch index", archive_rel.display()))?;
-
-    let tree_oid = scratch
-        .write_tree_to(repo)
-        .context("failed to write tree from scratch index")?;
-    let tree = repo
-        .find_tree(tree_oid)
-        .context("failed to look up tree for inbox-ack commit")?;
+    let paths = [inbox_rel.clone(), archive_rel.clone()];
 
     let sig = crate::identity::agent_signature(repo, author)
         .context("failed to build inbox-ack commit signature")?;
 
-    let parent_commit = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
-    // BORROW: collect a `Vec<&Commit>` so libgit2's `commit` API can
-    // take a slice of borrows. The Vec drops at function exit.
-    let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();
-
     let summary = format!("consume {acked} inbox item(s) for cycle-{cycle_n:03}");
-    let message = format_message(CommitType::Chore, &topic.slug, &summary);
-    let oid = repo
-        .commit(Some("HEAD"), &sig, &sig, &message, &tree, &parents)
+    let oid = crate::git_ops::commit_scoped(repo, &paths, &sig, CommitType::Chore, &topic.slug, &summary)
         .context("failed to create inbox-ack commit")?;
 
-    // Refresh the on-disk index for the two committed paths so this
-    // process's later `repo.statuses` calls do not flag them as
-    // INDEX_DELETED against the new HEAD tree. Same defensive shape as
-    // `commands::pi::init` post-commit.
-    let mut on_disk_index = repo
-        .index()
-        .context("failed to load on-disk index for refresh")?;
-    on_disk_index
-        .add_path(&inbox_rel)
-        .with_context(|| format!("failed to refresh on-disk index for `{}`", inbox_rel.display()))?;
-    on_disk_index
-        .add_path(&archive_rel)
-        .with_context(|| format!("failed to refresh on-disk index for `{}`", archive_rel.display()))?;
-    on_disk_index
-        .write()
-        .context("failed to write refreshed on-disk index")?;
-
+    // `paths` is always exactly the two entries above (never empty),
+    // so `commit_scoped` cannot return its empty-paths `Ok(None)` here.
+    // Compose it into this function's `(Option<String>, Vec<String>)`
+    // shape via `.map(|o| o.to_string())` regardless, so a future
+    // change to that invariant degrades to "no commit" rather than a
+    // panic.
     let files = vec![
         inbox_rel.to_string_lossy().into_owned(),
         archive_rel.to_string_lossy().into_owned(),
     ];
-    Ok((Some(oid.to_string()), files))
-}
-
-/// Overlay one absolute working-tree path into `scratch` at the given
-/// repo-relative path via `repo.blob` + manual [`git2::IndexEntry`].
-///
-/// Mirrors the per-path leg of
-/// [`crate::commands::pi::ack::commit_pending_pi_edits`]: we read the
-/// file bytes, write them as a blob, then construct an `IndexEntry`
-/// pointing at that blob. Bypasses `Index::add_path`'s workdir
-/// requirement (a fresh `Index::new()` has no workdir).
-fn overlay_path_into_scratch(
-    repo: &Repository,
-    scratch: &mut git2::Index,
-    rel_path: &Path,
-    abs_path: &Path,
-) -> Result<()> {
-    let bytes = fs::read(abs_path)
-        .with_context(|| format!("failed to read `{}`", abs_path.display()))?;
-    let blob_oid = repo
-        .blob(&bytes)
-        .with_context(|| format!("failed to write blob for `{}`", rel_path.display()))?;
-    // BORROW: `to_string_lossy()` allocates only on non-UTF-8 paths
-    // (never the case for `__threads__/<slug>/...`); the resulting Cow
-    // is consumed immediately into the entry's owned byte vec.
-    let path_str = rel_path.to_string_lossy();
-    // CAST: usize → u32, file size on a sane filesystem fits in u32
-    // (INBOX archives are short markdown). A >4 GiB INBOX would imply
-    // a bug elsewhere; truncation here would silently mismatch the
-    // index entry's `file_size` against the blob.
-    #[allow(clippy::cast_possible_truncation)]
-    let file_size = bytes.len() as u32;
-    let entry = git2::IndexEntry {
-        ctime: git2::IndexTime::new(0, 0),
-        mtime: git2::IndexTime::new(0, 0),
-        dev: 0,
-        ino: 0,
-        // EXPLICIT: `0o100_644` is the canonical git mode for a
-        // regular non-executable file blob.
-        mode: 0o100_644,
-        uid: 0,
-        gid: 0,
-        file_size,
-        id: blob_oid,
-        flags: 0,
-        flags_extended: 0,
-        path: path_str.as_bytes().to_vec(),
-    };
-    scratch
-        .add(&entry)
-        .with_context(|| format!("failed to stage `{}` in scratch index", rel_path.display()))?;
-    Ok(())
+    Ok((oid.map(|o| o.to_string()), files))
 }
 
 /// Append the archived entries to `INBOX-consumed.md` (creating the

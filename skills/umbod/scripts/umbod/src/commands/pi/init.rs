@@ -43,7 +43,7 @@
 //! go through the hook normally.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context as _, Result};
 use chrono::Utc;
@@ -51,7 +51,7 @@ use git2::Repository;
 use serde_json::json;
 
 use crate::cli::OutputMode;
-use crate::commits::{format_message, CommitType};
+use crate::commits::CommitType;
 use crate::git_ops::{assert_head_on_working_branch, install_precommit_hook, HookInstallResult};
 use crate::gitignore::ensure_gitignore_entries;
 use crate::identity::AuthorOverride;
@@ -353,71 +353,29 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Stage one workdir-relative path into a scratch [`git2::Index`] by
-/// reading the file from disk, writing a blob, and pushing a manual
-/// [`git2::IndexEntry`]. Used by [`commit_scaffold_on_main`] for both
-/// the four PI files and `.gitignore` (when modified).
-fn stage_workdir_path(
-    repo: &Repository,
-    scratch: &mut git2::Index,
-    workdir: &Path,
-    rel: &Path,
-) -> Result<()> {
-    let abs = workdir.join(rel);
-    let bytes = fs::read(&abs)
-        .with_context(|| format!("failed to read scaffolded `{}`", abs.display()))?;
-    let blob_oid = repo
-        .blob(&bytes)
-        .with_context(|| format!("failed to write blob for `{}`", rel.display()))?;
-    // BORROW: `rel.to_string_lossy()` allocates only when the path
-    // contains non-UTF-8 bytes (never the case under
-    // `__threads__/<slug>/<NAME>.md` or the literal `.gitignore`);
-    // the resulting `Cow` is consumed immediately into the entry's
-    // owned byte vec.
-    let path_str = rel.to_string_lossy();
-    // CAST: blob length on a sane filesystem fits in `u32` (PI
-    // template files are short markdown; `.gitignore` for a umbod
-    // project is a handful of lines). A >4 GiB scaffolded file would
-    // imply a bug elsewhere; truncation here would silently mismatch
-    // the index entry's `file_size` against the blob.
-    #[allow(clippy::cast_possible_truncation)]
-    let file_size = bytes.len() as u32;
-    let entry = git2::IndexEntry {
-        ctime: git2::IndexTime::new(0, 0),
-        mtime: git2::IndexTime::new(0, 0),
-        dev: 0,
-        ino: 0,
-        // EXPLICIT: `0o100_644` is the canonical git mode for a
-        // regular non-executable file blob.
-        mode: 0o100_644,
-        uid: 0,
-        gid: 0,
-        file_size,
-        id: blob_oid,
-        flags: 0,
-        flags_extended: 0,
-        path: path_str.as_bytes().to_vec(),
-    };
-    scratch
-        .add(&entry)
-        .with_context(|| format!("failed to stage `{}` in scratch index", rel.display()))?;
-    Ok(())
-}
-
 /// Selectively stage and commit the scaffolded PI files (and
 /// optionally `.gitignore`) on the current branch — which `run_init`
 /// calls while `HEAD` points at `main`. Returns the new commit's
 /// `Oid`.
 ///
-/// Builds the commit tree from a scratch [`git2::Index`] seeded from
-/// `HEAD`'s tree (when one exists) and overlays only the four PI
-/// files (plus `.gitignore` when `include_gitignore` is true) via
-/// `repo.blob` + a manual [`git2::IndexEntry`]. This selective
-/// approach mirrors `commands::pi::ack`'s `commit_pending_pi_edits` so
-/// any unrelated content already staged in the user's on-disk index
-/// cannot leak into the scaffold commit's tree. The user's on-disk
-/// index is not touched; a subsequent manual `git commit` still sees
-/// whatever they had staged.
+/// Delegates to [`crate::git_ops::commit_scoped`], the shared
+/// scoped-commit primitive: it builds the commit tree from a scratch
+/// `git2::Index` seeded from `HEAD`'s tree (when one exists) and
+/// overlays only the paths named here, then refreshes the on-disk
+/// index for exactly those paths so a subsequent `repo.statuses` call
+/// in this process (e.g. a re-run of `umbod init` for a sibling topic)
+/// does not see the just-committed files as dirty. Any unrelated
+/// content already staged in the user's on-disk index cannot leak
+/// into the scaffold commit's tree, because `commit_scoped` never
+/// seeds from `repo.index()`.
+///
+/// The `.gitignore` overlay is decided HERE, not inside
+/// `commit_scoped`: the primitive knows nothing about `.gitignore`
+/// semantics, so the caller (this function) only includes that path
+/// in the list when `include_gitignore` is true — i.e. when
+/// `ensure_gitignore_entries` actually modified the file. Appending
+/// it unconditionally would stage a no-op path on every sibling-topic
+/// `init`.
 ///
 /// libgit2's [`Repository::commit`] does NOT run git hooks — see the
 /// module-level note on hook bypass.
@@ -427,85 +385,28 @@ fn commit_scaffold_on_main(
     include_gitignore: bool,
     author: Option<&AuthorOverride>,
 ) -> Result<git2::Oid> {
-    // The four PI-file paths, relative to the project root. These are
-    // the only entries we overlay onto the scratch index.
+    // The four PI-file paths, relative to the project root, plus
+    // `.gitignore` only when it was actually modified.
     let topic_rel = Path::new("__threads__").join(slug);
-    let workdir = repo
-        .workdir()
-        .ok_or_else(|| anyhow!("repository has no workdir; cannot stage PI files"))?;
-
-    // Parent commit is `None` only on a truly empty repo (no `HEAD`).
-    // The expected production case is a project with at least one
-    // commit on `main`; the empty-repo branch is defensive.
-    let head_tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
-    let mut scratch = git2::Index::new().context("failed to create scratch index")?;
-    if let Some(tree) = &head_tree {
-        scratch
-            .read_tree(tree)
-            .context("failed to seed scratch index from HEAD tree")?;
-    }
-
-    for name in PI_FILE_NAMES {
-        let rel = topic_rel.join(name);
-        stage_workdir_path(repo, &mut scratch, workdir, &rel)?;
-    }
+    let mut paths: Vec<PathBuf> = PI_FILE_NAMES.iter().map(|name| topic_rel.join(name)).collect();
     if include_gitignore {
-        // EXPLICIT: only overlay `.gitignore` when
-        // `ensure_gitignore_entries` actually modified the file. A
-        // no-op gitignore on re-run for a sibling topic must not
-        // re-stage `.gitignore` (the on-disk content is identical to
-        // HEAD's tree entry, so the scratch-index commit would still
-        // succeed, but skipping the stage avoids needless blob writes
-        // and keeps the commit minimal).
-        stage_workdir_path(repo, &mut scratch, workdir, Path::new(".gitignore"))?;
+        paths.push(PathBuf::from(".gitignore"));
     }
-
-    let tree_oid = scratch
-        .write_tree_to(repo)
-        .context("failed to write tree from scratch index")?;
-    let tree = repo
-        .find_tree(tree_oid)
-        .context("failed to look up tree for scaffold commit")?;
 
     // Attribute the scaffold commit to the PI's git identity (`user.*`),
     // falling back to the synthetic `umbod` identity when unset so init
     // never fails in a repo without a configured git identity.
     let sig = crate::identity::pi_signature(repo, author)?;
 
-    let parent_commit = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
-    let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();
-
-    let message = format_message(CommitType::Feat, slug, "scaffold topic");
-    let oid = repo
-        .commit(Some("HEAD"), &sig, &sig, &message, &tree, &parents)
+    // `commit_scoped` handles the empty-repo case (no `HEAD` yet)
+    // itself — the scratch index simply starts empty and the overlaid
+    // paths become the commit's entire tree — so we hand it the
+    // parent resolution unchanged rather than pre-checking here.
+    let oid = crate::git_ops::commit_scoped(repo, &paths, &sig, CommitType::Feat, slug, "scaffold topic")
         .context("failed to create scaffold commit on main")?;
 
-    // Refresh the on-disk index so it tracks the four PI files we just
-    // committed. Without this, `git status` (and any subsequent
-    // `repo.statuses` call inside this process — e.g. a re-run of
-    // `umbod init` for a sibling topic) would report the four paths as
-    // INDEX_DELETED relative to the new HEAD tree, mis-flagging the
-    // tree as "dirty". We only `add_path` the four scaffolded files,
-    // not `add_all`, so any unrelated content already in the user's
-    // on-disk index from prior staging is preserved.
-    let mut on_disk_index = repo
-        .index()
-        .context("failed to load on-disk index for refresh")?;
-    for name in PI_FILE_NAMES {
-        let rel = topic_rel.join(name);
-        on_disk_index
-            .add_path(&rel)
-            .with_context(|| format!("failed to refresh on-disk index for `{}`", rel.display()))?;
-    }
-    if include_gitignore {
-        let rel = Path::new(".gitignore");
-        on_disk_index
-            .add_path(rel)
-            .with_context(|| format!("failed to refresh on-disk index for `{}`", rel.display()))?;
-    }
-    on_disk_index
-        .write()
-        .context("failed to write refreshed on-disk index")?;
-
-    Ok(oid)
+    // `paths` always contains at least the four PI files, so
+    // `commit_scoped` cannot return `Ok(None)` (its empty-paths
+    // no-op path) here. Belt-and-braces surface, not a real branch.
+    oid.ok_or_else(|| anyhow!("commit_scoped unexpectedly made no commit for a non-empty path list"))
 }

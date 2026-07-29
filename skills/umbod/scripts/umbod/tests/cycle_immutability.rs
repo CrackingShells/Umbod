@@ -24,6 +24,11 @@ fn write_status_md(topic_dir: &Path, slug: &str) {
     fs::write(topic_dir.join("STATUS.md"), raw).unwrap();
 }
 
+/// NOT moved to `tests/common`: differs from
+/// `validate_aggregator.rs`/`validate_checks.rs`/`validate_fix.rs`'s
+/// byte-identical trio only in the `INTENT.md` seed text ("intent\n" vs
+/// "intent body\n") — a real, if small, divergence, so this copy is
+/// left in place rather than assumed identical.
 fn scaffold_topic(project_root: &Path, slug: &str) -> Topic {
     let topic_dir = project_root.join("__threads__").join(slug);
     fs::create_dir_all(&topic_dir).unwrap();

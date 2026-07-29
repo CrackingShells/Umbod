@@ -12,6 +12,8 @@
 //! this crate's per-file test-helper convention (no shared test
 //! module).
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -27,37 +29,12 @@ use umbod::ux::color::ColorConfig;
 use umbod::ux::error::UmbodError;
 
 // --- fixtures (duplicated from tests/cmd_finish_cycle.rs) -------------------
-
-fn init_repo_with_main_commit(dir: &Path) -> Repository {
-    let repo = Repository::init(dir).expect("init");
-    {
-        let mut cfg = repo.config().expect("config");
-        cfg.set_str("user.name", "umbod-test").unwrap();
-        cfg.set_str("user.email", "umbod-test@invalid.local").unwrap();
-    }
-    fs::write(dir.join("README.md"), "init\n").unwrap();
-    {
-        let mut idx = repo.index().expect("index");
-        idx.add_path(Path::new("README.md")).unwrap();
-        idx.write().unwrap();
-        let tree_oid = idx.write_tree().unwrap();
-        let tree = repo.find_tree(tree_oid).unwrap();
-        let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
-        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[]).unwrap();
-    }
-    let current_name: Option<String> = {
-        let head = repo.head().unwrap();
-        head.shorthand().map(str::to_owned)
-    };
-    if let Some(name) = current_name {
-        if name != "main" {
-            let mut branch = repo.find_branch(&name, git2::BranchType::Local).unwrap();
-            branch.rename("main", false).unwrap();
-            repo.set_head("refs/heads/main").unwrap();
-        }
-    }
-    repo
-}
+//
+// NOT moved to `tests/common`: this 4-arg `scaffold_topic_in_main`
+// (cadence + threshold) is a different signature from the 2-arg copies
+// in `cmd_show.rs`/`cmd_begin_cycle.rs`/etc. The wider `scaffold_topic_*`
+// family across the suite has 3+ incompatible signatures, so it stays
+// put rather than being partially consolidated.
 
 fn scaffold_topic_in_main(main_root: &Path, slug: &str, cadence: &str, threshold: u32) {
     let topic_dir = main_root.join("__threads__").join(slug);
@@ -78,36 +55,16 @@ fn scaffold_topic_in_main(main_root: &Path, slug: &str, cadence: &str, threshold
     fs::write(topic_dir.join("INTENT.md"), "intent\n").unwrap();
     fs::write(topic_dir.join("INBOX.md"), "").unwrap();
     fs::write(topic_dir.join("QUESTIONS.md"), "# Questions\n").unwrap();
-    write_test_gitignore(main_root);
-    commit_workdir(main_root, "test: scaffold topic for fixture");
+    common::write_gitignore(main_root, &["wl.md", "draft.md"]);
+    common::commit_workdir(main_root, "test: scaffold topic for fixture");
 }
 
-/// Write the test fixture's `.gitignore`, mirroring
-/// `tests/cmd_finish_cycle.rs`'s helper of the same name.
-fn write_test_gitignore(main_root: &Path) {
-    let body = "\
-        .umbod/\n\
-        wl.md\n\
-        draft.md\n\
-    ";
-    fs::write(main_root.join(".gitignore"), body).unwrap();
-}
-
-fn commit_workdir(main_root: &Path, summary: &str) {
-    let repo = git2::Repository::open(main_root).expect("open repo");
-    let mut idx = repo.index().expect("index");
-    idx.add_all(["."].iter(), git2::IndexAddOption::DEFAULT, None)
-        .expect("add_all");
-    idx.write().expect("write index");
-    let tree_oid = idx.write_tree().expect("write tree");
-    let tree = repo.find_tree(tree_oid).unwrap();
-    let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
-    let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
-    let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
-    repo.commit(Some("HEAD"), &sig, &sig, summary, &tree, &parents)
-        .expect("commit");
-}
-
+/// NOT moved to `tests/common`: `checkout_topic_branch` has 3
+/// incompatible signatures across the suite (this `(Repository, slug)`
+/// branch-ensure form; a `(Path, slug)` form that also sets `HEAD` and
+/// force-checks-out; a `(Path)`-only variant using a module-level
+/// `TOPIC` const) — the family stays put rather than partially
+/// consolidating.
 fn checkout_topic_branch(repo: &Repository, slug: &str) {
     let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
     let branch_name = format!("topic/{slug}");
@@ -189,7 +146,7 @@ fn expect_refused(err: &anyhow::Error) -> &UmbodError {
 #[test]
 fn worklog_inplace_content_survives_to_sealed_tag() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
@@ -211,7 +168,7 @@ fn worklog_inplace_content_survives_to_sealed_tag() {
         body.len()
     );
     edit_worklog_in_place(&cycle_dir, &body);
-    commit_workdir(dir.path(), "agent: author WORKLOG in place");
+    common::commit_workdir(dir.path(), "agent: author WORKLOG in place");
 
     // Checkpoint (a): the content read pre-finish.
     let pre_finish = fs::read(cycle_dir.join("WORKLOG.md")).unwrap();
@@ -265,7 +222,7 @@ fn finish_refuses_empty_and_template_worklog_typed() {
     // Case A: WORKLOG left at the fresh begin-cycle template.
     {
         let dir = tempdir().unwrap();
-        let repo = init_repo_with_main_commit(dir.path());
+        let repo = common::init_repo_with_main_commit(dir.path());
         scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
         checkout_topic_branch(&repo, "alpha");
         run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
@@ -291,7 +248,7 @@ fn finish_refuses_empty_and_template_worklog_typed() {
     // Case B: WORKLOG truncated to zero bytes.
     {
         let dir = tempdir().unwrap();
-        let repo = init_repo_with_main_commit(dir.path());
+        let repo = common::init_repo_with_main_commit(dir.path());
         scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
         checkout_topic_branch(&repo, "alpha");
         run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
@@ -322,7 +279,7 @@ fn finish_refuses_empty_and_template_worklog_typed() {
 #[test]
 fn finish_succeeds_on_minimal_edit() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
@@ -332,7 +289,7 @@ fn finish_succeeds_on_minimal_edit() {
     let mut body = render_worklog_template("alpha", 0);
     body.push('x'); // exactly one byte beyond the template
     edit_worklog_in_place(&cycle_dir, &body);
-    commit_workdir(dir.path(), "agent: minimal one-byte WORKLOG edit");
+    common::commit_workdir(dir.path(), "agent: minimal one-byte WORKLOG edit");
 
     let args = finish_args("alpha", CycleOutcome::Open, None, false);
     run_finish_cycle(&args, dir.path())
@@ -349,7 +306,7 @@ fn finish_succeeds_on_minimal_edit() {
 #[test]
 fn unauthored_gate_compares_current_cycle_template() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     // `on-milestones` + `Open` keeps the topic `Active` after cycle 0
     // finishes, so cycle 1 can begin without an intervening PI review
     // (a `per-cycle` cadence would flip to `NeedsPiReview`, blocking a
@@ -363,7 +320,7 @@ fn unauthored_gate_compares_current_cycle_template() {
         .expect("begin-cycle 0");
     let cycle0_dir = cycle_dir_for(dir.path(), "alpha", 0);
     edit_worklog_in_place(&cycle0_dir, "cycle 0 authored narrative — distinct from any template\n");
-    commit_workdir(dir.path(), "agent: author cycle 0 WORKLOG");
+    common::commit_workdir(dir.path(), "agent: author cycle 0 WORKLOG");
     let args0 = finish_args("alpha", CycleOutcome::Open, None, false);
     run_finish_cycle(&args0, dir.path()).expect("finish-cycle 0 must succeed");
 
@@ -394,7 +351,7 @@ fn finish_seals_worklog_0444_with_agent_bytes() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
@@ -403,7 +360,7 @@ fn finish_seals_worklog_0444_with_agent_bytes() {
     let cycle_dir = cycle_dir_for(dir.path(), "alpha", 0);
     let distinctive = "AGENT-AUTHORED-0xBEEFCAFE distinctive narrative\n";
     edit_worklog_in_place(&cycle_dir, distinctive);
-    commit_workdir(dir.path(), "agent: author distinctive WORKLOG");
+    common::commit_workdir(dir.path(), "agent: author distinctive WORKLOG");
 
     let args = finish_args("alpha", CycleOutcome::Open, None, false);
     run_finish_cycle(&args, dir.path()).expect("finish-cycle must succeed");
@@ -473,7 +430,7 @@ fn plant_pretag_orphan_with_authored_worklog(topic_root: &Path, cycle_n: u32, au
 #[test]
 fn reclaim_preserves_worklog_and_logs_synthesized_removals() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
@@ -543,7 +500,7 @@ fn reclaim_preserves_worklog_and_logs_synthesized_removals() {
 #[test]
 fn fresh_cycle_not_diagnosed_as_pretag_orphan() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
     checkout_topic_branch(&repo, "alpha");
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
@@ -612,7 +569,7 @@ fn l3_gate_exempts_only_active_worklog() {
         Row::StaleCycleUncommittedWorklog,
     ] {
         let dir = tempdir().unwrap();
-        let repo = init_repo_with_main_commit(dir.path());
+        let repo = common::init_repo_with_main_commit(dir.path());
 
         match row {
             Row::OnlyActiveWorklogDirty => {
@@ -637,7 +594,7 @@ fn l3_gate_exempts_only_active_worklog() {
 
                 let cycle_dir = cycle_dir_for(dir.path(), "alpha", 0);
                 edit_worklog_in_place(&cycle_dir, "authored\n");
-                commit_workdir(dir.path(), "agent: author worklog");
+                common::commit_workdir(dir.path(), "agent: author worklog");
 
                 let data_dir = dir.path().join("data");
                 fs::create_dir_all(&data_dir).unwrap();
@@ -663,7 +620,7 @@ fn l3_gate_exempts_only_active_worklog() {
                     .expect("begin-cycle alpha 0");
                 let alpha_cycle_dir = cycle_dir_for(dir.path(), "alpha", 0);
                 edit_worklog_in_place(&alpha_cycle_dir, "alpha authored\n");
-                commit_workdir(dir.path(), "agent: author alpha worklog");
+                common::commit_workdir(dir.path(), "agent: author alpha worklog");
 
                 checkout_topic_branch(&repo, "beta");
                 run_begin_cycle(dir.path(), "beta", false, false, OutputMode::Human, &ColorConfig::disabled())
@@ -696,7 +653,7 @@ fn l3_gate_exempts_only_active_worklog() {
                     .expect("begin-cycle alpha 0");
                 let cycle0_dir = cycle_dir_for(dir.path(), "alpha", 0);
                 edit_worklog_in_place(&cycle0_dir, "cycle 0 authored\n");
-                commit_workdir(dir.path(), "agent: author cycle 0 worklog");
+                common::commit_workdir(dir.path(), "agent: author cycle 0 worklog");
                 let args0 = finish_args("alpha", CycleOutcome::Open, None, false);
                 run_finish_cycle(&args0, dir.path()).expect("finish cycle 0 must succeed");
 
@@ -704,7 +661,7 @@ fn l3_gate_exempts_only_active_worklog() {
                     .expect("begin-cycle alpha 1");
                 let cycle1_dir = cycle_dir_for(dir.path(), "alpha", 1);
                 edit_worklog_in_place(&cycle1_dir, "cycle 1 authored\n");
-                commit_workdir(dir.path(), "agent: author cycle 1 worklog");
+                common::commit_workdir(dir.path(), "agent: author cycle 1 worklog");
 
                 // Hand-edit cycle 0's SEALED WORKLOG (0o444) uncommitted
                 // — relax the mode first so the write can land.

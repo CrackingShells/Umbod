@@ -81,6 +81,12 @@ fn init_repo(dir: &Path, user_name: &str, user_email: &str) -> Repository {
 ///
 /// Uses `run_init_as` with the supplied author (or `None`). The repo
 /// is left with HEAD on `main`.
+///
+/// NOT moved to `tests/common`: this delegates to production
+/// `run_init_as` rather than hand-writing the four PI files, which is
+/// what makes it usable for identity-attribution tests. Genuinely
+/// different from every other `scaffold_topic_*` copy in the suite, not
+/// just a naming collision.
 fn scaffold_topic_in_main(
     dir: &Path,
     slug: &str,
@@ -94,6 +100,12 @@ fn scaffold_topic_in_main(
 /// under `__threads__/<slug>/` and commit them on the current branch.
 /// Used by LLM-cycle tests to set up a topic in a repo that already
 /// has `user.*` and optionally `umbod.agent.*` configured.
+///
+/// NOT moved to `tests/common`: takes an explicit `(user_name,
+/// user_email)` pair BECAUSE this suite tests identity attribution.
+/// Routing it through `common::commit_workdir`'s hardcoded
+/// `umbod-test` identity would silently strip that coverage — see
+/// `common::commit_workdir`'s doc comment for the mirror of this note.
 fn scaffold_topic_manually(dir: &Path, slug: &str, user_name: &str, user_email: &str) {
     let topic_dir = dir.join("__threads__").join(slug);
     fs::create_dir_all(&topic_dir).unwrap();
@@ -120,6 +132,11 @@ fn scaffold_topic_manually(dir: &Path, slug: &str, user_name: &str, user_email: 
 }
 
 /// Stage every modified/untracked file and commit with the given identity.
+///
+/// NOT moved to `tests/common`: takes an explicit `(name, email)` pair
+/// BECAUSE this suite tests identity attribution. Routing it through
+/// `common::commit_workdir`'s hardcoded `umbod-test <umbod-test@invalid.local>`
+/// identity would silently strip that coverage.
 fn commit_workdir(dir: &Path, name: &str, email: &str, summary: &str) {
     let repo = git2::Repository::open(dir).expect("open repo");
     let mut idx = repo.index().expect("index");
@@ -137,6 +154,11 @@ fn commit_workdir(dir: &Path, name: &str, email: &str, summary: &str) {
 
 /// Switch HEAD to `topic/<slug>` (creating the branch from current HEAD
 /// when it does not already exist). Required before `run_begin_cycle_as`.
+///
+/// NOT moved to `tests/common`: `checkout_topic_branch` has 3
+/// incompatible signatures across the suite; this file's copy stays
+/// put with them — see `cmd_pi_branch_alignment.rs`'s copy for the
+/// other two shapes.
 fn checkout_topic_branch(repo: &Repository, slug: &str) {
     let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
     let branch_name = format!("topic/{slug}");

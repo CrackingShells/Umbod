@@ -1,6 +1,8 @@
 //! Integration tests for `umbod log` and `umbod search-reports`
 //! (Step 4 of cmd-pi-read).
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 
@@ -9,10 +11,14 @@ use tempfile::tempdir;
 use umbod::cli::{OutputMode, ReportType};
 use umbod::commands::pi::search_reports::run_search_reports_to;
 use umbod::commands::shared::log::run_log_to;
-use umbod::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
+use umbod::state::{StatusFrontmatter, TopicState};
 use umbod::ux::color::ColorConfig;
 
 /// Lay out a synthetic topic at `<root>/__threads__/<slug>/`.
+/// NOT moved to `tests/common`: seed content (`STATUS.md`/`INTENT.md`
+/// body text) differs from the other `make_topic` copies -- a real
+/// divergence, not cosmetic -- so the family as a whole stays put. See
+/// `cmd_ack.rs`'s copy for the one pair that IS byte-identical.
 fn make_topic(root: &Path, slug: &str, fm: &StatusFrontmatter) {
     let topic_dir = root.join("__threads__").join(slug);
     fs::create_dir_all(&topic_dir).unwrap();
@@ -61,18 +67,6 @@ fn make_handoff(
     fs::write(dir.join("ARTIFACTS.md"), "art\n").unwrap();
 }
 
-fn default_status(slug: &str, state: TopicState) -> StatusFrontmatter {
-    StatusFrontmatter {
-        topic: slug.to_owned(),
-        state,
-        priority: Priority::Normal,
-        review_cadence: ReviewCadence::PerCycle,
-        stall_threshold: 3,
-        escalation_reason: None,
-        proposed_resolution: false,
-    }
-}
-
 fn run_log_str(root: &Path, slug: &str, cycle: Option<u32>, json: bool) -> String {
     let mode = if json { OutputMode::Json } else { OutputMode::Human };
     let color = ColorConfig::disabled();
@@ -103,7 +97,7 @@ fn run_search_str(
 #[test]
 fn cmd_log_index_lists_all_cycles_with_summaries() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), "alpha", &default_status("alpha", TopicState::Active));
+    make_topic(dir.path(), "alpha", &common::default_status("alpha", TopicState::Active));
     make_handoff(dir.path(), "alpha", 1, "open", "decide-next", "first cycle summary line");
     make_handoff(dir.path(), "alpha", 2, "proposed-resolution", "review", "second cycle summary line");
 
@@ -121,7 +115,7 @@ fn cmd_log_index_lists_all_cycles_with_summaries() {
 #[test]
 fn cmd_log_specific_cycle_renders_handoff_and_worklog() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), "beta", &default_status("beta", TopicState::Active));
+    make_topic(dir.path(), "beta", &common::default_status("beta", TopicState::Active));
     make_handoff(dir.path(), "beta", 7, "open", "do-thing", "cycle 7 body line");
 
     let out = run_log_str(dir.path(), "beta", Some(7), false);
@@ -135,7 +129,7 @@ fn cmd_log_specific_cycle_renders_handoff_and_worklog() {
 #[test]
 fn cmd_log_unknown_cycle_errors() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), "gamma", &default_status("gamma", TopicState::Active));
+    make_topic(dir.path(), "gamma", &common::default_status("gamma", TopicState::Active));
     make_handoff(dir.path(), "gamma", 1, "open", "x", "ok");
 
     let mut buf: Vec<u8> = Vec::new();
@@ -154,7 +148,7 @@ fn cmd_log_unknown_cycle_errors() {
 #[test]
 fn cmd_log_json_index_is_well_formed() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), "json-log", &default_status("json-log", TopicState::Active));
+    make_topic(dir.path(), "json-log", &common::default_status("json-log", TopicState::Active));
     make_handoff(dir.path(), "json-log", 1, "open", "next-decision", "body summary");
 
     let raw = run_log_str(dir.path(), "json-log", None, true);
@@ -170,7 +164,7 @@ fn cmd_log_json_index_is_well_formed() {
 #[test]
 fn cmd_log_json_specific_cycle_shape() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), "j2", &default_status("j2", TopicState::Active));
+    make_topic(dir.path(), "j2", &common::default_status("j2", TopicState::Active));
     make_handoff(dir.path(), "j2", 3, "blocked-on-questions", "ask", "body");
 
     let raw = run_log_str(dir.path(), "j2", Some(3), true);

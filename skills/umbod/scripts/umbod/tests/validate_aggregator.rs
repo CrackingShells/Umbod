@@ -23,6 +23,14 @@ fn write_status_md(topic_dir: &Path, slug: &str) {
     fs::write(topic_dir.join("STATUS.md"), raw).unwrap();
 }
 
+/// NOT moved to `tests/common`: byte-identical to the copies in
+/// `validate_checks.rs` and `validate_fix.rs` (a 3-way match). `cycle_immutability.rs`/`handoff_io.rs`
+/// differ only in `INTENT.md` seed text and `cycle_lifecycle.rs`
+/// differs further still (delegates to a `write_status_md` helper) —
+/// since the `scaffold_topic` family as a whole is not byte-identical,
+/// and a second, unrelated `scaffold_topic(_, _, TopicState)` signature
+/// also exists in `topics_io.rs`, the whole family stays put rather
+/// than partially consolidating.
 fn scaffold_topic(project_root: &Path, slug: &str) -> Topic {
     let topic_dir = project_root.join("__threads__").join(slug);
     fs::create_dir_all(&topic_dir).unwrap();

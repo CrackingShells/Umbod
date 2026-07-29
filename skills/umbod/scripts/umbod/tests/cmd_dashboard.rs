@@ -8,6 +8,8 @@
 //! otherwise). Tests assert on the textual / JSON shape of the rendered
 //! output via the writer-aware `_to` entry points.
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 
@@ -18,12 +20,17 @@ use umbod::cli::OutputMode;
 use umbod::commands::pi::show::run_show_to;
 use umbod::commands::pi::status::run_status_to;
 use umbod::cycles::{create_cycle_dir, cycle_dir_path, write_cycle_files, FinishCycleArgs, Outcome};
-use umbod::state::{write_stall_counter, Priority, ReviewCadence, StatusFrontmatter, TopicState};
+use umbod::state::{write_stall_counter, Priority, StatusFrontmatter, TopicState};
 use umbod::topics::enumerate_topics;
 use umbod::ux::color::{detect_for_writer, ColorConfig};
 
 /// Lay out a synthetic topic at `<root>/__threads__/<slug>/` with the
 /// four PI files and the supplied frontmatter.
+/// NOT moved to `tests/common`: seed content differs from the other
+/// `make_topic` copies (own `INTENT.md`/`STATUS.md` body text, and no
+/// `cycles/cycle-001/` dir) -- a real divergence, not cosmetic -- so the
+/// family as a whole stays put. See `cmd_ack.rs`'s copy for the one
+/// pair that IS byte-identical.
 fn make_topic(root: &Path, slug: &str, fm: &StatusFrontmatter) {
     let topic_dir = root.join("__threads__").join(slug);
     fs::create_dir_all(&topic_dir).unwrap();
@@ -76,19 +83,6 @@ fn make_cycle_handoff(root: &Path, slug: &str, cycle: u32, outcome: &str, next_d
         format!("# Cycle {cycle:03} ARTIFACTS\n\n## Artifacts\n\n(none)\n"),
     )
     .unwrap();
-}
-
-/// Default frontmatter that satisfies the schema for a fresh topic.
-fn default_status(slug: &str, state: TopicState) -> StatusFrontmatter {
-    StatusFrontmatter {
-        topic: slug.to_owned(),
-        state,
-        priority: Priority::Normal,
-        review_cadence: ReviewCadence::PerCycle,
-        stall_threshold: 3,
-        escalation_reason: None,
-        proposed_resolution: false,
-    }
 }
 
 fn run_status_to_string(
@@ -149,9 +143,9 @@ fn run_show_to_string(root: &Path, slug: &str, json: bool) -> String {
 #[test]
 fn cmd_status_human_lists_each_topic_with_state_column() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), "alpha", &default_status("alpha", TopicState::Active));
+    make_topic(dir.path(), "alpha", &common::default_status("alpha", TopicState::Active));
     make_topic(dir.path(), "beta", &{
-        let mut fm = default_status("beta", TopicState::Paused);
+        let mut fm = common::default_status("beta", TopicState::Paused);
         fm.priority = Priority::High;
         fm
     });
@@ -176,7 +170,7 @@ fn cmd_status_human_lists_each_topic_with_state_column() {
 #[test]
 fn cmd_status_json_emits_array_of_objects() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), "gamma", &default_status("gamma", TopicState::Active));
+    make_topic(dir.path(), "gamma", &common::default_status("gamma", TopicState::Active));
 
     let raw = run_status_to_string(dir.path(), false, true, true);
     let parsed: Value = serde_json::from_str(&raw).expect("status --json must be valid JSON");
@@ -193,7 +187,7 @@ fn cmd_status_json_emits_array_of_objects() {
 #[test]
 fn cmd_status_json_includes_last_cycle_outcome_when_handoff_present() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), "delta", &default_status("delta", TopicState::NeedsPiReview));
+    make_topic(dir.path(), "delta", &common::default_status("delta", TopicState::NeedsPiReview));
     make_cycle_handoff(dir.path(), "delta", 1, "open", "explore the disulfide pattern");
 
     let raw = run_status_to_string(dir.path(), false, true, true);
@@ -209,7 +203,7 @@ fn cmd_status_marks_stall_warn_at_threshold_minus_one() {
     make_topic(
         dir.path(),
         "stalling",
-        &default_status("stalling", TopicState::Active),
+        &common::default_status("stalling", TopicState::Active),
     );
     let topic_root = dir.path().join("__threads__").join("stalling");
     write_stall_counter(&topic_root, 2).unwrap();
@@ -228,7 +222,7 @@ fn cmd_status_marks_stalled_red_at_threshold() {
     make_topic(
         dir.path(),
         "really-stuck",
-        &default_status("really-stuck", TopicState::Stalled),
+        &common::default_status("really-stuck", TopicState::Stalled),
     );
     let topic_root = dir.path().join("__threads__").join("really-stuck");
     write_stall_counter(&topic_root, 3).unwrap();
@@ -244,7 +238,7 @@ fn cmd_status_marks_stalled_red_at_threshold() {
 #[test]
 fn cmd_status_detailed_dumps_frontmatter() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), "epsilon", &default_status("epsilon", TopicState::Active));
+    make_topic(dir.path(), "epsilon", &common::default_status("epsilon", TopicState::Active));
     let buf = run_status_to_string(dir.path(), true, false, true);
     assert!(
         buf.contains("review_cadence"),
@@ -258,7 +252,7 @@ fn cmd_show_human_renders_all_sections() {
     make_topic(
         dir.path(),
         "story",
-        &default_status("story", TopicState::Active),
+        &common::default_status("story", TopicState::Active),
     );
     make_cycle_handoff(
         dir.path(),
@@ -301,7 +295,7 @@ fn cmd_show_json_shape_is_stable() {
     make_topic(
         dir.path(),
         "json-topic",
-        &default_status("json-topic", TopicState::Active),
+        &common::default_status("json-topic", TopicState::Active),
     );
     let raw = run_show_to_string(dir.path(), "json-topic", true);
     let parsed: Value = serde_json::from_str(&raw).expect("show --json must be valid JSON");
@@ -315,7 +309,7 @@ fn cmd_show_json_shape_is_stable() {
 #[test]
 fn cmd_show_errors_on_unknown_topic() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), "exists", &default_status("exists", TopicState::Active));
+    make_topic(dir.path(), "exists", &common::default_status("exists", TopicState::Active));
     let mut buf: Vec<u8> = Vec::new();
     let err = run_show_to(dir.path(), "nope", OutputMode::Human, &ColorConfig::disabled(), &mut buf).unwrap_err();
     assert!(err.to_string().contains("not found"));
@@ -328,7 +322,7 @@ fn cmd_show_errors_on_unknown_topic() {
 #[test]
 fn cmd_status_human_contains_no_retired_glyphs() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), "glyph-check", &default_status("glyph-check", TopicState::Active));
+    make_topic(dir.path(), "glyph-check", &common::default_status("glyph-check", TopicState::Active));
     // Also set a near-stall counter so the stall word path is exercised.
     let topic_root = dir.path().join("__threads__").join("glyph-check");
     write_stall_counter(&topic_root, 2).unwrap();
@@ -362,7 +356,7 @@ fn cmd_status_near_stall_word_is_yellow_when_colour_enabled() {
     make_topic(
         dir.path(),
         "stalling-color",
-        &default_status("stalling-color", TopicState::Active),
+        &common::default_status("stalling-color", TopicState::Active),
     );
     let topic_root = dir.path().join("__threads__").join("stalling-color");
     // threshold=3, counter=2 → near-stall (counter+1 == threshold)
@@ -395,7 +389,7 @@ fn cmd_status_llm_is_nonempty_contains_slug_and_no_ansi() {
     make_topic(
         dir.path(),
         "llm-topic",
-        &default_status("llm-topic", TopicState::Active),
+        &common::default_status("llm-topic", TopicState::Active),
     );
 
     let mut buf: Vec<u8> = Vec::new();
@@ -429,7 +423,7 @@ fn cmd_status_llm_is_nonempty_contains_slug_and_no_ansi() {
 fn cmd_status_surfaces_orphan_cycle_advisory() {
     let dir = tempdir().unwrap();
     let _repo = init_repo(dir.path());
-    make_topic(dir.path(), "orphaned", &default_status("orphaned", TopicState::Active));
+    make_topic(dir.path(), "orphaned", &common::default_status("orphaned", TopicState::Active));
     // Finalize cycle-000 on disk but never stamp its `cycle/orphaned/0`
     // tag — exactly the crash-recovery shape `detect_orphan_cycle` flags.
     finalize_cycle_without_tag(dir.path(), "orphaned", 0);
@@ -449,7 +443,7 @@ fn cmd_status_surfaces_orphan_cycle_advisory() {
 fn cmd_status_no_orphan_advisory_when_latest_cycle_is_tagged() {
     let dir = tempdir().unwrap();
     let repo = init_repo(dir.path());
-    make_topic(dir.path(), "clean", &default_status("clean", TopicState::Active));
+    make_topic(dir.path(), "clean", &common::default_status("clean", TopicState::Active));
     finalize_cycle_without_tag(dir.path(), "clean", 0);
 
     // Stamp the tag this time — no orphan.

@@ -40,7 +40,7 @@ use git2::Repository;
 use serde::Serialize;
 
 use crate::cli::OutputMode;
-use crate::commits::{format_message, CommitType};
+use crate::commits::CommitType;
 use crate::cycles::{
     create_cycle_dir, cycle_dir_name, cycle_dir_path, detect_orphan_cycle, latest_cycle,
     next_cycle_number, render_worklog_template,
@@ -480,23 +480,45 @@ fn relax_readonly(dir: &Path) {
 /// The canonical durable-commit primitive for begin-cycle: any mutation
 /// that must survive a sub-agent's `git checkout -- <path>` goes through
 /// this helper rather than a bare filesystem write. Re-opens the
-/// repository at `project_root` (mirrors `commit_close_cycle` in
-/// `finish_cycle.rs`) so the index points at the right worktree even if
-/// the caller's `Repository` handle was opened elsewhere. `commit_type`
-/// and `summary` are forwarded to [`format_message`] to build the commit
-/// header.
+/// repository at `project_root` so the index points at the right
+/// worktree even if the caller's `Repository` handle was opened
+/// elsewhere.
 ///
 /// Used for the `consume pi-reviewed` STATUS flip (optionally combined
 /// with the fresh-cycle WORKLOG template in the same commit) and for the
 /// standalone WORKLOG-template commit when no STATUS flip fires.
+///
+/// ## Scope discipline
+///
+/// This is a thin wrapper over [`crate::git_ops::commit_scoped`] rather
+/// than a hand-rolled `scoped.index()` + `write_tree()` (its shape
+/// before this migration). The prior shape built the commit tree from
+/// the LIVE on-disk index: `index.write_tree()` serialises the *entire*
+/// index, so a file the PI/worker `git add`-ed but never named to
+/// `umbod` — reachable whenever HEAD is already on `topic/<slug>` when
+/// `begin-cycle` runs, which is the normal steady-state worker flow —
+/// rode silently into the protocol commit. `commit_scoped` builds the
+/// tree from a fresh scratch index seeded from `HEAD` instead, so only
+/// `rel_paths` can ever appear in the resulting tree; unrelated staged
+/// content stays staged and uncommitted, which is what the PI/worker
+/// meant by not naming it. This is an intentional behaviour change, not
+/// a refactor — see `begin_cycle_ignores_unrelated_staged_changes` in
+/// `tests/cmd_begin_cycle.rs` for the coverage.
+///
+/// `commit_scoped` returns `Ok(None)` only when `paths` is empty; both
+/// call sites here always pass a non-empty `rel_paths`, so a `None`
+/// here means a caller regression and is turned into a loud error
+/// rather than papered over with a sentinel `Oid`.
 ///
 /// libgit2 commits do not run hooks; this matches the bypass used
 /// throughout the `llm` command family for cycle-boundary commits.
 ///
 /// # Errors
 ///
-/// Returns [`anyhow::Error`] for any libgit2 failure (open, index, tree,
-/// commit).
+/// Returns [`anyhow::Error`] for any libgit2 failure surfaced by
+/// [`crate::git_ops::commit_scoped`] (open, index, tree, commit), or
+/// when it returns `None` for this non-empty `rel_paths` call (caller
+/// regression).
 fn commit_paths(
     project_root: &Path,
     slug: &str,
@@ -511,30 +533,17 @@ fn commit_paths(
             project_root.display()
         )
     })?;
-    let mut index = scoped.index().context("failed to load index for commit")?;
-
-    for rel in rel_paths {
-        index
-            .add_path(rel)
-            .with_context(|| format!("failed to stage `{}`", rel.display()))?;
-    }
-
-    index.write().context("failed to write index")?;
-    let tree_oid = index.write_tree().context("failed to write tree")?;
-    let tree = scoped
-        .find_tree(tree_oid)
-        .context("failed to look up tree for commit")?;
-
-    let parent_commit = scoped.head().ok().and_then(|h| h.peel_to_commit().ok());
-    // BORROW: collect a `Vec<&Commit>` so the libgit2 API can take a
-    // slice of borrows; the Vec drops at function exit.
-    let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();
-
-    let message = format_message(commit_type, slug, summary);
-    let oid = scoped
-        .commit(Some("HEAD"), sig, sig, &message, &tree, &parents)
-        .context("failed to create commit")?;
-    Ok(oid)
+    crate::git_ops::commit_scoped(&scoped, rel_paths, sig, commit_type, slug, summary)
+        .with_context(|| format!("failed to create scoped commit for topic `{slug}`"))?
+        .ok_or_else(|| {
+            anyhow!(
+                "commit_paths: commit_scoped returned no commit for a non-empty path list \
+                 (topic `{slug}`, {n} path{plural}) — this is a caller regression, not an \
+                 empty-paths no-op",
+                n = rel_paths.len(),
+                plural = if rel_paths.len() == 1 { "" } else { "s" },
+            )
+        })
 }
 
 /// Set `path`'s mode to `0o644` (rw-r--r--) on Unix, or clear the

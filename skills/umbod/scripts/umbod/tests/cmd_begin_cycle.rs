@@ -5,6 +5,8 @@
 //! [`run_begin_cycle`] directly. We avoid binary spawning so the test
 //! can assert on the structured outcome without parsing stdout.
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 
@@ -21,37 +23,11 @@ use umbod::state::{parse_status, TopicState};
 use umbod::topics::enumerate_topics;
 use umbod::ux::color::ColorConfig;
 
-fn init_repo_with_main_commit(dir: &Path) -> Repository {
-    let repo = Repository::init(dir).expect("init");
-    {
-        let mut cfg = repo.config().expect("config");
-        cfg.set_str("user.name", "umbod-test").unwrap();
-        cfg.set_str("user.email", "umbod-test@invalid.local").unwrap();
-    }
-    fs::write(dir.join("README.md"), "init\n").unwrap();
-    {
-        let mut idx = repo.index().expect("index");
-        idx.add_path(Path::new("README.md")).unwrap();
-        idx.write().unwrap();
-        let tree_oid = idx.write_tree().unwrap();
-        let tree = repo.find_tree(tree_oid).unwrap();
-        let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
-        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[]).unwrap();
-    }
-    let current_name: Option<String> = {
-        let head = repo.head().unwrap();
-        head.shorthand().map(str::to_owned)
-    };
-    if let Some(name) = current_name {
-        if name != "main" {
-            let mut branch = repo.find_branch(&name, git2::BranchType::Local).unwrap();
-            branch.rename("main", false).unwrap();
-            repo.set_head("refs/heads/main").unwrap();
-        }
-    }
-    repo
-}
-
+/// NOT moved to `tests/common`: byte-identical to `cmd_show.rs`'s copy
+/// (leaves the scaffold uncommitted), but the wider `scaffold_topic_*`
+/// family has 3+ incompatible signatures across the suite, so the
+/// family as a whole stays put — see `cmd_show.rs` for the full
+/// rationale.
 fn scaffold_topic_in_main(main_root: &Path, slug: &str) {
     let topic_dir = main_root.join("__threads__").join(slug);
     fs::create_dir_all(&topic_dir).unwrap();
@@ -79,6 +55,11 @@ fn scaffold_topic_in_main(main_root: &Path, slug: &str) {
 /// mid-cycle agent would. Every test that exercises a path which requires
 /// HEAD to already be on the topic branch must invoke this helper after
 /// scaffolding.
+///
+/// NOT moved to `tests/common`: `checkout_topic_branch` has 3
+/// incompatible signatures across the suite; this file's copy stays
+/// put with them — see `cmd_pi_branch_alignment.rs`'s copy for the
+/// other two shapes.
 fn checkout_topic_branch(repo: &Repository, slug: &str) {
     let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
     let branch_name = format!("topic/{slug}");
@@ -97,7 +78,7 @@ fn checkout_topic_branch(repo: &Repository, slug: &str) {
 #[test]
 fn cmd_begin_cycle_creates_cycle_zero_for_first_cycle_topic() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
     checkout_topic_branch(&repo, "alpha");
 
@@ -116,7 +97,7 @@ fn cmd_begin_cycle_creates_cycle_zero_for_first_cycle_topic() {
 #[test]
 fn cmd_begin_cycle_increments_cycle_number_after_finalized_prior() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
 
     let topic = enumerate_topics(dir.path())
@@ -138,7 +119,7 @@ fn cmd_begin_cycle_increments_cycle_number_after_finalized_prior() {
 #[test]
 fn cmd_begin_cycle_writes_pi_snapshot_ref() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
     checkout_topic_branch(&repo, "alpha");
 
@@ -155,7 +136,7 @@ fn cmd_begin_cycle_writes_pi_snapshot_ref() {
 #[test]
 fn cmd_begin_cycle_refuses_on_orphan_without_flags() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
 
     let topic = enumerate_topics(dir.path())
@@ -178,7 +159,7 @@ fn cmd_begin_cycle_refuses_on_orphan_without_flags() {
 #[test]
 fn cmd_begin_cycle_resume_takes_ownership_of_orphan() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
 
     let topic = enumerate_topics(dir.path())
@@ -202,7 +183,7 @@ fn cmd_begin_cycle_resume_takes_ownership_of_orphan() {
 #[test]
 fn cmd_begin_cycle_abort_prior_discards_orphan_and_starts_fresh() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
 
     let topic = enumerate_topics(dir.path())
@@ -230,7 +211,7 @@ fn cmd_begin_cycle_abort_prior_discards_orphan_and_starts_fresh() {
 #[test]
 fn cmd_begin_cycle_rejects_resume_and_abort_prior_together() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
     let err = run_begin_cycle(dir.path(), "alpha", true, true, OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     assert!(
@@ -245,7 +226,7 @@ fn cmd_begin_cycle_rejects_resume_and_abort_prior_together() {
 #[test]
 fn cmd_begin_cycle_topic_not_found_errors() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
     fs::create_dir_all(dir.path().join("__threads__")).unwrap();
     let err = run_begin_cycle(dir.path(), "ghost", false, false, OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     assert!(err.to_string().contains("ghost"));
@@ -258,7 +239,7 @@ fn cmd_begin_cycle_topic_not_found_errors() {
 #[test]
 fn cmd_begin_cycle_proceeds_on_paused_topic() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
     // Manually flip the topic to paused.
     let path = dir.path().join("__threads__").join("alpha").join("STATUS.md");
@@ -277,7 +258,7 @@ fn cmd_begin_cycle_proceeds_on_paused_topic() {
 #[test]
 fn cmd_begin_cycle_consumes_pi_reviewed_to_active() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
     // PI acked → topic sits in `pi-reviewed` (wake-eligible). Beginning a
     // cycle is where the LLM incorporates the PI input, so begin-cycle must
@@ -299,7 +280,7 @@ fn cmd_begin_cycle_consumes_pi_reviewed_to_active() {
 #[test]
 fn cmd_begin_cycle_leaves_active_state_unchanged() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
     checkout_topic_branch(&repo, "alpha");
 
@@ -320,7 +301,7 @@ fn cmd_begin_cycle_auto_checks_out_topic_branch() {
     // HEAD starts on `main`; `topic/alpha` exists but HEAD is not on it.
     // begin-cycle must check it out automatically and succeed.
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
 
     // Create `topic/alpha` without switching HEAD to it.
@@ -356,7 +337,7 @@ fn cmd_begin_cycle_refuses_dirty_tree_on_auto_checkout() {
     // tracked change — begin-cycle must refuse with E_REFUSED naming the
     // dirty state.
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
 
     // Create `topic/alpha` without switching HEAD.
@@ -400,7 +381,7 @@ fn cmd_begin_cycle_auto_checkout_preserves_untracked() {
     // An untracked scratch file present on `main` must survive the
     // auto-checkout (safe checkout policy).
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
 
     // Create `topic/alpha` without switching HEAD.
@@ -436,7 +417,7 @@ fn cmd_begin_cycle_auto_checkout_then_merges_pi_activity() {
     // then the existing merge sync fast-forwards it, so the PI content
     // is present in the working tree at the end.
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
     commit_workdir_for_sync(dir.path(), "test: scaffold topic alpha");
 
@@ -487,7 +468,7 @@ fn cmd_begin_cycle_succeeds_on_topic_branch() {
     // but is named to make the precondition's happy-path explicit so a
     // future regression on branch handling fails with a focused name.
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
     checkout_topic_branch(&repo, "alpha");
 
@@ -543,7 +524,7 @@ fn commit_one_file(main_root: &Path, rel: &str, bytes: &str, summary: &str) {
 #[test]
 fn begin_cycle_propagates_main_pi_activity_to_topic() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
     // Commit the scaffold on main so the topic branch can later be
     // created from a known main tip.
@@ -612,7 +593,7 @@ fn begin_cycle_propagates_main_pi_activity_to_topic() {
 #[test]
 fn begin_cycle_is_noop_when_main_unchanged() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
     commit_workdir_for_sync(dir.path(), "test: scaffold topic alpha");
     checkout_topic_branch(&repo, "alpha");
@@ -668,7 +649,7 @@ fn begin_cycle_is_noop_when_main_unchanged() {
 #[test]
 fn begin_cycle_refuses_on_merge_conflict() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
     commit_workdir_for_sync(dir.path(), "test: scaffold topic alpha");
 
@@ -740,7 +721,7 @@ fn set_pi_branch_for_repo(dir: &std::path::Path, branch: &str) {
 #[test]
 fn begin_cycle_syncs_from_configured_branch() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
     commit_workdir_for_sync(dir.path(), "test: scaffold topic alpha");
 
@@ -840,7 +821,7 @@ fn commit_status_on_topic_branch(repo: &Repository, main_root: &Path, slug: &str
 #[test]
 fn begin_cycle_commits_pi_reviewed_flip() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
     checkout_topic_branch(&repo, "alpha");
 
@@ -854,16 +835,12 @@ fn begin_cycle_commits_pi_reviewed_flip() {
     run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
         .expect("begin-cycle must succeed");
 
-    // (a) working tree is clean afterward.
-    let mut opts = git2::StatusOptions::new();
-    opts.include_untracked(false).include_ignored(false);
-    let statuses = repo.statuses(Some(&mut opts)).unwrap();
-    assert!(
-        statuses.is_empty(),
-        "working tree must be clean after begin-cycle commits the pi-reviewed flip; \
-         found {} dirty entries",
-        statuses.len()
-    );
+    // (a) working tree is clean afterward. Tracked-only: this fixture
+    // never plants a `.gitignore`, so `.umbod/` (written by
+    // `reset_stall_counter`) is genuinely untracked here — the
+    // untracked-inclusive form would flag it for a reason unrelated to
+    // this test's invariant.
+    common::assert_repo_clean_tracked(&repo, "begin_cycle_commits_pi_reviewed_flip");
 
     // (b) HEAD commit message is the expected chore commit.
     let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
@@ -897,6 +874,53 @@ fn begin_cycle_commits_pi_reviewed_flip() {
     );
 }
 
+#[test]
+fn begin_cycle_ignores_unrelated_staged_changes() {
+    let dir = tempdir().unwrap();
+    let repo = common::init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+
+    // Reachability condition — do not drop this. `checkout_branch`
+    // (`git_ops.rs`) no-ops and returns *before* its own dirty-tree gate
+    // when HEAD is already on the target branch; the gate only fires
+    // when HEAD needs to actually move onto `topic/<slug>`. Putting HEAD
+    // on `topic/alpha` here, before `draft.md` is even staged, is what
+    // makes `begin-cycle`'s branch-alignment step a no-op instead of a
+    // refusal — the same shape a steady-state worker hits every cycle.
+    // Without this, `begin-cycle` would refuse up front on the dirty
+    // tree and this test would pass vacuously against unfixed code too.
+    checkout_topic_branch(&repo, "alpha");
+
+    // Commit STATUS as `pi-reviewed` on the topic branch so begin-cycle
+    // takes its `consume pi-reviewed` branch and calls `commit_paths` —
+    // the function under test — rather than skipping the commit step
+    // entirely.
+    let status_path = dir.path().join("__threads__/alpha/STATUS.md");
+    let content = fs::read_to_string(&status_path).unwrap();
+    fs::write(&status_path, content.replace("state: active", "state: pi-reviewed")).unwrap();
+    commit_status_on_topic_branch(&repo, dir.path(), "alpha", "chore(alpha): mark pi-reviewed");
+
+    // Stage an unrelated file the worker never named to `umbod`, OUTSIDE
+    // `__threads__/`. The begin-cycle commit must not sweep it in.
+    let draft_path = dir.path().join("draft.md");
+    fs::write(&draft_path, "scratch\n").unwrap();
+    {
+        let mut idx = repo.index().unwrap();
+        idx.add_path(Path::new("draft.md")).unwrap();
+        idx.write().unwrap();
+    }
+
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
+        .expect("begin-cycle must succeed");
+
+    let new_head = repo.head().unwrap().peel_to_commit().unwrap().id();
+
+    // `draft.md` must be absent from the new commit's tree AND still
+    // staged in the index with its original blob unchanged — a
+    // subsequent `git commit` would pick it up.
+    common::assert_unrelated_staged_file_untouched(&repo, new_head, "draft.md", b"scratch\n");
+}
+
 // --- WORKLOG template (begin-template leaf) ---------------------------------
 
 /// Hand-edit a cycle dir's `WORKLOG.md` to `body` in place.
@@ -912,7 +936,7 @@ fn begin_cycle_writes_writable_tracked_worklog_template() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
     checkout_topic_branch(&repo, "alpha");
 
@@ -951,7 +975,7 @@ fn begin_cycle_writes_writable_tracked_worklog_template() {
 #[test]
 fn begin_cycle_template_carries_slug_and_cycle() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
     scaffold_topic_in_main(dir.path(), "bravo");
 
@@ -1015,7 +1039,7 @@ fn begin_cycle_resume_preserves_edited_worklog_and_mode() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
     checkout_topic_branch(&repo, "alpha");
 
