@@ -19,7 +19,7 @@ Wire the realignment into finish-cycle's merge-back and make the change defensib
 ```mermaid
 graph TD
     finish_cycle_step[Realign inside the merge-back]:::done
-    harden[Harden: tests and docs]:::planned
+    harden[Harden: tests and docs]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -31,7 +31,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `finish_cycle_step.md` | 📄 Leaf Task | ✅ Done |
-| `harden/` | 📁 Directory | ⬜ Planned |
+| `harden/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

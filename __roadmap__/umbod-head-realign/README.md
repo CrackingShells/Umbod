@@ -26,7 +26,7 @@ After a successful merge-back, `finish-cycle` leaves HEAD on the configured PI w
 ```mermaid
 graph TD
     checkout_helper[Branch-generic checkout primitive]:::done
-    realign[HEAD realignment in finish-cycle]:::planned
+    realign[HEAD realignment in finish-cycle]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -38,7 +38,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `checkout_helper.md` | 📄 Leaf Task | ✅ Done |
-| `realign/` | 📁 Directory | ⬜ Planned |
+| `realign/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
