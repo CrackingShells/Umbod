@@ -28,6 +28,12 @@ fn cmd_priority_normal_to_high_writes_status_and_commits() {
         common::head_commit_message(&wt),
         "chore(demo): priority normal → high"
     );
+
+    // `arrange_topic` runs production `run_init`, which plants the
+    // `.umbod/` gitignore rule, so the untracked-inclusive form is
+    // valid here (see tests/common/cleanliness.rs).
+    let repo = git2::Repository::open(&wt).unwrap();
+    common::assert_repo_clean_untracked(&repo, "cmd_priority_normal_to_high_writes_status_and_commits");
 }
 
 #[test]

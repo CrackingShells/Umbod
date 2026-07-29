@@ -791,6 +791,12 @@ fn finish_cycle_merges_open_outcome_to_main() {
             .any(|s| s.contains("close cycle-000") || s.contains("Merge topic/alpha into main")),
         "main log must contain the cycle close or its merge; got: {summaries:?}"
     );
+
+    // `scaffold_topic_in_main` calls `write_gitignore`, so the
+    // untracked-inclusive form is valid: this exercises the
+    // `merge_no_ff` + `checkout_head` merge-back path, the most
+    // intricate commit path in the crate.
+    common::assert_repo_clean_untracked(&repo, "finish_cycle_merges_open_outcome_to_main");
 }
 
 #[test]
@@ -818,6 +824,10 @@ fn finish_cycle_merges_proposed_resolution_to_main() {
         2,
         "main tip must be a 2-parent merge commit"
     );
+
+    // `scaffold_topic_in_main` calls `write_gitignore`, so the
+    // untracked-inclusive form is valid.
+    common::assert_repo_clean_untracked(&repo, "finish_cycle_merges_proposed_resolution_to_main");
 }
 
 #[test]
@@ -841,6 +851,10 @@ fn finish_cycle_merges_escalated_to_main() {
     let main_after = main_tip(&repo);
     assert_ne!(main_before, main_after);
     assert_eq!(repo.find_commit(main_after).unwrap().parent_count(), 2);
+
+    // `scaffold_topic_in_main` calls `write_gitignore`, so the
+    // untracked-inclusive form is valid.
+    common::assert_repo_clean_untracked(&repo, "finish_cycle_merges_escalated_to_main");
 }
 
 #[test]
@@ -864,6 +878,10 @@ fn finish_cycle_merges_blocked_on_questions_to_main() {
     let main_after = main_tip(&repo);
     assert_ne!(main_before, main_after);
     assert_eq!(repo.find_commit(main_after).unwrap().parent_count(), 2);
+
+    // `scaffold_topic_in_main` calls `write_gitignore`, so the
+    // untracked-inclusive form is valid.
+    common::assert_repo_clean_untracked(&repo, "finish_cycle_merges_blocked_on_questions_to_main");
 }
 
 #[test]

@@ -220,4 +220,11 @@ fn cmd_state_transitions_commit_lands_on_main_branch() {
         parent_msg.contains("scaffold topic"),
         "parent must be scaffold commit, got: {parent_msg}"
     );
+
+    // `arrange_topic` runs production `run_init`, which plants the
+    // `.umbod/` gitignore rule, so the untracked-inclusive form is
+    // valid here (see tests/common/cleanliness.rs). `pause` is
+    // representative of all four state-change verbs, which share the
+    // same single-path-stage shape.
+    common::assert_repo_clean_untracked(&repo, "cmd_state_transitions_commit_lands_on_main_branch");
 }

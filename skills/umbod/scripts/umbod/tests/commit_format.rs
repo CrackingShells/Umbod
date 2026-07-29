@@ -295,4 +295,13 @@ fn umbod_authored_commits_conform_to_conventional_commits_regex() {
             "scope `{scope}` differs from topic slug `{TOPIC}` in commit `{s}`"
         );
     }
+
+    // Cheapest broad cleanliness guard in the suite: this scenario
+    // already drives init → pause → resume → priority → begin-cycle →
+    // finish-cycle in one repo. `run_init` plants the `.umbod/`
+    // gitignore rule, so the untracked-inclusive form is valid, and one
+    // call here covers every migrated and non-migrated command at
+    // once.
+    let repo = Repository::open(root).unwrap();
+    common::assert_repo_clean_untracked(&repo, "umbod_authored_commits_conform_to_conventional_commits_regex");
 }

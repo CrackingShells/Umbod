@@ -433,6 +433,14 @@ fn gated_command_succeeds_immediately_after_finish_cycle() {
     };
     run_finish_cycle(&args, dir.path()).expect("finish-cycle must succeed");
 
+    // Assert cleanliness BEFORE the gated command below, separating
+    // "the repository is genuinely clean" from "the gate happened not
+    // to trip" — two different facts the original assertion below
+    // conflates. `run_init` plants the `.umbod/` gitignore rule, so the
+    // untracked-inclusive form is valid.
+    let repo = Repository::open(dir.path()).unwrap();
+    common::assert_repo_clean_untracked(&repo, "gated_command_succeeds_immediately_after_finish_cycle");
+
     // No manual `git checkout` here — this is the point of the test.
     // `finish-cycle`'s merge-back must already have realigned HEAD onto
     // `main` for this to succeed.
