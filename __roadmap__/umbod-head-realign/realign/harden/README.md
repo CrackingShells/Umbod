@@ -18,7 +18,7 @@ Pin the new behaviour with deterministic tests, remove every doc passage that no
 ```mermaid
 graph TD
     regression_suite[Regression suite for HEAD realignment]:::planned
-    docs_alignment[Docs and reference alignment]:::planned
+    docs_alignment[Docs and reference alignment]:::done
     release[Release]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -31,7 +31,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `regression_suite.md` | 📄 Leaf Task | ⬜ Planned |
-| `docs_alignment.md` | 📄 Leaf Task | ⬜ Planned |
+| `docs_alignment.md` | 📄 Leaf Task | ✅ Done |
 | `release/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
