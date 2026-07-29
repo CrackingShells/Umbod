@@ -697,10 +697,20 @@ fn resume_merge_back_after_conflict(
 ) -> Result<FinishCycleOutput> {
     let sig = agent_signature(repo, author)
         .with_context(|| "finish-cycle (resume): failed to resolve agent commit signature")?;
-    merge_back_to_pi_branch_or_refuse(repo, &topic.slug, cycle, &sig)?;
+    // Read topic's STATUS.md and the stall counter BEFORE the merge-back:
+    // `parse_status` is a plain filesystem read of whatever HEAD's
+    // worktree currently holds, and the merge-back below now realigns
+    // HEAD (and the working tree) onto the PI branch on every success
+    // arm. Reading after that call would return the PI branch's copy of
+    // STATUS.md instead of topic's — and the two are not guaranteed to
+    // agree here, since this whole function only runs after the PI
+    // resolved a merge conflict by hand on the PI branch, and that manual
+    // resolution is not guaranteed to carry topic's close-cycle STATUS
+    // update. Reading first preserves the pre-realignment read source.
     let (status, _) = parse_status(&topic.status_path)
         .with_context(|| format!("failed to re-read STATUS.md at `{}`", topic.status_path.display()))?;
     let stall_counter = crate::state::read_stall_counter(&topic.root).unwrap_or(0);
+    merge_back_to_pi_branch_or_refuse(repo, &topic.slug, cycle, &sig)?;
     let stalled = matches!(status.state, TopicState::Stalled);
     Ok(FinishCycleOutput {
         topic: topic.slug.clone(),
@@ -834,9 +844,25 @@ fn merge_back_to_pi_branch_or_refuse(
 /// manual `git checkout` recovery, and the reason — then execution
 /// continues.
 fn realign_head_to_pi_branch(repo: &Repository, branch: &str, topic_branch: &str) {
+    // Best-effort read of HEAD's position before the checkout attempt, so
+    // the success advisory can tell "HEAD moved" apart from "HEAD was
+    // already there" — `checkout_branch` no-ops silently in the latter
+    // case. A failed read just falls through to the checkout attempt
+    // below (reported as "realigned"); this helper stays infallible, so
+    // no error path is added here.
+    let already_on_branch = repo
+        .head()
+        .ok()
+        .and_then(|h| h.shorthand().map(str::to_owned))
+        .is_some_and(|current| current == branch);
+
     let reason = match checkout_branch(repo, branch) {
         Ok(Ok(())) => {
-            eprintln!("umbod: finish-cycle: HEAD realigned to `{branch}`");
+            if already_on_branch {
+                eprintln!("umbod: finish-cycle: HEAD is already on `{branch}`");
+            } else {
+                eprintln!("umbod: finish-cycle: HEAD realigned to `{branch}`");
+            }
             return;
         }
         Ok(Err(CheckoutBlock::DirtyTree)) => {
@@ -847,10 +873,15 @@ fn realign_head_to_pi_branch(repo: &Repository, branch: &str, topic_branch: &str
         }
         Err(err) => format!("realigning failed ({err})"),
     };
-    // None of the paths above moved HEAD — `checkout_branch` gates before
-    // touching the working tree or `HEAD` on both `CheckoutBlock` variants,
-    // and a genuine libgit2 failure means it never got that far either — so
-    // `topic_branch` is genuinely where HEAD still is.
+    // The HEAD *ref* is still on `topic_branch` on every path into this
+    // warning: `checkout_branch` gates both `CheckoutBlock` variants
+    // before calling `set_head`, and a genuine libgit2 failure surfaces
+    // in the outer `Err` before or at `set_head` too. The one exception is
+    // the working tree, not the ref: `checkout_branch` calls
+    // `checkout_tree` (which can mutate files on disk) before `set_head`
+    // (which moves the ref), so an outer `Err` from `set_head` itself
+    // means the files already match `branch` even though `HEAD` — and
+    // this diagnostic — still name `topic_branch`.
     eprintln!(
         "umbod: warning: finish-cycle: HEAD left on `{topic_branch}`; the cycle is \
          complete on `{branch}` — {reason}; run `git checkout {branch}` to realign"
