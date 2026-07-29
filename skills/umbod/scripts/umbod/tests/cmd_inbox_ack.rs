@@ -390,6 +390,11 @@ fn cmd_inbox_ack_commits_inbox_clear_and_archive() {
         archive_text.contains("first entry"),
         "archive blob must contain entry text, got: {archive_text:?}"
     );
+
+    // Repo must be fully clean (tracked-only: this fixture plants no
+    // `.gitignore`) after the audit-trail commit — the on-disk index
+    // must be refreshed for both committed paths, not just HEAD.
+    common::assert_repo_clean_tracked(&repo, "cmd_inbox_ack_commits_inbox_clear_and_archive");
 }
 
 #[test]

@@ -143,6 +143,11 @@ fn cmd_init_happy_path_writes_templates_and_commits_on_main() {
         gitignore_after.contains("# <<< umbod-managed <<<"),
         "closing sentinel missing: {gitignore_after}",
     );
+
+    // Repo must be fully clean, tracked AND untracked, after init: this
+    // test's own subject is that `init` plants the `.umbod/` ignore
+    // rule, so "no stray files at all" is the meaningful claim here.
+    common::assert_repo_clean_untracked(&repo, "cmd_init_happy_path_writes_templates_and_commits_on_main");
 }
 
 /// A freshly `init`ed topic starts `needs-pi-review` and is excluded from
