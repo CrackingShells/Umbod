@@ -1062,6 +1062,32 @@ fn finish_cycle_resumes_merge_after_pi_resolves_conflict() {
         .expect("re-run after PI conflict resolution must succeed");
     assert_eq!(out2.cycle, 0);
 
+    // Regression guard: `resume_merge_back_after_conflict` reads topic's
+    // STATUS.md (and the stall counter) from the working tree to rebuild
+    // `FinishCycleOutput`. The manual PI resolution commit above was built
+    // from `main`'s own tree (plus only the conflicting file) — it does
+    // NOT carry topic's close-cycle STATUS.md flip to `NeedsPiReview`, so
+    // `main`'s copy of STATUS.md is still the original `active` scaffold
+    // value while topic's committed copy is `NeedsPiReview`. The
+    // merge-back inside this re-run realigns HEAD (and the working tree)
+    // from `topic/alpha` onto `main`, so if the STATUS/stall reads
+    // happened AFTER that realignment they would silently pick up main's
+    // stale `active` value instead of topic's true closed-cycle state.
+    // Asserting the per-cycle cadence's `NeedsPiReview` flip here fails
+    // loudly if that read ordering regresses.
+    assert_eq!(
+        out2.state,
+        TopicState::NeedsPiReview,
+        "resume path must report topic's true closed-cycle state (per-cycle cadence flips \
+         Open to NeedsPiReview), not whatever STATUS.md reads as after HEAD is realigned to main"
+    );
+    assert!(
+        !out2.stalled,
+        "cycle 0 with stall_threshold=3 must not be stalled; a wrong (post-realignment) \
+         STATUS.md read would not by itself flip this, but pins the same read-ordering \
+         invariant as the state assertion above"
+    );
+
     // Tag pointer is UNCHANGED — re-run safety must not re-stamp.
     let tag_target_after = repo
         .find_reference(&tag_ref_path)
@@ -1172,6 +1198,90 @@ fn finish_cycle_merges_back_to_configured_branch() {
         main_before,
         branch_tip(&repo, "main"),
         "main must not move when umbod.pi.branch = dev and finish-cycle merges to dev"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// HEAD realignment after finish-cycle (regression suite)
+// ---------------------------------------------------------------------------
+//
+// `finish-cycle` runs with HEAD on `topic/<slug>` throughout (begin-cycle
+// checked it out; nothing checks the PI branch back out mid-cycle). Before
+// the realignment fix, a successful merge-back left the PI branch ref
+// advanced but HEAD still pointed at `topic/<slug>` — silently tripping
+// `assert_head_on_working_branch` on the very next PI-side command. These
+// two tests pin `repo.head().shorthand()` directly after
+// `run_finish_cycle`, following the idiom at
+// `cmd_begin_cycle_auto_checks_out_topic_branch`
+// (`tests/cmd_begin_cycle.rs:319`): capture HEAD's shorthand is asserted
+// AFTER the command, not before/after diffed, because the fixture always
+// starts on `topic/<slug>` by construction (`checkout_topic_branch`) — the
+// interesting assertion is purely the post-state.
+//
+// Both tests fail if `realign_head_to_pi_branch` (called from all three
+// success arms of `merge_back_to_pi_branch_or_refuse` in
+// `src/commands/llm/finish_cycle.rs`) is reverted: HEAD would still read
+// `topic/alpha` afterward instead of the PI branch.
+
+#[test]
+fn finish_cycle_leaves_head_on_default_main() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
+    author_worklog(dir.path(), "alpha", 0);
+
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
+    run_finish_cycle(&args, dir.path()).expect("finish-cycle must succeed");
+
+    assert_eq!(
+        repo.head().unwrap().shorthand(),
+        Some("main"),
+        "HEAD must be realigned to `main` (the default PI branch) after a closed cycle"
+    );
+}
+
+#[test]
+fn finish_cycle_leaves_head_on_configured_branch() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main_commit(dir.path());
+
+    // Configure working branch to `dev`, mirroring
+    // `finish_cycle_merges_back_to_configured_branch` above.
+    repo.config()
+        .expect("config")
+        .set_str("umbod.pi.branch", "dev")
+        .expect("set umbod.pi.branch");
+    {
+        let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
+        repo.branch("dev", &head_commit, false).unwrap();
+    }
+    repo.set_head("refs/heads/dev").unwrap();
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.force();
+    repo.checkout_head(Some(&mut co)).unwrap();
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
+
+    run_begin_cycle(
+        dir.path(),
+        "alpha",
+        false,
+        false,
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .expect("begin-cycle must succeed");
+    author_worklog(dir.path(), "alpha", 0);
+
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
+    run_finish_cycle(&args, dir.path()).expect("finish-cycle must succeed");
+
+    assert_eq!(
+        repo.head().unwrap().shorthand(),
+        Some("dev"),
+        "HEAD must be realigned to `dev` (the configured umbod.pi.branch) after a closed cycle"
     );
 }
 
