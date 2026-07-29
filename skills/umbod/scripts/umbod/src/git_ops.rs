@@ -3,7 +3,7 @@
 //! This module is the protocol-specific git layer for `umbod`. `umbod
 //! begin-cycle` checks out `topic/<slug>` itself (see
 //! [`checkout_topic_branch`]) before the cycle-boundary sync runs, so
-//! this module implements the three protocol operations the design plan
+//! this module implements the protocol operations the design plan
 //! (R01 §"Git discipline") still requires the CLI to perform:
 //!
 //! 1. **Hidden snapshot refs** — `refs/umbod/snapshots/<slug>/<NNN>` capture
@@ -19,6 +19,20 @@
 //!    re-running `umbod init` on an existing project does not duplicate the
 //!    hook nor stomp a hook the user wrote by hand.
 //!
+//! 4. **Scoped working-tree commits** — [`commit_scoped`] is the single
+//!    canonical implementation of a pattern that used to be copied
+//!    byte-for-byte across three call sites (`commands/pi/init.rs`,
+//!    `commands/llm/inbox_ack.rs`, `commands/pi/ack.rs`): build a commit
+//!    tree from a scratch [`git2::Index`] seeded from `HEAD`'s tree,
+//!    overlay only the caller-named working-tree paths, commit to
+//!    `HEAD`, then refresh the on-disk index for exactly those paths so
+//!    `git status` does not go phantom-dirty. `commands/pi/ack.rs`'s
+//!    prior copy omitted that last step, which is a confirmed production
+//!    bug this function exists to retire. It does NOT absorb the
+//!    parentless snapshot commits of item 1 or the two-parent merge
+//!    commit in [`merge_no_ff`] — those have different parent and ref
+//!    semantics and stay implemented directly.
+//!
 //! Branch creation (the `topic/<slug>` branch off `main`) uses `git2`
 //! directly via [`create_topic_branch`].
 
@@ -29,6 +43,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use git2::{ObjectType, Oid, Repository};
 
+use crate::commits::{format_message, CommitType};
 use crate::state::{SnapshotLoader, PI_FILES};
 use crate::ux::error::UmbodError;
 
@@ -641,6 +656,191 @@ impl SnapshotLoader for GitSnapshotLoader<'_> {
 }
 
 // ===========================================================================
+// Step 2b: Scoped working-tree commits
+// ===========================================================================
+
+/// Commit exactly `paths`' current working-tree contents onto `HEAD`,
+/// then refresh the on-disk index so it matches the new `HEAD` tree
+/// for those paths.
+///
+/// This is the single canonical implementation of a pattern that used
+/// to be copied byte-for-byte across three call sites
+/// (`commands/pi/init.rs`'s `stage_workdir_path` /
+/// `commit_scaffold_on_main`, `commands/llm/inbox_ack.rs`'s
+/// `overlay_path_into_scratch`, and `commands/pi/ack.rs`'s
+/// `commit_pending_pi_edits`): build a commit tree from a scratch
+/// [`git2::Index`] seeded from `HEAD`'s tree, overlay only the
+/// caller-named paths, commit to `HEAD`, and refresh the repository's
+/// on-disk index for exactly those paths.
+///
+/// Returns `Ok(None)` when `paths` is empty: no commit is created,
+/// `HEAD` does not move, and the on-disk index is left completely
+/// untouched. This is the "no pending edits" no-op path `umbod ack`
+/// relies on.
+///
+/// # Scope discipline
+///
+/// The commit tree is built from a **fresh** `git2::Index::new()`
+/// seeded via `read_tree(<HEAD's tree>)` — never from `repo.index()`.
+/// Content the user already `git add`-ed for unrelated paths is
+/// therefore invisible to this function and cannot ride into the
+/// commit. On an empty repository (no `HEAD` yet) the scratch index
+/// starts out empty and the overlaid `paths` become the commit's
+/// entire tree.
+///
+/// A fresh `Index::new()` has no workdir association, so
+/// `Index::add_path` does not work on it. Each path is instead staged
+/// by reading its bytes from the working tree, writing a blob via
+/// `repo.blob`, and constructing a `git2::IndexEntry` by hand — the
+/// same mechanism the three copies this function replaces already
+/// used.
+///
+/// # Index consistency
+///
+/// libgit2's [`Repository::commit`] — unlike porcelain `git commit` —
+/// does **not** update the repository's on-disk index. Omitting the
+/// post-commit refresh below is exactly the bug this function exists
+/// to prevent: `commands/pi/ack.rs`'s prior copy of this pattern
+/// skipped it, so after `umbod ack` the on-disk index kept pointing at
+/// each PI file's pre-commit blob. `git status` then reported `MM` on
+/// files whose working tree was byte-identical to the new `HEAD`, and
+/// that phantom-dirty index tripped a dirty-tree gate that blocked the
+/// next work cycle on a change that did not exist.
+///
+/// After the commit, this function loads `repo.index()` — the
+/// on-disk index, deliberately not the scratch one above — and calls
+/// `add_path` for each path in `paths` and no others, then writes it.
+/// `add_path` rather than `add_all` preserves the same scope
+/// discipline on the refresh side: unrelated entries the user had
+/// already staged stay staged, untouched, and remain committable by a
+/// later manual `git commit`. `add_path` re-reads the file from the
+/// working tree — the same bytes the blob above was built from, since
+/// nothing writes to these paths in between — which is desirable: it
+/// stamps real `stat` data into the index entry so git does not need
+/// to re-hash the file on the next `git status`.
+///
+/// # Missing paths
+///
+/// There is no per-path missing-file tolerance: if any path in
+/// `paths` cannot be read from the working tree, the error propagates
+/// and no commit is made. A caller that needs "missing path => skip"
+/// semantics (e.g. `finish_cycle`'s roadmap-ref staging) must
+/// pre-filter `paths` itself; silently swallowing a missing file here
+/// would change that caller's behaviour.
+///
+/// # Errors
+///
+/// - [`GitOpsError::Invalid`] when `repo` has no workdir.
+/// - [`GitOpsError::Io`] when a path in `paths` cannot be read from
+///   the working tree.
+/// - [`GitOpsError::Git`] for any libgit2 failure: scratch-index
+///   creation or seeding, blob/tree/commit creation, or on-disk index
+///   load/refresh/write.
+pub fn commit_scoped(
+    repo: &Repository,
+    paths: &[PathBuf],
+    sig: &git2::Signature<'_>,
+    commit_type: CommitType,
+    scope: &str,
+    summary: &str,
+) -> GitOpsResult<Option<Oid>> {
+    if paths.is_empty() {
+        return Ok(None);
+    }
+
+    let workdir = repo.workdir().ok_or_else(|| {
+        GitOpsError::Invalid("repository has no workdir; cannot stage paths".to_owned())
+    })?;
+
+    // Scope discipline: seed from a FRESH scratch index, never from
+    // `repo.index()`, so content the caller did not name cannot leak
+    // into this commit's tree.
+    let head_tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+    let mut scratch = git2::Index::new()?;
+    if let Some(tree) = &head_tree {
+        scratch.read_tree(tree)?;
+    }
+    for rel in paths {
+        overlay_path_into_scratch(repo, &mut scratch, workdir, rel)?;
+    }
+
+    let tree_oid = scratch.write_tree_to(repo)?;
+    let tree = repo.find_tree(tree_oid)?;
+
+    let parent_commit = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+    // BORROW: collect a `Vec<&Commit>` so libgit2's `commit` API can
+    // take a slice of borrows; the Vec drops at function exit.
+    let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();
+
+    let message = format_message(commit_type, scope, summary);
+    let oid = repo.commit(Some("HEAD"), sig, sig, &message, &tree, &parents)?;
+
+    // THE CRITICAL STEP: refresh the on-disk index for exactly the
+    // paths we just committed. `repo.commit()` does not touch it, so
+    // skipping this leaves `git status` reporting phantom `MM` on
+    // files that are actually byte-identical to the new HEAD — see
+    // "Index consistency" above. `add_path`, not `add_all`: content
+    // the user already staged for unrelated paths stays staged,
+    // untouched.
+    let mut on_disk_index = repo.index()?;
+    for rel in paths {
+        on_disk_index.add_path(rel)?;
+    }
+    on_disk_index.write()?;
+
+    Ok(Some(oid))
+}
+
+/// Overlay one repo-relative path into `scratch`, reading its current
+/// bytes from `workdir` and staging them via `repo.blob` + a manually
+/// constructed [`git2::IndexEntry`].
+///
+/// A fresh `git2::Index::new()` has no workdir association, so
+/// `Index::add_path` does not work on it — this is the workaround
+/// [`commit_scoped`] shares with the three call sites it replaces.
+/// Field values mirror those copies exactly: zeroed `ctime`/`mtime`/
+/// `dev`/`ino`/`uid`/`gid`, regular-file `mode`, and no index flags.
+fn overlay_path_into_scratch(
+    repo: &Repository,
+    scratch: &mut git2::Index,
+    workdir: &Path,
+    rel: &Path,
+) -> GitOpsResult<()> {
+    let abs = workdir.join(rel);
+    let bytes = fs::read(&abs)?;
+    let blob_oid = repo.blob(&bytes)?;
+    // BORROW: `rel.to_string_lossy()` allocates only when the path
+    // contains non-UTF-8 bytes; the resulting `Cow` is consumed
+    // immediately into the entry's owned byte vec.
+    let path_str = rel.to_string_lossy();
+    // CAST: blob length on a sane filesystem fits in `u32` (this
+    // helper is only ever used for short markdown/text PI and roadmap
+    // files). A >4 GiB file would imply a bug elsewhere; truncation
+    // here would silently mismatch the index entry's `file_size`
+    // against the blob.
+    #[allow(clippy::cast_possible_truncation)]
+    let file_size = bytes.len() as u32;
+    let entry = git2::IndexEntry {
+        ctime: git2::IndexTime::new(0, 0),
+        mtime: git2::IndexTime::new(0, 0),
+        dev: 0,
+        ino: 0,
+        // EXPLICIT: `0o100_644` is the canonical git mode for a
+        // regular non-executable file blob.
+        mode: 0o100_644,
+        uid: 0,
+        gid: 0,
+        file_size,
+        id: blob_oid,
+        flags: 0,
+        flags_extended: 0,
+        path: path_str.as_bytes().to_vec(),
+    };
+    scratch.add(&entry)?;
+    Ok(())
+}
+
+// ===========================================================================
 // Step 3: Cycle boundary tagging
 // ===========================================================================
 
@@ -1164,12 +1364,13 @@ fn set_executable(_path: &Path) -> GitOpsResult<()> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use git2::Repository;
     use tempfile::tempdir;
 
-    use super::working_branch;
+    use super::{commit_scoped, working_branch};
+    use crate::commits::CommitType;
 
     /// Initialise a fresh git repo in `dir` with one commit. Configures
     /// local `user.name`/`user.email` so libgit2 `commit()` succeeds without
@@ -1211,5 +1412,221 @@ mod tests {
             .set_str("umbod.pi.branch", "dev")
             .unwrap();
         assert_eq!(working_branch(&repo), "dev");
+    }
+
+    /// Look up `rel`'s blob `Oid` on the `HEAD` tree, in the on-disk
+    /// index (stage 0), and in the current working tree (hashed
+    /// on-the-fly, not written to the odb as a new object — content
+    /// hashing is idempotent so this is safe to call for diagnostics
+    /// only). Any leg that does not resolve is `None`.
+    ///
+    /// This head/index/worktree triple is the decomposition that
+    /// distinguishes a phantom-stale index (head == worktree, index
+    /// differs — the bug `commit_scoped`'s refresh step exists to
+    /// prevent) from a genuine edit (all three differ). A bare
+    /// `assert!(statuses.is_empty())` failure gives no way to tell
+    /// those apart.
+    fn oid_triple(
+        repo: &Repository,
+        workdir: &Path,
+        rel: &Path,
+    ) -> (Option<git2::Oid>, Option<git2::Oid>, Option<git2::Oid>) {
+        let head_oid = repo
+            .head()
+            .ok()
+            .and_then(|h| h.peel_to_tree().ok())
+            .and_then(|t| t.get_path(rel).ok().map(|e| e.id()));
+        let index_oid = repo
+            .index()
+            .ok()
+            .and_then(|idx| idx.get_path(rel, 0))
+            .map(|e| e.id);
+        let worktree_oid = fs::read(workdir.join(rel))
+            .ok()
+            .and_then(|bytes| repo.blob(&bytes).ok());
+        (head_oid, index_oid, worktree_oid)
+    }
+
+    /// Regression guard for the `umbod ack` bug: after `commit_scoped`
+    /// commits a modified tracked file, `repo.statuses()` (tracked
+    /// changes only) must be empty. Before the post-commit index
+    /// refresh existed, the on-disk index still pointed at the
+    /// pre-commit blob and this assertion would fail with `MM`.
+    #[test]
+    fn commit_scoped_leaves_index_consistent_with_head() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+        let workdir = repo.workdir().unwrap().to_path_buf();
+        let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
+        let rel = PathBuf::from("README.md");
+
+        // Edit the tracked file directly on disk, like an agent
+        // editing a PI file, without touching the on-disk index.
+        fs::write(workdir.join(&rel), "updated\n").unwrap();
+
+        let oid = commit_scoped(
+            &repo,
+            std::slice::from_ref(&rel),
+            &sig,
+            CommitType::Chore,
+            "test-topic",
+            "update readme",
+        )
+        .expect("commit_scoped should succeed")
+        .expect("non-empty paths must yield Some(oid)");
+        assert_ne!(oid, git2::Oid::zero());
+
+        let mut opts = git2::StatusOptions::new();
+        opts.include_untracked(false).include_ignored(false);
+        let statuses = repo.statuses(Some(&mut opts)).unwrap();
+        if !statuses.is_empty() {
+            let (head, index, worktree) = oid_triple(&repo, &workdir, &rel);
+            panic!(
+                "expected a clean tracked-file status after commit_scoped, found \
+                 {} entries; path=`{}` head={head:?} index={index:?} worktree={worktree:?}",
+                statuses.len(),
+                rel.display(),
+            );
+        }
+    }
+
+    /// Scope discipline: an unrelated file already staged in the
+    /// on-disk index must (a) not appear in `commit_scoped`'s commit
+    /// tree, and (b) keep its staged index entry — same blob, still
+    /// staged — after the call.
+    #[test]
+    fn commit_scoped_does_not_leak_unrelated_staged_content() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+        let workdir = repo.workdir().unwrap().to_path_buf();
+        let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
+
+        // Stage an unrelated new file in the on-disk index, as if the
+        // PI had already run `git add draft.md`, but never pass it to
+        // `commit_scoped`.
+        fs::write(workdir.join("draft.md"), "unrelated draft\n").unwrap();
+        {
+            let mut idx = repo.index().unwrap();
+            idx.add_path(Path::new("draft.md")).unwrap();
+            idx.write().unwrap();
+        }
+        let staged_oid_before = repo
+            .index()
+            .unwrap()
+            .get_path(Path::new("draft.md"), 0)
+            .expect("draft.md must be staged")
+            .id;
+
+        fs::write(workdir.join("README.md"), "scoped update\n").unwrap();
+        let oid = commit_scoped(
+            &repo,
+            &[PathBuf::from("README.md")],
+            &sig,
+            CommitType::Chore,
+            "test-topic",
+            "update readme only",
+        )
+        .unwrap()
+        .unwrap();
+
+        let commit = repo.find_commit(oid).unwrap();
+        let tree = commit.tree().unwrap();
+        assert!(
+            tree.get_path(Path::new("draft.md")).is_err(),
+            "commit_scoped must not leak unrelated staged content into the commit tree"
+        );
+
+        let staged_oid_after = repo
+            .index()
+            .unwrap()
+            .get_path(Path::new("draft.md"), 0)
+            .expect("draft.md must remain staged after commit_scoped")
+            .id;
+        assert_eq!(
+            staged_oid_before, staged_oid_after,
+            "commit_scoped's on-disk index refresh must not disturb unrelated staged entries"
+        );
+    }
+
+    /// Empty `paths` is a documented no-op: `Ok(None)`, `HEAD` unmoved.
+    #[test]
+    fn commit_scoped_empty_paths_is_noop() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+        let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
+        let head_before = repo.head().unwrap().target().unwrap();
+
+        let result = commit_scoped(&repo, &[], &sig, CommitType::Chore, "test-topic", "noop");
+        assert!(
+            matches!(result, Ok(None)),
+            "empty paths must return Ok(None), got {result:?}"
+        );
+
+        let head_after = repo.head().unwrap().target().unwrap();
+        assert_eq!(head_before, head_after, "HEAD must not move on empty paths");
+    }
+
+    /// A path that cannot be read from the working tree must propagate
+    /// as `Err`, never panic and never silently skip.
+    #[test]
+    fn commit_scoped_missing_path_errors_without_panicking() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+        let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
+
+        let result = commit_scoped(
+            &repo,
+            &[PathBuf::from("does-not-exist.md")],
+            &sig,
+            CommitType::Chore,
+            "test-topic",
+            "should fail",
+        );
+        assert!(
+            result.is_err(),
+            "a missing path must surface as Err, not panic or silently skip"
+        );
+    }
+
+    /// On an empty repository (no `HEAD` yet), `commit_scoped` must
+    /// produce a parentless commit whose tree is exactly the overlaid
+    /// paths — the scratch index starts empty rather than seeded.
+    #[test]
+    fn commit_scoped_on_empty_repo_makes_parentless_commit() {
+        let dir = tempdir().unwrap();
+        let repo = Repository::init(dir.path()).unwrap();
+        let mut cfg = repo.config().unwrap();
+        cfg.set_str("user.name", "umbod-test").unwrap();
+        cfg.set_str("user.email", "umbod-test@invalid.local").unwrap();
+        drop(cfg);
+
+        fs::write(dir.path().join("FIRST.md"), "first content\n").unwrap();
+        let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
+
+        let oid = commit_scoped(
+            &repo,
+            &[PathBuf::from("FIRST.md")],
+            &sig,
+            CommitType::Chore,
+            "test-topic",
+            "first commit",
+        )
+        .unwrap()
+        .expect("non-empty paths must yield Some(oid) even on an empty repo");
+
+        let commit = repo.find_commit(oid).unwrap();
+        assert_eq!(
+            commit.parent_count(),
+            0,
+            "the first commit_scoped commit on an empty repo must be parentless"
+        );
+
+        let tree = commit.tree().unwrap();
+        assert_eq!(
+            tree.len(),
+            1,
+            "tree must contain exactly the one overlaid path, nothing seeded"
+        );
+        assert!(tree.get_path(Path::new("FIRST.md")).is_ok());
     }
 }
