@@ -22,7 +22,7 @@ Every caller that creates a protocol commit on `HEAD` routes through `git_ops::c
 ## Status
 ```mermaid
 graph TD
-    e2e_scenario_harness[End-to-end bash scenario harness]:::planned
+    e2e_scenario_harness[End-to-end bash scenario harness]:::done
     ack_fix[ack: the phantom-dirty index fix]:::planned
     init_migration[init: de-duplicate onto commit_scoped]:::planned
     inbox_ack_migration[inbox-ack: de-duplicate onto commit_scoped]:::planned
@@ -38,7 +38,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `e2e_scenario_harness.md` | 📄 Leaf Task | ⬜ Planned |
+| `e2e_scenario_harness.md` | 📄 Leaf Task | ✅ Done |
 | `ack_fix.md` | 📄 Leaf Task | ⬜ Planned |
 | `init_migration.md` | 📄 Leaf Task | ⬜ Planned |
 | `inbox_ack_migration.md` | 📄 Leaf Task | ⬜ Planned |
