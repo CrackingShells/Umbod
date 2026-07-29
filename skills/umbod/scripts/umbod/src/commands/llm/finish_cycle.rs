@@ -87,7 +87,8 @@ use crate::cycles::{
     write_cycle_files, FinishCycleArgs as LibFinishCycleArgs,
 };
 use crate::git_ops::{
-    cycle_tag_name, merge_no_ff, tag_cycle, GitSnapshotLoader, MergeOptions, MergeOutcome,
+    checkout_branch, cycle_tag_name, merge_no_ff, tag_cycle, CheckoutBlock, GitSnapshotLoader,
+    MergeOptions, MergeOutcome,
 };
 use crate::identity::{agent_signature, AuthorOverride};
 use crate::integration::roadmap::{topic_has_roadmap, update_roadmap_node, RoadmapError};
@@ -758,18 +759,27 @@ fn merge_back_to_main_or_refuse(
                 "umbod: finish-cycle: fast-forwarded `{branch}` to `{topic_branch}` \
                  (unexpected — ff was not requested)"
             );
+            realign_head_to_pi_branch(repo, &branch);
             Ok(())
         }
         Ok(MergeOutcome::MergeCommitMade { oid }) => {
             eprintln!(
                 "umbod: finish-cycle: merged `{topic_branch}` into `{branch}` ({oid})"
             );
+            realign_head_to_pi_branch(repo, &branch);
             Ok(())
         }
         Ok(MergeOutcome::NoOp) => {
             // The PI branch is already a descendant of topic — typical
             // only when the close commit produced no new content (a rare
-            // shape with `--no-tag` retries). Silent continuation.
+            // shape with `--no-tag` retries). Silent continuation on the
+            // merge advisory itself, but the realignment below still
+            // matters: `merge_no_ff` treats NoOp as "nothing to do" and
+            // never touches HEAD, yet NoOp here means the PI branch
+            // already carries this cycle while HEAD may still be sat on
+            // `topic_branch` — the same misalignment as the other two
+            // arms.
+            realign_head_to_pi_branch(repo, &branch);
             Ok(())
         }
         Err(conflict) => {
@@ -786,6 +796,67 @@ fn merge_back_to_main_or_refuse(
                  complete the merge"
             ))
             .into())
+        }
+    }
+}
+
+/// Best-effort HEAD realignment after a successful merge-back.
+///
+/// `merge_no_ff`'s doc comment states that it only refreshes HEAD when
+/// HEAD was already on `branch` before the merge, and that "when HEAD is
+/// elsewhere the caller is responsible for re-aligning." Nothing
+/// discharged that responsibility until now: `finish-cycle` normally runs
+/// with HEAD on `topic/<slug>` (begin-cycle checked it out and nothing
+/// checks the PI branch back out in between), so after every closed
+/// cycle `branch` had advanced underneath HEAD while HEAD stayed on
+/// `topic/<slug>` — tripping `assert_head_on_working_branch` on the very
+/// next PI-side command. This helper is that missing re-alignment,
+/// called from all three success arms of the merge-back match above
+/// (`FastForwarded`, `MergeCommitMade`, and `NoOp` — see the comment on
+/// the `NoOp` arm for why it needs realigning too).
+///
+/// Deliberately infallible from the caller's point of view: by the time
+/// this runs, the close commit, the tag, and the merge commit have all
+/// already landed on disk — the cycle IS complete regardless of what
+/// happens here. Turning a blocked or failed checkout into an `Err`
+/// would report a finished cycle as failed and would make finish-cycle's
+/// exit code depend on unrelated worktree state (a dirty tracked file
+/// having nothing to do with the cycle just finished). This mirrors the
+/// existing best-effort postures elsewhere in this module —
+/// `update_roadmap_best_effort`'s `dirtree-rdm` invocation and
+/// `stage_roadmap_ref_mutations`'s foreign-prefix-ref warning both warn
+/// and continue rather than fail the whole command. A blocked or failed
+/// checkout here is logged as one `umbod: warning:` line naming where
+/// HEAD was left, that the cycle is complete on `branch` regardless, the
+/// manual `git checkout` recovery, and the reason — then execution
+/// continues.
+fn realign_head_to_pi_branch(repo: &Repository, branch: &str) {
+    match checkout_branch(repo, branch) {
+        Ok(Ok(())) => {
+            eprintln!("umbod: finish-cycle: HEAD realigned to `{branch}`");
+        }
+        Ok(Err(CheckoutBlock::DirtyTree)) => {
+            eprintln!(
+                "umbod: warning: HEAD left off `{branch}` after finish-cycle; the \
+                 cycle is complete on `{branch}` regardless — the working tree has \
+                 uncommitted tracked changes, so run `git checkout {branch}` once it \
+                 is clean to realign manually"
+            );
+        }
+        Ok(Err(CheckoutBlock::BranchMissing)) => {
+            eprintln!(
+                "umbod: warning: HEAD left off `{branch}` after finish-cycle; the \
+                 cycle is complete on `{branch}` regardless — `{branch}` does not \
+                 resolve as a local branch (unexpected), so run `git checkout \
+                 {branch}` to realign manually"
+            );
+        }
+        Err(err) => {
+            eprintln!(
+                "umbod: warning: HEAD left off `{branch}` after finish-cycle; the \
+                 cycle is complete on `{branch}` regardless — realigning failed \
+                 ({err}), so run `git checkout {branch}` to realign manually"
+            );
         }
     }
 }
