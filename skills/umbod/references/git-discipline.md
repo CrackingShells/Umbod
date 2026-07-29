@@ -46,9 +46,11 @@ gitGraph
 a `--no-ff` merge keeps the cycle tags discoverable as ancestors of a
 single merge commit on the PI working branch. `umbod close` always passes `--no-ff`.
 
-## 2. Branch checkout — owned by `umbod begin-cycle`
+## 2. Branch checkout — owned by the `umbod` CLI
 
-**Branch checkout is owned by `umbod begin-cycle`, not by any external runtime.**
+**Branch checkout is owned by the `umbod` CLI, not by any external runtime.**
+`umbod begin-cycle` checks out `topic/<slug>` on the way in; `umbod
+finish-cycle` checks the PI working branch back out on the way out (see §4b).
 When `umbod begin-cycle` is invoked, if HEAD is not already on `topic/<slug>`
 it checks out that branch automatically, gating on a clean tracked working
 tree — refusing with `E_REFUSED` only if staged or unstaged changes to tracked
