@@ -266,7 +266,7 @@ canonical detail see `../scripts/umbod/docs/cli.md`.
 | `umbod pause <slug>` | PI | Parks an active topic so `umbod next` excludes it. |
 | `umbod resume <slug>` | PI | Re-enters a `paused` or `stalled` topic. |
 | `umbod reopen <slug> --confirm` | PI | Re-enters a `closed` topic; `--confirm` gates accidents. |
-| `umbod close <slug>` | PI | Marks done; merges `topic/<slug>` `--no-ff` into the PI working branch. |
+| `umbod close <slug>` | PI | Marks done. State change only — the cycle history already reached the PI working branch via `finish-cycle`'s merge-back, and `topic/<slug>` is not deleted. |
 | `umbod priority <slug> <high\|normal\|low>` | PI | Adjusts `umbod next`'s ranking. |
 | `umbod ack <slug>` | PI | "I reviewed, looks good, continue" — sets `needs-pi-review → pi-reviewed` (selection-eligible like `active`, consumed back to `active` at `begin-cycle`) without forcing a content edit. The only way a `needs-pi-review` topic becomes eligible again. |
 | `umbod inbox <slug> --append "..."` | PI | Atomic append to INBOX.md. |
