@@ -24,9 +24,9 @@ Every caller that creates a protocol commit on `HEAD` routes through `git_ops::c
 graph TD
     e2e_scenario_harness[End-to-end bash scenario harness]:::done
     ack_fix[ack: the phantom-dirty index fix]:::done
-    init_migration[init: de-duplicate onto commit_scoped]:::planned
-    inbox_ack_migration[inbox-ack: de-duplicate onto commit_scoped]:::planned
-    begin_cycle_scope_discipline[begin-cycle: stop sweeping pre-staged content]:::planned
+    init_migration[init: de-duplicate onto commit_scoped]:::done
+    inbox_ack_migration[inbox-ack: de-duplicate onto commit_scoped]:::done
+    begin_cycle_scope_discipline[begin-cycle: stop sweeping pre-staged content]:::done
     hardening[Hardening]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -40,9 +40,9 @@ graph TD
 |:-----|:-----|:-------|
 | `e2e_scenario_harness.md` | 📄 Leaf Task | ✅ Done |
 | `ack_fix.md` | 📄 Leaf Task | ✅ Done |
-| `init_migration.md` | 📄 Leaf Task | ⬜ Planned |
-| `inbox_ack_migration.md` | 📄 Leaf Task | ⬜ Planned |
-| `begin_cycle_scope_discipline.md` | 📄 Leaf Task | ⬜ Planned |
+| `init_migration.md` | 📄 Leaf Task | ✅ Done |
+| `inbox_ack_migration.md` | 📄 Leaf Task | ✅ Done |
+| `begin_cycle_scope_discipline.md` | 📄 Leaf Task | ✅ Done |
 | `hardening/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
