@@ -32,6 +32,12 @@ use umbod::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
 use umbod::ux::color::ColorConfig;
 
 /// Build the four PI files for a synthetic topic.
+///
+/// NOT a duplicate of the 8-copy `make_topic(root, slug, fm: &StatusFrontmatter)`
+/// family elsewhere in the suite (`cmd_ack.rs` et al.) — this is a NAME
+/// COLLISION: takes a `TopicState` directly rather than a full
+/// `StatusFrontmatter`. Left as its own local fixture rather than
+/// being folded into anything.
 fn make_topic(root: &Path, slug: &str, state: TopicState) {
     let dir = root.join("__threads__").join(slug);
     fs::create_dir_all(&dir).unwrap();

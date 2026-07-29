@@ -18,6 +18,8 @@
 //!    unrelated staged changes are not swept into the ack commit,
 //!    and idempotency across multiple back-to-back runs.
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -33,21 +35,18 @@ use umbod::ux::color::ColorConfig;
 
 const TOPIC: &str = "alpha";
 
-fn default_status(slug: &str, state: TopicState) -> StatusFrontmatter {
-    StatusFrontmatter {
-        topic: slug.to_owned(),
-        state,
-        priority: Priority::Normal,
-        review_cadence: ReviewCadence::PerCycle,
-        stall_threshold: 3,
-        escalation_reason: None,
-        proposed_resolution: false,
-    }
-}
-
 /// Lay out a synthetic topic at `<root>/__threads__/<slug>/` plus a
 /// `cycles/cycle-001/` directory so `classify_signal`'s
 /// `last_cycle_number` lookup resolves.
+/// NOT moved to `tests/common`: byte-identical to `selection_semantics.rs`'s
+/// copy, but the wider `make_topic` family (8 same-signature copies
+/// across the suite) is NOT byte-identical -- seed content (INBOX.md
+/// text, cycle-dir presence, INTENT.md body) genuinely diverges at 6
+/// of the other 7 sites -- so only this byte-identical pair would be
+/// mergeable, and merging just a pair while 6 siblings keep the same
+/// name would be more confusing than it is worth. Left in place, per
+/// this file's standalone-legibility convention (see
+/// `scaffold_topic_on_main`'s doc comment above).
 fn make_topic(root: &Path, slug: &str, fm: &StatusFrontmatter) {
     let topic_dir = root.join("__threads__").join(slug);
     fs::create_dir_all(topic_dir.join("cycles").join("cycle-001")).unwrap();
@@ -65,7 +64,7 @@ fn make_topic(root: &Path, slug: &str, fm: &StatusFrontmatter) {
 #[test]
 fn cmd_ack_sets_state_pi_reviewed_from_needs_pi_review() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::NeedsPiReview));
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::NeedsPiReview));
     let topic_root = dir.path().join("__threads__").join(TOPIC);
     // Seed a non-zero stall counter so we can prove ack resets it.
     write_stall_counter(&topic_root, 2).unwrap();
@@ -93,7 +92,7 @@ fn cmd_ack_sets_state_pi_reviewed_from_needs_pi_review() {
 #[test]
 fn cmd_ack_on_pi_reviewed_is_idempotent() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::PiReviewed));
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::PiReviewed));
     let topic_root = dir.path().join("__threads__").join(TOPIC);
 
     // A second ack on an already-pi-reviewed topic is a no-op on state and
@@ -107,7 +106,7 @@ fn cmd_ack_on_pi_reviewed_is_idempotent() {
 #[test]
 fn cmd_ack_refuses_when_paused() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Paused));
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Paused));
 
     let err = run_ack(TOPIC, dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect_err("ack must refuse paused");
     let msg = err.to_string();
@@ -126,7 +125,7 @@ fn cmd_ack_refuses_when_paused() {
 #[test]
 fn cmd_ack_refuses_when_closed() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Closed));
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Closed));
 
     let err = run_ack(TOPIC, dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect_err("ack must refuse closed");
     let msg = err.to_string();
@@ -156,52 +155,22 @@ fn cmd_ack_errors_when_status_missing() {
 // somewhere to land its `pi-ack(<topic>): ...` commit.
 // ---------------------------------------------------------------------------
 
-/// Initialise a fresh repo with a `main` branch and one seed commit so
-/// `umbod ack` has a `HEAD` to commit against. Configures user.name /
-/// user.email so libgit2 signature lookup never falls back to the
-/// global config (which may be unset in CI sandboxes).
-///
-/// Pattern mirrored from `tests/commit_format.rs::init_repo_with_main_commit`,
-/// kept inline rather than shared via `#[path]` so the cmd_ack suite
-/// stays self-contained.
-fn init_repo_with_main_commit(dir: &Path) -> Repository {
-    let repo = Repository::init(dir).expect("git init");
-    {
-        let mut cfg = repo.config().expect("config");
-        cfg.set_str("user.name", "umbod-test").unwrap();
-        cfg.set_str("user.email", "umbod-test@invalid.local").unwrap();
-    }
-    fs::write(dir.join("README.md"), "init\n").unwrap();
-    {
-        let mut idx = repo.index().expect("index");
-        idx.add_path(Path::new("README.md")).unwrap();
-        idx.write().unwrap();
-        let tree_oid = idx.write_tree().unwrap();
-        let tree = repo.find_tree(tree_oid).unwrap();
-        let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
-        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
-            .unwrap();
-    }
-    let current_name: Option<String> = {
-        let head = repo.head().unwrap();
-        head.shorthand().map(str::to_owned)
-    };
-    if let Some(name) = current_name {
-        if name != "main" {
-            let mut branch = repo.find_branch(&name, git2::BranchType::Local).unwrap();
-            branch.rename("main", false).unwrap();
-            repo.set_head("refs/heads/main").unwrap();
-        }
-    }
-    repo
-}
-
 /// Scaffold the four PI files for `slug` at the project-root path and
 /// commit them on the current branch via libgit2 so `umbod ack` sees a
 /// clean baseline (no pending changes) until a test edits one of the
 /// PI files.
 ///
 /// Returns the absolute path to the topic directory.
+///
+/// Kept inline (as are [`tree_paths`] and [`head_oid_hex`] below)
+/// rather than moved to `tests/common`, so this suite stays legible
+/// standalone. This is a narrower version of the objection this file
+/// used to carry against `init_repo_with_main_commit` — that objection
+/// was really about `#[path]`'s footguns, which `tests/common/`
+/// (a directory module, not `#[path]`) does not have, so
+/// `init_repo_with_main_commit` and `default_status` did move. Only
+/// this trio — the fixtures that make the commit-path test group
+/// readable without following a jump to `tests/common` — stays put.
 fn scaffold_topic_on_main(
     repo: &Repository,
     project_root: &Path,
@@ -280,7 +249,7 @@ fn tree_paths(repo: &Repository, commit_oid_hex: &str) -> Vec<String> {
 fn cmd_ack_commits_pi_edits_when_changed() {
     let dir = tempdir().unwrap();
     let project_root = dir.path();
-    let repo = init_repo_with_main_commit(project_root);
+    let repo = common::init_repo_with_main_commit(project_root);
     let topic_dir =
         scaffold_topic_on_main(&repo, project_root, TOPIC, TopicState::NeedsPiReview);
 
@@ -328,7 +297,7 @@ fn cmd_ack_commits_pi_edits_when_changed() {
 fn cmd_ack_no_commit_when_no_changes() {
     let dir = tempdir().unwrap();
     let project_root = dir.path();
-    let repo = init_repo_with_main_commit(project_root);
+    let repo = common::init_repo_with_main_commit(project_root);
     // Start from `active` so ack makes no state change — a `needs-pi-review`
     // start would (correctly) commit the `→ pi-reviewed` STATUS edit.
     scaffold_topic_on_main(&repo, project_root, TOPIC, TopicState::Active);
@@ -350,7 +319,7 @@ fn cmd_ack_no_commit_when_no_changes() {
 fn cmd_ack_ignores_unrelated_staged_changes() {
     let dir = tempdir().unwrap();
     let project_root = dir.path();
-    let repo = init_repo_with_main_commit(project_root);
+    let repo = common::init_repo_with_main_commit(project_root);
     let topic_dir =
         scaffold_topic_on_main(&repo, project_root, TOPIC, TopicState::NeedsPiReview);
 
@@ -374,26 +343,16 @@ fn cmd_ack_ignores_unrelated_staged_changes() {
     run_ack(TOPIC, project_root, OutputMode::Human, &ColorConfig::disabled()).expect("ack must succeed");
 
     let new_head = head_oid_hex(&repo);
-    let paths = tree_paths(&repo, &new_head);
 
-    // The new commit's tree contains the four PI files (carried
-    // forward from the seed commit) but MUST NOT contain `draft.md`.
-    assert!(
-        !paths.contains(&"draft.md".to_owned()),
-        "ack commit tree must not contain unrelated `draft.md`; saw {paths:?}"
-    );
-
-    // The unrelated staged change must remain in the index, untouched
-    // — a subsequent `git commit` would pick it up.
-    let idx = repo.index().unwrap();
-    let entry = idx
-        .get_path(Path::new("draft.md"), 0)
-        .expect("draft.md must still be staged in the index");
-    let blob = repo.find_blob(entry.id).unwrap();
-    assert_eq!(
-        blob.content(),
+    // The new commit's tree contains the four PI files (carried forward
+    // from the seed commit) but MUST NOT contain `draft.md`; the
+    // unrelated staged change must remain in the index, untouched — a
+    // subsequent `git commit` would pick it up.
+    common::assert_unrelated_staged_file_untouched(
+        &repo,
+        git2::Oid::from_str(&new_head).unwrap(),
+        "draft.md",
         b"scratch notes\n",
-        "staged blob for draft.md must be untouched"
     );
 }
 
@@ -401,7 +360,7 @@ fn cmd_ack_ignores_unrelated_staged_changes() {
 fn cmd_ack_multiple_runs_idempotent() {
     let dir = tempdir().unwrap();
     let project_root = dir.path();
-    let repo = init_repo_with_main_commit(project_root);
+    let repo = common::init_repo_with_main_commit(project_root);
     // `active` start → every ack is a pure no-op on state, so no commits.
     scaffold_topic_on_main(&repo, project_root, TOPIC, TopicState::Active);
 

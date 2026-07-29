@@ -15,6 +15,8 @@
 //! HEAD-on-main precondition that `run_inbox_append` enforces — the
 //! handler still does no commit work of its own.
 
+mod common;
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -26,7 +28,7 @@ use tempfile::tempdir;
 use umbod::cli::OutputMode;
 use umbod::commands::pi::inbox::run_inbox_append;
 use umbod::state::{
-    classify_signal, Priority, ReviewCadence, SignalClass, SnapshotLoader, StatusFrontmatter,
+    classify_signal, SignalClass, SnapshotLoader, StatusFrontmatter,
     TopicState,
 };
 use umbod::topics::{append_inbox, enumerate_topics};
@@ -40,18 +42,6 @@ struct EmptySnapshots;
 impl SnapshotLoader for EmptySnapshots {
     fn load_snapshot(&self, _topic: &str, _cycle: u32) -> anyhow::Result<HashMap<String, Vec<u8>>> {
         Ok(HashMap::new())
-    }
-}
-
-fn default_status(slug: &str, state: TopicState) -> StatusFrontmatter {
-    StatusFrontmatter {
-        topic: slug.to_owned(),
-        state,
-        priority: Priority::Normal,
-        review_cadence: ReviewCadence::PerCycle,
-        stall_threshold: 3,
-        escalation_reason: None,
-        proposed_resolution: false,
     }
 }
 
@@ -95,6 +85,12 @@ fn init_repo_on_main(dir: &Path) {
 /// `classify_signal`'s `last_cycle_number` lookup resolves. Also
 /// initialises a `main`-tracking git repo at `root` so the inbox
 /// handler's HEAD-on-main precondition holds.
+/// NOT moved to `tests/common`: this copy additionally calls
+/// `init_repo_on_main(root)` -- a real behavioural divergence from the
+/// other 7 `make_topic` copies, not just cosmetic. The family as a
+/// whole is not byte-identical (seed content differs across call
+/// sites), so it stays put -- see `cmd_ack.rs`'s copy for the one pair
+/// that IS byte-identical.
 fn make_topic(root: &Path, slug: &str, fm: &StatusFrontmatter) {
     init_repo_on_main(root);
     let topic_dir = root.join("__threads__").join(slug);
@@ -117,7 +113,7 @@ fn read_inbox(root: &Path, slug: &str) -> String {
 #[test]
 fn cmd_inbox_append_writes_text_to_inbox() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
 
     run_inbox_append(TOPIC, "remember to verify the dtype budget", None, dir.path(), OutputMode::Human, &ColorConfig::disabled())
         .expect("inbox --append must succeed");
@@ -132,7 +128,7 @@ fn cmd_inbox_append_writes_text_to_inbox() {
 #[test]
 fn cmd_inbox_append_with_re_cycle_emits_line_anchored_marker() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
 
     run_inbox_append(TOPIC, "looks good", Some(1), dir.path(), OutputMode::Human, &ColorConfig::disabled())
         .expect("inbox --append --re-cycle must succeed");
@@ -149,7 +145,7 @@ fn cmd_inbox_append_with_re_cycle_emits_line_anchored_marker() {
 #[test]
 fn cmd_inbox_append_re_cycle_detected_as_inbox_re_cycle_signal() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::NeedsPiReview));
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::NeedsPiReview));
 
     run_inbox_append(TOPIC, "PI feedback on cycle 1", Some(1), dir.path(), OutputMode::Human, &ColorConfig::disabled())
         .expect("inbox --append --re-cycle must succeed");
@@ -163,7 +159,7 @@ fn cmd_inbox_append_re_cycle_detected_as_inbox_re_cycle_signal() {
 #[test]
 fn cmd_inbox_append_unknown_topic_errors() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
 
     let err = run_inbox_append("ghost", "won't land", None, dir.path(), OutputMode::Human, &ColorConfig::disabled())
         .expect_err("unknown topic must error");
@@ -183,7 +179,7 @@ fn cmd_inbox_append_two_appends_serialise_under_flock() {
     // and no two markers may share a line (no interleaved bytes).
 
     let dir = Arc::new(tempdir().unwrap());
-    make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
     let topics = enumerate_topics(dir.path()).expect("enumerate");
     let topic = topics
         .into_iter()
@@ -236,7 +232,7 @@ fn cmd_inbox_append_two_appends_serialise_under_flock() {
 #[test]
 fn cmd_inbox_append_multiple_entries_preserve_order_within_thread() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
 
     run_inbox_append(TOPIC, "first note", None, dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap();
     run_inbox_append(TOPIC, "second note", None, dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap();

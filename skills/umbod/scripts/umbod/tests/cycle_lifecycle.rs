@@ -39,6 +39,11 @@ fn write_status_md(topic_dir: &Path, slug: &str, state: TopicState) {
     fs::write(topic_dir.join("STATUS.md"), raw).unwrap();
 }
 
+/// NOT moved to `tests/common`: unlike `validate_aggregator.rs`'s /
+/// `validate_checks.rs`'s / `validate_fix.rs`'s byte-identical trio,
+/// this copy delegates to a local `write_status_md(&topic_dir, slug,
+/// TopicState::Active)` helper and uses a different `.expect(...)`
+/// message — a real divergence, not a cosmetic one, so it stays put.
 fn scaffold_topic(project_root: &Path, slug: &str) -> Topic {
     let topic_dir = project_root.join("__threads__").join(slug);
     fs::create_dir_all(&topic_dir).unwrap();

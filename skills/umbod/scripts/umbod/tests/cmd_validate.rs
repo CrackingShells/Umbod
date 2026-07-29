@@ -1,9 +1,10 @@
 //! Integration tests for `umbod validate` and `umbod repair`
 //! (Step 3 of cmd-pi-read).
 
+mod common;
+
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use git2::Repository;
 use serde_json::Value;
@@ -12,10 +13,6 @@ use umbod::cli::OutputMode;
 use umbod::commands::pi::repair::run_repair_to_with_mode;
 use umbod::commands::pi::validate::run_validate_to_with_mode;
 use umbod::ux::color::ColorConfig;
-
-fn git_cli_available() -> bool {
-    Command::new("git").arg("--version").output().is_ok()
-}
 
 /// Initialise a fresh repo at `dir` with one `main` commit so
 /// `validate_project` can `Repository::discover()` it. The branch is
@@ -116,7 +113,7 @@ fn run_repair_str(root: &Path, slug: &str, confirm: bool, json: bool) -> String 
 
 #[test]
 fn cmd_validate_clean_project_exits_zero_with_ok_summary() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
@@ -135,7 +132,7 @@ fn cmd_validate_clean_project_exits_zero_with_ok_summary() {
 
 #[test]
 fn cmd_validate_returns_one_when_violations_remain_no_fix() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
@@ -159,7 +156,7 @@ fn cmd_validate_returns_one_when_violations_remain_no_fix() {
 
 #[test]
 fn cmd_validate_dry_run_prints_plan_no_writes() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
@@ -181,7 +178,7 @@ fn cmd_validate_dry_run_prints_plan_no_writes() {
 
 #[test]
 fn cmd_validate_fix_confirm_recreates_missing_pi_files() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
@@ -200,7 +197,7 @@ fn cmd_validate_fix_confirm_recreates_missing_pi_files() {
 
 #[test]
 fn cmd_validate_json_mode_emits_aggregate_envelope() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
@@ -224,7 +221,7 @@ fn cmd_validate_json_mode_emits_aggregate_envelope() {
 
 #[test]
 fn cmd_validate_fix_confirm_json_returns_summary() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
@@ -249,7 +246,7 @@ fn cmd_validate_fix_confirm_json_returns_summary() {
 
 #[test]
 fn cmd_repair_dry_run_lists_actions() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
@@ -276,7 +273,7 @@ fn cmd_repair_dry_run_lists_actions() {
 
 #[test]
 fn cmd_repair_confirm_creates_intent_placeholder() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
@@ -296,7 +293,7 @@ fn cmd_repair_confirm_creates_intent_placeholder() {
 
 #[test]
 fn cmd_repair_unknown_topic_errors() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
@@ -320,7 +317,7 @@ fn cmd_repair_unknown_topic_errors() {
 
 #[test]
 fn cmd_repair_json_mode_returns_action_list() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }

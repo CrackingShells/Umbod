@@ -18,11 +18,12 @@
 //! (the harness handles the build). The error-taxonomy tests touch
 //! only the library surface and run without spawning anything.
 
+mod common;
+
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
-use git2::Repository;
 use serde_json::Value;
 use tempfile::tempdir;
 use umbod::ux::error::UmbodError;
@@ -72,53 +73,9 @@ fn umbod_error_display_carries_inner_message() {
 // 2. Mutating-command summaries — spawn tests
 // ---------------------------------------------------------------------------
 
-fn umbod_bin() -> PathBuf {
-    // `CARGO_BIN_EXE_umbod` is injected by Cargo for integration tests and points
-    // at the freshly-built binary for the current profile, so `cargo test` is
-    // self-contained and never runs a stale `target/release/umbod`.
-    PathBuf::from(env!("CARGO_BIN_EXE_umbod"))
-}
-
-fn git_cli_available() -> bool {
-    Command::new("git").arg("--version").output().is_ok()
-}
-
-/// Initialise a fresh repo at `dir` with one `main` commit, mirroring
-/// the helper in the lifecycle integration tests.
-fn init_repo_with_main_commit(dir: &Path) -> Repository {
-    let repo = Repository::init(dir).expect("init");
-    {
-        let mut cfg = repo.config().expect("config");
-        cfg.set_str("user.name", "umbod-test").unwrap();
-        cfg.set_str("user.email", "umbod-test@invalid.local").unwrap();
-    }
-    fs::write(dir.join("README.md"), "init\n").unwrap();
-    {
-        let mut idx = repo.index().expect("index");
-        idx.add_path(Path::new("README.md")).unwrap();
-        idx.write().unwrap();
-        let tree_oid = idx.write_tree().unwrap();
-        let tree = repo.find_tree(tree_oid).unwrap();
-        let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
-        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[]).unwrap();
-    }
-    let current_name: Option<String> = {
-        let head = repo.head().unwrap();
-        head.shorthand().map(str::to_owned)
-    };
-    if let Some(name) = current_name {
-        if name != "main" {
-            let mut branch = repo.find_branch(&name, git2::BranchType::Local).unwrap();
-            branch.rename("main", false).unwrap();
-            repo.set_head("refs/heads/main").unwrap();
-        }
-    }
-    repo
-}
-
 /// Spawn `umbod <args>` from `cwd` and capture (exit_code, stdout, stderr).
 fn run_umbod(cwd: &Path, args: &[&str]) -> (i32, String, String) {
-    let output = Command::new(umbod_bin())
+    let output = Command::new(common::umbod_bin())
         .args(args)
         .current_dir(cwd)
         .output()
@@ -133,12 +90,12 @@ fn run_umbod(cwd: &Path, args: &[&str]) -> (i32, String, String) {
 
 #[test]
 fn ux_summary_init_prints_one_line_with_gutter_glyph() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
 
     let (code, stdout, stderr) = run_umbod(dir.path(), &["init", "demo"]);
     assert_eq!(code, 0, "init should exit 0; stderr={stderr}");
@@ -155,12 +112,12 @@ fn ux_summary_init_prints_one_line_with_gutter_glyph() {
 
 #[test]
 fn ux_summary_init_json_prints_envelope() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
 
     let (code, stdout, _stderr) = run_umbod(dir.path(), &["--json", "init", "demo"]);
     assert_eq!(code, 0, "init --json should exit 0");
@@ -181,12 +138,12 @@ fn ux_summary_init_json_prints_envelope() {
 
 #[test]
 fn ux_summary_pause_prints_state_change() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
     let (code, _stdout, stderr) = run_umbod(dir.path(), &["init", "demo"]);
     assert_eq!(code, 0, "init failed: {stderr}");
 
@@ -214,12 +171,12 @@ fn ux_summary_pause_prints_state_change() {
 
 #[test]
 fn ux_error_format_uses_stable_envelope_for_unknown_topic() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
     // No topic exists — `umbod pause` should fail.
     let (code, _stdout, stderr) = run_umbod(dir.path(), &["pause", "ghost"]);
     assert_ne!(code, 0, "pause on unknown topic must exit non-zero");
@@ -248,12 +205,12 @@ fn ux_error_format_uses_stable_envelope_for_unknown_topic() {
 
 #[test]
 fn ux_error_format_no_color_flag_suppresses_escapes() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
     let (code, _stdout, stderr) = run_umbod(dir.path(), &["--no-color", "pause", "ghost"]);
     assert_ne!(code, 0, "pause on unknown topic must exit non-zero");
     assert!(
@@ -268,12 +225,12 @@ fn ux_error_format_no_color_flag_suppresses_escapes() {
 
 #[test]
 fn ux_error_format_uses_json_envelope_under_json_flag() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
     let (code, _stdout, stderr) = run_umbod(dir.path(), &["--json", "pause", "ghost"]);
     assert_ne!(code, 0, "pause on unknown topic must exit non-zero");
     let line = stderr.lines().last().expect("at least one stderr line");

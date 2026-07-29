@@ -15,6 +15,8 @@
 
 #![cfg(unix)]
 
+mod common;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -34,36 +36,14 @@ use umbod::ux::color::ColorConfig;
 
 /// Initialise a repo at `dir` with a `main` branch and one initial
 /// commit so `umbod init` has a `HEAD` to branch off of.
+///
+/// Thin `()`-returning wrapper around `common::init_repo_with_main_commit`:
+/// this file's callers never need the `Repository` handle back (they
+/// reopen the repo via `run_init`/the `git` CLI), so the shared
+/// fixture's return value is simply discarded here rather than kept as
+/// a second, differently-shaped copy.
 fn init_repo_with_main_commit(dir: &Path) {
-    let repo = Repository::init(dir).expect("init repo");
-    {
-        let mut cfg = repo.config().expect("config");
-        cfg.set_str("user.name", "umbod-test").unwrap();
-        cfg.set_str("user.email", "umbod-test@invalid.local").unwrap();
-    }
-    fs::write(dir.join("README.md"), "init\n").unwrap();
-    let mut idx = repo.index().expect("index");
-    idx.add_path(Path::new("README.md")).unwrap();
-    idx.write().unwrap();
-    let tree_oid = idx.write_tree().unwrap();
-    let tree = repo.find_tree(tree_oid).unwrap();
-    let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
-    repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
-        .unwrap();
-    // Rename the auto-created branch to `main` if git defaulted to
-    // `master`. `umbod init` does not depend on the branch name but the
-    // test assertions read more naturally with a known starting branch.
-    let current_name: Option<String> = {
-        let head = repo.head().unwrap();
-        head.shorthand().map(str::to_owned)
-    };
-    if let Some(name) = current_name {
-        if name != "main" {
-            let mut branch = repo.find_branch(&name, git2::BranchType::Local).unwrap();
-            branch.rename("main", false).unwrap();
-            repo.set_head("refs/heads/main").unwrap();
-        }
-    }
+    let _repo = common::init_repo_with_main_commit(dir);
 }
 
 /// Owns a tempdir with a single `umbod` shim script chmod 0755.

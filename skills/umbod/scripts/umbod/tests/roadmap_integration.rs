@@ -14,6 +14,8 @@
 
 #![cfg(unix)]
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -71,41 +73,6 @@ macro_rules! skip_unless_dirtree_rdm {
 // Fixture builders
 // ---------------------------------------------------------------------------
 
-/// Initialise a repo with a `main` branch + one commit so `umbod init`
-/// has a `HEAD` to branch from. Mirrors the helper used by `cmd_init`
-/// and `precommit_e2e`.
-fn init_repo_with_main_commit(dir: &Path) -> Repository {
-    let repo = Repository::init(dir).expect("git init");
-    {
-        let mut cfg = repo.config().expect("config");
-        cfg.set_str("user.name", "umbod-test").unwrap();
-        cfg.set_str("user.email", "umbod-test@invalid.local").unwrap();
-    }
-    fs::write(dir.join("README.md"), "init\n").unwrap();
-    {
-        let mut idx = repo.index().expect("index");
-        idx.add_path(Path::new("README.md")).unwrap();
-        idx.write().unwrap();
-        let tree_oid = idx.write_tree().unwrap();
-        let tree = repo.find_tree(tree_oid).unwrap();
-        let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
-        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
-            .unwrap();
-    }
-    let current_name: Option<String> = {
-        let head = repo.head().unwrap();
-        head.shorthand().map(str::to_owned)
-    };
-    if let Some(name) = current_name {
-        if name != "main" {
-            let mut branch = repo.find_branch(&name, git2::BranchType::Local).unwrap();
-            branch.rename("main", false).unwrap();
-            repo.set_head("refs/heads/main").unwrap();
-        }
-    }
-    repo
-}
-
 /// Bootstrap `__roadmap__/<TOPIC>/` via real `dirtree-rdm.sh init`.
 ///
 /// `dirtree-rdm init` refuses to create `<parent>/<campaign>/` when
@@ -147,26 +114,6 @@ fn dirtree_add_leaf(script: &Path, project_root: &Path, leaf_name: &str) -> Stri
         String::from_utf8_lossy(&out.stderr)
     );
     leaf_rel
-}
-
-/// Stage every untracked + modified file under `project_root` and
-/// commit them. Used to satisfy the honesty-contract L3 gate on
-/// `umbod finish-cycle` — the test fixture must commit the roadmap
-/// leaves `dirtree_add_leaf` created before any further begin-cycle /
-/// finish-cycle calls, mirroring what the production agent must do.
-fn commit_workdir(project_root: &Path, summary: &str) {
-    let repo = git2::Repository::open(project_root).expect("open repo");
-    let mut idx = repo.index().expect("index");
-    idx.add_all(["."].iter(), git2::IndexAddOption::DEFAULT, None)
-        .expect("add_all");
-    idx.write().expect("write index");
-    let tree_oid = idx.write_tree().expect("write tree");
-    let tree = repo.find_tree(tree_oid).unwrap();
-    let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
-    let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
-    let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
-    repo.commit(Some("HEAD"), &sig, &sig, summary, &tree, &parents)
-        .expect("commit");
 }
 
 /// Read a node's current status via `dirtree-rdm.sh status`. The
@@ -239,6 +186,11 @@ fn finish_args(
 /// created from the scaffold commit. `run_begin_cycle` refuses unless
 /// HEAD is on this branch (precondition relocated from the former
 /// `umbod validate` branch-alignment check).
+///
+/// NOT moved to `tests/common`: `checkout_topic_branch` has 3
+/// incompatible signatures across the suite; this file's copy stays
+/// put with them — see `cmd_pi_branch_alignment.rs`'s copy for the
+/// other two shapes.
 fn checkout_topic_branch(project_root: &Path) {
     let repo = Repository::open(project_root).expect("open project repo");
     let branch_ref = format!("refs/heads/topic/{TOPIC}");
@@ -264,7 +216,7 @@ fn topic_has_roadmap_detects_presence_and_absence() {
     assert!(!topic_has_roadmap(TOPIC, root));
 
     // After `dirtree-rdm init`, the README.md is present → true.
-    let _repo = init_repo_with_main_commit(root);
+    let _repo = common::init_repo_with_main_commit(root);
     dirtree_init_topic_roadmap(&script, root);
     assert!(topic_has_roadmap(TOPIC, root));
 }
@@ -280,7 +232,7 @@ fn finish_cycle_proposed_resolution_marks_leaf_done() {
     let dir = tempdir().unwrap();
     let root = dir.path();
 
-    let _repo = init_repo_with_main_commit(root);
+    let _repo = common::init_repo_with_main_commit(root);
     run_init(TOPIC, root, OutputMode::Human, &ColorConfig::disabled()).expect("umbod init");
     // `run_init` now scaffolds `needs-pi-review`; drive the real PI-ack
     // edge (`needs-pi-review` → `pi-reviewed`) so the subsequent
@@ -296,7 +248,7 @@ fn finish_cycle_proposed_resolution_marks_leaf_done() {
     // cycle's branch). Production agents do this explicitly;
     // finish-cycle's close commit will pick up any post-gate
     // mutations dirtree-rdm makes during the update step.
-    commit_workdir(root, "test: commit roadmap leaf before cycle");
+    common::commit_workdir(root, "test: commit roadmap leaf before cycle");
     run_begin_cycle(root, TOPIC, false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
     let args = finish_args(
         root,
@@ -321,7 +273,7 @@ fn finish_cycle_open_outcome_leaves_roadmap_unchanged() {
     let dir = tempdir().unwrap();
     let root = dir.path();
 
-    let _repo = init_repo_with_main_commit(root);
+    let _repo = common::init_repo_with_main_commit(root);
     run_init(TOPIC, root, OutputMode::Human, &ColorConfig::disabled()).expect("umbod init");
     // `run_init` now scaffolds `needs-pi-review`; drive the real PI-ack
     // edge (`needs-pi-review` → `pi-reviewed`) so the subsequent
@@ -334,7 +286,7 @@ fn finish_cycle_open_outcome_leaves_roadmap_unchanged() {
     let before = dirtree_status_of(&script, root, &leaf_ref);
 
     checkout_topic_branch(root);
-    commit_workdir(root, "test: commit roadmap leaf before cycle");
+    common::commit_workdir(root, "test: commit roadmap leaf before cycle");
     run_begin_cycle(root, TOPIC, false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
     let args = finish_args(root, CycleOutcome::Open, vec![leaf_ref.clone()], None);
     run_finish_cycle(&args, root).expect("finish-cycle");
@@ -357,7 +309,7 @@ fn finish_cycle_blocked_on_questions_marks_leaf_blocked() {
     let dir = tempdir().unwrap();
     let root = dir.path();
 
-    let _repo = init_repo_with_main_commit(root);
+    let _repo = common::init_repo_with_main_commit(root);
     run_init(TOPIC, root, OutputMode::Human, &ColorConfig::disabled()).expect("umbod init");
     // `run_init` now scaffolds `needs-pi-review`; drive the real PI-ack
     // edge (`needs-pi-review` → `pi-reviewed`) so the subsequent
@@ -368,7 +320,7 @@ fn finish_cycle_blocked_on_questions_marks_leaf_blocked() {
     let leaf_ref = dirtree_add_leaf(&script, root, "leaf-c");
 
     checkout_topic_branch(root);
-    commit_workdir(root, "test: commit roadmap leaf before cycle");
+    common::commit_workdir(root, "test: commit roadmap leaf before cycle");
     run_begin_cycle(root, TOPIC, false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
     let args = finish_args(
         root,

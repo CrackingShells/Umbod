@@ -45,6 +45,10 @@ impl SnapshotLoader for MemSnapshots {
 
 // ----- Test fixtures ---------------------------------------------------------
 
+/// NOT a duplicate of the 8-copy `make_topic(root, slug, fm)` family
+/// elsewhere in the suite (`cmd_ack.rs` et al.) — this is a NAME
+/// COLLISION: single-parameter, no `slug`/frontmatter at all. Left as
+/// its own local fixture rather than being folded into anything.
 fn make_topic(root: &Path) {
     fs::create_dir_all(root.join("cycles").join("cycle-001")).unwrap();
 }

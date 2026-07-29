@@ -14,6 +14,8 @@
 
 #![cfg(unix)]
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 
@@ -28,7 +30,7 @@ use umbod::commands::pi::pause::run_pause;
 use umbod::commands::pi::priority::run_priority;
 use umbod::commands::pi::resume::run_resume;
 use umbod::commits::{format_message, CommitType};
-use umbod::state::{parse_status, write_status, TopicState};
+use umbod::state::TopicState;
 use umbod::ux::color::ColorConfig;
 
 const TOPIC: &str = "test-slug";
@@ -82,45 +84,16 @@ fn pi_ack_header_is_legal_shape() {
 // End-to-end audit
 // ---------------------------------------------------------------------------
 
-/// Initialise a repo with a `main` branch + one initial commit so
-/// `umbod init` has a `HEAD` to branch from.
-fn init_repo_with_main_commit(dir: &Path) -> Repository {
-    let repo = Repository::init(dir).expect("git init");
-    {
-        let mut cfg = repo.config().expect("config");
-        cfg.set_str("user.name", "umbod-test").unwrap();
-        cfg.set_str("user.email", "umbod-test@invalid.local").unwrap();
-    }
-    fs::write(dir.join("README.md"), "init\n").unwrap();
-    {
-        let mut idx = repo.index().expect("index");
-        idx.add_path(Path::new("README.md")).unwrap();
-        idx.write().unwrap();
-        let tree_oid = idx.write_tree().unwrap();
-        let tree = repo.find_tree(tree_oid).unwrap();
-        let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
-        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
-            .unwrap();
-    }
-    let current_name: Option<String> = {
-        let head = repo.head().unwrap();
-        head.shorthand().map(str::to_owned)
-    };
-    if let Some(name) = current_name {
-        if name != "main" {
-            let mut branch = repo.find_branch(&name, git2::BranchType::Local).unwrap();
-            branch.rename("main", false).unwrap();
-            repo.set_head("refs/heads/main").unwrap();
-        }
-    }
-    repo
-}
-
 /// Set `HEAD` to `refs/heads/topic/<TOPIC>` and force-checkout that
 /// tree, mirroring the runtime's pre-cycle checkout. Lifecycle
 /// commands commit on the current branch, so the audit must run them
 /// with `topic/<TOPIC>` checked out for the resulting commit graph to
 /// land on the topic branch.
+///
+/// NOT moved to `tests/common`: `checkout_topic_branch` has 3
+/// incompatible signatures across the suite; this file's copy stays
+/// put with them — see `cmd_pi_branch_alignment.rs`'s copy for the
+/// other two shapes.
 fn checkout_topic_branch(project_root: &Path) {
     let repo = Repository::open(project_root).expect("open project repo");
     let branch_ref = format!("refs/heads/topic/{TOPIC}");
@@ -142,18 +115,6 @@ fn checkout_main(project_root: &Path) {
     let mut co = git2::build::CheckoutBuilder::new();
     co.force();
     repo.checkout_head(Some(&mut co)).expect("checkout main");
-}
-
-/// Force the topic's STATUS state to `target` without going through
-/// the FSM. `run_init` now scaffolds `needs-pi-review`, but this
-/// audit's scripted scenario (pause → resume → priority → cycle)
-/// documents `pause` as the `active → paused` edge specifically, so
-/// the fixture forces `active` right after init.
-fn force_state(project_root: &Path, slug: &str, target: TopicState) {
-    let status_path = project_root.join("__threads__").join(slug).join("STATUS.md");
-    let (mut fm, body) = parse_status(&status_path).expect("parse STATUS");
-    fm.state = target;
-    write_status(&status_path, &fm, &body).expect("write STATUS");
 }
 
 /// Walk all commits reachable from `refs/heads/topic/<TOPIC>` and
@@ -180,14 +141,14 @@ fn topic_commit_summaries(project_root: &Path) -> Vec<String> {
 fn umbod_authored_commits_conform_to_conventional_commits_regex() {
     let dir = tempdir().unwrap();
     let root = dir.path();
-    let _repo = init_repo_with_main_commit(root);
+    let _repo = common::init_repo_with_main_commit(root);
 
     // 1. init → `feat(test-slug): scaffold topic`
     run_init(TOPIC, root, OutputMode::Human, &ColorConfig::disabled()).expect("umbod init");
     // `run_init` scaffolds `needs-pi-review`; force `active` so the
     // scripted pause step below exercises the documented
     // `active → paused` edge.
-    force_state(root, TOPIC, TopicState::Active);
+    common::force_state(root, TOPIC, TopicState::Active);
 
     // PI lifecycle commands (pause / resume / priority) run on `main`
     // per the `pi_branch_alignment` leaf precondition; their

@@ -22,8 +22,10 @@
 //! `CARGO_BIN_EXE_umbod`) for what the binary CAN show deterministically
 //! without manipulating build constants.
 
+mod common;
+
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use tempfile::tempdir;
@@ -72,11 +74,6 @@ fn head_sha(dir: &Path) -> String {
         .expect("utf8")
         .trim()
         .to_owned()
-}
-
-/// Return the path to the `umbod` binary under test.
-fn umbod_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_umbod"))
 }
 
 // ---------------------------------------------------------------------------
@@ -171,7 +168,7 @@ fn doctor_unknown_missing_source() {
 /// produced by `build.rs`, not a test fixture.
 #[test]
 fn version_carries_sha() {
-    let output = Command::new(umbod_bin())
+    let output = Command::new(common::umbod_bin())
         .arg("--version")
         .output()
         .expect("spawn umbod --version");

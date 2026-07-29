@@ -5,6 +5,8 @@
 //! happy path (post-begin-cycle abort), the refusal-on-tagged-cycle
 //! path, and that a fresh begin-cycle works after an abort.
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 
@@ -20,37 +22,12 @@ use umbod::ux::color::ColorConfig;
 
 // --- fixtures (mirror cmd_begin_cycle.rs) -----------------------------------
 
-fn init_repo_with_main_commit(dir: &Path) -> Repository {
-    let repo = Repository::init(dir).expect("init");
-    {
-        let mut cfg = repo.config().expect("config");
-        cfg.set_str("user.name", "umbod-test").unwrap();
-        cfg.set_str("user.email", "umbod-test@invalid.local").unwrap();
-    }
-    fs::write(dir.join("README.md"), "init\n").unwrap();
-    {
-        let mut idx = repo.index().expect("index");
-        idx.add_path(Path::new("README.md")).unwrap();
-        idx.write().unwrap();
-        let tree_oid = idx.write_tree().unwrap();
-        let tree = repo.find_tree(tree_oid).unwrap();
-        let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
-        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[]).unwrap();
-    }
-    let current_name: Option<String> = {
-        let head = repo.head().unwrap();
-        head.shorthand().map(str::to_owned)
-    };
-    if let Some(name) = current_name {
-        if name != "main" {
-            let mut branch = repo.find_branch(&name, git2::BranchType::Local).unwrap();
-            branch.rename("main", false).unwrap();
-            repo.set_head("refs/heads/main").unwrap();
-        }
-    }
-    repo
-}
-
+/// NOT moved to `tests/common`: unlike `cmd_show.rs`'s/`cmd_begin_cycle.rs`'s
+/// same-named 2-arg helper, this copy ALSO plants `.gitignore` and
+/// commits the scaffold (the L3 honesty-gate tests in this file need a
+/// committed baseline) — a real behavioural divergence, not just a
+/// naming collision, so it stays local rather than being folded into a
+/// shared signature.
 fn scaffold_topic_in_main(main_root: &Path, slug: &str) {
     let topic_dir = main_root.join("__threads__").join(slug);
     fs::create_dir_all(&topic_dir).unwrap();
@@ -100,6 +77,11 @@ fn scaffold_topic_in_main(main_root: &Path, slug: &str) {
 /// it. `run_begin_cycle` refuses unless HEAD is on this branch — every
 /// test that drives the LLM cycle pipeline must call this before
 /// `run_begin_cycle`.
+///
+/// NOT moved to `tests/common`: `checkout_topic_branch` has 3
+/// incompatible signatures across the suite; this file's copy stays
+/// put with them — see `cmd_pi_branch_alignment.rs`'s copy for the
+/// other two shapes.
 fn checkout_topic_branch(repo: &Repository, slug: &str) {
     let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
     let branch_name = format!("topic/{slug}");
@@ -134,7 +116,7 @@ fn author_worklog(dir: &Path, slug: &str, cycle_n: u32) {
 #[test]
 fn cmd_abort_cycle_removes_cycle_dir_after_begin_cycle() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
     checkout_topic_branch(&repo, "alpha");
 
@@ -158,7 +140,7 @@ fn cmd_abort_cycle_removes_cycle_dir_after_begin_cycle() {
 #[test]
 fn cmd_abort_cycle_refuses_on_tagged_cycle() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
     checkout_topic_branch(&repo, "alpha");
 
@@ -191,7 +173,7 @@ fn cmd_abort_cycle_refuses_on_tagged_cycle() {
 #[test]
 fn cmd_abort_cycle_then_begin_cycle_succeeds() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
     checkout_topic_branch(&repo, "alpha");
 
@@ -223,7 +205,7 @@ fn cmd_abort_cycle_then_begin_cycle_succeeds() {
 #[test]
 fn cmd_abort_cycle_returns_none_when_no_cycle_present() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
     let out = run_abort_cycle(dir.path(), "alpha").expect("abort-cycle no-op");
     assert!(out.cycle.is_none());
@@ -235,7 +217,7 @@ fn cmd_abort_cycle_returns_none_when_no_cycle_present() {
 #[test]
 fn cmd_abort_cycle_topic_not_found_errors() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
     fs::create_dir_all(dir.path().join("__threads__")).unwrap();
     let err = run_abort_cycle(dir.path(), "ghost").unwrap_err();
     assert!(err.to_string().contains("ghost"));

@@ -14,6 +14,8 @@
 //!    cadence → flips back to `needs-pi-review`), tags it, and merges the
 //!    topic branch back into `main`.
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 
@@ -33,56 +35,6 @@ use umbod::ux::color::ColorConfig;
 const TOPIC: &str = "alpha";
 
 // --- fixtures (mirrors tests/cmd_finish_cycle.rs) ---------------------------
-
-fn init_repo_with_main_commit(dir: &Path) -> Repository {
-    let repo = Repository::init(dir).expect("git init");
-    {
-        let mut cfg = repo.config().expect("config");
-        cfg.set_str("user.name", "umbod-test").unwrap();
-        cfg.set_str("user.email", "umbod-test@invalid.local").unwrap();
-    }
-    fs::write(dir.join("README.md"), "init\n").unwrap();
-    {
-        let mut idx = repo.index().expect("index");
-        idx.add_path(Path::new("README.md")).unwrap();
-        idx.write().unwrap();
-        let tree_oid = idx.write_tree().unwrap();
-        let tree = repo.find_tree(tree_oid).unwrap();
-        let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
-        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[]).unwrap();
-    }
-    let current_name: Option<String> = {
-        let head = repo.head().unwrap();
-        head.shorthand().map(str::to_owned)
-    };
-    if let Some(name) = current_name {
-        if name != "main" {
-            let mut branch = repo.find_branch(&name, git2::BranchType::Local).unwrap();
-            branch.rename("main", false).unwrap();
-            repo.set_head("refs/heads/main").unwrap();
-        }
-    }
-    repo
-}
-
-fn write_test_gitignore(main_root: &Path) {
-    fs::write(main_root.join(".gitignore"), ".umbod/\n").unwrap();
-}
-
-fn commit_workdir(main_root: &Path, summary: &str) {
-    let repo = git2::Repository::open(main_root).expect("open repo");
-    let mut idx = repo.index().expect("index");
-    idx.add_all(["."].iter(), git2::IndexAddOption::DEFAULT, None)
-        .expect("add_all");
-    idx.write().expect("write index");
-    let tree_oid = idx.write_tree().expect("write tree");
-    let tree = repo.find_tree(tree_oid).unwrap();
-    let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
-    let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
-    let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
-    repo.commit(Some("HEAD"), &sig, &sig, summary, &tree, &parents)
-        .expect("commit");
-}
 
 /// Scaffold a `pi-reviewed` topic on `main` — i.e. a topic the PI has
 /// already acked, ready to be picked up by `umbod next` and started via
@@ -106,10 +58,16 @@ fn scaffold_pi_reviewed_topic_on_main(main_root: &Path, slug: &str) {
     fs::write(topic_dir.join("INTENT.md"), "intent\n").unwrap();
     fs::write(topic_dir.join("INBOX.md"), "").unwrap();
     fs::write(topic_dir.join("QUESTIONS.md"), "# Questions\n").unwrap();
-    write_test_gitignore(main_root);
-    commit_workdir(main_root, "test: scaffold pi-reviewed topic for flow fixture");
+    common::write_gitignore(main_root, &[]);
+    common::commit_workdir(main_root, "test: scaffold pi-reviewed topic for flow fixture");
 }
 
+/// NOT moved to `tests/common`: `checkout_topic_branch` has 3
+/// incompatible signatures across the suite (this `(Repository, slug)`
+/// branch-ensure form; a `(Path, slug)` form that also sets `HEAD` and
+/// force-checks-out; a `(Path)`-only variant using a module-level
+/// `TOPIC` const) — the family stays put rather than partially
+/// consolidating.
 fn checkout_topic_branch(repo: &Repository, slug: &str) {
     let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
     let branch_name = format!("topic/{slug}");
@@ -136,7 +94,7 @@ fn run_next_json(root: &Path) -> Value {
 fn cmd_next_begin_flow_happy_path() {
     let dir = tempdir().unwrap();
     let project_root = dir.path();
-    let repo = init_repo_with_main_commit(project_root);
+    let repo = common::init_repo_with_main_commit(project_root);
     scaffold_pi_reviewed_topic_on_main(project_root, TOPIC);
 
     // Step 1: `umbod next` selects the sole pi-reviewed, eligible topic.

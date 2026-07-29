@@ -15,13 +15,14 @@
 //! rules outside the block are preserved verbatim. See the dedicated
 //! tests below.
 
+mod common;
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use std::time::SystemTime;
 
-use git2::{BranchType, Repository};
+use git2::BranchType;
 use tempfile::tempdir;
 use umbod::cli::OutputMode;
 use umbod::commands::pi::ack::run_ack;
@@ -46,50 +47,14 @@ impl CycleClock for StubClock {
     }
 }
 
-/// Initialise a fresh repo at `dir` with one `main` commit.
-fn init_repo_with_main_commit(dir: &Path) -> Repository {
-    let repo = Repository::init(dir).expect("init");
-    {
-        let mut cfg = repo.config().expect("config");
-        cfg.set_str("user.name", "umbod-test").unwrap();
-        cfg.set_str("user.email", "umbod-test@invalid.local").unwrap();
-    }
-    fs::write(dir.join("README.md"), "init\n").unwrap();
-    {
-        let mut idx = repo.index().expect("index");
-        idx.add_path(Path::new("README.md")).unwrap();
-        idx.write().unwrap();
-        let tree_oid = idx.write_tree().unwrap();
-        let tree = repo.find_tree(tree_oid).unwrap();
-        let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
-        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[]).unwrap();
-    }
-    let current_name: Option<String> = {
-        let head = repo.head().unwrap();
-        head.shorthand().map(str::to_owned)
-    };
-    if let Some(name) = current_name {
-        if name != "main" {
-            let mut branch = repo.find_branch(&name, BranchType::Local).unwrap();
-            branch.rename("main", false).unwrap();
-            repo.set_head("refs/heads/main").unwrap();
-        }
-    }
-    repo
-}
-
-fn git_cli_available() -> bool {
-    Command::new("git").arg("--version").output().is_ok()
-}
-
 #[test]
 fn cmd_init_happy_path_writes_templates_and_commits_on_main() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
 
     let gitignore_path = dir.path().join(".gitignore");
 
@@ -185,12 +150,12 @@ fn cmd_init_happy_path_writes_templates_and_commits_on_main() {
 /// the topic flips to `pi-reviewed` and becomes wake-eligible again.
 #[test]
 fn init_topic_wake_excluded_until_ack() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
 
     run_init("my-topic", dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("init must succeed");
 
@@ -232,12 +197,12 @@ fn init_topic_wake_excluded_until_ack() {
 
 #[test]
 fn cmd_init_writes_umbod_gitignore_rule() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
 
     let gitignore_path = dir.path().join(".gitignore");
     assert!(
@@ -270,12 +235,12 @@ fn cmd_init_writes_umbod_gitignore_rule() {
 
 #[test]
 fn cmd_init_gitignore_idempotent() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
 
     run_init("alpha", dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("first init must succeed");
     run_init("bravo", dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("second init must succeed");
@@ -301,12 +266,12 @@ fn cmd_init_gitignore_idempotent() {
 
 #[test]
 fn cmd_init_gitignore_preserves_user_rules() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
 
     // Pre-populate .gitignore with user rules and commit so the dirty
     // check inside run_init does not refuse.
@@ -352,12 +317,12 @@ fn cmd_init_gitignore_preserves_user_rules() {
 
 #[test]
 fn cmd_init_no_worktree_dir_created() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
 
     run_init("my-topic", dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("init must succeed");
 
@@ -383,12 +348,12 @@ fn cmd_init_no_worktree_dir_created() {
 /// pinpoints the architectural rule, not a side effect.
 #[test]
 fn cmd_init_never_creates_umbod_worktrees_dir() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
 
     let worktrees_dir = dir.path().join(".umbod").join("worktrees");
     assert!(
@@ -409,7 +374,7 @@ fn cmd_init_never_creates_umbod_worktrees_dir() {
 #[test]
 fn cmd_init_rejects_invalid_slug_uppercase() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
     let err = run_init("BadSlug", dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("invalid topic slug"), "unexpected msg: {msg}");
@@ -418,7 +383,7 @@ fn cmd_init_rejects_invalid_slug_uppercase() {
 #[test]
 fn cmd_init_rejects_invalid_slug_leading_digit() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
     let err = run_init("9topic", dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     assert!(err.to_string().contains("invalid topic slug"));
 }
@@ -426,7 +391,7 @@ fn cmd_init_rejects_invalid_slug_leading_digit() {
 #[test]
 fn cmd_init_rejects_invalid_slug_empty() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
     let err = run_init("", dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     assert!(err.to_string().contains("invalid topic slug"));
 }
@@ -434,19 +399,19 @@ fn cmd_init_rejects_invalid_slug_empty() {
 #[test]
 fn cmd_init_rejects_invalid_slug_with_spaces() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
     let err = run_init("bad slug", dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     assert!(err.to_string().contains("invalid topic slug"));
 }
 
 #[test]
 fn cmd_init_rejects_collision_with_existing_topic() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
 
     // Pre-create the topic dir under __threads__ in the main working tree.
     let main_topic_dir = dir.path().join("__threads__").join("dup");
@@ -462,7 +427,7 @@ fn cmd_init_rejects_collision_with_existing_topic() {
 #[test]
 fn cmd_init_rejects_dirty_main_working_tree() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
 
     // Dirty the tracked README in the main working tree.
     fs::write(dir.path().join("README.md"), "modified\n").unwrap();
@@ -478,7 +443,7 @@ fn cmd_init_rejects_dirty_main_working_tree() {
 #[test]
 fn cmd_init_rejects_existing_topic_branch() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
 
     // Manually create the branch first.
     let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
@@ -493,12 +458,12 @@ fn cmd_init_rejects_existing_topic_branch() {
 
 #[test]
 fn cmd_init_is_idempotent_for_hook_across_topics() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
 
     run_init("topic-a", dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("first init");
 
@@ -524,12 +489,12 @@ fn cmd_init_is_idempotent_for_hook_across_topics() {
 /// Asserts: the error chain contains [`UmbodError::Refused`] naming `dev`.
 #[test]
 fn init_refused_off_working_branch() {
-    if !git_cli_available() {
+    if !common::git_cli_available() {
         eprintln!("skipping: git CLI not on PATH");
         return;
     }
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
 
     // Configure working branch to `dev`.
     repo.config()

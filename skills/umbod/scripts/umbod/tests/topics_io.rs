@@ -36,6 +36,11 @@ fn write_status_md(topic_dir: &Path, slug: &str, state: TopicState) {
     fs::write(topic_dir.join("STATUS.md"), raw).unwrap();
 }
 
+/// NOT moved to `tests/common`: takes a `state: TopicState` parameter
+/// that no other `scaffold_topic` copy in the suite has — a genuinely
+/// different signature (three parameters, no return value), not a
+/// duplicate of the `(project_root, slug) -> Topic` family found
+/// elsewhere (`validate_aggregator.rs` et al.).
 fn scaffold_topic(project_root: &Path, slug: &str, state: TopicState) {
     let topic_dir = project_root.join("__threads__").join(slug);
     fs::create_dir_all(&topic_dir).unwrap();

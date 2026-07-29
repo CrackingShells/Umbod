@@ -10,10 +10,11 @@
 //! roadmap leaf); topic selection is now exercised via `umbod next` /
 //! `src/selection.rs` in `tests/topic_selection.rs`.
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 
-use git2::Repository;
 use tempfile::tempdir;
 use umbod::cli::OutputMode;
 use umbod::commands::llm::diff::run_diff_to;
@@ -22,41 +23,15 @@ use umbod::git_ops::{tag_cycle, write_pi_snapshot_compat as write_pi_snapshot};
 use umbod::topics::enumerate_topics;
 use umbod::ux::color::ColorConfig;
 
-fn init_repo_with_main_commit(dir: &Path) -> Repository {
-    let repo = Repository::init(dir).expect("init");
-    {
-        let mut cfg = repo.config().expect("config");
-        cfg.set_str("user.name", "umbod-test").unwrap();
-        cfg.set_str("user.email", "umbod-test@invalid.local").unwrap();
-    }
-    fs::write(dir.join("README.md"), "init\n").unwrap();
-    {
-        let mut idx = repo.index().expect("index");
-        idx.add_path(Path::new("README.md")).unwrap();
-        idx.write().unwrap();
-        let tree_oid = idx.write_tree().unwrap();
-        let tree = repo.find_tree(tree_oid).unwrap();
-        let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
-        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[]).unwrap();
-    }
-    let current_name: Option<String> = {
-        let head = repo.head().unwrap();
-        head.shorthand().map(str::to_owned)
-    };
-    if let Some(name) = current_name {
-        if name != "main" {
-            let mut branch = repo.find_branch(&name, git2::BranchType::Local).unwrap();
-            branch.rename("main", false).unwrap();
-            repo.set_head("refs/heads/main").unwrap();
-        }
-    }
-    repo
-}
-
 /// Post-amendment-A1, PI files live at `<project>/__threads__/<slug>/`
 /// on main (no worktree indirection). Tests scaffold the four PI files
 /// directly under the project root; `enumerate_topics` reads them from
 /// that conventional path.
+///
+/// NOT moved to `tests/common`: deliberately leaves the scaffold
+/// UNCOMMITTED because this suite's tests are about dirty-tree
+/// behaviour — see `cmd_show.rs`'s copy (byte-identical) for the full
+/// rationale on why the wider `scaffold_topic_*` family stays put.
 fn scaffold_topic_in_main(main_root: &Path, slug: &str) {
     let topic_dir = main_root.join("__threads__").join(slug);
     fs::create_dir_all(&topic_dir).unwrap();
@@ -83,7 +58,7 @@ fn scaffold_topic_in_main(main_root: &Path, slug: &str) {
 #[test]
 fn cmd_diff_reports_no_change_when_pi_files_match_snapshot() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
 
     // Plant cycle 0 + snapshot ref containing the live PI bytes.
@@ -113,7 +88,7 @@ fn cmd_diff_reports_no_change_when_pi_files_match_snapshot() {
 #[test]
 fn cmd_diff_detects_intent_change() {
     let dir = tempdir().unwrap();
-    let repo = init_repo_with_main_commit(dir.path());
+    let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
 
     let topic = enumerate_topics(dir.path())
@@ -143,7 +118,7 @@ fn cmd_diff_detects_intent_change() {
 #[test]
 fn cmd_diff_refuses_when_no_prior_cycle_and_no_from() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
     let err = run_diff_to(dir.path(), "alpha", None, None, OutputMode::Human, &ColorConfig::disabled(), &mut std::io::sink()).unwrap_err();
     let msg = err.to_string();
@@ -156,7 +131,7 @@ fn cmd_diff_refuses_when_no_prior_cycle_and_no_from() {
 #[test]
 fn cmd_diff_topic_not_found_errors() {
     let dir = tempdir().unwrap();
-    let _repo = init_repo_with_main_commit(dir.path());
+    let _repo = common::init_repo_with_main_commit(dir.path());
     fs::create_dir_all(dir.path().join("__threads__")).unwrap();
     let err = run_diff_to(dir.path(), "ghost", None, None, OutputMode::Human, &ColorConfig::disabled(), &mut std::io::sink()).unwrap_err();
     assert!(err.to_string().contains("ghost"));

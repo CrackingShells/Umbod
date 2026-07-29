@@ -17,6 +17,8 @@
 //! plus a pre-created `cycles/cycle-001/` so the archive target is
 //! deterministic.
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Barrier};
@@ -27,27 +29,19 @@ use git2::Repository;
 use tempfile::tempdir;
 use umbod::cli::{Cli, Command, OutputMode};
 use umbod::commands::llm::inbox_ack::{entry_digest, run_inbox_ack, split_entries};
-use umbod::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
+use umbod::state::{StatusFrontmatter, TopicState};
 use umbod::topics::{append_inbox, enumerate_topics};
 use umbod::ux::color::ColorConfig;
 
 const TOPIC: &str = "alpha";
 
-fn default_status(slug: &str, state: TopicState) -> StatusFrontmatter {
-    StatusFrontmatter {
-        topic: slug.to_owned(),
-        state,
-        priority: Priority::Normal,
-        review_cadence: ReviewCadence::PerCycle,
-        stall_threshold: 3,
-        escalation_reason: None,
-        proposed_resolution: false,
-    }
-}
-
 /// Lay out a synthetic topic at `<root>/__threads__/<slug>/` plus a
 /// `cycles/cycle-001/` so `latest_cycle` resolves the archive target
 /// deterministically.
+/// NOT moved to `tests/common`: differs from the other `make_topic`
+/// copies only in `INBOX.md` seed content (`""` here vs `"# Inbox\n"`
+/// elsewhere) -- small but real, so the family as a whole stays put.
+/// See `cmd_ack.rs`'s copy for the one pair that IS byte-identical.
 fn make_topic(root: &Path, slug: &str, fm: &StatusFrontmatter) {
     let topic_dir = root.join("__threads__").join(slug);
     fs::create_dir_all(topic_dir.join("cycles").join("cycle-001")).unwrap();
@@ -79,7 +73,7 @@ fn read_archive(root: &Path, slug: &str, cycle: u32) -> String {
 #[test]
 fn cmd_inbox_ack_happy_path_archives_and_clears_acked_entries() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
     let topics = enumerate_topics(dir.path()).unwrap();
     let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
@@ -130,7 +124,7 @@ fn cmd_inbox_ack_happy_path_archives_and_clears_acked_entries() {
 #[test]
 fn cmd_inbox_ack_mismatch_refuses_and_leaves_inbox_untouched() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
     let topics = enumerate_topics(dir.path()).unwrap();
     let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
@@ -172,7 +166,7 @@ fn cmd_inbox_ack_concurrent_append_survives_under_flock() {
     //   - the third pre-existing (unacked) entry must also survive.
 
     let dir = Arc::new(tempdir().unwrap());
-    make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
     let topics = enumerate_topics(dir.path()).unwrap();
     let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
@@ -240,7 +234,7 @@ fn cmd_inbox_ack_concurrent_append_survives_under_flock() {
 #[test]
 fn cmd_inbox_ack_multi_pass_within_cycle_appends_to_archive() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
     let topics = enumerate_topics(dir.path()).unwrap();
     let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
@@ -279,7 +273,7 @@ fn cmd_inbox_ack_multi_pass_within_cycle_appends_to_archive() {
 #[test]
 fn cmd_inbox_ack_unknown_topic_errors() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
 
     let bogus = "0".repeat(64);
     let err = run_inbox_ack("ghost", &[bogus], dir.path(), OutputMode::Human, &ColorConfig::disabled())
@@ -291,7 +285,7 @@ fn cmd_inbox_ack_unknown_topic_errors() {
 #[test]
 fn cmd_inbox_ack_empty_items_is_noop() {
     let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
     let topics = enumerate_topics(dir.path()).unwrap();
     let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
@@ -341,7 +335,7 @@ fn make_topic_in_repo(root: &Path, slug: &str, fm: &StatusFrontmatter) -> Reposi
 #[test]
 fn cmd_inbox_ack_commits_inbox_clear_and_archive() {
     let dir = tempdir().unwrap();
-    let repo = make_topic_in_repo(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
+    let repo = make_topic_in_repo(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
     let topics = enumerate_topics(dir.path()).unwrap();
     let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
@@ -401,7 +395,7 @@ fn cmd_inbox_ack_commits_inbox_clear_and_archive() {
 #[test]
 fn cmd_inbox_ack_no_commit_when_no_items() {
     let dir = tempdir().unwrap();
-    let repo = make_topic_in_repo(dir.path(), TOPIC, &default_status(TOPIC, TopicState::Active));
+    let repo = make_topic_in_repo(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
     let topics = enumerate_topics(dir.path()).unwrap();
     let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
