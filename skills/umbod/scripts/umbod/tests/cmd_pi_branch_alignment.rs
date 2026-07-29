@@ -22,7 +22,9 @@ use std::process::Command;
 
 use git2::Repository;
 use tempfile::tempdir;
-use umbod::cli::PriorityLevel;
+use umbod::cli::{CycleOutcome, PriorityLevel};
+use umbod::commands::llm::begin_cycle::run_begin_cycle;
+use umbod::commands::llm::finish_cycle::{run_finish_cycle, FinishCycleArgs};
 use umbod::commands::pi::ack::run_ack;
 use umbod::commands::pi::close::run_close;
 use umbod::commands::pi::inbox::run_inbox_append;
@@ -32,6 +34,8 @@ use umbod::commands::pi::priority::run_priority;
 use umbod::commands::pi::reopen::run_reopen;
 use umbod::cli::OutputMode;
 use umbod::commands::pi::repair::run_repair_to_with_mode;
+use umbod::cycles::cycle_dir_path;
+use umbod::topics::enumerate_topics;
 use umbod::ux::color::ColorConfig;
 use umbod::commands::pi::resume::run_resume;
 use umbod::ux::error::UmbodError;
@@ -368,4 +372,119 @@ fn gate_defaults_to_main_when_unset() {
     .expect_err("inbox must refuse on topic branch when working branch defaults to main");
 
     assert_refused_on_main(&err, "inbox");
+}
+
+// ---------------------------------------------------------------------------
+// Regression suite addition: the inverse of `assert_refused_on_main` —
+// a gated PI command succeeds immediately after `finish-cycle`, with no
+// intervening manual `git checkout`.
+// ---------------------------------------------------------------------------
+
+/// Author the active cycle's `WORKLOG.md` in place with non-template
+/// content, deliberately left UNCOMMITTED.
+///
+/// Mirrors `tests/cmd_finish_cycle.rs`'s fixture of the same name:
+/// `finish-cycle` refuses when `WORKLOG.md` is still byte-identical to
+/// the begin-cycle template, so any test driving `run_begin_cycle` →
+/// `run_finish_cycle` must call this in between.
+fn author_worklog(dir: &Path, slug: &str, cycle_n: u32) {
+    let topic = enumerate_topics(dir)
+        .unwrap()
+        .into_iter()
+        .find(|t| t.slug == slug)
+        .unwrap();
+    let worklog_path = cycle_dir_path(&topic, cycle_n).join("WORKLOG.md");
+    let mut content = fs::read_to_string(&worklog_path).unwrap_or_default();
+    content.push_str("\nAuthored by the test fixture for this cycle.\n");
+    fs::write(&worklog_path, content).unwrap();
+}
+
+/// Every other test in this file exercises the REFUSAL half of the
+/// branch-alignment precondition (`assert_refused_on_main` /
+/// `assert_head_on_working_branch`). This test exercises the half the
+/// R01 evidence report actually complained about: before
+/// `finish-cycle`'s HEAD-realignment fix, a PI running a gated command
+/// (like `inbox`) right after closing a cycle would hit exactly the
+/// refusal these sibling tests pin — not because they were still on
+/// `topic/<slug>` on purpose, but because nothing checked `main` back
+/// out for them. Drive a full `begin-cycle` → `finish-cycle` cycle, with
+/// NO manual `git checkout` anywhere in between or after, then assert
+/// `inbox` (the cheapest gated command — no FSM-state precondition
+/// beyond branch alignment, unlike `resume`/`reopen`/`close`) returns
+/// `Ok`.
+///
+/// Fails if the merge-back's HEAD-realignment step
+/// (`realign_head_to_pi_branch` in `src/commands/llm/finish_cycle.rs`)
+/// regresses: HEAD would stay on `topic/cycle-topic` and `inbox` would
+/// return `Err(UmbodError::Refused)`, exactly like
+/// `gate_defaults_to_main_when_unset` above.
+#[test]
+fn gated_command_succeeds_immediately_after_finish_cycle() {
+    if !git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let _repo = init_repo_with_main_commit(dir.path());
+
+    run_init(
+        "cycle-topic",
+        dir.path(),
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .expect("init must succeed");
+
+    // `run_init` scaffolds a fresh topic in `needs-pi-review` (it awaits
+    // the PI's first ack before a cycle can begin); `run_ack` is itself a
+    // gated PI command, so it must run BEFORE the checkout below, while
+    // HEAD is still on `main`. `needs-pi-review` -> `pi-reviewed`;
+    // `begin-cycle` then consumes `pi-reviewed` -> `active`.
+    run_ack(
+        "cycle-topic",
+        dir.path(),
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .expect("ack must succeed on main");
+
+    checkout_topic_branch(dir.path(), "cycle-topic");
+
+    run_begin_cycle(
+        dir.path(),
+        "cycle-topic",
+        false,
+        false,
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .expect("begin-cycle must succeed");
+    author_worklog(dir.path(), "cycle-topic", 0);
+
+    let args = FinishCycleArgs {
+        topic: "cycle-topic".to_owned(),
+        outcome: CycleOutcome::Open,
+        next_decision: "pick the next thing".to_owned(),
+        artifacts: vec![],
+        roadmap_refs: vec![],
+        escalation_reason: None,
+        no_tag: false,
+    };
+    run_finish_cycle(&args, dir.path()).expect("finish-cycle must succeed");
+
+    // No manual `git checkout` here — this is the point of the test.
+    // `finish-cycle`'s merge-back must already have realigned HEAD onto
+    // `main` for this to succeed.
+    run_inbox_append(
+        "cycle-topic",
+        "note filed right after finish-cycle, no manual checkout",
+        None,
+        dir.path(),
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .expect(
+        "a gated PI command must succeed immediately after finish-cycle with no \
+         intervening manual checkout",
+    );
 }
