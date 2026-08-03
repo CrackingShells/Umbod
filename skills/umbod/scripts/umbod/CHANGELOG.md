@@ -3,6 +3,11 @@
 All notable changes to the `umbod` skill are documented here.
 Only commits that touch `skills/umbod/` (the crate source and skill docs) are included.
 
+## [0.7.3] - 2026-08-03
+
+### Bug Fixes
+
+- *(umbod-verifier)* Route the verdict block to WORKLOG, not HANDOFF
 ## [0.7.2] - 2026-07-29
 
 ### Bug Fixes
