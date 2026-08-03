@@ -28,8 +28,8 @@ detail beyond `umbod <cmd> --help`, see `../scripts/umbod/docs/cli.md`.
 The LLM owns *content* (what to read, what to decide, what to write).
 `umbod` owns *structure* (which files exist, where, when, with what
 metadata). The cycle is a 6-step pipeline; each structural step is exactly
-one `umbod` invocation, and the LLM never hand-edits the files `umbod`
-manages.
+one `umbod` invocation. `WORKLOG.md` is content the LLM hand-authors in
+place; every other file `umbod` manages, it never hand-edits.
 
 ```mermaid
 flowchart LR

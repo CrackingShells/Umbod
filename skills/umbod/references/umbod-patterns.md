@@ -92,8 +92,8 @@ After `begin-cycle`, you own `cycles/cycle-NNN/`. `begin-cycle` creates a
 writable `WORKLOG.md` template there — edit it in place as the cycle
 proceeds, the same way you'd keep a lab notebook. `umbod finish-cycle`
 seals it (read-only + hash + commit) and refuses if it was never
-authored; HANDOFF and ARTIFACTS are written by `finish-cycle` itself —
-never hand-edit any of the three.
+authored; HANDOFF and ARTIFACTS are written by `finish-cycle` itself,
+never by hand. Once sealed, all three files are immutable.
 
 ## 2. I have a question for the PI
 

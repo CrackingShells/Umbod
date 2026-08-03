@@ -80,7 +80,7 @@ the PI working branch and inherited by `topic/<slug>`.
 | `INTENT.md` | initial brief + revisions (each revision is a resolution-shaped signal) | reads only |
 | `INBOX.md` | append unstructured notes (or `umbod inbox --append`) | reads, acks via `umbod inbox-ack`, never edits in place |
 | `QUESTIONS.md` | answers via `umbod questions --topic <t> --id <Q-NNN> --answer "..."` (auto-signs with PI + date); hand-editing is the documented fallback | asks via `umbod ask` (auto-incremented Q-NNN); never hand-edits |
-| `cycles/cycle-NNN/*` | reads only | writes once at `umbod finish-cycle`; immutable thereafter |
+| `cycles/cycle-NNN/*` | reads only | `WORKLOG.md` authored in place from `begin-cycle`; `HANDOFF.md`/`ARTIFACTS.md` written at `finish-cycle`; all three immutable after seal |
 
 PI commentary on a finalized cycle goes through `INBOX.md` with a
 `re: cycle-NNN` prefix (see §7, §8) — never by editing the cycle dir.
