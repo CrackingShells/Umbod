@@ -18,9 +18,12 @@ description: >
 ## The One Rule
 
 Drive every structural mutation through `umbod`. Never hand-edit `STATUS.md`,
-cycle directories, or perform branch operations directly: the FSM is strict
-and silent corruption is the failure mode. If `umbod` does not expose a command
-for what you need, escalate — do not improvise.
+`HANDOFF.md`, `ARTIFACTS.md`, or cycle-directory structure, and never perform
+branch operations directly: the FSM is strict and silent corruption is the
+failure mode. `WORKLOG.md` is the one exception — author it by hand in place
+until `finish-cycle` seals it, after which all three cycle files are
+immutable. If `umbod` does not expose a command for what you need, escalate —
+do not improvise.
 
 ## Working as a team leader
 
