@@ -33,9 +33,9 @@ own implementation, search, and analysis. See `references/cycle-protocol.md`
 §6.
 
 **2. Dispatch the verifier sub-agent before `umbod finish-cycle`.** It
-returns `aligned` / `minor-concern` / `drift-detected` plus rationale; fold
-the verdict into `HANDOFF.md` verbatim. See
-`references/verifier-mandate.md`.
+returns `aligned` / `minor-concern` / `drift-detected` plus rationale;
+record the verdict verbatim in the WORKLOG.md `## Verifier verdict`
+section (before `finish-cycle`). See `references/verifier-mandate.md`.
 
 **3. Surface steering decisions via `umbod ask`.** Soft by default — records
 to `QUESTIONS.md` and the `umbod questions` dashboard without
