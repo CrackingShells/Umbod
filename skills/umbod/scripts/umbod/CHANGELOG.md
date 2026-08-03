@@ -3,6 +3,11 @@
 All notable changes to the `umbod` skill are documented here.
 Only commits that touch `skills/umbod/` (the crate source and skill docs) are included.
 
+## [0.7.4] - 2026-08-03
+
+### Bug Fixes
+
+- *(umbod-onerule)* Name WORKLOG as the hand-authored exception to the no-hand-edit rule
 ## [0.7.3] - 2026-08-03
 
 ### Bug Fixes
