@@ -179,9 +179,8 @@ into the sub-agent prompt, fill only `<topic>` and `<N>`. The verifier
 derives its own input set (including the bounded enumeration of the
 cycle's touched files) per the mandate; the orchestrator does not name
 artifact paths in the prompt. **Paste the returned verdict block into
-`HANDOFF.md` verbatim** — frontmatter on top, the four lanes
-(`inbox-coverage`, `intent-tracking`, `work-depth`, `recommended-action`)
-land in the body. This step runs before `finish-cycle`. A non-aligned verdict does not block `finish-cycle` — it is
+the live (writable) `WORKLOG.md`'s `## Verifier verdict` section,
+verbatim.** This step runs before `finish-cycle`. A non-aligned verdict does not block `finish-cycle` — it is
 signal for the PI, not a gate — but it should change the outcome
 (typically `open` plus a remediation note rather than
 `proposed-resolution`, or `escalated` on `drift-detected`).
@@ -191,7 +190,7 @@ flowchart LR
     PLAN[orchestrator plans] --> SUB[sub-agents work]
     SUB --> REP[draft report under<br/>__reports__/&lt;topic&gt;/]
     REP --> VER[dispatch verifier]
-    VER --> HO[fold verdict into HANDOFF]
+    VER --> HO[paste verdict into WORKLOG]
 ```
 
 ## 7. Step 5 — Finish-cycle

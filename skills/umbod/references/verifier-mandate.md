@@ -163,12 +163,13 @@ that nobody paraphrased it in transit.
 
 | Verdict | Main agent response |
 |---------|---------------------|
-| `aligned` | Proceed to `umbod finish-cycle`. Include the verdict block verbatim in `HANDOFF.md`. |
-| `minor-concern` | Optionally self-correct in this cycle (rewrite the offending claim, fold in the missing caveat, produce the missing artifact). Include the corrected verdict in `HANDOFF.md`, then `umbod finish-cycle`. |
+| `aligned` | Proceed to `umbod finish-cycle`. Include the verdict block verbatim in the WORKLOG.md `## Verifier verdict` section. |
+| `minor-concern` | Optionally self-correct in this cycle (rewrite the offending claim, fold in the missing caveat, produce the missing artifact). Include the corrected verdict in the WORKLOG.md `## Verifier verdict` section, then `umbod finish-cycle`. |
 | `drift-detected` | Either self-correct and re-run the verifier, OR `umbod finish-cycle --outcome escalated --escalation-reason "verifier drift: <one-line>"`. Never silent-commit past a `drift-detected` verdict. |
 
 The verdict is signal for the PI as much as a steering input for the
-agent — that is why it goes into `HANDOFF.md` verbatim, not summarized.
+agent — that is why it goes into the WORKLOG.md `## Verifier verdict`
+section verbatim, not summarized.
 A non-aligned verdict does not block `finish-cycle`; it shapes the
 outcome flag (typically `open` plus a remediation note rather than
 `proposed-resolution`, or `escalated` on `drift-detected`).
