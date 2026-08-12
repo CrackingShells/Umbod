@@ -17,6 +17,7 @@ use crate::ux::error::UmbodError;
 
 pub mod log;
 pub mod questions;
+pub mod questions_view;
 
 /// Resolve project root for shared subcommand dispatch — mirrors
 /// `commands::pi::cwd_project_root`.
