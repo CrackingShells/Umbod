@@ -163,6 +163,22 @@ pub enum PriorityLevel {
     Low,
 }
 
+/// `--priority` value for `umbod ask`'s create/`--revise` modes.
+///
+/// Deliberately CLI-local rather than deriving `ValueEnum` directly on
+/// [`crate::questions::QuestionPriority`]: this module is the crate's
+/// one blessed `clap`-dependency boundary (mirroring [`CycleOutcome`],
+/// which plays the same role for the cycle-outcome domain type) — the
+/// business-logic modules under `commands/` and `questions.rs` stay
+/// `clap`-free. [`crate::commands::llm::ask`] maps this 1:1 onto
+/// `QuestionPriority`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+// EXHAUSTIVE: mirrors QuestionPriority's closed hard/soft taxonomy.
+pub enum AskPriorityArg {
+    Hard,
+    Soft,
+}
+
 /// Filter for `umbod search-reports --type`. Stub set; the writing-reports
 /// extension owns the canonical taxonomy and will be wired in a later leaf.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -535,49 +551,95 @@ pub enum Command {
     AbortCycle { topic: String },
 
     // ----- LLM signaling -----
-    /// Atomically append a question to QUESTIONS.md with a stable ID.
+    /// Ask, revise, or withdraw a question in QUESTIONS.md.
     ///
-    /// Default behaviour records the question with `*priority: soft*` —
-    /// the cycle keeps running and the LLM can still produce useful
-    /// work around the open question. `--hard` writes
-    /// `*priority: hard*` instead, which the topic-selection predicate
-    /// then derives as `blocked: N open hard question(s)` (excluded
-    /// from selection) until the PI answers — see `umbod next --explain`.
+    /// Three modes, selected by flag:
     ///
-    /// Use `--hard` when the cycle genuinely cannot proceed without the
-    /// answer. Use the default when the question is steering-shaped:
-    /// "I would like guidance, but I have non-blocking work to do
-    /// while you think about it."
+    /// - **Create** (default, neither `--revise` nor `--withdraw`):
+    ///   atomically appends a new question with a stable ID. Records
+    ///   `*priority: soft*` by default — the cycle keeps running and the
+    ///   LLM can still produce useful work around the open question.
+    ///   `--hard` (or `--priority hard`) writes `*priority: hard*`
+    ///   instead, which the topic-selection predicate then derives as
+    ///   `blocked: N open hard question(s)` (excluded from selection)
+    ///   until the PI answers — see `umbod next --explain`.
+    /// - **Revise** (`--revise -i <Q-ID>`): edits the prompt and/or
+    ///   priority of an existing OPEN question in place. `TEXT` (if
+    ///   given) replaces the prompt; `--priority` (if given) replaces
+    ///   the priority. Refused on a non-open question.
+    /// - **Withdraw** (`--withdraw -i <Q-ID>`): the agent's own retraction
+    ///   of an existing OPEN question (records actor `agent`, distinct
+    ///   from the PI's `umbod answer --dismiss`). `TEXT` (if given) is
+    ///   the withdrawal reason; omitted, it auto-fills. Refused on a
+    ///   non-open question. No branch gate — agents run this mid-cycle
+    ///   on `topic/<slug>`.
+    ///
+    /// `-t/--topic` is optional: when omitted, the topic is inferred from
+    /// a `topic/<slug>` HEAD checkout (erroring clearly, never guessing,
+    /// when HEAD is not on one). When given, it resolves as a pattern
+    /// (exact slug, glob, or substring) via the shared topic matcher,
+    /// listing every candidate on ambiguity.
     #[command(
         next_help_heading = "LLM signaling",
-        about = "[LLM] Ask a question (soft by default; --hard to block)",
-        long_about = "Atomically append a question to QUESTIONS.md with a stable ID.\n\
+        about = "[LLM] Ask, revise, or withdraw a question (soft by default; --hard to block)",
+        long_about = "Ask, revise, or withdraw a question in QUESTIONS.md.\n\
                       \n\
-                      Default behaviour records the question as soft (`*priority: soft*`): \
-                      the cycle keeps running and the LLM can still produce useful work \
-                      around the open question. Pass --hard to write `*priority: hard*`; \
-                      the topic-selection predicate then derives the topic as \
-                      `blocked: N open hard question(s)` (excluded from the next selection) \
-                      until the PI answers — see `umbod next --explain`.\n\
+                      Three modes, selected by flag:\n\
+                      \n  \
+                      - Create (default, neither --revise nor --withdraw): atomically \
+                      appends a new question with a stable ID. Records `*priority: soft*` \
+                      by default; --hard (or --priority hard) writes `*priority: hard*`, \
+                      which the topic-selection predicate then derives as `blocked: N open \
+                      hard question(s)` until the PI answers — see `umbod next --explain`.\n  \
+                      - Revise (--revise -i <Q-ID>): edits the prompt and/or priority of an \
+                      existing OPEN question in place. Refused on a non-open question.\n  \
+                      - Withdraw (--withdraw -i <Q-ID>): the agent's own retraction of an \
+                      existing OPEN question (actor `agent`). TEXT is an optional reason \
+                      (auto-fills when omitted). Refused on a non-open question. No branch \
+                      gate — agents run this mid-cycle on `topic/<slug>`.\n\
                       \n\
-                      Use --hard when the cycle genuinely cannot proceed without the \
-                      answer. Use the default when the question is steering-shaped: \
-                      \"I would like guidance, but I have non-blocking work to do while \
-                      you think about it.\"\n\
+                      -t/--topic is optional: omit it to infer the topic from a \
+                      `topic/<slug>` HEAD checkout (errors clearly, never guesses, when HEAD \
+                      is not on one). When given, it resolves as a pattern (exact slug, glob, \
+                      or substring), listing every candidate on ambiguity.\n\
                       \n\
                       Legacy QUESTIONS.md files authored before the priority field \
                       existed parse as all-hard so the original blocking semantic is \
                       preserved on upgrade."
     )]
     Ask {
-        topic: String,
-        /// The question text (atomic append; do not hand-edit QUESTIONS.md).
-        question: String,
+        /// Topic slug or pattern. Omit to infer from a `topic/<slug>`
+        /// HEAD checkout.
+        #[arg(short = 't', long)]
+        topic: Option<String>,
+        /// Target an existing question by Q-ID. Required by
+        /// `--revise`/`--withdraw`; rejected when minting a new question.
+        #[arg(short = 'i', long, requires = "ask_mutation_mode")]
+        id: Option<String>,
+        /// Question text (create mode, required), revised prompt
+        /// (`--revise`, optional), or withdrawal reason (`--withdraw`,
+        /// optional — auto-fills when omitted).
+        #[arg(required_unless_present_any = ["revise", "withdraw"])]
+        text: Option<String>,
         /// Mark the question as cycle-blocking (`*priority: hard*`).
-        /// Without this flag the question is recorded as soft and the
-        /// topic stays `active`.
-        #[arg(long)]
+        /// Shorthand for `--priority hard`; without it (and without
+        /// `--priority`) a newly created question is recorded as soft.
+        /// Invalid with `--withdraw` (mirrors `--priority`), since a
+        /// withdrawal carries no priority.
+        #[arg(long, conflicts_with = "priority", conflicts_with = "withdraw")]
         hard: bool,
+        /// Revise the prompt and/or priority of an existing OPEN
+        /// question (requires `-i`).
+        #[arg(long, group = "ask_mutation_mode", requires = "id")]
+        revise: bool,
+        /// Withdraw (agent-side retraction of) an existing OPEN question
+        /// (requires `-i`).
+        #[arg(long, group = "ask_mutation_mode", requires = "id")]
+        withdraw: bool,
+        /// Explicit priority for create/`--revise` (`hard` or `soft`).
+        /// Invalid with `--withdraw`.
+        #[arg(long, value_enum, conflicts_with = "withdraw")]
+        priority: Option<AskPriorityArg>,
     },
 
     /// Acknowledge consumed INBOX items so the CLI can clear them atomically.
