@@ -470,9 +470,11 @@ pub fn check_staged_paths_against_tagged_cycles(
 /// window by rejecting the staged path.
 ///
 /// Behaviour:
-/// 1. Read the current branch's shorthand via `repo.head()`. If HEAD
-///    is detached or does not start with `topic/`, return `Ok(())`
-///    immediately — the rule is asymmetric, the PI's own
+/// 1. Resolve HEAD's topic slug via
+///    [`crate::git_ops::topic_slug_from_head`]. If HEAD is detached,
+///    the repo has no commits yet, or HEAD is on any non-`topic/*`
+///    branch, that helper returns `None` and this check returns
+///    `Ok(())` immediately — the rule is asymmetric, the PI's own
 ///    `main`-anchored edits are legitimate.
 /// 2. Open the git index. Scan entries equal to
 ///    `__threads__/<topic.slug>/INTENT.md` (the canonical
@@ -497,18 +499,14 @@ pub fn check_intent_write_protection(
     topic: &Topic,
     repo: &Repository,
 ) -> Result<(), Vec<Violation>> {
-    // Step 1: branch gate. Detached HEAD or any non-`topic/*` shape is
-    // a no-op — the PI's `main` commits must not be rejected by this
-    // check.
-    let head = match repo.head() {
-        Ok(h) => h,
-        Err(_) => return Ok(()),
-    };
-    let shorthand = head.shorthand().unwrap_or("").to_owned();
-    if !shorthand.starts_with("topic/") {
+    // Step 1: branch gate. Detached HEAD, an unborn repo (no commits
+    // yet), or any non-`topic/*` branch all collapse to the same
+    // no-op — the PI's `main` commits must not be rejected by this
+    // check. See `crate::git_ops::topic_slug_from_head` for the shared
+    // implementation.
+    let Some(head_slug) = crate::git_ops::topic_slug_from_head(repo) else {
         return Ok(());
-    }
-    drop(head);
+    };
 
     // Step 2: enumerate the staged delta against HEAD — paths this
     // commit would actually record. An INTENT.md entry that has not
@@ -527,7 +525,7 @@ pub fn check_intent_write_protection(
             topic.intent_path.clone(),
             ViolationCode::IntentWriteOnTopic,
             format!(
-                "`{path_str}` staged from `{shorthand}`: INTENT.md is \
+                "`{path_str}` staged from `topic/{head_slug}`: INTENT.md is \
                  PI-write-only; mutate via umbod ack on main, or escalate \
                  via umbod ask"
             ),
