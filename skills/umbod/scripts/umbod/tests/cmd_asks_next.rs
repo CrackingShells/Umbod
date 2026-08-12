@@ -14,7 +14,7 @@ use serde_json::Value;
 use tempfile::tempdir;
 use umbod::cli::OutputMode;
 use umbod::commands::pi::next::run_next_to;
-use umbod::commands::shared::questions::run_questions_to;
+use umbod::commands::shared::questions::{run_questions_to, QuestionsReadArgs};
 use umbod::state::{Priority, StatusFrontmatter, TopicState};
 use umbod::ux::color::ColorConfig;
 
@@ -72,11 +72,7 @@ fn run_digest_str(root: &Path, json: bool) -> String {
     let mut buf: Vec<u8> = Vec::new();
     run_questions_to(
         root,
-        false,
-        None,
-        false,
-        false,
-        false,
+        &QuestionsReadArgs::default(),
         mode,
         &ColorConfig::disabled(),
         &mut buf,

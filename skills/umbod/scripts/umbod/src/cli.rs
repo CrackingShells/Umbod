@@ -175,6 +175,39 @@ pub enum ReportType {
     Knowledge,
 }
 
+/// Status filter value for `umbod questions --status`.
+///
+/// Comma-separated and/or repeatable on the command line (e.g.
+/// `--status open,answered` or `--status open --status answered`);
+/// `All` is a convenience alias that expands to all three real statuses
+/// — it is never itself a [`crate::questions::QuestionStatus`] variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+// EXHAUSTIVE: mirrors QuestionStatus's closed 3-way taxonomy plus the
+// `all` convenience alias; a new question status is a deliberate model
+// change that must extend both enums together.
+pub enum QuestionStatusArg {
+    Open,
+    Answered,
+    Dismissed,
+    /// Expands to `open` + `answered` + `dismissed`.
+    All,
+}
+
+/// Render axis for `umbod questions --show`: which half of the
+/// question/answer pair to render. A RENDER filter only — never drops a
+/// row, never rejects a `--status` combination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+// EXHAUSTIVE: pair/question/answer is the closed 3-way render axis
+// fixed by the leaf spec; a fourth mode is a deliberate UX change.
+pub enum ShowArg {
+    /// Show both the question and the answer (default).
+    Pair,
+    /// Show only the question.
+    Question,
+    /// Show only the answer.
+    Answer,
+}
+
 /// Every subcommand surfaced by the `umbod` binary.
 ///
 /// Variant names are PascalCase; clap converts them to kebab-case on the
@@ -342,9 +375,9 @@ pub enum Command {
     /// Cross-topic question dashboard (read-only).
     ///
     /// Renders the digest (bare invocation) or a flat filtered table
-    /// (`--all`, `--topic`, `--open`, `--answered`). Pass `--full` for a
-    /// per-question card reading view instead of the table (human output
-    /// only — `--json` / `--format llm` are unaffected).
+    /// (`-t`/`-i`/`--status`/`--show`, freely combinable). Pass `--full`
+    /// for a per-question card reading view instead of the table (human
+    /// output only — `--json` / `--format llm` are unaffected).
     ///
     /// Mutating a question (answering, dismissing, revising) lives in the
     /// `umbod answer` / `umbod ask` verbs, not here.
@@ -354,27 +387,35 @@ pub enum Command {
         long_about = "Cross-topic question dashboard (read-only).\n\
                       \n\
                       - Bare invocation → digest (per-topic grouping, next_decision, open Qs).\n\
-                      - Any read flag → flat filtered table.\n\
-                      - --full → per-question cards (full wrapped prompt), human output only;\n\
-                      composes with --topic/--open/--answered/--all. --json and --format llm\n\
-                      are byte-identical whether or not --full is passed.\n\
+                      - Any of -t/-i/--status/--show → flat filtered table.\n\
+                      - --full → per-question cards (full wrapped prompt, answer body, and\n\
+                      dismissal reason when dismissed), human output only; composes with every\n\
+                      other flag. --json and --format llm are byte-identical across --show and\n\
+                      --full.\n\
                       \n\
                       Mutating a question (answer / dismiss / revise) is done via the\n\
                       `umbod answer` / `umbod ask` verbs, not this command."
     )]
     Questions {
-        /// Show questions for every topic (default: current/active topics).
-        #[arg(long, conflicts_with = "topic")]
-        all: bool,
-        /// Restrict the listing to a single topic by slug.
-        #[arg(long)]
+        /// Restrict to topics matching a pattern (glob with `*`/`?`, else
+        /// substring) via `-t/--topic PATTERN`.
+        #[arg(short = 't', long = "topic")]
         topic: Option<String>,
-        /// Restrict to open questions (default when neither flag is set).
-        #[arg(long, conflicts_with = "answered")]
-        open: bool,
-        /// Restrict to answered questions.
-        #[arg(long)]
-        answered: bool,
+        /// Restrict to questions whose id matches a pattern (glob with
+        /// `*`/`?`, else exact-or-prefix against the zero-padded id) via
+        /// `-i/--id PATTERN`.
+        #[arg(short = 'i', long = "id")]
+        id: Option<String>,
+        /// Restrict to one or more statuses; comma-separated and/or
+        /// repeatable (e.g. `--status open,answered`). Default (unset)
+        /// is `open`. `all` expands to open+answered+dismissed.
+        #[arg(long = "status", value_delimiter = ',')]
+        status: Vec<QuestionStatusArg>,
+        /// Choose what to render: the question+answer pair (default),
+        /// only the question, or only the answer. A render filter only —
+        /// never drops a row.
+        #[arg(long = "show")]
+        show: Option<ShowArg>,
         /// Render matching questions as full-prompt reading cards instead
         /// of the flat table (human output only; `--json` / `--format llm`
         /// are byte-identical with or without this flag).

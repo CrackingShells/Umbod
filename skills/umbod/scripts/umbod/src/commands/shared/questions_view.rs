@@ -1,17 +1,21 @@
 //! View models and document builders for `umbod questions`.
 //!
-//! Extracted from `commands::shared::questions` so the handler module
-//! (data gathering + dispatch) and the rendering module (view models +
-//! `Document` builders) are separate reviewable units. No behaviour
-//! change relative to the pre-extraction module — this is a pure move.
+//! Split from `commands::shared::questions` so the handler module (data
+//! gathering + dispatch) and the rendering module (view models +
+//! `Document` builders) are separate reviewable units.
 //!
 //! ## Render dispatch
 //!
-//! - **No read filter** (`--all`, `--topic`, `--open`, `--answered` all
-//!   unset) → **digest** — per-topic grouping, latest `next_decision`
-//!   from `HANDOFF.md`, stall reminder, open-only questions.
-//! - **Any read filter set** → **flat table** — one row per question
-//!   with `topic | Q-ID | prompt | asked-cycle | answer-snippet`.
+//! - **No read filter** (bare `umbod questions`) → **digest** — per-topic
+//!   grouping, latest `next_decision` from `HANDOFF.md`, stall reminder,
+//!   open-only questions.
+//! - **Any read filter set** (`-t`/`-i`/`--status`/`--show`) → **flat
+//!   table** — one row per question with `topic | Q-ID | prompt | asked
+//!   | answer | status`, narrowed by [`ShowMode`].
+//! - **`--full`** → **cards** — one full-prompt reading card per row,
+//!   always carrying the answer body and (when dismissed) the
+//!   dismissal reason (human output only; `--json`/`--format llm` are
+//!   unaffected).
 
 use serde::Serialize;
 
@@ -70,7 +74,10 @@ pub struct DigestRowView {
 /// JSON-serialisable row for the flat table view (one entry per question).
 ///
 /// Field names match `{topic, topic_state, id, prompt, asked_cycle,
-/// priority, answer, status}` so the JSON contract is byte-stable.
+/// priority, answer, status, dismissed_reason, dismissed_date,
+/// dismissed_by}` so the JSON contract is byte-stable. The three
+/// `dismissed_*` fields are `null` unless [`Self::status`] is
+/// `"dismissed"`.
 #[derive(Debug, Clone, Serialize)]
 pub struct TableRowView {
     /// Topic slug.
@@ -87,10 +94,52 @@ pub struct TableRowView {
     pub asked_cycle: Option<u32>,
     /// Priority label — `"hard"` or `"soft"`.
     pub priority: String,
-    /// Answer text, `null` when open.
+    /// Answer text, `null` when open (regardless of dismissal — a
+    /// dismissal never clears a prior answer).
     pub answer: Option<String>,
-    /// Status label — `"open"` or `"answered"`.
+    /// 3-way status label — `"open"` / `"answered"` / `"dismissed"`,
+    /// minted via [`crate::questions::QuestionStatus::label`].
     pub status: String,
+    /// Dismissal reason text, `null` unless dismissed.
+    pub dismissed_reason: Option<String>,
+    /// Dismissal date (`YYYY-MM-DD`), `null` unless dismissed AND the
+    /// tombstone's signature suffix parsed.
+    pub dismissed_date: Option<String>,
+    /// Dismissal actor label (`"PI"` / `"agent"`), `null` unless
+    /// dismissed AND the tombstone's signature suffix parsed to a
+    /// recognised actor.
+    pub dismissed_by: Option<String>,
+}
+
+/// Render axis for the table view: which half of the question/answer
+/// pair to show. Never a row filter — see the module-level doc and
+/// [`table_to_document`]'s per-column gating. Cards (`--full`, via
+/// [`fullread_to_document`]) always render both halves regardless of
+/// this axis — see that function's doc for the rationale.
+// EXHAUSTIVE: pair/question/answer is the closed 3-way render axis
+// fixed by the leaf spec; a fourth mode would be a deliberate UX change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShowMode {
+    /// Show both the question and the answer (default).
+    Pair,
+    /// Show only the question.
+    Question,
+    /// Show only the answer.
+    Answer,
+}
+
+impl ShowMode {
+    /// `true` iff the question/prompt half should render.
+    #[must_use]
+    const fn shows_question(self) -> bool {
+        !matches!(self, Self::Answer)
+    }
+
+    /// `true` iff the answer half should render.
+    #[must_use]
+    const fn shows_answer(self) -> bool {
+        !matches!(self, Self::Question)
+    }
 }
 
 /// Typed view of a `umbod questions` read result — either a per-topic
@@ -99,7 +148,9 @@ pub struct TableRowView {
 /// This is the single source of truth for all three read output modes:
 /// - `--json`: `serde_json::to_string_pretty(&view)` — schema unchanged.
 /// - `--format human`: [`QuestionsView::to_document`] → [`HumanRenderer`].
-/// - `--format llm`: [`QuestionsView::to_document`] → [`LlmRenderer`].
+/// - `--format llm`: [`QuestionsView::to_document`] → [`LlmRenderer`],
+///   always called with [`ShowMode::Pair`] by the handler so
+///   `--format llm` output never varies with `--show`.
 // EXHAUSTIVE: two shapes are the stable contract; a new shape (e.g.
 // "calendar" view) is a deliberate UX addition, not a forward-compat hook.
 #[derive(Debug, Clone, Serialize)]
@@ -110,7 +161,7 @@ pub enum QuestionsView {
         /// Per-topic digest rows.
         rows: Vec<DigestRowView>,
     },
-    /// Table: filtered `umbod questions --topic X` etc.
+    /// Table: filtered `umbod questions -t/-i/--status/--show`.
     Table {
         /// Per-question table rows.
         rows: Vec<TableRowView>,
@@ -121,11 +172,16 @@ impl QuestionsView {
     /// Derive the presentation [`Document`] consumed by human and LLM
     /// renderers. The JSON shape is never altered here — only the view
     /// data is re-expressed as semantic blocks.
+    ///
+    /// `show` narrows which half of the question/answer pair the TABLE
+    /// arm renders (see [`table_to_document`]); the DIGEST arm ignores
+    /// it — the digest is only reachable with no filter active, so
+    /// `--show` is moot there.
     #[must_use]
-    pub fn to_document(&self) -> Document {
+    pub fn to_document(&self, show: ShowMode) -> Document {
         match self {
             QuestionsView::Digest { rows } => digest_to_document(rows),
-            QuestionsView::Table { rows } => table_to_document(rows),
+            QuestionsView::Table { rows } => table_to_document(rows, show),
         }
     }
 }
@@ -215,7 +271,18 @@ fn digest_to_document(rows: &[DigestRowView]) -> Document {
 }
 
 /// Build a [`Document`] for the flat table view.
-fn table_to_document(rows: &[TableRowView]) -> Document {
+///
+/// `show` gates which of the prompt/answer columns are present —
+/// [`ShowMode::Pair`] (default) keeps both, [`ShowMode::Question`] drops
+/// the answer column, [`ShowMode::Answer`] drops the prompt column. The
+/// `status` column (3-way: open/answered/dismissed) always renders via
+/// [`Field::Outcome`] — printed verbatim, uncoloured, never borrowing
+/// [`Field::State`]'s `TopicState` colouring (a dismissed *question* is
+/// not a topic state). This is a RENDER filter only: row selection
+/// happens upstream in the handler, never here — an empty `rows` slice
+/// still means "no questions match the filter", not "hidden by
+/// `--show`".
+fn table_to_document(rows: &[TableRowView], show: ShowMode) -> Document {
     let mut doc = Document::new(None);
 
     if rows.is_empty() {
@@ -225,40 +292,55 @@ fn table_to_document(rows: &[TableRowView]) -> Document {
         return doc;
     }
 
-    // Table: topic / id / prompt / asked / answer
-    let headers = vec![
-        "topic".to_owned(),
-        "id".to_owned(),
-        "prompt".to_owned(),
-        "asked".to_owned(),
-        "answer".to_owned(),
-    ];
+    let mut headers = vec!["topic".to_owned(), "id".to_owned()];
+    if show.shows_question() {
+        headers.push("prompt".to_owned());
+    }
+    headers.push("asked".to_owned());
+    if show.shows_answer() {
+        headers.push("answer".to_owned());
+    }
+    headers.push("status".to_owned());
 
     let table_rows: Vec<Vec<Field>> = rows
         .iter()
         .map(|r| {
-            // Soft questions get a `[soft] ` marker on the prompt
-            // so the PI can distinguish steering questions from blocking
-            // ones at a glance. Hard is the default and prints unmarked.
-            let prompt_text = if r.priority == "soft" {
-                format!("[soft] {}", r.prompt)
-            } else {
-                r.prompt.clone()
-            };
-            let asked_str = r
-                .asked_cycle
-                .map_or_else(|| "-".to_owned(), |n| n.to_string());
-            let answer_str = r.answer.as_deref().unwrap_or("(open)").to_owned();
-            vec![
+            let mut cells = vec![
                 // Topic slug as a plain field; state colouring is provided
                 // by the section accent in the digest view. The table keeps
                 // topic slugs as neutral identifiers per the output canon.
                 Field::Plain(r.topic.clone()),
                 Field::Id(r.id.clone()),
-                Field::Plain(prompt_text),
-                Field::Plain(asked_str),
-                Field::Plain(answer_str),
-            ]
+            ];
+            if show.shows_question() {
+                // Soft questions get a `[soft] ` marker on the prompt so
+                // the PI can distinguish steering questions from blocking
+                // ones at a glance. Hard is the default and prints
+                // unmarked.
+                let prompt_text = if r.priority == "soft" {
+                    format!("[soft] {}", r.prompt)
+                } else {
+                    r.prompt.clone()
+                };
+                cells.push(Field::Plain(prompt_text));
+            }
+            let asked_str = r
+                .asked_cycle
+                .map_or_else(|| "-".to_owned(), |n| n.to_string());
+            cells.push(Field::Plain(asked_str));
+            if show.shows_answer() {
+                let answer_str = r
+                    .answer
+                    .as_deref()
+                    .unwrap_or("(no answer registered)")
+                    .to_owned();
+                cells.push(Field::Plain(answer_str));
+            }
+            // Status column: verbatim uncoloured label via Field::Outcome
+            // — NOT Field::State(TopicState), which would render a
+            // *topic* state colour where this is a *question* status.
+            cells.push(Field::Outcome(r.status.clone()));
+            cells
         })
         .collect();
 
@@ -286,12 +368,19 @@ fn table_to_document(rows: &[TableRowView]) -> Document {
 /// `[soft]` marker (when present) moves from the prompt text to the
 /// section title, so the paragraph body stays the clean prompt string.
 ///
-/// The accent field drives the human renderer's gutter colour: open
-/// questions reuse [`TopicState::NeedsPiReview`] (yellow / `c.attention`
-/// — an "awaiting you" hue) and answered questions reuse
-/// [`TopicState::Paused`] (grey / `c.dormant` — a "settled" hue). Both
-/// are members of the canon's closed colour-role set; no new colour role
-/// is introduced.
+/// Cards are the "give me everything" reading view: unlike the table,
+/// they ALWAYS render the answer body (or the `(no answer registered)`
+/// placeholder) and, when the row is dismissed, the dismissal reason —
+/// `--show` narrows the compact table but never trims a card.
+///
+/// The accent field drives the human renderer's gutter colour, one hue
+/// per 3-way status: open reuses [`TopicState::NeedsPiReview`] (yellow /
+/// `c.attention` — an "awaiting you" hue), answered reuses
+/// [`TopicState::Paused`] (grey / `c.dormant` — a "settled" hue), and
+/// dismissed reuses [`TopicState::PiReviewed`] (cyan) — the PI's own
+/// closing gesture on a topic review, repurposed here as the PI's
+/// closing gesture on a question. All three are members of the canon's
+/// closed colour-role set; no new colour role is introduced.
 #[must_use]
 pub fn fullread_to_document(rows: &[TableRowView]) -> Document {
     let mut doc = Document::new(Some("Questions".to_owned()));
@@ -304,8 +393,6 @@ pub fn fullread_to_document(rows: &[TableRowView]) -> Document {
     }
 
     for row in rows {
-        let is_open = row.status == "open";
-
         // Soft questions get a `[soft]` marker in the TITLE (not the
         // prompt body) so the prompt paragraph stays the clean text.
         let title = if row.priority == "soft" {
@@ -317,22 +404,43 @@ pub fn fullread_to_document(rows: &[TableRowView]) -> Document {
         let asked_str = row
             .asked_cycle
             .map_or_else(|| "-".to_owned(), |n| format!("cycle {n}"));
-        let status_str = if is_open { "open" } else { "answered" }.to_owned();
 
         let mut blocks = vec![Block::KeyValues(vec![
             ("topic".to_owned(), Field::Plain(row.topic.clone())),
             ("asked".to_owned(), Field::Plain(asked_str)),
-            ("status".to_owned(), Field::Plain(status_str)),
+            ("status".to_owned(), Field::Outcome(row.status.clone())),
         ])];
         blocks.push(Block::Paragraph(row.prompt.clone()));
 
+        // Answer body — always rendered (never gated by `--show`), with
+        // the muted placeholder standing in for an empty answer.
+        let answer_text = row
+            .answer
+            .clone()
+            .unwrap_or_else(|| "(no answer registered)".to_owned());
+        blocks.push(Block::Section {
+            title: "answer".to_owned(),
+            blocks: vec![Block::Paragraph(answer_text)],
+            accent: None,
+        });
+
+        // Dismissal reason — nested section, only present when dismissed.
+        if row.status == "dismissed" {
+            if let Some(reason) = &row.dismissed_reason {
+                blocks.push(Block::Section {
+                    title: "dismissed".to_owned(),
+                    blocks: vec![Block::Paragraph(reason.clone())],
+                    accent: None,
+                });
+            }
+        }
+
         // Accent carries the sole hue: attention (yellow) for open,
-        // dormant (grey) for answered. Title and KeyValues stay
-        // uncoloured per the canon's selective-reading rule.
-        let accent_state = if is_open {
-            TopicState::NeedsPiReview
-        } else {
-            TopicState::Paused
+        // dormant (grey) for answered, pi-reviewed (cyan) for dismissed.
+        let accent_state = match row.status.as_str() {
+            "dismissed" => TopicState::PiReviewed,
+            "answered" => TopicState::Paused,
+            _ => TopicState::NeedsPiReview,
         };
 
         doc.push(Block::Section {
@@ -391,7 +499,7 @@ mod unit {
     #[test]
     fn digest_to_document_has_section_per_topic() {
         let view = make_digest_view("alpha", "active", vec![]);
-        let doc = view.to_document();
+        let doc = view.to_document(ShowMode::Pair);
         let section_count = doc
             .blocks
             .iter()
@@ -412,7 +520,7 @@ mod unit {
                 priority: "soft".to_owned(),
             }],
         );
-        let doc = view.to_document();
+        let doc = view.to_document(ShowMode::Pair);
         // Find any list item that contains Q-001
         fn find_in_blocks(blocks: &[Block]) -> bool {
             for b in blocks {
@@ -441,7 +549,7 @@ mod unit {
     #[test]
     fn digest_to_document_empty_topics_yields_empty_block() {
         let view = QuestionsView::Digest { rows: vec![] };
-        let doc = view.to_document();
+        let doc = view.to_document(ShowMode::Pair);
         let has_empty = doc.blocks.iter().any(|b| matches!(b, Block::Empty(_)));
         assert!(has_empty, "empty digest must produce an Empty block");
     }
@@ -450,35 +558,58 @@ mod unit {
     // QuestionsView::to_document — table shape
     // -----------------------------------------------------------------------
 
+    fn make_table_row(prompt: &str, priority: &str, status: &str) -> TableRowView {
+        TableRowView {
+            topic: "alpha".to_owned(),
+            topic_state: "active".to_owned(),
+            id: "Q-001".to_owned(),
+            prompt: prompt.to_owned(),
+            asked_cycle: Some(1),
+            priority: priority.to_owned(),
+            answer: if status == "answered" {
+                Some("answer text".to_owned())
+            } else {
+                None
+            },
+            status: status.to_owned(),
+            dismissed_reason: if status == "dismissed" {
+                Some("moot".to_owned())
+            } else {
+                None
+            },
+            dismissed_date: if status == "dismissed" {
+                Some("2026-01-01".to_owned())
+            } else {
+                None
+            },
+            dismissed_by: if status == "dismissed" {
+                Some("PI".to_owned())
+            } else {
+                None
+            },
+        }
+    }
+
     fn make_table_view(prompt: &str, priority: &str) -> QuestionsView {
         QuestionsView::Table {
-            rows: vec![TableRowView {
-                topic: "alpha".to_owned(),
-                topic_state: "active".to_owned(),
-                id: "Q-001".to_owned(),
-                prompt: prompt.to_owned(),
-                asked_cycle: Some(1),
-                priority: priority.to_owned(),
-                answer: None,
-                status: "open".to_owned(),
-            }],
+            rows: vec![make_table_row(prompt, priority, "open")],
         }
     }
 
     #[test]
     fn table_to_document_has_table_block() {
         let view = make_table_view("dtype budget?", "hard");
-        let doc = view.to_document();
+        let doc = view.to_document(ShowMode::Pair);
         let has_table = doc.blocks.iter().any(|b| matches!(b, Block::Table { .. }));
         assert!(has_table, "table view must produce a Table block");
     }
 
     #[test]
-    fn table_to_document_headers_include_topic_id_prompt_asked_answer() {
+    fn table_to_document_headers_include_topic_id_prompt_asked_answer_status() {
         let view = make_table_view("dtype budget?", "hard");
-        let doc = view.to_document();
+        let doc = view.to_document(ShowMode::Pair);
         if let Some(Block::Table { headers, .. }) = doc.blocks.iter().find(|b| matches!(b, Block::Table { .. })) {
-            for col in &["topic", "id", "prompt", "asked", "answer"] {
+            for col in &["topic", "id", "prompt", "asked", "answer", "status"] {
                 assert!(
                     headers.iter().any(|h| h == col),
                     "headers must contain `{col}`; got: {headers:?}",
@@ -492,9 +623,9 @@ mod unit {
     #[test]
     fn table_to_document_soft_question_prompt_has_tag() {
         let view = make_table_view("dtype budget?", "soft");
-        let doc = view.to_document();
+        let doc = view.to_document(ShowMode::Pair);
         if let Some(Block::Table { rows, .. }) = doc.blocks.iter().find(|b| matches!(b, Block::Table { .. })) {
-            // The prompt cell (index 2) contains the [soft] tag.
+            // The prompt cell contains the [soft] tag.
             let has_soft_tag = rows.iter().flatten().any(|f| {
                 matches!(f, Field::Plain(s) | Field::Id(s) if s.contains("[soft]"))
             });
@@ -507,9 +638,57 @@ mod unit {
     #[test]
     fn table_to_document_empty_rows_yields_empty_block() {
         let view = QuestionsView::Table { rows: vec![] };
-        let doc = view.to_document();
+        let doc = view.to_document(ShowMode::Pair);
         let has_empty = doc.blocks.iter().any(|b| matches!(b, Block::Empty(_)));
         assert!(has_empty, "empty table must produce an Empty block");
+    }
+
+    #[test]
+    fn table_to_document_show_question_drops_answer_column() {
+        let view = make_table_view("dtype budget?", "hard");
+        let doc = view.to_document(ShowMode::Question);
+        let Some(Block::Table { headers, .. }) = doc.blocks.iter().find(|b| matches!(b, Block::Table { .. })) else {
+            panic!("Table block expected");
+        };
+        assert!(headers.iter().any(|h| h == "prompt"), "prompt column must stay: {headers:?}");
+        assert!(!headers.iter().any(|h| h == "answer"), "answer column must be dropped: {headers:?}");
+    }
+
+    #[test]
+    fn table_to_document_show_answer_drops_prompt_column() {
+        let view = make_table_view("dtype budget?", "hard");
+        let doc = view.to_document(ShowMode::Answer);
+        let Some(Block::Table { headers, .. }) = doc.blocks.iter().find(|b| matches!(b, Block::Table { .. })) else {
+            panic!("Table block expected");
+        };
+        assert!(!headers.iter().any(|h| h == "prompt"), "prompt column must be dropped: {headers:?}");
+        assert!(headers.iter().any(|h| h == "answer"), "answer column must stay: {headers:?}");
+    }
+
+    #[test]
+    fn table_to_document_show_answer_open_row_renders_placeholder() {
+        let view = QuestionsView::Table {
+            rows: vec![make_table_row("dtype budget?", "hard", "open")],
+        };
+        let doc = view.to_document(ShowMode::Answer);
+        let Some(Block::Table { rows, .. }) = doc.blocks.iter().find(|b| matches!(b, Block::Table { .. })) else {
+            panic!("Table block expected");
+        };
+        let has_placeholder = rows.iter().flatten().any(|f| {
+            matches!(f, Field::Plain(s) if s == "(no answer registered)")
+        });
+        assert!(has_placeholder, "open row must render the placeholder under --show answer: {rows:?}");
+    }
+
+    #[test]
+    fn table_to_document_status_column_uses_outcome_field() {
+        let view = make_table_view("dtype budget?", "hard");
+        let doc = view.to_document(ShowMode::Pair);
+        let Some(Block::Table { rows, .. }) = doc.blocks.iter().find(|b| matches!(b, Block::Table { .. })) else {
+            panic!("Table block expected");
+        };
+        let has_outcome = rows.iter().flatten().any(|f| matches!(f, Field::Outcome(s) if s == "open"));
+        assert!(has_outcome, "status column must be a Field::Outcome(\"open\"): {rows:?}");
     }
 
     // -----------------------------------------------------------------------
@@ -524,12 +703,27 @@ mod unit {
             prompt: prompt.to_owned(),
             asked_cycle: Some(3),
             priority: priority.to_owned(),
-            answer: if status == "answered" {
+            answer: if status == "answered" || status == "dismissed" {
                 Some("use float32".to_owned())
             } else {
                 None
             },
             status: status.to_owned(),
+            dismissed_reason: if status == "dismissed" {
+                Some("superseded by Q-010".to_owned())
+            } else {
+                None
+            },
+            dismissed_date: if status == "dismissed" {
+                Some("2026-02-02".to_owned())
+            } else {
+                None
+            },
+            dismissed_by: if status == "dismissed" {
+                Some("PI".to_owned())
+            } else {
+                None
+            },
         }
     }
 
@@ -584,10 +778,11 @@ mod unit {
     }
 
     #[test]
-    fn fullread_to_document_open_and_answered_accents_differ() {
+    fn fullread_to_document_open_answered_dismissed_accents_all_differ() {
         let open_row = make_full_row("Q-001", "dtype budget?", "hard", "open");
         let answered_row = make_full_row("Q-002", "batch size?", "hard", "answered");
-        let doc = fullread_to_document(&[open_row, answered_row]);
+        let dismissed_row = make_full_row("Q-003", "cell line?", "hard", "dismissed");
+        let doc = fullread_to_document(&[open_row, answered_row, dismissed_row]);
         let accents: Vec<Option<&Field>> = doc
             .blocks
             .iter()
@@ -596,8 +791,49 @@ mod unit {
                 _ => None,
             })
             .collect();
-        assert_eq!(accents.len(), 2);
+        assert_eq!(accents.len(), 3);
         assert_ne!(accents[0], accents[1], "open vs answered accents must differ");
+        assert_ne!(accents[1], accents[2], "answered vs dismissed accents must differ");
+        assert_ne!(accents[0], accents[2], "open vs dismissed accents must differ");
+        assert_eq!(accents[2], Some(&Field::State(TopicState::PiReviewed)), "dismissed accent must be PiReviewed");
+    }
+
+    #[test]
+    fn fullread_to_document_renders_answer_body_and_dismissal_reason() {
+        let rows = vec![make_full_row("Q-001", "dtype budget?", "hard", "dismissed")];
+        let doc = fullread_to_document(&rows);
+        let Some(Block::Section { blocks, .. }) =
+            doc.blocks.iter().find(|b| matches!(b, Block::Section { .. }))
+        else {
+            panic!("Section block expected");
+        };
+        let nested_titles: Vec<&str> = blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Section { title, .. } => Some(title.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(nested_titles.contains(&"answer"), "answer nested section missing: {nested_titles:?}");
+        assert!(nested_titles.contains(&"dismissed"), "dismissed nested section missing: {nested_titles:?}");
+    }
+
+    #[test]
+    fn fullread_to_document_open_row_answer_section_shows_placeholder() {
+        let rows = vec![make_full_row("Q-001", "dtype budget?", "hard", "open")];
+        let doc = fullread_to_document(&rows);
+        let Some(Block::Section { blocks, .. }) =
+            doc.blocks.iter().find(|b| matches!(b, Block::Section { .. }))
+        else {
+            panic!("Section block expected");
+        };
+        let has_placeholder = blocks.iter().any(|b| match b {
+            Block::Section { title, blocks: inner, .. } if title == "answer" => inner
+                .iter()
+                .any(|ib| matches!(ib, Block::Paragraph(p) if p == "(no answer registered)")),
+            _ => false,
+        });
+        assert!(has_placeholder, "open row's answer section must show the placeholder: {blocks:?}");
     }
 
     #[test]
@@ -673,7 +909,7 @@ mod unit {
                 priority: "hard".to_owned(),
             }],
         );
-        let doc = view.to_document();
+        let doc = view.to_document(ShowMode::Pair);
         let out = HumanRenderer::new(&ColorConfig::disabled()).render(&doc);
         for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
             assert!(
@@ -686,7 +922,7 @@ mod unit {
     #[test]
     fn human_no_retired_glyph_table() {
         let view = make_table_view("dtype?", "hard");
-        let doc = view.to_document();
+        let doc = view.to_document(ShowMode::Pair);
         let out = HumanRenderer::new(&ColorConfig::disabled()).render(&doc);
         for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
             assert!(
@@ -703,7 +939,7 @@ mod unit {
     #[test]
     fn llm_digest_is_uncoloured() {
         let view = make_digest_view("alpha", "active", vec![]);
-        let doc = view.to_document();
+        let doc = view.to_document(ShowMode::Pair);
         let out = LlmRenderer::new().render(&doc);
         assert!(
             !out.contains('\x1b'),
@@ -714,7 +950,7 @@ mod unit {
     #[test]
     fn llm_table_is_uncoloured() {
         let view = make_table_view("dtype?", "hard");
-        let doc = view.to_document();
+        let doc = view.to_document(ShowMode::Pair);
         let out = LlmRenderer::new().render(&doc);
         assert!(
             !out.contains('\x1b'),
@@ -725,7 +961,7 @@ mod unit {
     #[test]
     fn llm_table_contains_question_data() {
         let view = make_table_view("dtype budget?", "hard");
-        let doc = view.to_document();
+        let doc = view.to_document(ShowMode::Pair);
         let out = LlmRenderer::new().render(&doc);
         assert!(
             out.contains("dtype budget?"),
@@ -734,7 +970,7 @@ mod unit {
     }
 
     // -----------------------------------------------------------------------
-    // JSON serialisation — digest schema is byte-stable
+    // JSON serialisation — schema is byte-stable
     // -----------------------------------------------------------------------
     //
     // NOTE: the JSON path in the handler's `render_view` serialises the
@@ -770,16 +1006,7 @@ mod unit {
 
     #[test]
     fn json_table_schema_has_required_keys() {
-        let rows = vec![TableRowView {
-            topic: "alpha".to_owned(),
-            topic_state: "active".to_owned(),
-            id: "Q-001".to_owned(),
-            prompt: "prompt?".to_owned(),
-            asked_cycle: Some(1),
-            priority: "hard".to_owned(),
-            answer: None,
-            status: "open".to_owned(),
-        }];
+        let rows = vec![make_table_row("prompt?", "hard", "open")];
         let raw = serde_json::to_string_pretty(&rows).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
         let arr = parsed.as_array().unwrap();
@@ -788,6 +1015,19 @@ mod unit {
         assert_eq!(row["id"].as_str(), Some("Q-001"));
         assert_eq!(row["status"].as_str(), Some("open"));
         assert!(row["answer"].is_null());
+        assert!(row["dismissed_reason"].is_null());
+    }
+
+    #[test]
+    fn json_table_schema_dismissed_row_carries_tombstone_fields() {
+        let rows = vec![make_table_row("prompt?", "hard", "dismissed")];
+        let raw = serde_json::to_string_pretty(&rows).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let row = &parsed.as_array().unwrap()[0];
+        assert_eq!(row["status"].as_str(), Some("dismissed"));
+        assert_eq!(row["dismissed_reason"].as_str(), Some("moot"));
+        assert_eq!(row["dismissed_date"].as_str(), Some("2026-01-01"));
+        assert_eq!(row["dismissed_by"].as_str(), Some("PI"));
     }
 
     // -----------------------------------------------------------------------

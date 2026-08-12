@@ -42,6 +42,11 @@ mod state;
 // for symmetry with the other shared modules below.
 #[allow(dead_code)]
 mod topics;
+// Shared topic/id pattern-matching helpers (`umbod questions`'s `-t/-i`
+// and `umbod answer`'s stricter `resolve_topic_pattern`). Exposed via
+// `lib.rs` and consumed directly by `commands::shared::questions` and
+// `commands::pi::answer`.
+mod matcher;
 // Shared read-only topic-selection predicate consumed by
 // `topics::select_next_topic` and `commands::pi::next`. Exposed via
 // `lib.rs` so integration tests can drive it directly; `dead_code` is
@@ -245,16 +250,16 @@ fn dispatch(args: Cli) -> Result<()> {
             re_cycle,
         } => commands::pi::inbox(&topic, &append, re_cycle, mode, &color),
         Command::Questions {
-            all,
             topic,
-            open,
-            answered,
+            id,
+            status,
+            show,
             full,
         } => commands::shared::questions(
-            all,
             topic.as_deref(),
-            open,
-            answered,
+            id.as_deref(),
+            &status,
+            show,
             full,
             mode,
             &color,

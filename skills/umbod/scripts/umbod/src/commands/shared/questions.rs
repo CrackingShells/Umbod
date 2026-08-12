@@ -1,8 +1,9 @@
-//! `umbod questions [--all | --topic X] [--open | --answered]` —
+//! `umbod questions [-t PATTERN] [-i PATTERN] [--status ...] [--show ...]` —
 //! cross-topic question dashboard.
 //!
 //! Renders either the **digest** view (bare invocation, no read filter
-//! set) or a flat **table** view (any read filter set).
+//! set) or a flat **table** view (any read filter set). Read-only:
+//! mutation lives in the `umbod answer` / `umbod ask` verbs, not here.
 //!
 //! ## Architecture
 //!
@@ -12,53 +13,126 @@
 //! data source for the two read shapes:
 //! - `--json`: `serde_json::to_string_pretty(&view)` — schema unchanged.
 //! - `--format human`: [`QuestionsView::to_document`] → [`HumanRenderer`].
-//! - `--format llm`: [`QuestionsView::to_document`] → [`LlmRenderer`].
+//! - `--format llm`: [`QuestionsView::to_document`] → [`LlmRenderer`],
+//!   always called with [`ShowMode::Pair`] regardless of the actual
+//!   `--show` value (see [`render_view`]) so `--format llm` output
+//!   never varies with `--show`.
 //!
 //! ## Render dispatch
 //!
-//! - **No read filter** (`--all`, `--topic`, `--open`, `--answered` all
-//!   unset) → **digest** — per-topic grouping, latest `next_decision`
-//!   from `HANDOFF.md`, stall reminder, open-only questions.
+//! - **No read filter** (`-t`/`-i`/`--status`/`--show` all unset, and
+//!   `--full` not passed) → **digest** — per-topic grouping, latest
+//!   `next_decision` from `HANDOFF.md`, stall reminder, open-only
+//!   questions.
 //! - **Any read filter set** → **flat table** — one row per question
-//!   with `topic | Q-ID | prompt | asked-cycle | answer-snippet`.
+//!   with `topic | Q-ID | prompt | asked-cycle | answer | status`.
+//! - **`--full`** → **cards**, human output only.
 //!
 //! ## Filter resolution (table mode)
 //!
-//! - **Topic filter**: `--topic X` restricts to a single topic;
-//!   `--all` lists every topic (the default in this implementation
-//!   since there is no separate "current" notion at the CLI layer).
-//!   The two flags are mutually exclusive at the clap layer.
-//! - **Status filter**: `--open` keeps only questions whose `*answer:*`
-//!   block is empty (i.e. [`Question::is_open`] returns `true`).
-//!   `--answered` keeps only questions whose answer block is
-//!   non-empty. Default (neither flag set) is `open` per the leaf spec.
-//!   The two flags are mutually exclusive at the clap layer.
+//! - **`-t/--topic PATTERN`**: permissive READ match via
+//!   [`crate::matcher::topic_pattern_matches`] — every topic whose slug
+//!   matches shows up (unlike `umbod answer`'s stricter
+//!   `resolve_topic_pattern`, which must land on exactly one topic).
+//! - **`-i/--id PATTERN`**: permissive READ match via
+//!   [`crate::matcher::id_pattern_matches`] against each question's
+//!   canonical zero-padded id.
+//! - **`--status open,answered,dismissed|all`**: comma-separated and/or
+//!   repeatable; `all` expands to all three. Default (no `--status`
+//!   passed) is `open` — but the *emptiness* of the raw CLI vec is what
+//!   the handler uses to decide digest-vs-table dispatch, not the
+//!   resolved default, so a bare invocation still renders the digest.
+//! - **`--show pair|question|answer`**: a RENDER filter, resolved in
+//!   [`super::questions_view::ShowMode`] — see that module for why it
+//!   never drops rows.
 //!
 //! ## Rendering modes
 //!
 //! - **Human (default)**: coloured topic headers (digest) or a
 //!   fixed-width table (filtered). Empty result yields a one-line
 //!   banner.
-//! - **JSON (`--json`)**: digest → top-level array of per-topic objects
-//!   `{topic, state, next_decision, latest_cycle, open_questions,
-//!   stall_message}`; table → array of `{topic, id, prompt,
-//!   asked_cycle, answer, status}` objects. Both pretty-printed.
+//! - **JSON (`--json`)**: digest → top-level array of per-topic objects;
+//!   table → array of per-question objects (see
+//!   [`super::questions_view::TableRowView`]). Both pretty-printed and
+//!   invariant to `--show`/`--full`.
 
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
 
-use crate::cli::OutputMode;
 use crate::commands::shared::questions_view::{
-    fullread_to_document, DigestRowView, QuestionsView, TableRowView,
+    fullread_to_document, DigestRowView, QuestionsView, ShowMode, TableRowView,
 };
+use crate::cli::OutputMode;
 use crate::cycles::{cycle_dir_path, latest_cycle, validate_handoff, HandoffFrontmatter};
-use crate::questions::{parse_questions, Question, QuestionPriority};
+use crate::matcher::{id_pattern_matches, topic_pattern_matches};
+use crate::questions::{parse_questions, Question, QuestionPriority, QuestionStatus};
 use crate::state::TopicState;
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
 use crate::ux::render::human::HumanRenderer;
 use crate::ux::render::llm::LlmRenderer;
+
+// ---------------------------------------------------------------------------
+// Collapsed read-side argument bundle
+// ---------------------------------------------------------------------------
+
+/// Collapsed argument bundle for `umbod questions` read-side filtering.
+///
+/// `status` and `show` are deliberately left in their "unset" shape
+/// (empty `Vec` / `None`) rather than pre-resolved to their defaults —
+/// [`run_questions_to`] uses that emptiness as the digest-vs-table
+/// dispatch signal (mirroring the old `all`/`open`/`answered` booleans'
+/// role), then resolves the actual default (`{Open}` / [`ShowMode::Pair`])
+/// only when building the table.
+#[derive(Debug, Clone, Default)]
+pub struct QuestionsReadArgs {
+    /// `-t/--topic` pattern (matched via [`topic_pattern_matches`]),
+    /// `None` when unset.
+    pub topic_pattern: Option<String>,
+    /// `-i/--id` pattern (matched via [`id_pattern_matches`]), `None`
+    /// when unset.
+    pub id_pattern: Option<String>,
+    /// Resolved status set from `--status` (with `all` already expanded
+    /// to all three variants); EMPTY means "unset" — resolved to
+    /// `{Open}` when the filter is actually applied.
+    pub status: Vec<QuestionStatus>,
+    /// `--show` render axis; `None` means unset — resolved to
+    /// [`ShowMode::Pair`] when rendering.
+    pub show: Option<ShowMode>,
+    /// `--full` cards view (human output only).
+    pub full: bool,
+}
+
+impl QuestionsReadArgs {
+    /// `true` iff any read filter is active — the "flat table, not
+    /// digest" trigger. `--full` is deliberately excluded: it selects a
+    /// presentation of the table rows, not a filter of its own (mirrors
+    /// the pre-existing digest-mode exclusion for `--full`).
+    fn any_filter(&self) -> bool {
+        self.topic_pattern.is_some()
+            || self.id_pattern.is_some()
+            || !self.status.is_empty()
+            || self.show.is_some()
+    }
+
+    /// Resolve the effective status set applied as a row filter:
+    /// `{Open}` when `--status` was never passed, else the (already
+    /// `all`-expanded) set the caller supplied.
+    fn effective_status(&self) -> Vec<QuestionStatus> {
+        if self.status.is_empty() {
+            vec![QuestionStatus::Open]
+        } else {
+            self.status.clone()
+        }
+    }
+
+    /// Resolve the effective show mode: [`ShowMode::Pair`] when
+    /// `--show` was never passed.
+    fn effective_show(&self) -> ShowMode {
+        self.show.unwrap_or(ShowMode::Pair)
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Data gathering — digest
@@ -202,13 +276,6 @@ struct Row {
     question: Question,
 }
 
-impl Row {
-    /// `true` iff the underlying question is open.
-    fn is_open(&self) -> bool {
-        self.question.is_open()
-    }
-}
-
 /// Convert an internal [`Row`] to the serialisable [`TableRowView`].
 fn row_to_view(row: &Row) -> TableRowView {
     // `priority` is always populated (legacy questions resolve
@@ -218,6 +285,15 @@ fn row_to_view(row: &Row) -> TableRowView {
         QuestionPriority::Hard => "hard",
         QuestionPriority::Soft => "soft",
     };
+    let status = row.question.status();
+    let (dismissed_reason, dismissed_date, dismissed_by) = match &row.question.dismissed {
+        Some(d) => (
+            Some(d.body.clone()),
+            d.date.clone(),
+            d.actor.map(|a| a.label().to_owned()),
+        ),
+        None => (None, None, None),
+    };
     TableRowView {
         topic: row.slug.clone(),
         topic_state: format!("{}", row.state),
@@ -226,7 +302,10 @@ fn row_to_view(row: &Row) -> TableRowView {
         asked_cycle: row.question.asked_cycle,
         priority: priority_label.to_owned(),
         answer: row.question.answer.clone(),
-        status: if row.is_open() { "open" } else { "answered" }.to_owned(),
+        status: status.label().to_owned(),
+        dismissed_reason,
+        dismissed_date,
+        dismissed_by,
     }
 }
 
@@ -249,65 +328,39 @@ fn build_row(topic: &Topic, question: Question, display_state: TopicState) -> Ro
 
 /// Run `umbod questions` against `project_root`, writing to stdout.
 ///
-/// `topic_filter` is `None` when `--all` is set or no `--topic` was
-/// passed. `open` and `answered` are the raw flag values; the filter
-/// is normalised inside per the rules in the module header. `full`
-/// selects the `--full` cards reading view for human output only (see
-/// [`render_view`]) — it never changes `--json` / `--format llm` output.
-///
 /// `umbod questions` is read-only: mutation lives in the `umbod answer`
-/// / `umbod ask` verbs (a separate leaf), not here.
+/// / `umbod ask` verbs, not here.
 ///
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] when topic enumeration fails or any
 /// `QUESTIONS.md` fails strict parsing.
-#[allow(clippy::too_many_arguments)]
 pub fn run_questions(
     project_root: &Path,
-    all: bool,
-    topic_filter: Option<&str>,
-    open: bool,
-    answered: bool,
-    full: bool,
+    args: &QuestionsReadArgs,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
     let mut stdout = std::io::stdout();
-    run_questions_to(
-        project_root,
-        all,
-        topic_filter,
-        open,
-        answered,
-        full,
-        mode,
-        color,
-        &mut stdout,
-    )
+    run_questions_to(project_root, args, mode, color, &mut stdout)
 }
 
 /// Same as [`run_questions`] but writes into the supplied writer.
 ///
 /// ## Read-mode dispatch
 ///
-/// When no read filter is active (`!all && topic_filter.is_none() &&
-/// !open && !answered`) the function renders the **digest**
-/// (per-topic grouping, `next_decision`, stall reminder, open-only
-/// questions). Otherwise it renders the flat
-/// **table** with the supplied filters applied.
+/// When no read filter is active ([`QuestionsReadArgs::any_filter`] is
+/// `false`) and `--full` was not passed, the function renders the
+/// **digest** (per-topic grouping, `next_decision`, stall reminder,
+/// open-only questions). Otherwise it renders the flat **table** with
+/// the supplied filters applied.
 ///
 /// # Errors
 ///
 /// See [`run_questions`]. Additionally returns I/O errors from `out`.
-#[allow(clippy::too_many_arguments)]
 pub fn run_questions_to<W: std::io::Write>(
     project_root: &Path,
-    all: bool,
-    topic_filter: Option<&str>,
-    open: bool,
-    answered: bool,
-    full: bool,
+    args: &QuestionsReadArgs,
     mode: OutputMode,
     color: &ColorConfig,
     out: &mut W,
@@ -318,8 +371,8 @@ pub fn run_questions_to<W: std::io::Write>(
     // approved plan (Part A, §Behavior). `--full` always resolves flat
     // rows (the cards view is a presentation of the table shape, not the
     // digest), so it is excluded from digest eligibility here even
-    // though it carries no topic/open/answered filter of its own.
-    let digest_mode = !all && topic_filter.is_none() && !open && !answered && !full;
+    // though it carries no pattern/status/show filter of its own.
+    let digest_mode = !args.any_filter() && !args.full;
 
     if digest_mode {
         let topics = enumerate_topics(project_root).with_context(|| {
@@ -335,7 +388,7 @@ pub fn run_questions_to<W: std::io::Write>(
         }
 
         let view = QuestionsView::Digest { rows: digest_rows };
-        render_view(&view, mode, full, color, out)?;
+        render_view(&view, mode, args.full, args.effective_show(), color, out)?;
         return Ok(());
     }
 
@@ -349,8 +402,8 @@ pub fn run_questions_to<W: std::io::Write>(
 
     let mut rows: Vec<Row> = Vec::new();
     for topic in &topics {
-        if let Some(slug) = topic_filter {
-            if topic.slug != slug {
+        if let Some(pattern) = &args.topic_pattern {
+            if !topic_pattern_matches(&topic.slug, pattern) {
                 continue;
             }
         }
@@ -363,28 +416,28 @@ pub fn run_questions_to<W: std::io::Write>(
         let open_hard_count = qs.iter().filter(|q| q.is_open_hard()).count();
         let display_state = derive_display_state(topic.status.state, open_hard_count);
         for q in qs {
+            if let Some(pattern) = &args.id_pattern {
+                if !id_pattern_matches(&q.id, pattern) {
+                    continue;
+                }
+            }
             rows.push(build_row(topic, q, display_state));
         }
     }
 
-    // EXPLICIT: `--answered` keeps only answered questions; the default
-    // (neither flag, or `--open`) keeps only open ones. Clap declares
-    // `--open` and `--answered` mutually exclusive, so `answered` alone
-    // is enough to pick the branch.
+    // EXPLICIT: `--status` selects the 3-way status set; the default
+    // (no `--status` passed) keeps only open questions. `all` is
+    // already expanded to the full 3-element set by the CLI-to-args
+    // conversion, so this is a plain set-membership test.
+    let effective_status = args.effective_status();
     let filtered: Vec<Row> = rows
         .into_iter()
-        .filter(|r| {
-            if answered {
-                r.question.answer.is_some()
-            } else {
-                r.question.answer.is_none()
-            }
-        })
+        .filter(|r| effective_status.contains(&r.question.status()))
         .collect();
 
     let table_rows: Vec<TableRowView> = filtered.iter().map(row_to_view).collect();
     let view = QuestionsView::Table { rows: table_rows };
-    render_view(&view, mode, full, color, out)?;
+    render_view(&view, mode, args.full, args.effective_show(), color, out)?;
     Ok(())
 }
 
@@ -392,17 +445,21 @@ pub fn run_questions_to<W: std::io::Write>(
 ///
 /// JSON output serialises the inner `rows` Vec directly (a top-level
 /// array) so the contract is byte-identical to the previous inline
-/// `serde_json::json!` construction.
+/// `serde_json::json!` construction, and is invariant to both `full`
+/// and `show`.
 ///
-/// `full` selects the `--full` cards reading view. It is consulted ONLY
-/// in the `Human` arm: `Json` and `Llm` always take the exact same path
-/// regardless of `full`, so `--full` can never change machine-readable
-/// output (HARD REQUIREMENT — see module tests `*_full_json_parity` /
-/// `*_full_llm_parity` in `tests/cmd_questions.rs`).
+/// `full` selects the `--full` cards reading view; `show` selects the
+/// `--show` render axis for the plain table. Both are consulted ONLY in
+/// the `Human` arms: `Json` always takes the same path regardless of
+/// either, and `Llm` always renders with [`ShowMode::Pair`] regardless
+/// of the actual `show` value — so neither `--full` nor `--show` can
+/// ever change machine-readable output (HARD REQUIREMENT — see the
+/// `--show`/`--full` parity tests in `tests/cmd_questions.rs`).
 fn render_view<W: std::io::Write>(
     view: &QuestionsView,
     mode: OutputMode,
     full: bool,
+    show: ShowMode,
     color: &ColorConfig,
     out: &mut W,
 ) -> Result<()> {
@@ -411,7 +468,7 @@ fn render_view<W: std::io::Write>(
             // Emit the inner rows Vec as a top-level JSON array.
             // EXPLICIT: do NOT serialise `view` itself — the enum wrapper
             // would add a redundant `rows` key. The contract is a bare array.
-            // `full` is intentionally never read here.
+            // `full` and `show` are intentionally never read here.
             let json = match view {
                 QuestionsView::Digest { rows } => {
                     serde_json::to_string_pretty(rows).unwrap_or_else(|_| "[]".to_owned())
@@ -426,7 +483,9 @@ fn render_view<W: std::io::Write>(
             // Cards view: only reachable for QuestionsView::Table since
             // `digest_mode` excludes `full` upstream, but match on the
             // rows generically so a future digest+full combination would
-            // still render something sane instead of panicking.
+            // still render something sane instead of panicking. Cards
+            // always render every column (see `fullread_to_document`),
+            // so `show` is not threaded through here.
             let rows: &[TableRowView] = match view {
                 QuestionsView::Table { rows } => rows,
                 QuestionsView::Digest { .. } => &[],
@@ -437,12 +496,14 @@ fn render_view<W: std::io::Write>(
             write!(out, "{rendered}")?;
         }
         OutputMode::Human => {
-            let doc = view.to_document();
+            let doc = view.to_document(show);
             let rendered = HumanRenderer::new(color).render(&doc);
             write!(out, "{rendered}")?;
         }
         OutputMode::Llm => {
-            let doc = view.to_document();
+            // Fixed ShowMode::Pair regardless of `show` — see this
+            // function's doc.
+            let doc = view.to_document(ShowMode::Pair);
             let rendered = LlmRenderer::new().render(&doc);
             write!(out, "{rendered}")?;
         }
