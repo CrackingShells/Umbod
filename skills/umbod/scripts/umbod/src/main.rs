@@ -54,6 +54,13 @@ mod matcher;
 // broader call-site adoption.
 #[allow(dead_code)]
 mod selection;
+// One implementation per topic/id resolution axis (`resolve_topic_pattern`,
+// `topic_pattern_matches`, `id_pattern_matches`). `commands::llm::ask`
+// is its first binary-side consumer, but only of `resolve_topic_pattern`
+// (`-t` pattern resolution) — the READ-path helpers are still reserved
+// for the sibling `questions_surface` leaf, hence `dead_code` here.
+#[allow(dead_code)]
+mod matcher;
 #[allow(dead_code)]
 mod questions;
 #[allow(dead_code)]
@@ -92,7 +99,8 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::Parser;
 
-use crate::cli::{Cli, Command, OutputMode};
+use crate::cli::{AskPriorityArg, Cli, Command, OutputMode};
+use crate::questions::QuestionPriority;
 use crate::ux::color::{detect, detect_stderr, paint_accent_glyph, ColorConfig, Tier};
 use crate::ux::error::UmbodError;
 use crate::ux::json::ErrEnvelope;
@@ -173,6 +181,27 @@ fn parse_author(
 ) -> Result<Option<crate::identity::AuthorOverride>> {
     arg.map(|s| crate::identity::AuthorOverride::parse(&s))
         .transpose()
+}
+
+/// Fold `umbod ask`'s `--hard` shorthand and `--priority` flag into one
+/// resolved [`QuestionPriority`] override.
+///
+/// `hard` and `priority` are mutually exclusive at the clap layer
+/// (`Command::Ask::hard` carries `conflicts_with = "priority"`), so at
+/// most one of them is ever set; `--hard` takes the same precedence
+/// clap's `conflicts_with` would enforce if both were somehow present.
+/// `None` means "no explicit override" — [`crate::commands::llm::ask`]
+/// resolves that per-mode (create defaults to soft; revise leaves the
+/// existing priority unchanged).
+fn resolve_ask_priority(hard: bool, priority: Option<AskPriorityArg>) -> Option<QuestionPriority> {
+    if hard {
+        Some(QuestionPriority::Hard)
+    } else {
+        priority.map(|p| match p {
+            AskPriorityArg::Hard => QuestionPriority::Hard,
+            AskPriorityArg::Soft => QuestionPriority::Soft,
+        })
+    }
 }
 
 /// Dispatch a parsed [`Cli`] to its handler.
@@ -324,9 +353,25 @@ fn dispatch(args: Cli) -> Result<()> {
         // LLM signaling
         Command::Ask {
             topic,
-            question,
+            id,
+            text,
             hard,
-        } => commands::llm::ask(&topic, &question, hard, mode, &color),
+            revise,
+            withdraw,
+            priority,
+        } => {
+            let priority = resolve_ask_priority(hard, priority);
+            commands::llm::ask(
+                topic.as_deref(),
+                id.as_deref(),
+                text.as_deref(),
+                revise,
+                withdraw,
+                priority,
+                mode,
+                &color,
+            )
+        }
         Command::InboxAck { topic, items, author } => {
             let author = parse_author(author)?;
             commands::llm::inbox_ack(&topic, &items, author.as_ref(), mode, &color)

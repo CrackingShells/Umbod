@@ -13,6 +13,7 @@
 
 use crate::cli::{CycleOutcome, OutputMode};
 use crate::identity::AuthorOverride;
+use crate::questions::QuestionPriority;
 use crate::ux::color::ColorConfig;
 use anyhow::{Context as _, Result};
 use std::path::PathBuf;
@@ -127,25 +128,39 @@ pub fn abort_cycle(topic: &str, mode: OutputMode, color: &ColorConfig) -> Result
     abort_cycle::run_and_print(&root, topic, mode, color)
 }
 
-/// `umbod ask <topic> "<question>" [--hard]` shim — see [`ask::run_ask`].
+/// `umbod ask [-t topic] [-i id] [TEXT] [--revise|--withdraw] [--priority ...]`
+/// shim — see [`ask::run_ask`].
 ///
-/// `hard` mirrors the clap flag: `false` (default) records the question
-/// as soft (cycle keeps running); `true` records it as hard so the
-/// topic is excluded from selection as (derived) `blocked` until
-/// answered.
+/// `priority` arrives already resolved (`--hard` folded in by
+/// [`crate::main::resolve_ask_priority`] at the dispatch boundary): this
+/// shim itself does no more glue than every other shim in this module
+/// (resolve the cwd, wrap the raw fields in the borrowing
+/// [`ask::AskRequest`], delegate).
 ///
 /// # Errors
 ///
 /// Propagates any error from [`ask::run_ask`].
+#[allow(clippy::too_many_arguments)] // CLI surface mirrors design-plan signature 1:1.
 pub fn ask(
-    topic: &str,
-    question: &str,
-    hard: bool,
+    topic: Option<&str>,
+    id: Option<&str>,
+    text: Option<&str>,
+    revise: bool,
+    withdraw: bool,
+    priority: Option<QuestionPriority>,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
     let root = cwd_project_root()?;
-    ask::run_ask(topic, question, hard, &root, mode, color)
+    let req = ask::AskRequest {
+        topic,
+        id,
+        text,
+        revise,
+        withdraw,
+        priority,
+    };
+    ask::run_ask(req, &root, mode, color)
 }
 
 /// `umbod inbox-ack <topic> --items i1,i2,... [--author]` shim — see
