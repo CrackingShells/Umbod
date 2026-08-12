@@ -18,6 +18,7 @@ use umbod::commands::llm::begin_cycle::run_begin_cycle;
 use umbod::commands::llm::finish_cycle::{run_finish_cycle, FinishCycleArgs};
 use umbod::cycles::{cycle_dir_path, render_worklog_template};
 use umbod::git_ops::cycle_tag_name;
+use umbod::questions::{apply_mutation, DismissActor, Mutation, MutationContext};
 use umbod::state::{parse_status, read_stall_counter, write_status, ReviewCadence, TopicState};
 use umbod::topics::enumerate_topics;
 use umbod::ux::color::ColorConfig;
@@ -362,6 +363,115 @@ fn cmd_finish_cycle_stall_counter_resets_on_resolution_signal_then_increments_ag
     assert_eq!(
         out2.stall_counter, 1,
         "a prior reset must be one-time; the counter must resume climbing"
+    );
+}
+
+// --- ripple-integrity: stall-brake correctness (D5/D6/D13) ------------------
+//
+// Independent proof (per the ripple-integrity leaf spec) that the primary
+// `detect_question_answered` fix actually closes the stall-brake hole: a
+// dismissal must never be mistaken for a resolution-shaped signal unless
+// it is PI-signed. Both tests share the same mid-stall-count fixture —
+// one open hard question, one cycle already run to bring the counter to
+// 1 — and diverge only on who dismisses it.
+
+#[test]
+fn agent_withdraw_does_not_reset_stall_counter() {
+    let dir = tempdir().unwrap();
+    let repo = common::init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "on-milestones", 99);
+    let topic_root = dir.path().join("__threads__").join("alpha");
+    let questions_path = topic_root.join("QUESTIONS.md");
+    fs::write(
+        &questions_path,
+        "# Questions\n\n## Q-001 does this still block?\n*answer:*\n\n",
+    )
+    .unwrap();
+    common::commit_workdir(dir.path(), "test: seed open hard question");
+    checkout_topic_branch(&repo, "alpha");
+
+    // Cycle 0: Open + no signal → counter=1 (the mid-stall baseline).
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle 0");
+    author_worklog(dir.path(), "alpha", 0);
+    let out0 = run_finish_cycle(&finish_args("alpha", CycleOutcome::Open, None, false), dir.path())
+        .expect("finish-cycle 0");
+    assert_eq!(out0.stall_counter, 1);
+
+    // Cycle 1: the agent withdraws its own still-open hard question
+    // between begin-cycle's snapshot and finish-cycle — a bare
+    // `Mutation::Dismiss { actor: Agent }`, no answer body. This is
+    // exactly the exploit the primary fix closes: before it,
+    // `detect_question_answered` keyed off `is_open()` and reported the
+    // dismissed-but-unanswered question as `QuestionAnswered`
+    // (resolution-shaped), letting an agent reset its own stall brake
+    // with `--withdraw`. The counter must instead keep climbing.
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle 1");
+    author_worklog(dir.path(), "alpha", 1);
+    apply_mutation(
+        &questions_path,
+        "Q-001",
+        Mutation::Dismiss {
+            reason: Some("no longer relevant".to_owned()),
+            actor: DismissActor::Agent,
+        },
+        MutationContext { today: "2026-06-01", cycle: Some(1) },
+    )
+    .expect("agent withdraw must succeed");
+    common::commit_workdir(dir.path(), "agent: withdraw Q-001");
+    let out1 = run_finish_cycle(&finish_args("alpha", CycleOutcome::Open, None, false), dir.path())
+        .expect("finish-cycle 1");
+    assert_eq!(
+        out1.stall_counter, 2,
+        "an agent withdrawal must NOT reset the stall counter — that would let an \
+         agent defeat the brake with its own `--withdraw`, got: {out1:?}",
+    );
+}
+
+#[test]
+fn pi_dismissal_resets_stall_counter() {
+    let dir = tempdir().unwrap();
+    let repo = common::init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "on-milestones", 99);
+    let topic_root = dir.path().join("__threads__").join("alpha");
+    let questions_path = topic_root.join("QUESTIONS.md");
+    fs::write(
+        &questions_path,
+        "# Questions\n\n## Q-001 does this still block?\n*answer:*\n\n",
+    )
+    .unwrap();
+    common::commit_workdir(dir.path(), "test: seed open hard question");
+    checkout_topic_branch(&repo, "alpha");
+
+    // Cycle 0: Open + no signal → counter=1 (the mid-stall baseline).
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle 0");
+    author_worklog(dir.path(), "alpha", 0);
+    let out0 = run_finish_cycle(&finish_args("alpha", CycleOutcome::Open, None, false), dir.path())
+        .expect("finish-cycle 0");
+    assert_eq!(out0.stall_counter, 1);
+
+    // Cycle 1: the PI dismisses the question outright (not an answer,
+    // not an agent action) — this IS resolution-shaped (the positive
+    // case `SignalClass::QuestionDismissed` exists for) and must reset
+    // the counter, exactly like an answered question or a revised
+    // INTENT.md would.
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle 1");
+    author_worklog(dir.path(), "alpha", 1);
+    apply_mutation(
+        &questions_path,
+        "Q-001",
+        Mutation::Dismiss {
+            reason: Some("moot".to_owned()),
+            actor: DismissActor::Pi,
+        },
+        MutationContext { today: "2026-06-01", cycle: Some(1) },
+    )
+    .expect("PI dismiss must succeed");
+    common::commit_workdir(dir.path(), "pi: dismiss Q-001");
+    let out1 = run_finish_cycle(&finish_args("alpha", CycleOutcome::Open, None, false), dir.path())
+        .expect("finish-cycle 1");
+    assert_eq!(
+        out1.stall_counter, 0,
+        "a PI dismissal is resolution-shaped and must reset the stall counter, got: {out1:?}",
     );
 }
 

@@ -76,6 +76,11 @@ fn signal_classify_is_resolution_shaped_predicate() {
     // `umbod ack` is no longer a signal class — it sets the `pi-reviewed`
     // state synchronously rather than leaving a marker to be inferred.
     assert!(SignalClass::QuestionAnswered { q_id: "Q-001".to_owned() }.is_resolution_shaped());
+    // Added by the ripple-integrity leaf (D5/D6/D13): a PI dismissal is
+    // the positive case of the same resolution-shaped predicate — see
+    // `pi_dismissal_resets_stall_counter` in `finish_cycle_stall.rs` for
+    // the end-to-end proof that this flows through to the stall counter.
+    assert!(SignalClass::QuestionDismissed { q_id: "Q-001".to_owned() }.is_resolution_shaped());
     assert!(SignalClass::IntentRevised.is_resolution_shaped());
     assert!(SignalClass::InboxReCycle { cycle: 1 }.is_resolution_shaped());
     assert!(!SignalClass::Ambient.is_resolution_shaped());
@@ -164,4 +169,102 @@ fn signal_classify_no_signal_when_pi_files_match_snapshot() {
 
     let signal = classify_signal(dir.path(), "test-topic", &snaps).unwrap();
     assert_eq!(signal, SignalClass::None);
+}
+
+// ----- ripple-integrity: dismissal is not an answer; PI-only dismissal -----
+//
+// See `agent_withdraw_does_not_reset_stall_counter` /
+// `pi_dismissal_resets_stall_counter` in `cmd_finish_cycle.rs` for the
+// end-to-end proof through the actual `finish-cycle` stall counter; these
+// tests pin the classification layer `update_stall_counter` reads from.
+
+/// The primary fix: a bare dismissal (any actor, or an unparseable one)
+/// must never be classified `QuestionAnswered` even though it makes
+/// `is_open()` false. Before the fix, `detect_question_answered` guarded
+/// on `is_open()` instead of `answer.is_some()`, so this exact
+/// transition was misreported as an answer — a resolution-shaped signal
+/// that resets the stall counter.
+#[test]
+fn detect_question_answered_ignores_bare_dismissal() {
+    let dir = tempdir().unwrap();
+    make_topic(dir.path());
+    let questions_v1 = "## Q-001 what dtype?\n*asked: cycle-001*\n*answer:*\n";
+    let questions_v2 = "## Q-001 ~~what dtype?~~\n*asked: cycle-001*\n\
+                         *dismissed: moot \u{2014} agent, 2026-06-01*\n*answer:*\n";
+    write_pi(dir.path(), "intent", "i", questions_v2, "s");
+
+    let mut snaps = MemSnapshots::default();
+    snaps.insert("test-topic", 1, snapshot("intent", "i", questions_v1, "s"));
+
+    let signal = classify_signal(dir.path(), "test-topic", &snaps).unwrap();
+    assert_eq!(
+        signal,
+        SignalClass::None,
+        "a bare dismissal must never classify as QuestionAnswered — that would let \
+         an agent reset its own stall brake with `--withdraw`: {signal:?}",
+    );
+}
+
+/// The secondary fix's positive case: a PI-signed tombstone classifies
+/// as `QuestionDismissed` (resolution-shaped).
+#[test]
+fn signal_classify_question_dismissed_by_pi() {
+    let dir = tempdir().unwrap();
+    make_topic(dir.path());
+    let questions_v1 = "## Q-001 what dtype?\n*asked: cycle-001*\n*answer:*\n";
+    let questions_v2 = "## Q-001 ~~what dtype?~~\n*asked: cycle-001*\n\
+                         *dismissed: moot \u{2014} PI, 2026-06-01*\n*answer:*\n";
+    write_pi(dir.path(), "intent", "i", questions_v2, "s");
+
+    let mut snaps = MemSnapshots::default();
+    snaps.insert("test-topic", 1, snapshot("intent", "i", questions_v1, "s"));
+
+    let signal = classify_signal(dir.path(), "test-topic", &snaps).unwrap();
+    assert_eq!(
+        signal,
+        SignalClass::QuestionDismissed { q_id: "Q-001".to_owned() },
+    );
+}
+
+/// The secondary fix's negative case, security property: neither an
+/// agent withdrawal nor an unparseable tombstone signature is ever
+/// classified `QuestionDismissed` — only `actor == Some(Pi)` is.
+#[test]
+fn signal_classify_agent_withdrawal_is_not_question_dismissed() {
+    let dir = tempdir().unwrap();
+    make_topic(dir.path());
+    let questions_v1 = "## Q-001 what dtype?\n*asked: cycle-001*\n*answer:*\n";
+    let questions_v2 = "## Q-001 ~~what dtype?~~\n*asked: cycle-001*\n\
+                         *dismissed: moot \u{2014} agent, 2026-06-01*\n*answer:*\n";
+    write_pi(dir.path(), "intent", "i", questions_v2, "s");
+
+    let mut snaps = MemSnapshots::default();
+    snaps.insert("test-topic", 1, snapshot("intent", "i", questions_v1, "s"));
+
+    let signal = classify_signal(dir.path(), "test-topic", &snaps).unwrap();
+    assert!(
+        !matches!(signal, SignalClass::QuestionDismissed { .. }),
+        "an agent withdrawal must never classify as QuestionDismissed: {signal:?}",
+    );
+    assert_eq!(signal, SignalClass::None);
+}
+
+#[test]
+fn signal_classify_unparseable_dismissal_signature_is_not_question_dismissed() {
+    let dir = tempdir().unwrap();
+    make_topic(dir.path());
+    let questions_v1 = "## Q-001 what dtype?\n*asked: cycle-001*\n*answer:*\n";
+    let questions_v2 =
+        "## Q-001 ~~what dtype?~~\n*asked: cycle-001*\n*dismissed: no signature here*\n*answer:*\n";
+    write_pi(dir.path(), "intent", "i", questions_v2, "s");
+
+    let mut snaps = MemSnapshots::default();
+    snaps.insert("test-topic", 1, snapshot("intent", "i", questions_v1, "s"));
+
+    let signal = classify_signal(dir.path(), "test-topic", &snaps).unwrap();
+    assert_eq!(
+        signal,
+        SignalClass::None,
+        "an unparseable tombstone signature must never classify as QuestionDismissed: {signal:?}",
+    );
 }

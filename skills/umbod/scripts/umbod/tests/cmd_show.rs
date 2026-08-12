@@ -256,6 +256,64 @@ fn show_json_frontmatter_state_stays_persisted_when_blocked_derived() {
 }
 
 #[test]
+fn show_json_questions_carry_three_valued_status() {
+    // Ripple-integrity leaf (D6): `ShowQuestion.is_open: bool` goes
+    // lossy at the 3-way status (a dismissed-but-unanswered question
+    // and an answered-then-dismissed question both read `is_open:
+    // false` indistinguishably). The new `status` field disambiguates
+    // all three values on the actual JSON wire contract.
+    let dir = tempdir().unwrap();
+    let _repo = common::init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "epsilon");
+    fs::write(
+        dir.path()
+            .join("__threads__")
+            .join("epsilon")
+            .join("QUESTIONS.md"),
+        "# Questions\n\n\
+         ## Q-001 still open?\n*answer:*\n\n\
+         ## Q-002 already answered?\n*answer:* yes.\n\n\
+         ## Q-003 ~~moot now?~~\n*dismissed: superseded \u{2014} PI, 2026-06-01*\n*answer:*\n\n",
+    )
+    .unwrap();
+
+    let mut buf: Vec<u8> = Vec::new();
+    run_show_to(dir.path(), "epsilon", OutputMode::Json, &ColorConfig::disabled(), &mut buf)
+        .expect("show --json must succeed");
+    let stdout = String::from_utf8(buf).expect("show stdout must be UTF-8");
+    let json: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let questions = json["questions"].as_array().expect("questions array");
+    assert_eq!(questions.len(), 3);
+
+    let status_for = |id: &str| -> String {
+        questions
+            .iter()
+            .find(|q| q["id"] == id)
+            .unwrap_or_else(|| panic!("question {id} not found in {questions:?}"))["status"]
+            .as_str()
+            .unwrap_or_else(|| panic!("question {id} missing string `status`"))
+            .to_owned()
+    };
+    assert_eq!(status_for("Q-001"), "open");
+    assert_eq!(status_for("Q-002"), "answered");
+    assert_eq!(status_for("Q-003"), "dismissed");
+
+    // `is_open` is kept for backward compatibility and still reports
+    // false for both non-open statuses.
+    let is_open_for = |id: &str| -> bool {
+        questions
+            .iter()
+            .find(|q| q["id"] == id)
+            .unwrap()["is_open"]
+            .as_bool()
+            .unwrap()
+    };
+    assert!(is_open_for("Q-001"));
+    assert!(!is_open_for("Q-002"));
+    assert!(!is_open_for("Q-003"));
+}
+
+#[test]
 fn show_llm_mode_is_uncoloured_and_has_topic_and_sections() {
     let dir = tempdir().unwrap();
     let _repo = common::init_repo_with_main_commit(dir.path());
