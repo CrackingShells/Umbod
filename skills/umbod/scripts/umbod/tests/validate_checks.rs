@@ -15,8 +15,9 @@ use umbod::cycles::{
 };
 use umbod::topics::{enumerate_topics, Topic};
 use umbod::validate::{
-    check_cycle_immutability, check_intent_present, check_orphan_cycles, check_pi_files_present,
-    check_questions_format, check_status_schema, ViolationCode,
+    check_cycle_immutability, check_intent_present, check_intent_write_protection,
+    check_orphan_cycles, check_pi_files_present, check_questions_format, check_status_schema,
+    ViolationCode,
 };
 
 // --- fixtures ---------------------------------------------------------------
@@ -265,6 +266,65 @@ fn validate_checks_intent_present_flags_empty_file() {
     fs::write(&topic.intent_path, "   \n\n").unwrap();
     let v = check_intent_present(&topic).expect_err("empty intent must fail");
     assert_eq!(v[0].code, ViolationCode::IntentMissing);
+}
+
+// --- check_intent_write_protection --------------------------------------
+//
+// `check_intent_write_protection` was refactored (umbod-matcher leaf,
+// resolution_helpers) to gate on `git_ops::topic_slug_from_head` instead
+// of an inline `shorthand().starts_with("topic/")` check. These two
+// tests are the behaviour-preservation guard for that refactor: both
+// no-op cases the inline version handled with separate branches
+// (an unborn repo where `repo.head()` itself errors, and a detached
+// HEAD whose shorthand does not carry the `topic/` prefix) must still
+// resolve to `Ok(())`.
+
+/// Commit an empty tree to `repo`'s `HEAD` and return the new `Oid`.
+/// Mirrors the empty-tree-commit idiom already used by the
+/// `check_cycle_immutability` tests above, factored out here because
+/// this section needs it twice (once to seed a detachable commit, once
+/// implicitly via the zero-commit test's *absence* of this call).
+fn commit_empty_tree(repo: &Repository) -> git2::Oid {
+    let sig = repo.signature().unwrap();
+    let tree_oid = repo.treebuilder(None).unwrap().write().unwrap();
+    let tree = repo.find_tree(tree_oid).unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
+        .unwrap()
+}
+
+#[test]
+fn validate_checks_intent_write_protection_noops_on_zero_commit_repo() {
+    let dir = tempdir().unwrap();
+    let topic = scaffold_topic(dir.path(), "alpha");
+    let repo = init_repo(dir.path());
+    // Fixture precondition: `init_repo` never commits, so `HEAD` is
+    // unborn — `repo.head()` itself returns `Err`.
+    assert!(
+        repo.head().is_err(),
+        "fixture precondition: repo must have zero commits"
+    );
+    assert!(
+        check_intent_write_protection(&topic, &repo).is_ok(),
+        "zero-commit repo must no-op, matching the pre-refactor inline check"
+    );
+}
+
+#[test]
+fn validate_checks_intent_write_protection_noops_on_detached_head() {
+    let dir = tempdir().unwrap();
+    let topic = scaffold_topic(dir.path(), "alpha");
+    let repo = init_repo(dir.path());
+    let oid = commit_empty_tree(&repo);
+    repo.set_head_detached(oid).unwrap();
+    // Fixture precondition: HEAD is detached, not on any branch.
+    assert!(
+        repo.head_detached().unwrap(),
+        "fixture precondition: HEAD must be detached"
+    );
+    assert!(
+        check_intent_write_protection(&topic, &repo).is_ok(),
+        "detached HEAD must no-op, matching the pre-refactor inline check"
+    );
 }
 
 // --- check_pi_files_present -------------------------------------------------

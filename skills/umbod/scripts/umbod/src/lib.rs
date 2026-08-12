@@ -13,6 +13,13 @@ pub mod state;
 #[path = "topics.rs"]
 pub mod topics;
 
+/// One implementation per topic/id resolution axis, consumed by
+/// `umbod ask`/`answer`/`questions` for pattern-based topic/id
+/// resolution and `-t`-optional topic inference. See `src/matcher.rs`
+/// module docs.
+#[path = "matcher.rs"]
+pub mod matcher;
+
 /// Shared read-only topic-selection predicate consumed by
 /// `topics::select_next_topic` and `commands::pi::next`. See
 /// `src/selection.rs` module docs.
