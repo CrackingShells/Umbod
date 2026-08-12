@@ -34,8 +34,9 @@ fn cwd_project_root() -> Result<std::path::PathBuf> {
 /// Malformed-file variants (`MissingPrompt` / `MissingAnswer` /
 /// `DuplicateId` / `MalformedId`) become `SchemaInvalid` with a
 /// hint to run `umbod validate` and `umbod repair`. `Io` becomes
-/// `IoError`. `AlreadyAnswered` becomes `Refused`.
-/// `QuestionNotFound` becomes `NotFound`.
+/// `IoError`. `AlreadyAnswered` / `AlreadyDismissed` / `NotOpen` /
+/// `NothingToClear` become `Refused` (policy refusals on the
+/// question's current state). `QuestionNotFound` becomes `NotFound`.
 pub fn map_questions_error(topic: &str, err: QuestionsError) -> UmbodError {
     // EXHAUSTIVE: every QuestionsError variant maps to exactly one
     // UmbodError category. New parser variants must be added here.
@@ -54,6 +55,15 @@ pub fn map_questions_error(topic: &str, err: QuestionsError) -> UmbodError {
         )),
         QuestionsError::QuestionNotFound { path, id } => {
             UmbodError::NotFound(format!("question {id} not found in {path}"))
+        }
+        QuestionsError::AlreadyDismissed { id, .. } => {
+            UmbodError::Refused(format!("{id} is already dismissed"))
+        }
+        QuestionsError::NotOpen { id, current, .. } => UmbodError::Refused(format!(
+            "{id} is not open (current status: {current}); revise only applies to open questions"
+        )),
+        QuestionsError::NothingToClear { id, .. } => {
+            UmbodError::Refused(format!("{id} has nothing to clear (no dismissal or answer present)"))
         }
     }
 }
