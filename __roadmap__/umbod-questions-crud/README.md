@@ -26,7 +26,7 @@ Ship `umbod` v0.8.0: questions CRUD + combinable filtering + accurate transition
 ## Status
 ```mermaid
 graph TD
-    model_rebuild[Model rebuild: dismissal + apply_mutation]:::planned
+    model_rebuild[Model rebuild: dismissal + apply_mutation]:::done
     resolution_helpers[Resolution helpers: matcher + topic-from-HEAD]:::done
     commands[Commands: CLI surface]:::planned
     classDef done       fill:#166534,color:#bbf7d0
@@ -39,7 +39,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `model_rebuild.md` | 📄 Leaf Task | ⬜ Planned |
+| `model_rebuild.md` | 📄 Leaf Task | ✅ Done |
 | `resolution_helpers.md` | 📄 Leaf Task | ✅ Done |
 | `commands/` | 📁 Directory | ⬜ Planned |
 
