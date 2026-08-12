@@ -423,6 +423,58 @@ pub enum Command {
         full: bool,
     },
 
+    /// Answer, replace, dismiss, or clear a question — the PI-facing
+    /// question mutation verb.
+    ///
+    /// Exactly one mode applies per invocation: the default (fill an
+    /// open question's empty answer block), `--replace` (overwrite an
+    /// existing answer), `--add` (append to an existing answer),
+    /// `--dismiss` (write a dismissal tombstone), or `--clear` (remove
+    /// the dismissal tombstone if present, else the answer). `TEXT` is
+    /// required for every mode except `--dismiss`/`--clear` (optional
+    /// reason there) and is forbidden with `--clear`.
+    #[command(
+        next_help_heading = "PI signaling",
+        about = "[PI] Answer/replace/dismiss/clear a question",
+        long_about = "Answer, replace, dismiss, or clear a question.\n\
+                      \n\
+                      Exactly one mode applies per invocation:\n  \
+                      - (default) fill an open question's empty answer block\n  \
+                      - --replace  overwrite an existing answer\n  \
+                      - --add      append to an existing answer\n  \
+                      - --dismiss  write a dismissal tombstone (reason optional)\n  \
+                      - --clear    remove the dismissal tombstone if present, else the answer\n\
+                      \n\
+                      TEXT is required for every mode except --dismiss/--clear (optional reason\n\
+                      there), and is forbidden with --clear. -t/--topic resolves to exactly one\n\
+                      topic (ambiguous patterns are refused, listing every candidate); -i/--id\n\
+                      is an exact question id."
+    )]
+    Answer {
+        /// Answer/reason text. Required unless `--dismiss`/`--clear`;
+        /// forbidden with `--clear`.
+        text: Option<String>,
+        /// Topic pattern; must resolve to exactly one topic.
+        #[arg(short = 't', long = "topic")]
+        topic: String,
+        /// Exact question id (e.g. `Q-001`; unpadded forms like `Q-1`
+        /// canonicalize the same way `umbod ask` mints ids).
+        #[arg(short = 'i', long = "id")]
+        id: String,
+        /// Overwrite an existing answer entirely.
+        #[arg(long, group = "answer_mode")]
+        replace: bool,
+        /// Append to an existing answer.
+        #[arg(long, group = "answer_mode")]
+        add: bool,
+        /// Dismiss the question (PI tombstone).
+        #[arg(long, group = "answer_mode")]
+        dismiss: bool,
+        /// Clear the dismissal tombstone if present, else the answer.
+        #[arg(long, group = "answer_mode")]
+        clear: bool,
+    },
+
     // ----- LLM cycle -----
     /// Diff PI edits to INTENT/INBOX/QUESTIONS/STATUS across cycle snapshots.
     #[command(next_help_heading = "LLM cycle", about = "[LLM] Diff PI edits across cycles")]

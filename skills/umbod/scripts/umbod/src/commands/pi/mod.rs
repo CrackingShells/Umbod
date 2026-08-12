@@ -18,6 +18,7 @@ use anyhow::{Context as _, Result};
 use std::path::PathBuf;
 
 pub mod ack;
+pub mod answer;
 pub mod close;
 pub mod inbox;
 pub mod init;
@@ -235,6 +236,39 @@ pub fn inbox(
 ) -> Result<()> {
     let root = cwd_project_root()?;
     inbox::run_inbox_append(topic, append, re_cycle, &root, mode, color)
+}
+
+/// `umbod answer -t PATTERN -i ID [TEXT] [--replace|--add|--dismiss|--clear]`
+/// shim — see [`answer::run_answer`].
+///
+/// # Errors
+///
+/// Propagates any error from [`answer::run_answer`].
+#[allow(clippy::too_many_arguments)]
+pub fn answer(
+    topic_pattern: &str,
+    id: &str,
+    text: Option<&str>,
+    replace: bool,
+    add: bool,
+    dismiss: bool,
+    clear: bool,
+    mode: OutputMode,
+    color: &ColorConfig,
+) -> Result<()> {
+    let root = cwd_project_root()?;
+    answer::run_answer(
+        topic_pattern,
+        id,
+        text,
+        replace,
+        add,
+        dismiss,
+        clear,
+        &root,
+        mode,
+        color,
+    )
 }
 
 /// `umbod search-reports <query> [--topic X] [--type T]` shim — see

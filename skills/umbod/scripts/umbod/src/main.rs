@@ -264,6 +264,25 @@ fn dispatch(args: Cli) -> Result<()> {
             mode,
             &color,
         ),
+        Command::Answer {
+            text,
+            topic,
+            id,
+            replace,
+            add,
+            dismiss,
+            clear,
+        } => commands::pi::answer(
+            &topic,
+            &id,
+            text.as_deref(),
+            replace,
+            add,
+            dismiss,
+            clear,
+            mode,
+            &color,
+        ),
 
         // LLM cycle
         Command::Diff { topic, from, to } => commands::llm::diff(&topic, from, to, mode, &color),
