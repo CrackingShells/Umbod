@@ -1092,12 +1092,14 @@ fn find_section_span(raw: &str, canonical_id: &str) -> Option<(usize, usize)> {
     let mut offset = 0usize;
     for line in raw.split_inclusive('\n') {
         let line_no_nl = line.strip_suffix('\n').unwrap_or(line);
-        if start.is_none() {
-            if header_re.is_match(line_no_nl) {
-                start = Some(offset);
+        match start {
+            None => {
+                if header_re.is_match(line_no_nl) {
+                    start = Some(offset);
+                }
             }
-        } else if line_no_nl.starts_with("## ") {
-            return Some((start.expect("start set in prior branch"), offset));
+            Some(s) if line_no_nl.starts_with("## ") => return Some((s, offset)),
+            Some(_) => {}
         }
         offset += line.len();
     }

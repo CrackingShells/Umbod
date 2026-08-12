@@ -595,6 +595,7 @@ fn build_row(topic: &Topic, question: Question, display_state: TopicState) -> Ro
 ///
 /// Returns [`anyhow::Error`] when topic enumeration fails or any
 /// `QUESTIONS.md` fails strict parsing.
+#[allow(clippy::too_many_arguments)]
 pub fn run_questions(
     project_root: &Path,
     all: bool,
@@ -632,6 +633,7 @@ pub fn run_questions(
 /// # Errors
 ///
 /// See [`run_questions`]. Additionally returns I/O errors from `out`.
+#[allow(clippy::too_many_arguments)]
 pub fn run_questions_to<W: std::io::Write>(
     project_root: &Path,
     all: bool,
