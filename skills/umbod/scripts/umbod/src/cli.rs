@@ -624,7 +624,9 @@ pub enum Command {
         /// Mark the question as cycle-blocking (`*priority: hard*`).
         /// Shorthand for `--priority hard`; without it (and without
         /// `--priority`) a newly created question is recorded as soft.
-        #[arg(long, conflicts_with = "priority")]
+        /// Invalid with `--withdraw` (mirrors `--priority`), since a
+        /// withdrawal carries no priority.
+        #[arg(long, conflicts_with = "priority", conflicts_with = "withdraw")]
         hard: bool,
         /// Revise the prompt and/or priority of an existing OPEN
         /// question (requires `-i`).

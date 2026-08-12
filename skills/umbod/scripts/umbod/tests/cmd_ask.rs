@@ -693,6 +693,19 @@ fn cmd_ask_arity_withdraw_without_id_rejected_by_clap() {
 }
 
 #[test]
+fn cmd_ask_arity_hard_conflicts_with_withdraw() {
+    // `--hard` is a shorthand for `--priority hard`; a withdrawal carries
+    // no priority, so BOTH spellings must be rejected with `--withdraw`
+    // (not just `--priority`). Without this, `--hard --withdraw` was
+    // silently accepted and the `--hard`-resolved priority dropped.
+    assert_eq!(
+        ask_exit_code(&["-t", "alpha", "--withdraw", "-i", "Q-001", "--hard", "reason"]),
+        Some(2),
+        "clap must reject --hard together with --withdraw"
+    );
+}
+
+#[test]
 fn cmd_ask_arity_id_in_create_mode_rejected_by_clap() {
     assert_eq!(
         ask_exit_code(&["-t", "alpha", "-i", "Q-001", "some text"]),
