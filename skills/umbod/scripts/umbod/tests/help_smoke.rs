@@ -64,6 +64,7 @@ const SUBCOMMANDS: &[&str] = &[
     "ack",
     "inbox",
     "questions",
+    "answer",
     // LLM cycle
     "diff",
     "begin-cycle",
@@ -95,11 +96,14 @@ fn help_smoke_each_subcommand() {
 
 #[test]
 fn help_smoke_subcommand_count() {
-    // Hard fail-loud guard: 22 distinct subcommands after retiring `wake`
-    // (see roadmap leaf retire_wake_autoflip.md Step 1).
+    // Hard fail-loud guard: 23 distinct subcommands after adding
+    // `answer` (see roadmap leaf questions_surface.md Step 4). This
+    // count is necessary-not-sufficient: it catches a dropped/duplicated
+    // clap variant, but a real mutation test (see `tests/cmd_answer.rs`)
+    // is what actually proves the verb works.
     assert_eq!(
         SUBCOMMANDS.len(),
-        22,
+        23,
         "subcommand list drifted from the leaf spec"
     );
 }
