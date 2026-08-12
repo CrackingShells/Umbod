@@ -14,7 +14,8 @@ via clap `next_help_heading`:
 - **PI lifecycle** — topic creation, pause/resume, close/reopen, priority
 - **PI read** — dashboards and inspection commands, including `next`
   (Shared) — the read-only topic-selection step that opens every LLM cycle
-- **PI signaling** — review acknowledgement and inbox append
+- **PI signaling** — review acknowledgement, inbox append, and the
+  question dashboard/mutation verbs (`questions` read-only, `answer` write)
 - **LLM cycle** — `next` (selection, §5) → diff → begin-cycle →
   finish-cycle → abort-cycle
 - **LLM signaling** — ask, inbox-ack
@@ -33,9 +34,10 @@ branch is `dev` rather than `main`. This mirrors the `umbod.agent.*`
 per-repo pattern for agent identity. The setting governs:
 
 - **PI HEAD gate**: `ack`, `inbox`, `pause`, `resume`, `reopen`, `close`,
-  `priority`, `repair`, and `questions` (write mode) all require HEAD to be
-  on the PI working branch; invoking from a `topic/<slug>` worktree is
-  refused.
+  `priority`, `repair`, and `answer` all require HEAD to be on the PI
+  working branch; invoking from a `topic/<slug>` worktree is refused.
+  `umbod questions` is read-only and carries no such gate — it may be run
+  from either branch.
 - **`umbod init`**: scaffolds the topic files on the PI working branch and
   cuts `topic/<slug>` from it.
 - **Cycle-boundary merges**: `begin-cycle` syncs `<pi-branch> → topic/<slug>`;
@@ -49,14 +51,14 @@ per-repo pattern for agent identity. The setting governs:
 - 3. Exit codes
 - 4. PI lifecycle (`init`, `pause`, `resume`, `reopen`, `close`, `priority`)
 - 5. PI read (`status`, `show`, `next`, `validate`, `repair`, `log`, `search-reports`)
-- 6. PI signaling (`ack`, `inbox`, `questions`)
+- 6. PI signaling (`ack`, `inbox`, `questions`, `answer`)
 - 7. LLM cycle (`diff`, `begin-cycle`, `finish-cycle`, `abort-cycle`) —
   preceded by `next` (§5), the selection step
 - 8. LLM signaling (`ask`, `inbox-ack`)
 
 ## 1. Quick reference
 
-Twenty-three commands. The audience tag is the *primary* caller; commands
+Twenty-four commands. The audience tag is the *primary* caller; commands
 tagged Shared are intended to be useful to both.
 
 | Command | Audience | Purpose |
@@ -77,12 +79,13 @@ tagged Shared are intended to be useful to both.
 | `search-reports` | Shared | Free-text search over `__reports__/`, with filters. |
 | `ack` | PI | "Reviewed, looks good" — sets `needs-pi-review → pi-reviewed`; consumed to `active` at next `begin-cycle`. |
 | `inbox` | PI | Atomic append to a topic's `INBOX.md`. |
-| `questions` | Shared | Cross-topic question dashboard, filterable. |
+| `questions` | Shared | Cross-topic question dashboard, read-only, filterable (`-t/-i/--status/--show`). |
+| `answer` | PI | Answer, replace, dismiss, or clear a question. |
 | `diff` | LLM | Diff PI edits to INTENT/INBOX/QUESTIONS/STATUS across cycles. |
 | `begin-cycle` | LLM | Open a new cycle (folds hard-block check + dir creation + manifest print). |
 | `finish-cycle` | LLM | Atomic end-of-turn artifact write + STATUS update + tag. |
 | `abort-cycle` | LLM | Discard a partially-written cycle dir before tagging. |
-| `ask` | LLM | Atomic append to `QUESTIONS.md` with auto-incremented Q-NNN. |
+| `ask` | LLM | Create, revise, or withdraw a `QUESTIONS.md` entry (auto-incremented Q-NNN on create). |
 | `inbox-ack` | LLM | Acknowledge consumed INBOX items; CLI clears them atomically. |
 
 ## 2. Global flags
@@ -786,112 +789,241 @@ invoking from a `topic/<slug>` worktree is refused.
 
 **See also**: `../../../references/folder-spec.md` §5, §7 (INBOX format and `re:` tag).
 
-### `umbod questions` — cross-topic question dashboard and in-place answer writer
+### `umbod questions` — cross-topic question dashboard (read-only)
 
 **Audience**: Shared
 
 **Synopsis**:
 
-    # read mode
     umbod questions
-    umbod questions --topic <slug>
-    umbod questions --all --answered
-    # write mode
-    umbod questions --topic <slug> --id <Q-NNN> --answer "<text>" [--overwrite | --append]
+    umbod questions --topic <pattern>
+    umbod questions --id <pattern>
+    umbod questions --status open,answered,dismissed
+    umbod questions --status all
+    umbod questions --show pair|question|answer
+    umbod questions --full
 
-**Behavior**: Three modes, selected by flags.
+**Behavior**: Read-only. Mutating a question (answering, dismissing,
+clearing, revising, withdrawing) is done via the `umbod answer` (PI) /
+`umbod ask` (LLM) verbs, never here. Two render shapes, dispatched on
+whether any read filter is set:
 
-**Digest mode (no flags — the morning-coffee view)**: bare `umbod
-questions` renders a per-topic digest. For each topic it shows the
-current state, the latest `next_decision` from the most recent
-`HANDOFF.md`, and every open question. This is the command to run
-when arriving at the terminal to see what the LLM left for you. Hard
-questions are rendered unmarked (they gate the cycle); soft questions
-carry a `[soft]` tag and do not block.
+**Digest mode (no read flag set — the morning-coffee view)**: bare
+`umbod questions` renders a per-topic digest. For each topic it shows
+the current display state (`active`/`blocked`/… — `blocked` is a
+derived overlay, never a persisted STATUS value; see
+`../../../references/folder-spec.md` §5), the latest `next_decision`
+from the most recent `HANDOFF.md`, and every **open** question. This is
+the command to run when arriving at the terminal to see what the LLM
+left for you. Hard questions are rendered unmarked (they gate the
+cycle); soft questions carry a `[soft]` tag and do not block. `--full`
+does not switch to digest mode on its own — it only changes how table
+rows render (see below) — so a bare `umbod questions --full` still
+renders the digest, unaffected by `--full`.
 
-**Table / filtered mode (any read flag set)**: `--all`, `--topic`,
-`--open`, or `--answered` switches to a flat one-row-per-question
-table. `--all` includes every topic regardless of state; `--topic
-<slug>` restricts to one. `--open` and `--answered` are mutually
-exclusive status filters; if neither is set (but another filter is
-active), only open questions are shown.
+**Table mode (any of `-t`/`-i`/`--status`/`--show` set)**: switches to
+a flat one-row-per-question table. All four filters combine freely and
+are additive (AND, not mutually exclusive):
 
-Per-question priority is surfaced in both read modes: `[soft]` prefix
-in the human render, `"priority": "soft"|"hard"` field in JSON.
-Legacy questions without a recorded priority parse as hard. See `umbod
-ask --hard` for the soft/hard semantics.
+- `-t/--topic <pattern>` — glob (`*`/`?`) if the pattern contains a
+  glob character, else substring match against the topic slug. Every
+  matching topic's questions are included (unlike `umbod answer`,
+  which requires the pattern to resolve to exactly one topic).
+- `-i/--id <pattern>` — glob against the zero-padded id if the pattern
+  contains a glob character, else exact-or-prefix match (e.g. `Q-01*`
+  or a bare `1` both reach `Q-001`).
+- `--status <open|answered|dismissed|all>` — comma-separated and/or
+  repeatable (e.g. `--status open,answered`). Unset defaults to `open`
+  only. `all` expands to all three.
+- `--show <pair|question|answer>` — a render filter, not a row filter:
+  it never drops a matching row, it only chooses which part of it to
+  print. Defaults to `pair` (both question and answer).
 
-**Write mode (--answer present)**: `--topic` and `--id` are both
-required when `--answer` is passed. The text `"<answer> — PI,
-<UTC-date>"` is written atomically into the `*answer:*` block of the
-named question. Requires HEAD to be on the PI working branch (default
-`main`; see `umbod.pi.branch`) (PI-signaling gate).
-By default refuses if the question is already answered; use
-`--overwrite` to replace or `--append` to add a follow-up line below
-the existing answer. The handler does **not** commit — like `umbod
-inbox`, it writes the working-tree file only. There is no separate
-detection step: the next `umbod next` (or `umbod begin-cycle`)
-re-evaluates `QUESTIONS.md` live, so filling in the last open hard
-answer immediately makes the topic selection-eligible again.
+Per-question priority is surfaced in every mode: `[soft]` prefix in
+the human render, `"priority": "soft"|"hard"` field in JSON. Legacy
+questions without a recorded priority parse as hard. See `umbod ask
+--hard` for the soft/hard semantics.
+
+**`--full` cards (human output only)**: renders the matching table rows
+as wrapped reading cards — full prompt, full answer body, and (for a
+dismissed question) the dismissal reason — instead of the fixed-width
+table. Composes with every other flag. `--json` and `--format llm` are
+byte-identical whether or not `--full` is passed, and regardless of
+`--show`.
 
 **Flags**:
-
-Read mode:
-- `--all`: show questions for every topic (mutually exclusive with `--topic`).
-- `--topic <slug>`: restrict to a single topic.
-- `--open`: only open questions (mutually exclusive with `--answered`).
-- `--answered`: only answered questions.
-
-Write mode:
-- `--topic <slug>`: topic whose QUESTIONS.md to update (required with `--answer`).
-- `--id <Q-NNN>`: question ID to answer, e.g. `Q-001` (required with `--answer`).
-- `--answer "<text>"`: answer text (auto-signed `— PI, <date>`). Requires `--topic` + `--id`.
-- `--overwrite`: replace an existing answer (mutually exclusive with `--append`).
-- `--append`: add a signed line below the existing answer (mutually exclusive with `--overwrite`).
+- `-t, --topic <PATTERN>`: restrict to topics matching a pattern.
+- `-i, --id <PATTERN>`: restrict to questions whose id matches a pattern.
+- `--status <open|answered|dismissed|all>`: comma-separated and/or
+  repeatable status filter; default (unset) is `open`.
+- `--show <pair|question|answer>`: render filter; default `pair`.
+- `--full`: cards view instead of the table (human output only).
 
 **Exit codes**:
-
-Read mode:
 - 0: rendered (empty result is still 0).
-- 2 (argument parser): invalid flag combination — `--all` + `--topic`, or `--open` + `--answered` — rejected by the argument parser (clap's standard usage-error code, consistent with other `umbod` commands).
-- 4 (`E_NOTFOUND`): named topic does not exist.
+- 4 (`E_NOTFOUND`): topic enumeration failed, or `QUESTIONS.md` for a
+  matched topic failed strict parsing.
 
-Write mode:
-- 0: answer written successfully.
-- 2 (argument parser): invalid flag combination — `--overwrite` + `--append` together, or `--answer` without `--topic`/`--id` — rejected by the argument parser before the handler runs (clap's standard usage-error code).
-- 2 (`E_SCHEMA`): QUESTIONS.md is malformed (missing answer line, duplicate ID, …). Run `umbod validate <t>` then `umbod repair <t>`.
-- 4 (`E_NOTFOUND`): topic or question ID not found.
-- 6 (`E_IO`): I/O failure writing QUESTIONS.md.
-- 7 (`E_REFUSED`): question already answered (pass `--overwrite` or `--append`), or HEAD is not on the PI working branch.
-- 8 (`E_ARGUMENT`): `--id` not shaped as Q-NNN; or empty `--answer` text — handler-level validation that runs after the argument parser.
+**Retired**: `--all`, `--open`, and `--answered` no longer exist on
+this command — clap rejects them as unrecognized arguments (exit 2, a
+usage error, not an `UmbodError` variant). Use `--status all` for the
+old `--all` behavior together with `-t <pattern>` for cross-topic
+scope; use `--status open` / `--status answered` (or the unset
+default) for the old `--open` / `--answered` filters.
 
 **Examples**:
 
     $ umbod questions
-    # crp-structure-function [active]
-      next: re-run the binding assay with the corrected buffer
-      open questions (2):
-        - Q-004 Concentration range for the binding assay?
-        - Q-005 Should we widen scope to mutants? [soft]
-    # grant-2026-jst [blocked]
-      next: wait for PI answer on Q-001
-      open questions (1):
-        - Q-001 Section 4 budget cap for travel?
+    demo-topic [blocked]
+      state: blocked
+      next: (no cycle yet)
+    open questions (2):
+      - Q-002 Is the disulfide pattern even correct?
+      - Q-004 Should we widen scope to mutants? [soft]
 
-    $ umbod questions --topic crp-structure-function --answered
-    topic                   id     prompt                                             asked  answer
-    crp-structure-function  Q-001  Does the disulfide pattern in CRP-X match…         1     yes — matches inhibitor-cystine-knot.
+    $ umbod questions --status all
+    topic       id     prompt                                             asked  answer                                      status
+    demo-topic  Q-001  [soft] Concentration range for the binding assay?  -      1 nM to 10 µM, log-spaced — PI, 2026-08-12  answered
+    demo-topic  Q-002  Is the disulfide pattern even correct?             -      (no answer registered)                      open
+    demo-topic  Q-003  [soft] Should we widen scope to mutants?           -      (no answer registered)                      dismissed
 
-    $ umbod questions --topic crp-structure-function --id Q-004 \
-        --answer "1 nM to 10 µM, log-spaced"
-    ✓ questions topic crp-structure-function Q-004: Q-004 answered (open → answered)
+    $ umbod questions --id Q-003 --status all --full
+    Q-003 [soft]
+      topic: demo-topic
+      status: dismissed
+    Should we widen scope to mutants?
+    answer
+    (no answer registered)
 
-    $ umbod questions --topic crp-structure-function --id Q-004 \
-        --answer "correction: 0.1 nM lower bound" --append
-    ✓ questions topic crp-structure-function Q-004: Q-004 answered (open → answered)
+    dismissed
+    Question was dismissed by the PI on 2026-08-12. Last cycle prior to
+    dismissal was: (none)
 
-**See also**: `../../../references/folder-spec.md` §6 (QUESTIONS format), `umbod ask --hard`
-for the soft/hard priority distinction.
+**See also**: `../../../references/folder-spec.md` §6 (QUESTIONS format,
+including the `*dismissed:*` tombstone), `umbod answer` (below, the
+PI-facing mutation verb), `umbod ask --hard` for the soft/hard priority
+distinction.
+
+### `umbod answer` — answer, replace, dismiss, or clear a question
+
+**Audience**: PI
+
+**Synopsis**:
+
+    umbod answer -t <topic-pattern> -i <Q-NNN> "<text>"
+    umbod answer -t <topic-pattern> -i <Q-NNN> "<text>" --replace
+    umbod answer -t <topic-pattern> -i <Q-NNN> "<text>" --add
+    umbod answer -t <topic-pattern> -i <Q-NNN> [reason] --dismiss
+    umbod answer -t <topic-pattern> -i <Q-NNN> --clear
+
+**Behavior**: The PI-facing question mutation verb — the write-side
+counterpart to the read-only `umbod questions`. Exactly one of four
+modes applies per invocation, selected by a clap `ArgGroup` so at most
+one bare-boolean flag may be set; none set is the default "fill" mode:
+
+- **(default) fill**: writes `TEXT` into an open question's empty
+  `*answer:*` block, signed `<text> — PI, <UTC-date>`. Refused if the
+  question already has an answer (`E_REFUSED`; the message names
+  `--replace`/`--add` as the way through).
+- **`--replace`**: overwrites an existing answer body entirely. Refused
+  with "nothing to replace" (`E_REFUSED`) if the question has no answer
+  yet — omit `--replace` to fill it instead.
+- **`--add`**: appends `TEXT`, newly signed, on a new line below the
+  existing answer body. Both `--replace` and `--add` report the same
+  `answered → answered` transition (the status does not change);
+  `verb_object` in the summary line distinguishes them by wording.
+- **`--dismiss`**: writes a `*dismissed:*` tombstone (see
+  `../../../references/folder-spec.md` §6) with actor `PI`. `TEXT` here
+  is an optional reason; when empty or omitted it auto-fills
+  `"Question was dismissed by the PI on <date>. Last cycle prior to
+  dismissal was: cycle-NNN"` (or `(none)` with no prior cycle). Refused
+  if the question is already dismissed (`E_REFUSED`) — dismissal is a
+  one-way tombstone; run `--clear` first to undo it.
+- **`--clear`**: removes exactly one terminal layer, topmost first —
+  the dismissal tombstone if present, else the answer body. Never
+  removes both in one call. Refused with "nothing to clear"
+  (`E_REFUSED`) if neither is present. `TEXT` is forbidden with
+  `--clear`.
+
+`TEXT` is required for every mode except `--dismiss`/`--clear` (where
+it is an optional reason), and is forbidden with `--clear` — both
+checked as pure arg-shape refusals before any I/O.
+
+`-t/--topic` must resolve to exactly one topic: an exact slug, glob, or
+substring that matches more than one topic is refused (`E_REFUSED`,
+exit 7) listing every candidate — the PI must disambiguate with an
+exact slug. A pattern matching no topic is `E_NOTFOUND` (exit 4).
+`-i/--id` is an exact question id (`Q-001`; unpadded forms like `Q-1`
+canonicalize the same way `umbod ask` mints ids — no glob/prefix
+matching here, unlike `umbod questions --id`).
+
+Requires HEAD to be on the PI working branch (default `main`; see
+`umbod.pi.branch`) — the same PI-signaling gate as `umbod inbox` /
+`umbod priority`; invoking from a `topic/<slug>` worktree is refused.
+The handler does **not** commit — like `umbod inbox`, it writes the
+working-tree file only. There is no separate detection step: the next
+`umbod next` (or `umbod begin-cycle`) re-evaluates `QUESTIONS.md` live,
+so filling in the last open hard answer immediately makes the topic
+selection-eligible again.
+
+**Truthful transitions**: every success path prints the real `from →
+to` status transition (`open`/`answered`/`dismissed`) and a matching
+`{id, from, to, detail}` JSON envelope — there is no hardcoded `(open →
+answered)` regardless of the question's actual prior state.
+
+**Flags**:
+- `-t, --topic <PATTERN>`: topic pattern; must resolve to exactly one topic.
+- `-i, --id <ID>`: exact question id (e.g. `Q-001`).
+- `--replace`: overwrite an existing answer entirely (mutually exclusive with `--add`/`--dismiss`/`--clear`).
+- `--add`: append to an existing answer (mutually exclusive with `--replace`/`--dismiss`/`--clear`).
+- `--dismiss`: dismiss the question, PI tombstone (mutually exclusive with `--replace`/`--add`/`--clear`).
+- `--clear`: clear the dismissal tombstone if present, else the answer (mutually exclusive with the other three).
+- `[TEXT]`: answer/reason text; required unless `--dismiss`/`--clear`; forbidden with `--clear`.
+
+**Exit codes**:
+- 0: mutation applied.
+- 2 (argument parser): two mode flags passed together (`--replace` +
+  `--add`, etc.) — clap's `ArgGroup` rejects this before the handler
+  runs (usage error, not an `UmbodError` variant).
+- 4 (`E_NOTFOUND`): `-t` pattern matches no topic, or `-i` names a
+  question id absent from `QUESTIONS.md`.
+- 7 (`E_REFUSED`): `-t` pattern is ambiguous (matches more than one
+  topic; every candidate listed); question already answered (fill
+  mode; hint names `--replace`/`--add`); `--replace` with no existing
+  answer to replace; question already dismissed (`--dismiss`); nothing
+  to clear (`--clear`); or HEAD is not on the PI working branch.
+- 8 (`E_ARGUMENT`): `TEXT` missing outside `--dismiss`/`--clear`, or
+  supplied alongside `--clear` — pure arg-shape checks run before any
+  I/O.
+- 2 (`E_SCHEMA`): `QUESTIONS.md` is malformed (missing `*answer:*`
+  line, duplicate id, …). Run `umbod validate <t>` then `umbod repair
+  <t>`.
+- 6 (`E_IO`): I/O failure writing `QUESTIONS.md`.
+
+**Examples**:
+
+    $ umbod answer -t demo-topic -i Q-001 "1 nM to 10 µM, log-spaced"
+    ✓ answer Q-001 in demo-topic: open → answered
+
+    $ umbod answer -t demo-topic -i Q-001 "correction: 0.5 nM lower bound" --replace
+    ✓ replace Q-001 in demo-topic: answered → answered
+
+    $ umbod answer -t demo-topic -i Q-001 "note: verified in cycle 2" --add
+    ✓ append Q-001 in demo-topic: answered → answered
+
+    $ umbod answer -t demo-topic -i Q-003 --dismiss
+    ✓ dismiss Q-003 in demo-topic: open → dismissed
+
+    $ umbod answer -t demo-topic -i Q-003 --clear
+    ✓ clear Q-003 in demo-topic: dismissed → open
+
+    $ umbod answer -t demo -i Q-001 "x"
+    umbod: error[E_REFUSED]: `demo` matches ["demo-topic", "demo-topic-two"] — ambiguous, use an exact slug
+
+**See also**: `../../../references/folder-spec.md` §6 (QUESTIONS format,
+`*dismissed:*` tombstone), `umbod questions` (above, the read-only
+dashboard), `umbod ask --revise`/`--withdraw` (the agent-side
+self-correction counterpart).
 
 ---
 
@@ -1148,80 +1280,154 @@ next `begin-cycle` will reuse the same NNN.
 
 ## 8. LLM signaling
 
-### `umbod ask` — ask a question
+### `umbod ask` — create, revise, or withdraw a question
 
 **Audience**: LLM
 
-**Synopsis**: `umbod ask <topic> "<question>" [--hard]`
+**Synopsis**:
 
-**Behavior**: Atomic append to `QUESTIONS.md` with an auto-incremented
-`Q-NNN` ID. Writes the `*asked: cycle-NNN*` line, a
-`*priority: <soft|hard>*` line, and an empty `*answer:*` block per the
-schema. The LLM never hand-edits `QUESTIONS.md` — that makes the
-auto-increment race-prone and breaks the open-iff-empty detector.
+    # create (default)
+    umbod ask [-t <topic-pattern>] "<question>" [--hard | --priority hard|soft]
+    # revise (agent edits its own open question in place)
+    umbod ask [-t <topic-pattern>] --revise -i <Q-NNN> ["<new prompt>"] [--priority hard|soft]
+    # withdraw (agent retracts its own open question)
+    umbod ask [-t <topic-pattern>] --withdraw -i <Q-NNN> ["<reason>"]
 
-**Default is soft**. Without flags, `umbod ask` records the question
-with `*priority: soft*`: the question is logged for PI review without
-halting the cycle. The topic stays `active`, surfacing the open
-question in `umbod questions` while the LLM continues
-producing the work it can complete without the answer. Use this shape
-when the question is steering — "I'd like guidance, but I have
-non-blocking work to do meanwhile."
+**Behavior**: Three modes, dispatched on `--revise`/`--withdraw`:
 
-**`--hard` opts back into the legacy blocking semantic**. With
-`--hard` the question is recorded with `*priority: hard*` and the topic
-becomes **derived-blocked**: the next `umbod next` excludes it from
-selection (reason `` blocked: N open hard question(s) ``), and `umbod
-show` / `umbod questions` render it with the `blocked` accent and
-label. Use this when the cycle genuinely cannot proceed without the
-answer — the same situation `--outcome blocked-on-questions` covers at
-end-of-cycle.
+**Create (default, neither flag set)**: atomic append to `QUESTIONS.md`
+with an auto-incremented `Q-NNN` ID. Writes the `*asked: cycle-NNN*`
+line, a `*priority: <soft|hard>*` line, and an empty `*answer:*` block
+per the schema. `TEXT` is required. `-i/--id` is rejected in this mode
+(clap: `-i` `requires` one of `--revise`/`--withdraw`). The LLM never
+hand-edits `QUESTIONS.md` in any mode — that makes the auto-increment
+race-prone and breaks the open-iff-empty detector.
 
-**Blocked-ness is never persisted**, and this is by design, not an
-oversight. `STATUS.md`'s `state:` field stays whatever it was
-(`active` or `pi-reviewed`) — nothing writes `state: blocked` any
-more. Every consumer (`umbod next`'s eligibility check, `umbod show`,
-`umbod questions`) instead *derives* blocked-ness at read/evaluation
-time from a single shared count, `count_open_hard_questions`, applied
-directly to the live `QUESTIONS.md`. This keeps the derivation
-symmetric in both directions: there is no PI verb that says "unblock" —
-a topic stops being derived-blocked the instant its last open hard
-question is answered, because the very next evaluation of that same
-count sees zero. `umbod ask` writes content; every reader derives the
-blocked overlay from it independently, on demand.
+Default priority is **soft**: the question is logged for PI review
+without halting the cycle — the topic stays `active`/`pi-reviewed`,
+surfacing the open question in `umbod questions` while the LLM
+continues producing the work it can complete without the answer.
+`--hard` (shorthand for `--priority hard`) opts into the blocking
+semantic: the topic becomes **derived-blocked** — the next `umbod next`
+excludes it from selection (reason `` blocked: N open hard
+question(s) ``), and `umbod show`/`umbod questions` render it with the
+`blocked` accent. Use this when the cycle genuinely cannot proceed
+without the answer — the same situation `--outcome
+blocked-on-questions` covers at end-of-cycle.
 
-The derivation counts only **hard** open questions: soft open
-questions never contribute to `blocked: N open hard question(s)` and
-never gate selection. A topic with one hard + one soft open Q becomes
-selectable again the moment the hard one is answered, leaving the soft
-Q open for continued discussion.
+**Blocked-ness is never persisted.** `STATUS.md`'s `state:` field stays
+whatever it was; nothing writes `state: blocked` any more. Every
+consumer (`umbod next`'s eligibility check, `umbod show`, `umbod
+questions`) instead *derives* it at read/evaluation time from
+`count_open_hard_questions` applied to the live `QUESTIONS.md` — a
+topic stops being derived-blocked the instant its last open hard
+question is answered, dismissed, or withdrawn; there is no PI "unblock"
+verb. Soft open questions never contribute to the derived count.
 
-**Backward compatibility**. A `QUESTIONS.md` authored before the
+**Revise (`--revise -i <Q-NNN>`)**: edits the prompt and/or priority of
+an existing question the agent asked, in place — no new Q-ID, no
+history entry, the section is rewritten. `TEXT` (if given) replaces the
+prompt; `--priority` (if given) replaces the priority; either, both, or
+neither may be supplied (`--revise` with no `TEXT`/`--priority` is a
+no-op that still succeeds, reporting `detail: "no change"`). Refused on
+a question that is not currently `open` (`E_REFUSED`) — revising an
+answered or dismissed record would retroactively rewrite a settled
+question. Use this for the agent's own self-correction path when new
+information changes what it should have asked, without minting a
+duplicate Q-ID.
+
+**Withdraw (`--withdraw -i <Q-NNN>`)**: the agent's own retraction of a
+question it asked, distinct from the PI's `umbod answer --dismiss`. `TEXT`
+(if given) is the withdrawal reason; omitted, it auto-fills `"Question
+was withdrawn by the agent on <date>. Last cycle prior to withdrawal
+was: cycle-NNN"` (or `(none)`). Writes the same `*dismissed:*` tombstone
+`umbod answer --dismiss` writes, but with actor `agent` instead of `PI`
+(`../../../references/folder-spec.md` §6) — the tombstone's signature
+suffix is how a reader tells a PI dismissal apart from an agent
+withdrawal. Refused on a question that is not currently `open`
+(`E_REFUSED`) — an agent withdraws its own still-open question, it does
+not override an already-answered or already-dismissed record. No
+branch gate: unlike every PI-signaling command, `--withdraw` (and every
+other `ask` mode) runs mid-cycle on `topic/<slug>`, not the PI working
+branch.
+
+**`-t/--topic` is optional in every mode.** Omit it to infer the topic
+from a `topic/<slug>` HEAD checkout — the common case mid-cycle, where
+the agent is already on its own topic branch. Inference never guesses:
+a HEAD that is not on a `topic/*` branch is a hard error (`E_ARGUMENT`)
+demanding `-t` explicitly; it never silently falls back to some other
+topic. When `-t` is given, it resolves as a pattern (exact slug, glob,
+or substring) via the same matcher `umbod answer` uses — a match on
+more than one topic is refused (`E_ARGUMENT`, not `E_REFUSED` — a
+difference from `umbod answer`'s ambiguous-pattern refusal, which is
+`E_REFUSED`) listing every candidate.
+
+**Backward compatibility**: a `QUESTIONS.md` authored before the
 priority field existed is parsed as all-hard, so the original blocking
-semantic is preserved verbatim on upgrade. Unknown `*priority:*`
-labels fall back to `hard` so a typo cannot silently demote a blocking
+semantic is preserved verbatim on upgrade. Unknown `*priority:*` labels
+also fall back to `hard` so a typo cannot silently demote a blocking
 question.
 
+**Retired**: the old positional form `umbod ask <topic> "<question>"`
+no longer exists — `<topic>` is not a positional argument on the
+current CLI; there is exactly one positional slot (`TEXT`). Typing the
+old two-argument form errors outright (`unexpected argument`, clap
+usage error, exit 2), since a second positional has nowhere to bind.
+**The one-argument mistake is the dangerous case**: `umbod ask <topic>`
+with no `-t` and no quoted question binds `<topic>` to `TEXT` instead —
+it does not error, it silently mints a real question whose prompt is
+the topic slug, against whatever topic HEAD infers to. Always pass
+`-t/--topic <topic>` explicitly (or rely on HEAD inference and pass
+only the quoted question text).
+
 **Flags**:
-- `--hard`: mark the question cycle-blocking (`*priority: hard*`).
-  Without this flag the question is recorded as soft.
+- `-t, --topic <PATTERN>`: topic slug or pattern; omit to infer from a `topic/<slug>` HEAD checkout.
+- `-i, --id <Q-NNN>`: target an existing question; required by `--revise`/`--withdraw`, rejected in create mode.
+- `--hard`: shorthand for `--priority hard` on create; invalid with `--withdraw`.
+- `--revise`: revise mode (requires `-i`); mutually exclusive with `--withdraw`.
+- `--withdraw`: withdraw mode (requires `-i`); mutually exclusive with `--revise`.
+- `--priority <hard|soft>`: explicit priority for create/`--revise`; invalid with `--withdraw`.
+- `[TEXT]`: question text (create, required), revised prompt (`--revise`, optional), or withdrawal reason (`--withdraw`, optional — auto-fills when omitted).
 
 **Exit codes**:
-- 0: question recorded.
-- 3 (`E_CONFLICT`): two writers raced and the second was rejected.
-- 4 (`E_NOTFOUND`): topic not found.
+- 0: question created, revised, or withdrawn.
+- 4 (`E_NOTFOUND`): `-t` pattern matches no topic; or `-i` names a
+  question id absent from `QUESTIONS.md`; or HEAD is inferred to a
+  `topic/<slug>` branch whose `<slug>` no longer exists under
+  `__threads__/`.
+- 7 (`E_REFUSED`): `--revise`/`--withdraw` target is not currently
+  `open` (message names the current status).
+- 8 (`E_ARGUMENT`): `-t` pattern is ambiguous (every candidate listed);
+  or `-t` omitted and HEAD is not on a `topic/<slug>` branch.
+- 2 (argument parser): `-i` without `--revise`/`--withdraw`; `--hard`
+  or `--priority` combined with `--withdraw`; both `--revise` and
+  `--withdraw` set; or `TEXT` missing in create mode — clap rejects all
+  of these before the handler runs (usage error, not an `UmbodError`
+  variant).
 
 **Examples**:
 
-    $ umbod ask crp-structure-function "Concentration range for the binding assay?"
-    ✓ ask: Q-004 (soft) appended to topic `crp-structure-function`.
+    $ umbod ask -t crp-structure-function "Concentration range for the binding assay?"
+    ✓ ask topic crp-structure-function: Q-004 (soft) appended
 
-    $ umbod ask crp-structure-function "Is the disulfide pattern even correct?" --hard
-    ✓ ask: Q-005 (hard) appended to topic `crp-structure-function`.
+    $ umbod ask -t crp-structure-function "Is the disulfide pattern even correct?" --hard
+    ✓ ask topic crp-structure-function: Q-005 (hard) appended
 
-**See also**: `../../../references/folder-spec.md` §6 (QUESTIONS format), `../../../references/cycle-protocol.md`
-§5 (decide-step usage), `../../../references/honesty-contract.md` §6 (operational test for
-soft vs hard).
+    $ umbod ask "another soft question mid-cycle"
+    ✓ ask topic crp-structure-function: Q-006 (soft) appended
+
+    $ umbod ask -t crp-structure-function --revise -i Q-005 "Revised: does the disulfide pattern match the canonical knot motif?"
+    ✓ ask topic crp-structure-function: revise question Q-005: revised: prompt
+
+    $ umbod ask -t crp-structure-function --withdraw -i Q-005
+    ✓ ask topic crp-structure-function: withdraw question Q-005: dismissed by agent: Question was withdrawn by the agent on 2026-08-12. Last cycle prior to withdrawal was: cycle-004
+
+**See also**: `../../../references/folder-spec.md` §6 (QUESTIONS
+format, including the `*dismissed:*` tombstone written by `--withdraw`),
+`../../../references/cycle-protocol.md` §5 (decide-step usage),
+`../../../references/honesty-contract.md` §6 (operational test for soft
+vs hard), `umbod answer` (above, the PI-facing mutation verb and the
+`--dismiss` counterpart to `--withdraw`).
 
 ### `umbod inbox-ack` — acknowledge consumed INBOX items
 
