@@ -100,3 +100,14 @@ fn e2e_04_scope_discipline() {
 fn e2e_05_phantom_dirty_gate() {
     run_scenario("05_phantom_dirty_gate.sh");
 }
+
+/// PI+agent `answer`/`ask --revise` session, added by the v0.8.0
+/// questions-CRUD campaign: crosses the same PI-on-main /
+/// agent-on-topic-branch process boundary `02_full_cycle.sh` exercises
+/// for begin-cycle/finish-cycle, but for the question mutation verbs
+/// (`umbod answer`'s fill/dismiss/clear modes and `umbod ask --revise`)
+/// that no in-process test can reach across a real branch switch.
+#[test]
+fn e2e_06_questions_answer_dismiss() {
+    run_scenario("06_questions_answer_dismiss.sh");
+}
