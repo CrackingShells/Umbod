@@ -25,7 +25,7 @@ graph TD
     questions_surface[Questions read-only + answer verb]:::done
     ask_crud[Ask CRUD: revise/withdraw/priority]:::done
     ripple_integrity[Ripple integrity: status + stall-brake]:::done
-    close_out[Close-out: e2e + docs]:::planned
+    close_out[Close-out: e2e + docs]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -39,7 +39,7 @@ graph TD
 | `questions_surface.md` | 📄 Leaf Task | ✅ Done |
 | `ask_crud.md` | 📄 Leaf Task | ✅ Done |
 | `ripple_integrity.md` | 📄 Leaf Task | ✅ Done |
-| `close_out/` | 📁 Directory | ⬜ Planned |
+| `close_out/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

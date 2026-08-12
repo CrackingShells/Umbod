@@ -19,7 +19,7 @@ Prove the whole surface end-to-end across the process boundary and realign every
 ```mermaid
 graph TD
     e2e_session[E2E: PI+agent answer/dismiss session]:::done
-    docs_realignment[Docs realignment]:::inprogress
+    docs_realignment[Docs realignment]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -31,7 +31,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `e2e_session.md` | 📄 Leaf Task | ✅ Done |
-| `docs_realignment.md` | 📄 Leaf Task | 🔄 In Progress |
+| `docs_realignment.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

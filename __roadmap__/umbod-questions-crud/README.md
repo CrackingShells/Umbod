@@ -28,7 +28,7 @@ Ship `umbod` v0.8.0: questions CRUD + combinable filtering + accurate transition
 graph TD
     model_rebuild[Model rebuild: dismissal + apply_mutation]:::done
     resolution_helpers[Resolution helpers: matcher + topic-from-HEAD]:::done
-    commands[Commands: CLI surface]:::planned
+    commands[Commands: CLI surface]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -41,7 +41,7 @@ graph TD
 |:-----|:-----|:-------|
 | `model_rebuild.md` | 📄 Leaf Task | ✅ Done |
 | `resolution_helpers.md` | 📄 Leaf Task | ✅ Done |
-| `commands/` | 📁 Directory | ⬜ Planned |
+| `commands/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
