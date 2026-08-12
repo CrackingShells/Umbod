@@ -140,17 +140,24 @@ useful step a thing I can do, or a thing I need a decision on?" Then
 choose the right shape:
 
 - **"Decision pending, but I can still produce useful work"** → `umbod
-  ask <topic> "..."` (soft; default). The question is recorded for PI
+  ask -t <topic> "..."` (soft; default). The question is recorded for PI
   steering, the topic stays `active`, and the cycle continues on the
   branches that don't depend on the answer. This is the dominant
   shape: most steering questions do not justify halting the entire
   topic.
-- **"I cannot proceed without an answer"** → `umbod ask <topic> "..."
+- **"I cannot proceed without an answer"** → `umbod ask -t <topic> "..."
   --hard` (or end the cycle with `umbod finish-cycle --outcome
   blocked-on-questions`, or `--outcome escalated` for a higher-level
   problem). Hard ask does not flip any STATUS field — it makes `umbod
   next` exclude the topic from selection (a derived check on open hard
   questions, `folder-spec.md` §5) until the PI answers.
+- **"That question I asked is now stale or wrong"** → `umbod ask -t
+  <topic> --revise -i <Q-NNN> "..."` to correct the prompt/priority in
+  place, or `--withdraw -i <Q-NNN>` to retract it outright. Both are
+  open-only (refused on an answered/dismissed question) and agent-side
+  — no PI branch gate. This is the self-correction counterpart to the
+  PI's own `umbod answer --dismiss`, which the PI uses on a question it
+  judges moot (`../scripts/umbod/docs/cli.md` "umbod answer").
 
 Picking the wrong shape is itself a failure mode: filing every
 question as `--hard` halts cycles unnecessarily and trains the PI to

@@ -97,7 +97,8 @@ never by hand. Once sealed, all three files are immutable.
 
 ## 2. I have a question for the PI
 
-Two shapes. Default soft (cycle keeps going); `--hard` only when the cycle
+Two shapes to create one, plus two to self-correct one you already
+asked. Default soft (cycle keeps going); `--hard` only when the cycle
 genuinely cannot proceed without an answer. **Never bury steering questions
 in a report body** — the PI's question dashboard goes empty if you do, and
 the PI has to hunt the report to find what needs review. See
@@ -107,17 +108,18 @@ the PI has to hunt the report to find what needs review. See
 # Soft default: record a steering question without halting the cycle.
 # The topic stays `active`; the question shows in `umbod questions`
 # dashboard. Use this when you can keep producing
-# useful work meanwhile.
-umbod ask <slug> "Concentration range for the binding assay?"
-# → ✓ ask: Q-004 (soft) appended to topic `<slug>`.
+# useful work meanwhile. -t is optional — omit it and it infers the
+# topic from your topic/<slug> HEAD checkout (the mid-cycle default).
+umbod ask -t <slug> "Concentration range for the binding assay?"
+# → ✓ ask topic <slug>: Q-004 (soft) appended
 
 # Hard: cycle-blocking in effect, though never in STATUS. Records the
 # question, and `umbod next` will exclude the topic next time — the
 # eligibility predicate derives the exclusion from the count of open
 # hard Qs; it never writes a `blocked` state. Pair with --outcome
 # blocked-on-questions at end-of-cycle.
-umbod ask <slug> "Is the disulfide pattern even correct?" --hard
-# → ✓ ask: Q-005 (hard) appended to topic `<slug>`.
+umbod ask -t <slug> "Is the disulfide pattern even correct?" --hard
+# → ✓ ask topic <slug>: Q-005 (hard) appended
 ```
 
 The "blocked" exclusion reason is **derived**, not a STATUS field:
@@ -126,6 +128,32 @@ The "blocked" exclusion reason is **derived**, not a STATUS field:
 STATUS.md's persisted `state` never becomes `blocked` — nothing in the
 current CLI writes that variant — so do not expect to see it there or
 write it yourself; the derived overlay is selection- and display-only.
+
+**Self-correction**: realized mid-cycle that a question you asked is
+stale, wrong, or moot? Don't hand-edit `QUESTIONS.md` — use the
+matching `ask` mode instead. Both are open-only (refused if the target
+question is already answered or dismissed) and agent-side — no PI
+branch gate, since you're already running these on `topic/<slug>`.
+
+```bash
+# Revise: edit the prompt and/or priority of your own open question in
+# place. Either TEXT or --priority (or both) may be given; omitting
+# both is a harmless no-op.
+umbod ask -t <slug> --revise -i Q-005 "Revised: does the disulfide pattern match the canonical knot motif?"
+# → ✓ ask topic <slug>: revise question Q-005: revised: prompt
+
+# Withdraw: retract your own open question outright. TEXT is an
+# optional reason (auto-fills when omitted). Writes the same
+# *dismissed:* tombstone the PI's `umbod answer --dismiss` writes, but
+# signed `agent` instead of `PI` (folder-spec.md §6).
+umbod ask -t <slug> --withdraw -i Q-005
+# → ✓ ask topic <slug>: withdraw question Q-005: dismissed by agent: ...
+```
+
+The PI's counterpart to withdraw is `umbod answer --dismiss` (§7 below)
+— the PI dismisses a question it judges moot, whether open, answered,
+or (via `--clear` first) previously dismissed. `--withdraw` here is
+scoped to the agent's own still-open questions only.
 
 ## 3. I am consuming PI signals (INBOX-ack)
 
@@ -272,7 +300,8 @@ canonical detail see `../scripts/umbod/docs/cli.md`.
 | `umbod inbox <slug> --append "..."` | PI | Atomic append to INBOX.md. |
 | `umbod status` | PI | Per-topic dashboard ("morning-coffee command"). |
 | `umbod show <slug>` | Shared | Full topic detail (state, last cycle, open Qs, branch, recent commits). The agent reads this during the manifest step (§1); the PI reads it during review. |
-| `umbod questions` | Shared | Cross-topic question dashboard and in-place answer writer. Bare invocation shows the digest (per-topic open Qs + next_decision). Any read flag switches to a filtered flat table. Write mode: `--topic <t> --id <Q-NNN> --answer "..."` writes the answer atomically (auto-signs `— PI, <date>`); `--overwrite` replaces; `--append` adds a line below. |
+| `umbod questions` | Shared | Cross-topic question dashboard, read-only. Bare invocation shows the digest (per-topic open Qs + next_decision). Any of `-t`/`-i`/`--status`/`--show` switches to a filtered flat table; `--full` renders reading cards. |
+| `umbod answer -t <t> -i <Q-NNN> "..."` | PI | Writes the answer atomically (auto-signs `— PI, <date>`); `--replace` overwrites, `--add` appends a line below. `--dismiss` writes a tombstone (reason optional, auto-fills); `--clear` removes it (or the answer) again. The PI-facing counterpart to the agent's `umbod ask --revise`/`--withdraw`. |
 | `umbod validate [--fix]` | PI | Sanity-check or repair every topic. |
 | `umbod repair <slug>` | PI | Repair one topic's STATUS frontmatter. |
 | `umbod log <slug> [--cycle N]` | Shared | Render a cycle's WORKLOG/HANDOFF without filesystem nav. |
