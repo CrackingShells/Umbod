@@ -16,8 +16,8 @@ use umbod::cycles::{
 use umbod::topics::{enumerate_topics, Topic};
 use umbod::validate::{
     check_cycle_immutability, check_intent_present, check_intent_write_protection,
-    check_orphan_cycles, check_pi_files_present, check_questions_format, check_status_schema,
-    ViolationCode,
+    check_orphan_cycles, check_pi_files_present, check_question_strike_drift,
+    check_questions_format, check_status_schema, ViolationCode,
 };
 
 // --- fixtures ---------------------------------------------------------------
@@ -161,6 +161,80 @@ fn validate_checks_questions_flags_duplicate_q_id() {
     .unwrap();
     let v = check_questions_format(&topic).expect_err("dup id must fail");
     assert_eq!(v[0].code, ViolationCode::QuestionsMalformed);
+}
+
+// --- check_question_strike_drift (ripple-integrity, D6/D13) -----------------
+
+#[test]
+fn validate_checks_strike_drift_passes_on_consistent_file() {
+    let dir = tempdir().unwrap();
+    let topic = scaffold_topic(dir.path(), "alpha");
+    fs::write(
+        &topic.questions_path,
+        "# Questions\n\n\
+         ## Q-001 open, no strike, no tombstone?\n*answer:*\n\n\
+         ## Q-002 ~~struck AND tombstoned?~~\n\
+         *dismissed: moot \u{2014} PI, 2026-06-01*\n*answer:*\n\n",
+    )
+    .unwrap();
+    assert!(check_question_strike_drift(&topic).is_ok());
+}
+
+#[test]
+fn validate_checks_strike_drift_flags_strike_without_tombstone() {
+    let dir = tempdir().unwrap();
+    let topic = scaffold_topic(dir.path(), "alpha");
+    fs::write(
+        &topic.questions_path,
+        "# Questions\n\n## Q-001 ~~is this struck?~~\n*answer:*\n\n",
+    )
+    .unwrap();
+    let v = check_question_strike_drift(&topic).expect_err("struck header with no tombstone must flag");
+    assert_eq!(v.len(), 1);
+    assert_eq!(v[0].code, ViolationCode::QuestionStrikeDrift);
+    assert_eq!(v[0].file, topic.questions_path);
+    assert!(v[0].message.contains("Q-001"));
+}
+
+#[test]
+fn validate_checks_strike_drift_flags_tombstone_without_strike() {
+    let dir = tempdir().unwrap();
+    let topic = scaffold_topic(dir.path(), "alpha");
+    // Hand-edited: the tombstone is present but the header was never
+    // struck — e.g. a hand-authored dismissal rather than one written
+    // through `apply_mutation`, which always writes both together.
+    fs::write(
+        &topic.questions_path,
+        "# Questions\n\n## Q-001 was this struck?\n\
+         *dismissed: moot \u{2014} PI, 2026-06-01*\n*answer:*\n\n",
+    )
+    .unwrap();
+    let v = check_question_strike_drift(&topic).expect_err("tombstone with no struck header must flag");
+    assert_eq!(v.len(), 1);
+    assert_eq!(v[0].code, ViolationCode::QuestionStrikeDrift);
+    assert!(v[0].message.contains("Q-001"));
+}
+
+#[test]
+fn validate_checks_strike_drift_does_not_flag_legit_strike_content() {
+    // A `~~inner~~` fragment that does NOT wrap the WHOLE prompt (only
+    // an outer, full-prompt `~~…~~` counts as "struck" — mirroring the
+    // parser's own `strip_outer_strike` guard) must not be flagged as
+    // drift. A whole-prompt strike with no tombstone IS the drift this
+    // check exists to catch (see the sibling test above); this pins the
+    // narrower, non-drift case so the check doesn't over-fire on any
+    // literal `~~` in a prompt.
+    let dir = tempdir().unwrap();
+    let topic = scaffold_topic(dir.path(), "alpha");
+    fs::write(
+        &topic.questions_path,
+        "# Questions\n\n## Q-001 is ~~this~~ still open?\n*answer:*\n\n",
+    )
+    .unwrap();
+    assert!(
+        check_question_strike_drift(&topic).is_ok(),
+        "an inner ~~…~~ that does not wrap the whole prompt must not be flagged",
+    );
 }
 
 // --- check_orphan_cycles ----------------------------------------------------

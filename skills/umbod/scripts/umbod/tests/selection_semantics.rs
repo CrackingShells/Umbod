@@ -71,6 +71,23 @@ fn write_open_hard_question(root: &Path, slug: &str) {
     .unwrap();
 }
 
+/// Write a *dismissed*, still-unanswered hard question to `slug`'s
+/// `QUESTIONS.md` — the same shape [`write_open_hard_question`] writes,
+/// except the question also carries a PI-signed `*dismissed:*`
+/// tombstone. `Question::is_open()` composes over `Question::status()`
+/// (dismissed > answered > open) with no special-casing needed here, so
+/// this is the "free ripple" the ripple-integrity leaf's model change is
+/// supposed to buy: a dismissed-but-unanswered hard question must NOT
+/// gate selection the way an open one does.
+fn write_dismissed_hard_question(root: &Path, slug: &str) {
+    fs::write(
+        root.join("__threads__").join(slug).join("QUESTIONS.md"),
+        "# Questions\n\n## Q-001 ~~Open hard question?~~\n\
+         *dismissed: moot \u{2014} PI, 2026-06-01*\n*answer:*\n\n",
+    )
+    .unwrap();
+}
+
 #[derive(Default)]
 struct StubClock;
 
@@ -190,4 +207,28 @@ fn selection_semantics_open_hard_question_excludes_via_umbod_next() {
         reason.contains("open hard question"),
         "exclusion reason must be derived from the open hard question, got: {reason}",
     );
+}
+
+// ---------------------------------------------------------------------------
+// (c) a dismissed-but-unanswered hard question is eligible (free ripple)
+// ---------------------------------------------------------------------------
+
+/// Independent proof that dismissing the last open hard question makes
+/// the topic `umbod next`-eligible, WITHOUT `topic_eligibility` or
+/// `count_open_hard_questions` needing any dismissal-specific code —
+/// they compose over `Question::is_open()`/`status()`, which already
+/// treats `Dismissed` as not-open. If this test ever needs a code
+/// change in `selection.rs` to pass, that is a regression in the
+/// "for free" property this leaf's model relies on.
+#[test]
+fn topic_eligibility_dismissed_hard_question_is_eligible() {
+    let dir = tempdir().unwrap();
+    make_topic(dir.path(), "was-blocked", &common::default_status("was-blocked", TopicState::Active));
+    write_dismissed_hard_question(dir.path(), "was-blocked");
+
+    let topics = enumerate_topics(dir.path()).unwrap();
+    let clock = StubClock;
+    let pick = select_next_topic(topics, &clock)
+        .expect("dismissing the sole open hard question must make the topic selectable");
+    assert_eq!(pick.slug, "was-blocked");
 }

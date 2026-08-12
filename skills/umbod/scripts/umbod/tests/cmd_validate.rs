@@ -339,3 +339,47 @@ fn cmd_repair_json_mode_returns_action_list() {
     let actions = parsed["actions"].as_array().unwrap();
     assert!(!actions.is_empty(), "expected at least one action");
 }
+
+/// Ripple-integrity leaf (D6/D13): `question-strike-drift` is
+/// detection-only — `plan_repair` must never route it to an action, so
+/// `umbod repair --confirm` leaves a strike/tombstone mismatch
+/// byte-for-byte untouched even when live-applying every OTHER pending
+/// fix. This is the repair-side half of "detection-only, no auto-fix
+/// arm"; `validate_checks.rs` pins the detection itself.
+#[test]
+fn cmd_repair_confirm_leaves_strike_drift_byte_identical() {
+    if !common::git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let _repo = init_repo(dir.path());
+    make_clean_topic(dir.path(), "drifted");
+    let topic_dir = dir.path().join("__threads__").join("drifted");
+    let questions_path = topic_dir.join("QUESTIONS.md");
+    let drifted_content = "# Questions\n\n## Q-001 ~~is this struck?~~\n*answer:*\n\n";
+    fs::write(&questions_path, drifted_content).unwrap();
+    // Also delete INTENT.md so the SAME repair --confirm call has a
+    // real, auto-fixable action to apply alongside the no-op — proving
+    // the skip is deliberate, not just "nothing ran".
+    fs::remove_file(topic_dir.join("INTENT.md")).unwrap();
+
+    let before = fs::read(&questions_path).unwrap();
+    let out = run_repair_str(dir.path(), "drifted", true, false);
+
+    assert!(
+        out.contains("repaired") || out.contains("fixed"),
+        "INTENT.md placeholder must still be applied: {out}",
+    );
+    assert!(
+        !out.contains("question-strike-drift"),
+        "question-strike-drift must never appear as an applied action: {out}",
+    );
+
+    let after = fs::read(&questions_path).unwrap();
+    assert_eq!(
+        before, after,
+        "QUESTIONS.md must be byte-identical after `repair --confirm` — \
+         strike/tombstone drift is detection-only",
+    );
+}

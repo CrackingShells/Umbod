@@ -121,6 +121,12 @@ pub enum ViolationCode {
     /// branch would silently overwrite the brief and corrupt the
     /// resolution-shaped signal trail.
     IntentWriteOnTopic,
+    /// A question's `~~…~~` header strike and its `*dismissed:*`
+    /// tombstone disagree: either the header is struck with no
+    /// tombstone underneath, or a tombstone is present with no struck
+    /// header. Detection-only — see [`check_question_strike_drift`];
+    /// `fix_violations` never rewrites QUESTIONS.md semantic content.
+    QuestionStrikeDrift,
 }
 
 impl ViolationCode {
@@ -136,6 +142,7 @@ impl ViolationCode {
             Self::IntentMissing => "intent-missing",
             Self::TaggedCycleStaged => "tagged-cycle-staged",
             Self::IntentWriteOnTopic => "intent-write-on-topic",
+            Self::QuestionStrikeDrift => "question-strike-drift",
         }
     }
 }
@@ -231,6 +238,120 @@ pub fn check_questions_format(topic: &Topic) -> Result<(), Vec<Violation>> {
             ViolationCode::QuestionsMalformed,
             err.to_string(),
         )]),
+    }
+}
+
+/// `true` iff `prompt` (already trimmed) is wrapped in an outer
+/// `~~…~~` strike. Mirrors the `len >= 4` guard the parser's own
+/// `strip_outer_strike` uses, so a bare `~~` is never treated as an
+/// empty struck wrap.
+fn is_struck(prompt: &str) -> bool {
+    prompt.len() >= 4 && prompt.starts_with("~~") && prompt.ends_with("~~")
+}
+
+/// Re-scan `raw` for `## Q-NNN <prompt>` header lines and return each
+/// question's canonical ID paired with whether its RAW (pre-strip)
+/// header prompt was struck.
+///
+/// This exists only because the strict parser ([`questions::parse_questions`])
+/// strips the strike whenever a tombstone is present, so a
+/// tombstone-with-no-strike drift is invisible on the parsed
+/// [`questions::Question`] — this function re-reads the header text
+/// directly to recover it. Lines that do not match the header shape are
+/// skipped (malformed input is [`check_questions_format`]'s job, not
+/// this one's).
+fn raw_question_headers(raw: &str) -> Vec<(String, bool)> {
+    // Mirrors the H2 token shape in `questions::parse_questions` (`##`
+    // then `Q-<digits>` then the rest of the line as prompt).
+    let header = regex::Regex::new(r"^##\s+Q-(\d+)\s*(.*)$").expect("header regex compiles");
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let Some(caps) = header.captures(line) else {
+            continue;
+        };
+        let Some(rank_str) = caps.get(1) else { continue };
+        let Ok(rank) = rank_str.as_str().parse::<u32>() else {
+            continue;
+        };
+        let prompt_raw = caps.get(2).map(|m| m.as_str().trim()).unwrap_or("");
+        out.push((questions::format_q_id(rank), is_struck(prompt_raw)));
+    }
+    out
+}
+
+/// Detect drift between a question's `~~…~~` header strike and its
+/// `*dismissed:*` tombstone for `topic` (ripple-integrity leaf, D6/D13).
+///
+/// Two drift shapes, both surfaced as [`ViolationCode::QuestionStrikeDrift`]:
+/// - a struck header (`## Q-NNN ~~prompt~~`) with NO tombstone
+///   underneath — detectable straight off the parsed model: the parser
+///   only strips the strike when `dismissed.is_some()`
+///   (`questions::parse_questions_str`), so an un-stripped `~~…~~`
+///   prompt on a non-dismissed question IS this drift, by construction;
+/// - a tombstone with NO struck header — invisible on the parsed model
+///   (the strike is stripped away on read whenever it matches a
+///   tombstone), so [`raw_question_headers`] re-scans the file text.
+///
+/// Detection-only: [`fix_violations`] never rewrites QUESTIONS.md
+/// semantic content (the standing "QUESTIONS content is never
+/// auto-rewritten" policy — see [`fix_violations`]'s doc comment), so
+/// this check has no corresponding auto-fix arm; `--fix` always routes
+/// this code to `fixes_skipped`.
+///
+/// A `QUESTIONS.md` that fails strict parsing is not re-diagnosed here
+/// — [`check_questions_format`] already reports that failure, and both
+/// re-reads below fail closed (`Ok(())`, no violations) rather than
+/// double-reporting a parse error under a second code.
+///
+/// # Errors
+///
+/// Returns `Err(Vec<Violation>)` with one entry per drifted question.
+pub fn check_question_strike_drift(topic: &Topic) -> Result<(), Vec<Violation>> {
+    let Ok(qs) = questions::parse_questions(&topic.questions_path) else {
+        return Ok(());
+    };
+    let Ok(raw) = fs::read_to_string(&topic.questions_path) else {
+        return Ok(());
+    };
+
+    let mut violations = Vec::new();
+
+    // Direction 1: struck prompt, no tombstone.
+    for q in &qs {
+        if q.dismissed.is_none() && is_struck(&q.prompt) {
+            violations.push(Violation::whole_file(
+                topic.questions_path.clone(),
+                ViolationCode::QuestionStrikeDrift,
+                format!(
+                    "{}: prompt is struck (`~~…~~`) but has no `*dismissed:*` tombstone",
+                    q.id
+                ),
+            ));
+        }
+    }
+
+    // Direction 2: tombstone, no struck header.
+    let dismissed_ids: std::collections::HashSet<&str> = qs
+        .iter()
+        .filter(|q| q.dismissed.is_some())
+        .map(|q| q.id.as_str())
+        .collect();
+    for (id, struck) in raw_question_headers(&raw) {
+        if dismissed_ids.contains(id.as_str()) && !struck {
+            violations.push(Violation::whole_file(
+                topic.questions_path.clone(),
+                ViolationCode::QuestionStrikeDrift,
+                format!(
+                    "{id}: has a `*dismissed:*` tombstone but its header is not struck (`~~…~~`)"
+                ),
+            ));
+        }
+    }
+
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(violations)
     }
 }
 
@@ -671,11 +792,12 @@ pub type ValidateResult<T> = std::result::Result<T, ValidateError>;
 /// report's `violations` vec when more than one fails):
 /// 1. [`check_status_schema`]
 /// 2. [`check_questions_format`]
-/// 3. [`check_intent_present`]
-/// 4. [`check_pi_files_present`]
-/// 5. [`check_cycle_immutability`]
-/// 6. [`check_staged_paths_against_tagged_cycles`]
-/// 7. [`check_intent_write_protection`]
+/// 3. [`check_question_strike_drift`]
+/// 4. [`check_intent_present`]
+/// 5. [`check_pi_files_present`]
+/// 6. [`check_cycle_immutability`]
+/// 7. [`check_staged_paths_against_tagged_cycles`]
+/// 8. [`check_intent_write_protection`]
 ///
 /// `project_root` is the path that contains `__threads__/`. The git
 /// repository handle `repo` is opened once by [`validate_project`] and
@@ -711,6 +833,7 @@ pub fn validate_topic(
 
     run(check_status_schema(topic), &mut checks_run);
     run(check_questions_format(topic), &mut checks_run);
+    run(check_question_strike_drift(topic), &mut checks_run);
     run(check_intent_present(topic), &mut checks_run);
     run(check_pi_files_present(topic), &mut checks_run);
     run(check_cycle_immutability(topic, repo), &mut checks_run);
@@ -1029,6 +1152,13 @@ pub fn fix_violations(
                         "INTENT.md is PI-write-only; unstage and mutate via \
                          `umbod ack` on main, or escalate via `umbod ask`"
                             .to_owned(),
+                }),
+                ViolationCode::QuestionStrikeDrift => skipped.push(FixSkipped {
+                    file: v.file.clone(),
+                    code: v.code,
+                    reason: "QUESTIONS semantic content is never auto-rewritten; fix the \
+                             strike or the tombstone by hand"
+                        .to_owned(),
                 }),
             }
         }

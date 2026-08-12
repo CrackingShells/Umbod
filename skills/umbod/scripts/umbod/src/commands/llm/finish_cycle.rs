@@ -1106,8 +1106,9 @@ fn apply_cadence_and_outcome(
 /// Update the persistent stall counter and return the new value.
 ///
 /// Rules (R01 §"Stall detection"):
-/// - Outcome == Open AND signal class is `Ambient` or `None` (no
-///   resolution-shaped PI signal observed since begin-cycle) → increment.
+/// - Outcome == Open AND the signal class is NOT resolution-shaped (see
+///   [`SignalClass::is_resolution_shaped`] — no PI signal observed since
+///   begin-cycle, or only an ambient one) → increment.
 /// - Otherwise → reset to zero.
 ///
 /// # Errors
@@ -1119,7 +1120,7 @@ fn update_stall_counter(
     outcome: CycleOutcome,
     signal: &SignalClass,
 ) -> std::io::Result<u32> {
-    let no_resolution = matches!(signal, SignalClass::Ambient | SignalClass::None);
+    let no_resolution = !signal.is_resolution_shaped();
     if matches!(outcome, CycleOutcome::Open) && no_resolution {
         increment_stall_counter(&topic.root)
     } else {
