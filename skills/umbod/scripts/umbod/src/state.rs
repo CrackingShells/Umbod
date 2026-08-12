@@ -880,17 +880,22 @@ fn detect_question_answered(
         .unwrap_or("");
     let live_qs = parse_questions_from_str(Path::new("<live>"), live_str).ok()?;
     let snap_qs = parse_questions_from_str(Path::new("<snapshot>"), snap_str).unwrap_or_default();
-    let snap_open: HashMap<&str, bool> = snap_qs
+    // Keyed off `answer.is_some()`, NOT `is_open()`/`status()`: under the
+    // 3-way status a dismissed-but-unanswered question has `is_open() ==
+    // false` and would otherwise fall through this loop and be reported
+    // as a fresh answer — a bare dismissal (either actor) is not an
+    // answer, and must not be resolution-shaped.
+    let snap_answered: HashMap<&str, bool> = snap_qs
         .iter()
-        .map(|q| (q.id.as_str(), q.is_open()))
+        .map(|q| (q.id.as_str(), q.answer.is_some()))
         .collect();
     for q in live_qs {
-        if q.is_open() {
+        if q.answer.is_none() {
             continue;
         }
-        // Live answer is non-empty. Open in snapshot (or absent) → fresh
-        // answer → resolution-shaped signal.
-        if snap_open.get(q.id.as_str()).copied().unwrap_or(true) {
+        // Live answer is non-empty. Unanswered in snapshot (or absent) →
+        // fresh answer → resolution-shaped signal.
+        if !snap_answered.get(q.id.as_str()).copied().unwrap_or(false) {
             return Some(q.id);
         }
     }
