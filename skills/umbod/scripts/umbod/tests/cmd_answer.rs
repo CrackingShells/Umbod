@@ -403,10 +403,12 @@ fn cmd_answer_fill_on_already_answered_refused() {
     let (_dir, root) = setup(FIX_ANSWERED);
     let err = run_answer_str(&root, "alpha", "Q-001", Some("text"), false, false, false, false, OutputMode::Human)
         .expect_err("the default fill mode on an already-answered question must refuse");
-    assert!(
-        err.to_string().contains("already has an answer"),
-        "unexpected message: {err}",
-    );
+    let msg = err.to_string();
+    assert!(msg.contains("already has an answer"), "unexpected message: {msg}");
+    // The remediation hint must name the ACTUAL `umbod answer` flags
+    // (--replace / --add), never the retired --overwrite / --append.
+    assert!(msg.contains("--replace") && msg.contains("--add"), "hint must name real flags: {msg}");
+    assert!(!msg.contains("--overwrite") && !msg.contains("--append"), "hint names retired flags: {msg}");
 }
 
 // ===========================================================================

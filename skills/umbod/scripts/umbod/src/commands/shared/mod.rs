@@ -53,7 +53,7 @@ pub fn map_questions_error(topic: &str, err: QuestionsError) -> UmbodError {
             UmbodError::IoError(format!("I/O error on {path}: {source}"))
         }
         QuestionsError::AlreadyAnswered { id, .. } => UmbodError::Refused(format!(
-            "{id} already has an answer; pass --overwrite to replace or --append to add to it"
+            "{id} already has an answer; pass --replace to replace or --add to add to it"
         )),
         QuestionsError::QuestionNotFound { path, id } => {
             UmbodError::NotFound(format!("question {id} not found in {path}"))

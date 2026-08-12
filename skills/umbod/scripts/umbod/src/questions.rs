@@ -334,7 +334,7 @@ pub enum QuestionsError {
     /// AnswerMode::FillOpen, .. }` on a question that already has an
     /// answer. The caller must pass [`AnswerMode::Overwrite`] or
     /// [`AnswerMode::Append`] explicitly.
-    #[error("{id} already has an answer in {path}; pass --overwrite to replace or --append to add to it")]
+    #[error("{id} already has an answer in {path}; pass --replace to replace or --add to add to it")]
     AlreadyAnswered {
         /// Path to the `QUESTIONS.md` file.
         path: String,
