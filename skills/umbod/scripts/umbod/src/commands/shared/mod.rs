@@ -10,13 +10,15 @@
 
 use anyhow::{Context as _, Result};
 
-use crate::cli::OutputMode;
-use crate::questions::QuestionsError;
+use crate::cli::{OutputMode, QuestionStatusArg, ShowArg};
+use crate::commands::shared::questions_view::ShowMode;
+use crate::questions::{QuestionStatus, QuestionsError};
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 
 pub mod log;
 pub mod questions;
+pub mod questions_view;
 
 /// Resolve project root for shared subcommand dispatch — mirrors
 /// `commands::pi::cwd_project_root`.
@@ -51,7 +53,7 @@ pub fn map_questions_error(topic: &str, err: QuestionsError) -> UmbodError {
             UmbodError::IoError(format!("I/O error on {path}: {source}"))
         }
         QuestionsError::AlreadyAnswered { id, .. } => UmbodError::Refused(format!(
-            "{id} already has an answer; pass --overwrite to replace or --append to add to it"
+            "{id} already has an answer; pass --replace to replace or --add to add to it"
         )),
         QuestionsError::QuestionNotFound { path, id } => {
             UmbodError::NotFound(format!("question {id} not found in {path}"))
@@ -78,24 +80,75 @@ pub fn log(topic: &str, cycle: Option<u32>, mode: OutputMode, color: &ColorConfi
     log::run_log(&root, topic, cycle, mode, color)
 }
 
-/// `umbod questions [--all | --topic X] [--open | --answered] [--full]`
-/// shim — see [`questions::run_questions`].
+/// `umbod questions [-t PATTERN] [-i PATTERN] [--status ...] [--show ...]
+/// [--full]` shim — see [`questions::run_questions`].
 ///
 /// Read-only: mutation lives in the `umbod answer` / `umbod ask` verbs
-/// (a separate leaf), not here.
+/// (a separate leaf), not here. Translates the CLI-facing
+/// [`QuestionStatusArg`]/[`ShowArg`] enums into the handler's internal
+/// [`QuestionStatus`]/[`ShowMode`] types — kept as a separate mapping
+/// step (mirrors `commands::pi::priority::priority_from_cli`) so the CLI
+/// surface and the internal representation can evolve independently.
 ///
 /// # Errors
 ///
 /// Propagates any error from [`questions::run_questions`].
 pub fn questions(
-    all: bool,
     topic: Option<&str>,
-    open: bool,
-    answered: bool,
+    id: Option<&str>,
+    status: &[QuestionStatusArg],
+    show: Option<ShowArg>,
     full: bool,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
     let root = cwd_project_root()?;
-    questions::run_questions(&root, all, topic, open, answered, full, mode, color)
+    let args = questions::QuestionsReadArgs {
+        topic_pattern: topic.map(str::to_owned),
+        id_pattern: id.map(str::to_owned),
+        status: resolve_status_filter(status),
+        show: show.map(resolve_show_mode),
+        full,
+    };
+    questions::run_questions(&root, &args, mode, color)
+}
+
+/// Translate the raw `--status` CLI values into the resolved
+/// [`QuestionStatus`] set. Empty input stays empty (the "unset" marker
+/// [`questions::QuestionsReadArgs`] uses for digest-vs-table dispatch);
+/// `All` expands to all three real statuses regardless of what else was
+/// passed alongside it.
+fn resolve_status_filter(raw: &[QuestionStatusArg]) -> Vec<QuestionStatus> {
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    if raw.contains(&QuestionStatusArg::All) {
+        return vec![
+            QuestionStatus::Open,
+            QuestionStatus::Answered,
+            QuestionStatus::Dismissed,
+        ];
+    }
+    let mut out: Vec<QuestionStatus> = raw
+        .iter()
+        .filter_map(|s| match s {
+            QuestionStatusArg::Open => Some(QuestionStatus::Open),
+            QuestionStatusArg::Answered => Some(QuestionStatus::Answered),
+            QuestionStatusArg::Dismissed => Some(QuestionStatus::Dismissed),
+            QuestionStatusArg::All => None,
+        })
+        .collect();
+    out.dedup();
+    out
+}
+
+/// Translate the CLI's [`ShowArg`] into the handler's internal
+/// [`ShowMode`]. The two enums are isomorphic but live in different
+/// modules — see [`resolve_status_filter`]'s doc for why.
+const fn resolve_show_mode(arg: ShowArg) -> ShowMode {
+    match arg {
+        ShowArg::Pair => ShowMode::Pair,
+        ShowArg::Question => ShowMode::Question,
+        ShowArg::Answer => ShowMode::Answer,
+    }
 }
