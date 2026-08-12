@@ -68,40 +68,24 @@ pub fn log(topic: &str, cycle: Option<u32>, mode: OutputMode, color: &ColorConfi
     log::run_log(&root, topic, cycle, mode, color)
 }
 
-/// `umbod questions [--all | --topic X] [--open | --answered] [--full]
-/// [--id Q-NNN --answer TEXT [--overwrite | --append]]` shim —
-/// see [`questions::run_questions`].
+/// `umbod questions [--all | --topic X] [--open | --answered] [--full]`
+/// shim — see [`questions::run_questions`].
+///
+/// Read-only: mutation lives in the `umbod answer` / `umbod ask` verbs
+/// (a separate leaf), not here.
 ///
 /// # Errors
 ///
 /// Propagates any error from [`questions::run_questions`].
-#[allow(clippy::too_many_arguments)]
 pub fn questions(
     all: bool,
     topic: Option<&str>,
     open: bool,
     answered: bool,
     full: bool,
-    id: Option<&str>,
-    answer: Option<&str>,
-    overwrite: bool,
-    append: bool,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
     let root = cwd_project_root()?;
-    questions::run_questions(
-        &root,
-        all,
-        topic,
-        open,
-        answered,
-        full,
-        id,
-        answer,
-        overwrite,
-        append,
-        mode,
-        color,
-    )
+    questions::run_questions(&root, all, topic, open, answered, full, mode, color)
 }
