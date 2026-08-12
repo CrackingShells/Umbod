@@ -3,8 +3,8 @@
 **Goal**: Split `umbod questions` into a read-only dashboard with combinable pattern filters and a `--show` pair/question/answer render axis, and add the new `umbod answer` mutation verb with all four modes and truthful transitions (plan D1, D2, D9, D10, D11, D12, D14). Merges the former read_command + answer_command leaves.
 **Pre-conditions**:
 - [ ] L1 merged: `grep -q "pub fn apply_mutation" ../../skills/umbod/scripts/umbod/src/questions.rs` and `grep -q "pub fn resolve_topic_pattern" ../../skills/umbod/scripts/umbod/src/matcher.rs` → PASS.
-- [ ] `grep -n 'transition: None' skills/umbod/scripts/umbod/src/commands/shared/questions.rs` → ≥1 match (the "messaging lies" premise still holds).
-- [ ] `grep -n "SUBCOMMANDS.len(), *22" skills/umbod/scripts/umbod/tests/help_smoke.rs` → PASS (count baseline).
+- [ ] `model_rebuild` already DELETED the old write branch (and with it the hardcoded `(open → answered)` and `transition: None`) — verified at L1 integration review: `! grep -q 'open → answered' skills/umbod/scripts/umbod/src/commands/shared/questions.rs`. So this leaf does NOT fix an existing lie; it wires the new `umbod answer` verb to report `MutationOutcome.from/to` truthfully from the start via `SummaryArgs.transition`.
+- [ ] `grep -q "SUBCOMMANDS.len()," skills/umbod/scripts/umbod/tests/help_smoke.rs` shows the baseline is 22 (Step 4 bumps to 23; model_rebuild removed write flags, not subcommands).
 **Success Gates**:
 - ⬜ [static] `src/commands/shared/questions_view.rs` exists; `run_questions_to` signature is `(root, &args, mode, color, out)`.
 - ⬜ [run] `--open`/`--answered`/`--all` exit 2 (retired); `-t/-i/--status/--show` combine; status matrix test proves each `--status` value shows exactly its own rows.

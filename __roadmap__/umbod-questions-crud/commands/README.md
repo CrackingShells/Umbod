@@ -22,9 +22,9 @@ Build the rebuilt CLI surface and close the 3-way-status ripple, on top of the L
 ## Status
 ```mermaid
 graph TD
-    questions_surface[Questions read-only + answer verb]:::planned
-    ask_crud[Ask CRUD: revise/withdraw/priority]:::planned
-    ripple_integrity[Ripple integrity: status + stall-brake]:::planned
+    questions_surface[Questions read-only + answer verb]:::inprogress
+    ask_crud[Ask CRUD: revise/withdraw/priority]:::inprogress
+    ripple_integrity[Ripple integrity: status + stall-brake]:::inprogress
     close_out[Close-out: e2e + docs]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -36,9 +36,9 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `questions_surface.md` | 📄 Leaf Task | ⬜ Planned |
-| `ask_crud.md` | 📄 Leaf Task | ⬜ Planned |
-| `ripple_integrity.md` | 📄 Leaf Task | ⬜ Planned |
+| `questions_surface.md` | 📄 Leaf Task | 🔄 In Progress |
+| `ask_crud.md` | 📄 Leaf Task | 🔄 In Progress |
+| `ripple_integrity.md` | 📄 Leaf Task | 🔄 In Progress |
 | `close_out/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
