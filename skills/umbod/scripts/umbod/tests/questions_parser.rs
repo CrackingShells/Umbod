@@ -210,7 +210,10 @@ fn questions_parser_append_creates_file_with_heading() {
     let raw = fs::read_to_string(&path).unwrap();
     assert!(raw.starts_with("# Questions\n"), "got: {raw:?}");
     assert!(raw.contains("## Q-001 first question?"));
-    assert!(raw.contains("*asked: cycle-2*"));
+    // Cycle label is zero-padded to width 3, matching every other
+    // cycle-label formatter in the crate — never the un-padded `cycle-2`.
+    assert!(raw.contains("*asked: cycle-002*"), "cycle label must be zero-padded; got: {raw:?}");
+    assert!(!raw.contains("*asked: cycle-2*"), "un-padded cycle label must not appear; got: {raw:?}");
     assert!(raw.contains("*priority: hard*"));
     assert!(raw.contains("*answer:*"));
 }

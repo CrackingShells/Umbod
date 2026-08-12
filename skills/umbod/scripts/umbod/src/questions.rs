@@ -974,7 +974,12 @@ pub fn serialize_section(q: &Question) -> String {
     buf.push('\n');
 
     if let Some(cycle) = q.asked_cycle {
-        buf.push_str(&format!("*asked: cycle-{cycle}*\n"));
+        // Zero-pad to width 3, matching every other cycle-label formatter
+        // in the crate (e.g. `cycle-{n:03}` in the digest/table renderers
+        // and the auto-fill dismissal body). Without this, re-serializing
+        // a `*asked: cycle-001*` question via any mutation silently un-pads
+        // it to `cycle-1` — metadata drift on a persisted PI artifact.
+        buf.push_str(&format!("*asked: cycle-{cycle:03}*\n"));
     }
 
     if q.priority_present {

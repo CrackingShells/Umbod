@@ -133,8 +133,8 @@ fn cmd_ask_mid_cycle_records_asked_cycle() {
 
     let body = read_questions(dir.path(), TOPIC);
     assert!(
-        body.contains("*asked: cycle-5*"),
-        "expected `*asked: cycle-5*` line, got: {body}"
+        body.contains("*asked: cycle-005*"),
+        "expected zero-padded `*asked: cycle-005*` line, got: {body}"
     );
 }
 
