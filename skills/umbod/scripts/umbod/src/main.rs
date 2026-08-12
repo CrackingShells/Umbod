@@ -42,10 +42,11 @@ mod state;
 // for symmetry with the other shared modules below.
 #[allow(dead_code)]
 mod topics;
-// Shared topic/id pattern-matching helpers (`umbod questions`'s `-t/-i`
-// and `umbod answer`'s stricter `resolve_topic_pattern`). Exposed via
-// `lib.rs` and consumed directly by `commands::shared::questions` and
-// `commands::pi::answer`.
+// One implementation per topic/id resolution axis (`resolve_topic_pattern`,
+// `topic_pattern_matches`, `id_pattern_matches`), exposed via `lib.rs`.
+// Consumed on the binary side by `commands::shared::questions` (`-t/-i`
+// read filters), `commands::pi::answer` and `commands::llm::ask` (both
+// via `resolve_topic_pattern`).
 mod matcher;
 // Shared read-only topic-selection predicate consumed by
 // `topics::select_next_topic` and `commands::pi::next`. Exposed via
@@ -54,13 +55,6 @@ mod matcher;
 // broader call-site adoption.
 #[allow(dead_code)]
 mod selection;
-// One implementation per topic/id resolution axis (`resolve_topic_pattern`,
-// `topic_pattern_matches`, `id_pattern_matches`). `commands::llm::ask`
-// is its first binary-side consumer, but only of `resolve_topic_pattern`
-// (`-t` pattern resolution) — the READ-path helpers are still reserved
-// for the sibling `questions_surface` leaf, hence `dead_code` here.
-#[allow(dead_code)]
-mod matcher;
 #[allow(dead_code)]
 mod questions;
 #[allow(dead_code)]
