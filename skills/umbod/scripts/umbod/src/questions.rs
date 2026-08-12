@@ -111,6 +111,83 @@ impl QuestionPriority {
     }
 }
 
+/// Three-way question status with precedence **dismissed > answered >
+/// open**. [`Self::label`] is the sole mint point for the status
+/// string (`"open"` / `"answered"` / `"dismissed"`) anywhere in the
+/// crate — every consumer that needs the label goes through here
+/// rather than re-deriving it from `is_open()` / `answer.is_some()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum QuestionStatus {
+    /// No answer, no dismissal.
+    Open,
+    /// Has an answer body; not dismissed.
+    Answered,
+    /// A `*dismissed:*` tombstone is present, regardless of whether an
+    /// answer also exists underneath it.
+    Dismissed,
+}
+
+impl QuestionStatus {
+    /// Lower-case label used in JSON output and human-facing text.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Answered => "answered",
+            Self::Dismissed => "dismissed",
+        }
+    }
+}
+
+/// Who performed a dismissal / withdrawal.
+///
+/// `Pi` is the PI dismissing a question outright; `Agent` is the LLM
+/// withdrawing a question it asked (e.g. it became moot). Kept as its
+/// own enum (rather than reusing a generic "author" type elsewhere in
+/// the crate) because the tombstone grammar only ever names these two
+/// parties and the distinction is security-load-bearing: an agent
+/// withdrawal must never be mistaken for a PI signal downstream (see
+/// [`dismissed_re`]'s lenient-parse note).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DismissActor {
+    /// The PI dismissed the question.
+    Pi,
+    /// The agent withdrew the question it asked.
+    Agent,
+}
+
+impl DismissActor {
+    /// Label used in the `— <actor>, <date>` signature suffix. Round-trips
+    /// through the lenient match in [`dismissed_re`]'s caller.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Pi => "PI",
+            Self::Agent => "agent",
+        }
+    }
+}
+
+/// Parsed `*dismissed:*` tombstone. Persists as
+/// `*dismissed: <reason> — <PI|agent>, <date>*`; this struct is the
+/// parsed form attached to [`Question::dismissed`].
+///
+/// The tombstone is authoritative for dismissal status; the `~~…~~`
+/// strike on the H2 prompt is purely visual (see [`serialize_section`]
+/// and the strike-stripping note on the parser).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dismissal {
+    /// Who dismissed the question. `None` when the signature suffix at
+    /// the end of the tombstone did not parse as `PI` or `agent` — the
+    /// LENIENT fallback never promotes an unparseable suffix to `Pi`
+    /// (see [`dismissed_re`]).
+    pub actor: Option<DismissActor>,
+    /// The reason text (signature suffix stripped, when present).
+    pub body: String,
+    /// The date from the signature suffix, `None` when it did not parse.
+    pub date: Option<String>,
+}
+
 /// Parsed view of a single H2 section in a `QUESTIONS.md` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
@@ -118,7 +195,9 @@ pub struct Question {
     pub id: String,
     /// Cycle number captured from `*asked: cycle-N*` if present.
     pub asked_cycle: Option<u32>,
-    /// Prompt text following the Q-ID on the H2 line. Trimmed.
+    /// Prompt text following the Q-ID on the H2 line. Trimmed. The
+    /// outer `~~…~~` strike is stripped when [`Self::dismissed`] is
+    /// `Some` (the tombstone is authoritative; see [`Self::status`]).
     pub prompt: String,
     /// Per-question priority. `Hard` is the default both for newly
     /// minted questions written without the `--hard` flag opt-out (see
@@ -130,13 +209,32 @@ pub struct Question {
     /// caller can match `q.answer.is_none()` directly without re-running
     /// the trim test.
     pub answer: Option<String>,
+    /// Dismissal tombstone, `None` when the question was never
+    /// dismissed (this is also what any `QUESTIONS.md` authored before
+    /// this field existed parses as, byte-for-byte).
+    pub dismissed: Option<Dismissal>,
 }
 
 impl Question {
-    /// `true` iff the answer block is empty or whitespace-only.
+    /// Resolve the 3-way status with precedence **dismissed > answered
+    /// > open**.
     #[must_use]
-    pub const fn is_open(&self) -> bool {
-        self.answer.is_none()
+    pub fn status(&self) -> QuestionStatus {
+        if self.dismissed.is_some() {
+            QuestionStatus::Dismissed
+        } else if self.answer.is_some() {
+            QuestionStatus::Answered
+        } else {
+            QuestionStatus::Open
+        }
+    }
+
+    /// `true` iff [`Self::status`] is [`QuestionStatus::Open`]. A
+    /// dismissed-but-unanswered question is NOT open — it drops out of
+    /// `count_open*`, selection, and the blocked overlay for free.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        matches!(self.status(), QuestionStatus::Open)
     }
 
     /// `true` iff the question is open AND its priority is
@@ -144,13 +242,13 @@ impl Question {
     /// auto-flip rules use to decide whether a topic should be observed
     /// as `blocked`: only hard open questions gate the FSM.
     #[must_use]
-    pub const fn is_open_hard(&self) -> bool {
+    pub fn is_open_hard(&self) -> bool {
         self.is_open() && matches!(self.priority, QuestionPriority::Hard)
     }
 }
 
-/// Write mode for [`set_answer`]: controls how an existing answer is
-/// handled.
+/// Write mode for answering a question via [`apply_mutation`]'s
+/// `Mutation::Answer`: controls how an existing answer is handled.
 ///
 /// `FillOpen` is used when the question has no answer yet (the answer
 /// block is empty/whitespace). `Overwrite` and `Append` apply when the
@@ -288,6 +386,84 @@ fn priority_re() -> Regex {
     Regex::new(r"^\*priority:\s*([^*]+?)\s*\*\s*$").expect("priority regex compiles")
 }
 
+fn dismissed_re() -> Regex {
+    // `*dismissed: <reason> — <PI|agent>, <date>*` — italic markers
+    // required. This regex only isolates the `*dismissed: … *` envelope
+    // (recognised in the same pre-`*answer:*` metadata slot as
+    // `*asked:*` / `*priority:*`); the reason/actor/date breakdown is
+    // done by [`parse_signature_suffix`] applied to the captured group,
+    // so there is exactly one `— <actor>, <date>` grammar shared with
+    // [`signed_body`].
+    Regex::new(r"^\*dismissed:\s*(.*?)\s*\*\s*$").expect("dismissed regex compiles")
+}
+
+/// Parse a trailing `— <actor>, <date>` signature suffix off `s`.
+///
+/// The em-dash (`—`, U+2014) is the anchor: everything up to the LAST
+/// occurrence is the body, everything after is `<actor>, <date>`
+/// (comma-separated, both trimmed). Returns `None` when `s` has no
+/// em-dash, or the tail after the last em-dash has no comma, or either
+/// side of the comma is empty — any of which means the suffix does not
+/// parse and the caller must not guess an actor.
+///
+/// This is the parsing half of the grammar [`signed_body`] composes, so
+/// the answer writer and the dismissal-tombstone reader share exactly
+/// one `— <actor>, <date>` shape instead of two parallel ones.
+fn parse_signature_suffix(s: &str) -> Option<(&str, &str, &str)> {
+    let idx = s.rfind('\u{2014}')?;
+    let body = s[..idx].trim_end();
+    let tail = s[idx + '\u{2014}'.len_utf8()..].trim();
+    let comma = tail.find(',')?;
+    let actor = tail[..comma].trim();
+    let date = tail[comma + 1..].trim();
+    if actor.is_empty() || date.is_empty() {
+        return None;
+    }
+    Some((body, actor, date))
+}
+
+/// Parse a `*dismissed:*` line's captured body into a [`Dismissal`].
+///
+/// LENIENT fallback: when the trailing signature does not parse via
+/// [`parse_signature_suffix`] (missing em-dash, missing comma, or an
+/// unrecognised actor label), `actor` is `None` and `date` is `None` —
+/// NEVER [`DismissActor::Pi`]. An agent withdrawal whose signature got
+/// mangled must never be silently read back as a PI signal.
+fn parse_dismissal(raw: &str) -> Dismissal {
+    match parse_signature_suffix(raw) {
+        Some((body, actor_label, date)) => {
+            let actor = match actor_label {
+                "PI" => Some(DismissActor::Pi),
+                "agent" => Some(DismissActor::Agent),
+                _ => None,
+            };
+            Dismissal {
+                actor,
+                body: body.to_owned(),
+                date: Some(date.to_owned()),
+            }
+        }
+        None => Dismissal {
+            actor: None,
+            body: raw.trim().to_owned(),
+            date: None,
+        },
+    }
+}
+
+/// Strip an outermost exact `~~…~~` wrap from `prompt`, returning the
+/// inner text. Guards `len >= 4` so a bare `~~` (or shorter) is never
+/// treated as an empty struck wrap. Callers only invoke this when a
+/// dismissal tombstone is present — the tombstone is authoritative, the
+/// strike is purely visual (see [`Question::prompt`]).
+fn strip_outer_strike(prompt: &str) -> Option<String> {
+    if prompt.len() >= 4 && prompt.starts_with("~~") && prompt.ends_with("~~") {
+        Some(prompt[2..prompt.len() - 2].to_owned())
+    } else {
+        None
+    }
+}
+
 /// Parse a `QUESTIONS.md`-shaped file at `path` into ordered questions.
 ///
 /// # Errors
@@ -333,6 +509,7 @@ fn parse_questions_str(path: &Path, raw: &str) -> QuestionsResult<Vec<Question>>
     let header = header_re();
     let asked = asked_re();
     let priority = priority_re();
+    let dismissed = dismissed_re();
 
     #[derive(Default)]
     struct Pending {
@@ -341,6 +518,7 @@ fn parse_questions_str(path: &Path, raw: &str) -> QuestionsResult<Vec<Question>>
         prompt: String,
         asked_cycle: Option<u32>,
         priority: Option<QuestionPriority>,
+        dismissed: Option<Dismissal>,
         answer_seen: bool,
         answer_buf: String,
     }
@@ -368,6 +546,7 @@ fn parse_questions_str(path: &Path, raw: &str) -> QuestionsResult<Vec<Question>>
             // preserves blocking semantics for any QUESTIONS.md authored
             // before the field existed.
             let priority = pending.priority.take().unwrap_or_default();
+            let dismissed = pending.dismissed.take();
             let answer_raw = std::mem::take(&mut pending.answer_buf);
             let answer_seen = pending.answer_seen;
             pending.answer_seen = false;
@@ -399,12 +578,25 @@ fn parse_questions_str(path: &Path, raw: &str) -> QuestionsResult<Vec<Question>>
                 // intentional indentation.
                 Some(answer_raw.trim_end().to_owned())
             };
+            // EXPLICIT: the outer `~~…~~` strike is stripped ONLY when a
+            // dismissal tombstone is present (the tombstone is
+            // authoritative). A prompt that happens to be wrapped in
+            // `~~…~~` with NO tombstone is left exactly as written —
+            // the tildes stay in the prompt text as a visible mismatch
+            // rather than being silently eaten.
+            let trimmed_prompt = prompt.trim();
+            let final_prompt = if dismissed.is_some() {
+                strip_outer_strike(trimmed_prompt).unwrap_or_else(|| trimmed_prompt.to_owned())
+            } else {
+                trimmed_prompt.to_owned()
+            };
             out.push(Question {
                 id,
                 asked_cycle,
-                prompt: prompt.trim().to_owned(),
+                prompt: final_prompt,
                 priority,
                 answer,
+                dismissed,
             });
             Ok(())
         };
@@ -432,6 +624,7 @@ fn parse_questions_str(path: &Path, raw: &str) -> QuestionsResult<Vec<Question>>
             pending.prompt = prompt_raw.to_owned();
             pending.asked_cycle = None;
             pending.priority = None;
+            pending.dismissed = None;
             pending.answer_seen = false;
             pending.answer_buf.clear();
         } else if in_section {
@@ -445,6 +638,9 @@ fn parse_questions_str(path: &Path, raw: &str) -> QuestionsResult<Vec<Question>>
                 // borrow ends with this branch.
                 let label = caps.get(1).expect("priority label capture").as_str();
                 pending.priority = Some(QuestionPriority::parse_or_default(label));
+            } else if let Some(caps) = dismissed.captures(line) {
+                let body_raw = caps.get(1).expect("dismissed body capture").as_str();
+                pending.dismissed = Some(parse_dismissal(body_raw));
             } else if let Some(tail) = line.strip_prefix("*answer:*") {
                 pending.answer_seen = true;
                 pending.answer_buf.clear();
@@ -663,11 +859,16 @@ pub fn append_question(
     Ok(new_id)
 }
 
-/// Compose the full answer body with the standard PI signature.
+/// Compose `text` with a trailing `— <actor>, <date>` signature.
 ///
-/// The signature is an em-dash (`—`, U+2014) followed by ` PI, <today>`.
-fn signed_body(text: &str, today: &str) -> String {
-    format!("{text} \u{2014} PI, {today}")
+/// The signature is an em-dash (`—`, U+2014), the actor label (e.g.
+/// `"PI"` for an answer, or [`DismissActor::label`] for a dismissal
+/// tombstone), a comma, and the date. This is the composing half of the
+/// grammar [`parse_signature_suffix`] parses back — one shared shape
+/// for both the answer writer and the dismissal-tombstone writer, not
+/// two parallel ones.
+fn signed_body(text: &str, actor: &str, today: &str) -> String {
+    format!("{text} \u{2014} {actor}, {today}")
 }
 
 // NOTE: the fragile raw-line-surgery writer (`set_answer`) that used to
