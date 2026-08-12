@@ -210,6 +210,15 @@ pub struct Question {
     /// [`append_question`]) and for legacy files authored before this
     /// field existed (absent `*priority:*` line → `Hard`).
     pub priority: QuestionPriority,
+    /// `true` iff a `*priority:*` line was actually present at parse
+    /// time (or has since been explicitly set by a `Mutation::Revise`).
+    /// Purely a write-back concern: [`Self::priority`] already resolves
+    /// to `Hard` when this is `false`, so nothing downstream needs to
+    /// branch on this field to get the *semantic* default right — only
+    /// [`serialize_section`] consults it, to avoid materializing an
+    /// unrequested `*priority:*` line on a legacy question's first
+    /// mutation.
+    pub priority_present: bool,
     /// Answer body. `None` iff the answer block is empty/whitespace,
     /// indicating an *open* question. The discriminant is set so a
     /// caller can match `q.answer.is_none()` directly without re-running
@@ -580,11 +589,17 @@ fn parse_questions_str(path: &Path, raw: &str) -> QuestionsResult<Vec<Question>>
             };
             let prompt = std::mem::take(&mut pending.prompt);
             let asked_cycle = pending.asked_cycle.take();
+            let priority_raw = pending.priority.take();
             // EXPLICIT: absence of `*priority:*` line resolves to
             // `QuestionPriority::Hard` via the `Default` impl. This
             // preserves blocking semantics for any QUESTIONS.md authored
-            // before the field existed.
-            let priority = pending.priority.take().unwrap_or_default();
+            // before the field existed. `priority_present` separately
+            // remembers whether the line actually existed, so
+            // `serialize_section` can avoid writing one back that was
+            // never authored (the semantic default and the write-back
+            // decision are deliberately two different questions).
+            let priority_present = priority_raw.is_some();
+            let priority = priority_raw.unwrap_or_default();
             let dismissed = pending.dismissed.take();
             let answer_raw = std::mem::take(&mut pending.answer_buf);
             let answer_seen = pending.answer_seen;
@@ -634,6 +649,7 @@ fn parse_questions_str(path: &Path, raw: &str) -> QuestionsResult<Vec<Question>>
                 asked_cycle,
                 prompt: final_prompt,
                 priority,
+                priority_present,
                 answer,
                 dismissed,
             });
@@ -863,6 +879,11 @@ pub fn append_question(
         asked_cycle,
         prompt: prompt.trim().to_owned(),
         priority,
+        // A freshly-minted question always gets an explicit
+        // `*priority:*` line — unlike a mutation on a pre-existing
+        // legacy question, there is no "line was never authored" state
+        // to preserve here (see `Question::priority_present`).
+        priority_present: true,
         answer: None,
         dismissed: None,
     };
@@ -929,6 +950,14 @@ fn signed_body(text: &str, actor: &str, today: &str) -> String {
 /// The H2 prompt is wrapped in `~~…~~` iff [`Question::dismissed`] is
 /// `Some` — the tombstone is authoritative, the strike is derived from
 /// it, never carried as separate state.
+///
+/// The `*priority:*` line is `Option`-gated exactly like `*asked:*`:
+/// it is written only when [`Question::priority_present`] is `true`.
+/// `Question.priority` is a non-`Option` enum with a semantic default
+/// (`Hard`), so without this gate a legacy question's first mutation
+/// would silently materialize an unrequested `*priority:*` line on a
+/// persisted PI artifact — the exact metadata drift whole-section-
+/// replace is supposed to avoid.
 #[must_use]
 pub fn serialize_section(q: &Question) -> String {
     let mut buf = String::new();
@@ -948,7 +977,9 @@ pub fn serialize_section(q: &Question) -> String {
         buf.push_str(&format!("*asked: cycle-{cycle}*\n"));
     }
 
-    buf.push_str(&format!("*priority: {}*\n", q.priority.label()));
+    if q.priority_present {
+        buf.push_str(&format!("*priority: {}*\n", q.priority.label()));
+    }
 
     if let Some(d) = &q.dismissed {
         // A `Dismissal` freshly minted by `apply_mutation` always has
@@ -1203,6 +1234,10 @@ pub fn apply_mutation(
             }
             if let Some(p) = priority {
                 new_q.priority = p;
+                // An explicit Revise{priority: Some(_)} is itself an
+                // authoring event: from here on the line must be
+                // written back, even if it was absent before.
+                new_q.priority_present = true;
                 changed.push("priority");
             }
             detail = if changed.is_empty() {

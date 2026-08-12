@@ -338,6 +338,99 @@ fn questions_parser_append_records_soft_priority_line() {
     assert_eq!(qs[0].priority, QuestionPriority::Soft);
 }
 
+// --- serialize_section: does not inject an absent *priority:* line ----------
+
+#[test]
+fn serialize_section_does_not_inject_absent_priority_line() {
+    // A legacy question authored before the `*priority:*` field
+    // existed: no line in the file, `priority_present == false`.
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("QUESTIONS.md");
+    write_questions(&path, "## Q-001 legacy question?\n*answer:*\n\n");
+
+    let qs_before = parse_questions(&path).unwrap();
+    assert!(
+        !qs_before[0].priority_present,
+        "no `*priority:*` line in the fixture: priority_present must be false"
+    );
+    assert_eq!(
+        qs_before[0].priority,
+        QuestionPriority::Hard,
+        "semantic default is still Hard even though the line is absent"
+    );
+
+    // Any mutation that goes through serialize_section (Answer here)
+    // must NOT materialize a `*priority:*` line that was never there.
+    apply_mutation(
+        &path,
+        "Q-001",
+        Mutation::Answer { mode: AnswerMode::FillOpen, text: "float32".to_owned() },
+        CTX,
+    )
+    .unwrap();
+
+    let raw = fs::read_to_string(&path).unwrap();
+    assert!(
+        !raw.contains("*priority:"),
+        "serialize_section must not inject an unauthored *priority:* line: {raw}"
+    );
+
+    let qs_after = parse_questions(&path).unwrap();
+    assert!(!qs_after[0].priority_present);
+    assert_eq!(qs_after[0].priority, QuestionPriority::Hard);
+}
+
+#[test]
+fn serialize_section_keeps_priority_line_when_it_was_present() {
+    // Companion to the test above: a question that DOES carry an
+    // explicit `*priority:*` line (soft, in this case, so it can't be
+    // confused with the semantic default) must keep it after a
+    // mutation round-trips through serialize_section.
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("QUESTIONS.md");
+    write_questions(&path, "## Q-001 explicit soft?\n*priority: soft*\n*answer:*\n\n");
+
+    let qs_before = parse_questions(&path).unwrap();
+    assert!(qs_before[0].priority_present);
+    assert_eq!(qs_before[0].priority, QuestionPriority::Soft);
+
+    apply_mutation(
+        &path,
+        "Q-001",
+        Mutation::Answer { mode: AnswerMode::FillOpen, text: "float32".to_owned() },
+        CTX,
+    )
+    .unwrap();
+
+    let raw = fs::read_to_string(&path).unwrap();
+    assert!(
+        raw.contains("*priority: soft*"),
+        "an explicitly-authored *priority:* line must survive a mutation: {raw}"
+    );
+
+    let qs_after = parse_questions(&path).unwrap();
+    assert!(qs_after[0].priority_present);
+    assert_eq!(qs_after[0].priority, QuestionPriority::Soft);
+
+    // And an explicit Revise{priority: Some(_)} on a question that
+    // never had the line must cause it to be written from here on.
+    let dir2 = tempdir().unwrap();
+    let path2 = dir2.path().join("QUESTIONS.md");
+    write_questions(&path2, "## Q-001 legacy, then revised?\n*answer:*\n\n");
+    apply_mutation(
+        &path2,
+        "Q-001",
+        Mutation::Revise { prompt: None, priority: Some(QuestionPriority::Soft) },
+        CTX,
+    )
+    .unwrap();
+    let raw2 = fs::read_to_string(&path2).unwrap();
+    assert!(
+        raw2.contains("*priority: soft*"),
+        "an explicit Revise{{priority}} must write the line even on a legacy question: {raw2}"
+    );
+}
+
 // --- parse_questions_from_str ----------------------------------------------
 
 #[test]
