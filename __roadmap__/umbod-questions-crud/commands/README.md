@@ -24,7 +24,7 @@ Build the rebuilt CLI surface and close the 3-way-status ripple, on top of the L
 graph TD
     questions_surface[Questions read-only + answer verb]:::inprogress
     ask_crud[Ask CRUD: revise/withdraw/priority]:::inprogress
-    ripple_integrity[Ripple integrity: status + stall-brake]:::inprogress
+    ripple_integrity[Ripple integrity: status + stall-brake]:::done
     close_out[Close-out: e2e + docs]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -38,7 +38,7 @@ graph TD
 |:-----|:-----|:-------|
 | `questions_surface.md` | 📄 Leaf Task | 🔄 In Progress |
 | `ask_crud.md` | 📄 Leaf Task | 🔄 In Progress |
-| `ripple_integrity.md` | 📄 Leaf Task | 🔄 In Progress |
+| `ripple_integrity.md` | 📄 Leaf Task | ✅ Done |
 | `close_out/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
