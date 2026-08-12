@@ -65,7 +65,7 @@ fn validate_aggregator_topic_clean_when_all_files_valid() {
     let report = validate_topic(&topic, &repo, dir.path());
     assert_eq!(report.topic, "alpha");
     assert!(report.is_clean(), "report not clean: {report:?}");
-    assert_eq!(report.checks_run, 7);
+    assert_eq!(report.checks_run, 8);
     assert!(report.violations.is_empty());
 }
 
@@ -85,7 +85,7 @@ fn validate_aggregator_topic_collects_multiple_violations() {
 
     let report = validate_topic(&topic, &repo, dir.path());
     assert!(!report.is_clean());
-    assert_eq!(report.checks_run, 7);
+    assert_eq!(report.checks_run, 8);
     let codes: Vec<ViolationCode> = report.violations.iter().map(|v| v.code).collect();
     assert!(codes.contains(&ViolationCode::IntentMissing));
     assert!(codes.contains(&ViolationCode::QuestionsMalformed));
@@ -99,7 +99,7 @@ fn validate_aggregator_topic_runs_all_checks_even_when_clean() {
     let report = validate_topic(&topic, &repo, dir.path());
     // Every primitive contributed exactly one increment, regardless
     // of pass/fail outcome.
-    assert_eq!(report.checks_run, 7);
+    assert_eq!(report.checks_run, 8);
 }
 
 // --- validate_project -------------------------------------------------------

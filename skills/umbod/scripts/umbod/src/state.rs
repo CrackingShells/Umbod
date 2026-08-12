@@ -588,22 +588,32 @@ use std::collections::HashMap;
 /// Classification of the most recent PI signal observed since the last
 /// begin-cycle snapshot.
 ///
-/// Mirrors R01's "PI signal classes" table verbatim. The first three
-/// variants are *resolution-shaped* (count for `needs-pi-review →
-/// active` auto-flip and reset the stall counter); the last two are
-/// not.
+/// Mirrors R01's "PI signal classes" table, amended per the
+/// umbod-questions-crud ripple-integrity leaf (D5/D6/D13) to add
+/// `QuestionDismissed` as a PI-only peer of `QuestionAnswered`. The
+/// first four variants are *resolution-shaped* (count for
+/// `needs-pi-review → active` auto-flip and reset the stall counter);
+/// the last two are not.
 ///
 /// Explicit `umbod ack` is no longer a signal class: it sets the
 /// `pi-reviewed` state synchronously (see [`TopicState::PiReviewed`]),
 /// so there is nothing to infer at wake.
-// EXHAUSTIVE: the table is closed in the design plan. Adding a variant
-// would require a corresponding row in the design doc and is a
-// protocol-visible change.
+// EXHAUSTIVE: the table is closed in the design plan (as amended by the
+// ripple-integrity leaf). Adding a variant would require a
+// corresponding row in the design doc and is a protocol-visible change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignalClass {
     /// PI filled an `*answer:*` block in QUESTIONS.md.
     QuestionAnswered {
         /// Identifier of the question (e.g. `Q-001`) the PI answered.
+        q_id: String,
+    },
+    /// PI dismissed a question (`*dismissed:*` tombstone signed `— PI,
+    /// <date>`). An agent `--withdraw` or an unparseable-actor tombstone
+    /// is NOT reported as this variant — see [`detect_question_dismissed`]
+    /// — that is the security property the stall brake depends on.
+    QuestionDismissed {
+        /// Identifier of the question (e.g. `Q-001`) the PI dismissed.
         q_id: String,
     },
     /// PI revised INTENT.md (content-hash diff vs snapshot).
@@ -628,7 +638,10 @@ impl SignalClass {
     pub const fn is_resolution_shaped(&self) -> bool {
         matches!(
             self,
-            Self::QuestionAnswered { .. } | Self::IntentRevised | Self::InboxReCycle { .. }
+            Self::QuestionAnswered { .. }
+                | Self::QuestionDismissed { .. }
+                | Self::IntentRevised
+                | Self::InboxReCycle { .. }
         )
     }
 }
@@ -767,9 +780,11 @@ fn last_cycle_number(topic_root: &Path) -> Option<u32> {
 /// Detection order (first match wins):
 /// 1. INBOX entry matching `^re: cycle-\d+`.
 /// 2. New non-empty `*answer:*` block in QUESTIONS.md.
-/// 3. INTENT.md content-hash differs from snapshot.
-/// 4. Any other diff in INBOX.md → `Ambient`.
-/// 5. No diff anywhere → `None`.
+/// 3. New PI-signed `*dismissed:*` tombstone in QUESTIONS.md (an agent
+///    `--withdraw` or an unparseable-actor tombstone does not match).
+/// 4. INTENT.md content-hash differs from snapshot.
+/// 5. Any other diff in INBOX.md → `Ambient`.
+/// 6. No diff anywhere → `None`.
 ///
 /// Explicit `umbod ack` is not classified here: it sets the `pi-reviewed`
 /// state synchronously rather than leaving a signal to be inferred.
@@ -804,14 +819,24 @@ pub fn classify_signal(
         return Ok(SignalClass::QuestionAnswered { q_id });
     }
 
-    // Rule 3: INTENT.md content changed.
+    // Rule 3: new PI-signed *dismissed:* tombstone in QUESTIONS.md. An
+    // agent withdrawal or an unparseable-actor tombstone is excluded
+    // inside `detect_question_dismissed` — only a PI signature is
+    // resolution-shaped.
+    if let Some(q_id) =
+        detect_question_dismissed(snapshot.get("QUESTIONS.md"), live.get("QUESTIONS.md"))
+    {
+        return Ok(SignalClass::QuestionDismissed { q_id });
+    }
+
+    // Rule 4: INTENT.md content changed.
     if snapshot.get("INTENT.md").map(Vec::as_slice).unwrap_or(&[])
         != live.get("INTENT.md").map(Vec::as_slice).unwrap_or(&[])
     {
         return Ok(SignalClass::IntentRevised);
     }
 
-    // Rule 4: INBOX changed but not as `re: cycle-`.
+    // Rule 5: INBOX changed but not as `re: cycle-`.
     if snapshot.get("INBOX.md").map(Vec::as_slice).unwrap_or(&[])
         != live.get("INBOX.md").map(Vec::as_slice).unwrap_or(&[])
     {
@@ -896,6 +921,49 @@ fn detect_question_answered(
         // Live answer is non-empty. Unanswered in snapshot (or absent) →
         // fresh answer → resolution-shaped signal.
         if !snap_answered.get(q.id.as_str()).copied().unwrap_or(false) {
+            return Some(q.id);
+        }
+    }
+    None
+}
+
+/// Inspect live QUESTIONS vs snapshot QUESTIONS; if any question gained a
+/// `*dismissed:*` tombstone since the snapshot AND that tombstone's
+/// signature parses as [`crate::questions::DismissActor::Pi`], return
+/// the question's ID.
+///
+/// An agent `--withdraw` (`actor == Some(DismissActor::Agent)`) or an
+/// unparseable signature suffix (`actor == None`) is deliberately NOT
+/// reported here — conflating either with a PI dismissal would let an
+/// agent (or a malformed tombstone) reset the stall counter, defeating
+/// the stall brake exactly the way the `detect_question_answered` bug
+/// this leaf fixes did. This is the security property the whole
+/// stall-brake correctness fix depends on.
+fn detect_question_dismissed(
+    snapshot: Option<&Vec<u8>>,
+    live: Option<&Vec<u8>>,
+) -> Option<String> {
+    use crate::questions::{parse_questions_from_str, DismissActor};
+    let live_str = std::str::from_utf8(live?.as_slice()).ok()?;
+    let snap_str = snapshot
+        .and_then(|b| std::str::from_utf8(b.as_slice()).ok())
+        .unwrap_or("");
+    let live_qs = parse_questions_from_str(Path::new("<live>"), live_str).ok()?;
+    let snap_qs = parse_questions_from_str(Path::new("<snapshot>"), snap_str).unwrap_or_default();
+    let snap_dismissed: HashMap<&str, bool> = snap_qs
+        .iter()
+        .map(|q| (q.id.as_str(), q.dismissed.is_some()))
+        .collect();
+    for q in live_qs {
+        let Some(dismissal) = q.dismissed.as_ref() else {
+            continue;
+        };
+        if dismissal.actor != Some(DismissActor::Pi) {
+            continue;
+        }
+        // Live tombstone is PI-signed. Not dismissed in snapshot (or
+        // absent) → fresh PI dismissal → resolution-shaped signal.
+        if !snap_dismissed.get(q.id.as_str()).copied().unwrap_or(false) {
             return Some(q.id);
         }
     }

@@ -24,7 +24,7 @@ use crate::commands::llm::inbox_ack::{
     build_inbox_entry_views, short_entry_id, InboxEntryView,
 };
 use crate::cycles::{cycle_dir_path, latest_cycle};
-use crate::questions::{count_open, parse_questions, Question, QuestionPriority};
+use crate::questions::{count_open, parse_questions, Question};
 use crate::state::{Priority, ReviewCadence, TopicState};
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
@@ -78,7 +78,17 @@ pub struct ShowQuestion {
     /// Answer text, `null` when open.
     pub answer: Option<String>,
     /// Whether the question is currently open (answer absent or whitespace).
+    ///
+    /// Kept for JSON backward compatibility, but lossy at the 3-way
+    /// status: a dismissed-but-unanswered question and an
+    /// answered-then-dismissed question both serialise `is_open: false`
+    /// here indistinguishably. See the `status` field below for the
+    /// disambiguated form.
     pub is_open: bool,
+    /// Full 3-valued status label (`"open"` / `"answered"` /
+    /// `"dismissed"`) — see [`crate::questions::QuestionStatus::label`],
+    /// the sole mint point for this string.
+    pub status: String,
 }
 
 /// JSON-serialisable commit row inside [`ShowView`].
@@ -545,17 +555,14 @@ fn recent_commits_for(project_root: &Path, topic: &Topic) -> Result<Vec<CommitRo
 /// `serde_json::Value`; the typed view lets serde drive serialisation
 /// deterministically instead of constructing the JSON manually.
 fn question_to_view(q: &Question) -> ShowQuestion {
-    let priority_label = match q.priority {
-        QuestionPriority::Hard => "hard",
-        QuestionPriority::Soft => "soft",
-    };
     ShowQuestion {
         id: q.id.clone(),
         prompt: q.prompt.clone(),
         asked_cycle: q.asked_cycle,
-        priority: priority_label.to_owned(),
+        priority: q.priority.label().to_owned(),
         answer: q.answer.clone(),
         is_open: q.is_open(),
+        status: q.status().label().to_owned(),
     }
 }
 
@@ -599,6 +606,7 @@ mod tests {
                 priority: "soft".to_owned(),
                 answer: None,
                 is_open: true,
+                status: "open".to_owned(),
             }],
             recent_commits: vec![ShowCommit {
                 // INDEX: a 40-char hex string simulating a git SHA-1 OID.
