@@ -179,3 +179,182 @@ pub fn resolve_topic_pattern<'a>(
         candidates,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::{id_pattern_matches, resolve_topic_pattern, topic_pattern_matches, TopicMatchError};
+    use crate::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
+    use crate::topics::Topic;
+
+    /// Minimal in-memory [`Topic`] — no filesystem I/O. Every matcher
+    /// function under test reads only `slug`, so the path fields are
+    /// left empty and the frontmatter is a fixed placeholder.
+    fn fake_topic(slug: &str) -> Topic {
+        Topic {
+            slug: slug.to_owned(),
+            status: StatusFrontmatter {
+                topic: slug.to_owned(),
+                state: TopicState::Active,
+                priority: Priority::Normal,
+                review_cadence: ReviewCadence::PerCycle,
+                stall_threshold: 3,
+                escalation_reason: None,
+                proposed_resolution: false,
+            },
+            intent_path: PathBuf::new(),
+            inbox_path: PathBuf::new(),
+            questions_path: PathBuf::new(),
+            status_path: PathBuf::new(),
+            cycles_dir: PathBuf::new(),
+            root: PathBuf::new(),
+        }
+    }
+
+    // --- topic_pattern_matches ----------------------------------------
+
+    #[test]
+    fn topic_pattern_matches_glob_is_anchored_not_substring() {
+        // "foo-*" is a glob: it must match the whole slug via an
+        // anchored regex, not merely appear somewhere inside it.
+        assert!(topic_pattern_matches("foo-bar", "foo-*"));
+        assert!(topic_pattern_matches("foo-", "foo-*"));
+        assert!(!topic_pattern_matches("foobar", "foo-*"), "no literal `-` in the slug");
+        assert!(!topic_pattern_matches("xfoo-bar", "foo-*"), "anchored at the start");
+    }
+
+    #[test]
+    fn topic_pattern_matches_question_mark_matches_exactly_one_char() {
+        assert!(topic_pattern_matches("cat", "c?t"));
+        assert!(!topic_pattern_matches("ct", "c?t"));
+        assert!(!topic_pattern_matches("caat", "c?t"));
+    }
+
+    #[test]
+    fn topic_pattern_matches_plain_pattern_is_substring() {
+        assert!(topic_pattern_matches("foobar", "oob"));
+        assert!(!topic_pattern_matches("foobar", "zzz"));
+    }
+
+    #[test]
+    fn topic_pattern_matches_exact_slug_is_a_substring_of_itself() {
+        // Exact match is not a separate code path — a string is always
+        // a substring of itself, so plain-pattern matching subsumes it.
+        assert!(topic_pattern_matches("foo", "foo"));
+    }
+
+    // --- id_pattern_matches ---------------------------------------------
+
+    #[test]
+    fn id_pattern_matches_glob_matches_a_decade_of_ranks() {
+        for n in 10..=19 {
+            let id = format!("Q-0{n}");
+            assert!(
+                id_pattern_matches(&id, "Q-01*"),
+                "{id} should match glob `Q-01*`"
+            );
+        }
+        assert!(
+            !id_pattern_matches("Q-020", "Q-01*"),
+            "Q-020 is outside the 01x decade"
+        );
+        assert!(
+            !id_pattern_matches("Q-001", "Q-01*"),
+            "the glob is anchored on the padded digits — Q-001 is rank 1, not in the 01x decade"
+        );
+    }
+
+    #[test]
+    fn id_pattern_matches_bare_prefix_runs_against_the_canonical_padded_form() {
+        // "Q-01" as a plain (non-glob) pattern is a prefix test against
+        // the canonical zero-padded id — it selects the whole `01x`
+        // decade, but does NOT select `Q-001` (rank 1), because the
+        // canonical form pads to 3 digits and a naive same-width prefix
+        // comparison would diverge.
+        assert!(id_pattern_matches("Q-010", "Q-01"));
+        assert!(id_pattern_matches("Q-019", "Q-01"));
+        assert!(
+            !id_pattern_matches("Q-001", "Q-01"),
+            "Q-001 does not start with the literal string `Q-01`"
+        );
+    }
+
+    #[test]
+    fn id_pattern_matches_exact() {
+        assert!(id_pattern_matches("Q-001", "Q-001"));
+        assert!(!id_pattern_matches("Q-002", "Q-001"));
+    }
+
+    #[test]
+    fn id_pattern_matches_no_match() {
+        assert!(!id_pattern_matches("Q-001", "Q-999"));
+    }
+
+    // --- resolve_topic_pattern -------------------------------------------
+
+    #[test]
+    fn resolve_topic_pattern_exact_slug_never_ambiguous() {
+        // "foo" is a substring of "foobar", so a naive substring filter
+        // would find two candidates; the exact-slug short-circuit must
+        // return "foo" directly instead.
+        let topics = vec![fake_topic("foo"), fake_topic("foobar")];
+        let resolved = resolve_topic_pattern(&topics, "foo").expect("exact slug must resolve");
+        assert_eq!(resolved.slug, "foo");
+    }
+
+    #[test]
+    fn resolve_topic_pattern_glob_disambiguates_by_count() {
+        let topics = vec![
+            fake_topic("alpha-1"),
+            fake_topic("alpha-2"),
+            fake_topic("beta"),
+        ];
+        let err = resolve_topic_pattern(&topics, "alpha-*").unwrap_err();
+        match err {
+            TopicMatchError::Ambiguous { pattern, candidates } => {
+                assert_eq!(pattern, "alpha-*");
+                assert_eq!(candidates, vec!["alpha-1".to_owned(), "alpha-2".to_owned()]);
+            }
+            other => panic!("expected Ambiguous, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resolve_topic_pattern_substring_unique_match() {
+        let topics = vec![fake_topic("alpha"), fake_topic("beta")];
+        let resolved = resolve_topic_pattern(&topics, "et").expect("unique substring match");
+        assert_eq!(resolved.slug, "beta");
+    }
+
+    #[test]
+    fn resolve_topic_pattern_no_match() {
+        let topics = vec![fake_topic("alpha"), fake_topic("beta")];
+        let err = resolve_topic_pattern(&topics, "zzz").unwrap_err();
+        assert_eq!(err, TopicMatchError::NoMatch("zzz".to_owned()));
+    }
+
+    #[test]
+    fn resolve_topic_pattern_ambiguous_lists_every_candidate_not_just_the_first_two() {
+        let topics = vec![
+            fake_topic("foobar"),
+            fake_topic("foobaz"),
+            fake_topic("foobaq"),
+            fake_topic("qux"),
+        ];
+        let err = resolve_topic_pattern(&topics, "foo").unwrap_err();
+        match err {
+            TopicMatchError::Ambiguous { candidates, .. } => {
+                assert_eq!(
+                    candidates,
+                    vec![
+                        "foobar".to_owned(),
+                        "foobaz".to_owned(),
+                        "foobaq".to_owned(),
+                    ]
+                );
+            }
+            other => panic!("expected Ambiguous, got {other:?}"),
+        }
+    }
+}
