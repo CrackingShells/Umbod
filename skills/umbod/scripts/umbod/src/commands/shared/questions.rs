@@ -43,21 +43,15 @@
 
 use std::path::Path;
 
-use anyhow::{anyhow, Context as _, Result};
-use chrono::Utc;
-use git2::Repository;
+use anyhow::{Context as _, Result};
 use serde::Serialize;
 
 use crate::cli::OutputMode;
-use crate::commands::shared::map_questions_error;
 use crate::cycles::{cycle_dir_path, latest_cycle, validate_handoff, HandoffFrontmatter};
-use crate::git_ops::assert_head_on_working_branch;
-use crate::questions::{parse_questions, set_answer, AnswerMode, Question, QuestionPriority};
+use crate::questions::{parse_questions, Question, QuestionPriority};
 use crate::state::TopicState;
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
-use crate::ux::error::UmbodError;
-use crate::ux::json::{render_summary, SummaryArgs};
 use crate::ux::render::doc::{Block, Document, Field};
 use crate::ux::render::human::HumanRenderer;
 use crate::ux::render::llm::LlmRenderer;
@@ -594,8 +588,8 @@ fn build_row(topic: &Topic, question: Question, display_state: TopicState) -> Ro
 /// selects the `--full` cards reading view for human output only (see
 /// [`render_view`]) — it never changes `--json` / `--format llm` output.
 ///
-/// When `answer.is_some()` the write branch is taken (see
-/// [`run_questions_to`] for details).
+/// `umbod questions` is read-only: mutation lives in the `umbod answer`
+/// / `umbod ask` verbs (a separate leaf), not here.
 ///
 /// # Errors
 ///
@@ -609,10 +603,6 @@ pub fn run_questions(
     open: bool,
     answered: bool,
     full: bool,
-    id: Option<&str>,
-    answer: Option<&str>,
-    overwrite: bool,
-    append: bool,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
@@ -624,10 +614,6 @@ pub fn run_questions(
         open,
         answered,
         full,
-        id,
-        answer,
-        overwrite,
-        append,
         mode,
         color,
         &mut stdout,
@@ -635,14 +621,6 @@ pub fn run_questions(
 }
 
 /// Same as [`run_questions`] but writes into the supplied writer.
-///
-/// ## Write-mode dispatch
-///
-/// When `answer.is_some()` the write branch is taken first (before
-/// any read rendering): validates the id shape, checks the main-branch
-/// gate, resolves the topic, maps `(overwrite, append)` to an
-/// [`crate::questions::AnswerMode`], calls
-/// [`crate::questions::set_answer`], and emits a success summary.
 ///
 /// ## Read-mode dispatch
 ///
@@ -663,109 +641,10 @@ pub fn run_questions_to<W: std::io::Write>(
     open: bool,
     answered: bool,
     full: bool,
-    id: Option<&str>,
-    answer: Option<&str>,
-    overwrite: bool,
-    append: bool,
     mode: OutputMode,
     color: &ColorConfig,
     out: &mut W,
 ) -> Result<()> {
-
-    // -----------------------------------------------------------------------
-    // Write mode: --answer present → answer the question in place BEFORE
-    // any read rendering.
-    // -----------------------------------------------------------------------
-    if let Some(answer_text) = answer {
-        // Both --topic and --id are required by clap when --answer is
-        // set, so these unwraps are guaranteed by the CLI layer.
-        let topic_slug = topic_filter.expect("--topic required with --answer (clap enforces)");
-        let q_id = id.expect("--id required with --answer (clap enforces)");
-
-        // Validate --id shape: must match Q-NNN (Q- prefix + digits).
-        let id_valid = q_id.strip_prefix("Q-").is_some_and(|rest| {
-            !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())
-        });
-        if !id_valid {
-            return Err(anyhow!(UmbodError::InvalidArgument(format!(
-                "invalid question id '{q_id}': expected Q-NNN"
-            ))));
-        }
-
-        // Reject empty --answer text.
-        if answer_text.trim().is_empty() {
-            return Err(anyhow!(UmbodError::InvalidArgument(
-                "--answer text must not be empty".to_owned()
-            )));
-        }
-
-        // Branch-alignment gate: PI signaling lands on main.
-        let repo = Repository::open(project_root).with_context(|| {
-            format!("failed to open git repo at `{}`", project_root.display())
-        })?;
-        assert_head_on_working_branch(&repo)?;
-
-        // Resolve the topic via enumerate_topics.
-        let topics = enumerate_topics(project_root).with_context(|| {
-            format!(
-                "failed to enumerate topics under `{}`",
-                project_root.display()
-            )
-        })?;
-        let resolved = topics.iter().find(|t| t.slug == topic_slug).ok_or_else(|| {
-            anyhow!(UmbodError::NotFound(format!(
-                "topic '{topic_slug}' not found under __threads__/"
-            )))
-        })?;
-
-        // Determine AnswerMode from flags + question state.
-        // If the file is empty/absent and the id doesn't exist,
-        // QuestionNotFound is surfaced by set_answer; fall through.
-        let answer_mode = if overwrite {
-            AnswerMode::Overwrite
-        } else if append {
-            AnswerMode::Append
-        } else {
-            // FillOpen: set_answer will refuse if already answered.
-            AnswerMode::FillOpen
-        };
-
-        let today = Utc::now().format("%Y-%m-%d").to_string();
-
-        set_answer(
-            &resolved.questions_path,
-            q_id,
-            answer_text,
-            answer_mode,
-            &today,
-        )
-        .map_err(|e| anyhow!(map_questions_error(topic_slug, e)))?;
-
-        let verb_object = format!("questions topic {topic_slug} {q_id}");
-        let details_human = format!("{q_id} answered (open → answered)");
-        let details_json = serde_json::json!({
-            "topic": topic_slug,
-            "id": q_id,
-            "transition": "open → answered",
-            "path": resolved.questions_path.display().to_string(),
-        });
-        writeln!(
-            out,
-            "{}",
-            render_summary(SummaryArgs {
-                command: "questions",
-                topic: Some(topic_slug),
-                verb_object: &verb_object,
-                details_human: &details_human,
-                details_json,
-                mode,
-                color,
-                transition: None,
-            }),
-        )?;
-        return Ok(());
-    }
-
     // EXPLICIT: when no read filter is set we render the digest view
     // (per-topic grouping + next_decision). Any filter → flat table.
     // This matches the "digest is the default" decision locked in the
@@ -821,10 +700,19 @@ pub fn run_questions_to<W: std::io::Write>(
         }
     }
 
-    let status_filter = resolve_status_filter(open, answered);
+    // EXPLICIT: `--answered` keeps only answered questions; the default
+    // (neither flag, or `--open`) keeps only open ones. Clap declares
+    // `--open` and `--answered` mutually exclusive, so `answered` alone
+    // is enough to pick the branch.
     let filtered: Vec<Row> = rows
         .into_iter()
-        .filter(|r| status_filter.matches(r))
+        .filter(|r| {
+            if answered {
+                r.question.answer.is_some()
+            } else {
+                r.question.answer.is_none()
+            }
+        })
         .collect();
 
     let table_rows: Vec<TableRowView> = filtered.iter().map(row_to_view).collect();
@@ -912,54 +800,6 @@ fn resolve_render_width() -> usize {
         .max(MIN_WIDTH)
 }
 
-// ---------------------------------------------------------------------------
-// Status filter
-// ---------------------------------------------------------------------------
-
-/// Resolved status filter. The clap layer guarantees `open` and
-/// `answered` cannot both be true.
-// EXHAUSTIVE: three possible filter buckets exist by construction
-// (open-only / answered-only / both — i.e. no status restriction).
-// Adding a fourth (e.g. "stale: open for > N cycles") is a
-// protocol-visible addition, not a forward-compat hook.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StatusFilter {
-    /// Default — open questions only.
-    OpenOnly,
-    /// `--answered` — answered questions only.
-    AnsweredOnly,
-    /// Both `--open` and `--answered` (currently rejected by clap, but
-    /// the variant exists so a future "no filter" mode can be wired
-    /// without churn).
-    Both,
-}
-
-impl StatusFilter {
-    /// Does this filter accept `row`?
-    const fn matches(self, row: &Row) -> bool {
-        match self {
-            Self::OpenOnly => row.question.answer.is_none(),
-            Self::AnsweredOnly => row.question.answer.is_some(),
-            Self::Both => true,
-        }
-    }
-}
-
-/// Apply the leaf's "default = open" rule.
-const fn resolve_status_filter(open: bool, answered: bool) -> StatusFilter {
-    match (open, answered) {
-        // EXPLICIT: `(true, true)` cannot occur because clap declares
-        // `--open` and `--answered` mutually exclusive. We still cover
-        // it so the match is exhaustive without an `_` arm — keeping
-        // future flag additions visible at compile time.
-        (true, true) => StatusFilter::Both,
-        (false, true) => StatusFilter::AnsweredOnly,
-        // Default branch: neither flag, or `--open`. Both are "open only".
-        (true, false) | (false, false) => StatusFilter::OpenOnly,
-    }
-}
-
-
 // ===========================================================================
 // Unit tests
 // ===========================================================================
@@ -970,21 +810,6 @@ mod unit {
     use crate::state::TopicState;
     use crate::ux::color::ColorConfig;
     use crate::ux::render::doc::Block;
-
-    #[test]
-    fn resolve_status_filter_default_is_open_only() {
-        assert_eq!(resolve_status_filter(false, false), StatusFilter::OpenOnly);
-    }
-
-    #[test]
-    fn resolve_status_filter_open_alone_is_open_only() {
-        assert_eq!(resolve_status_filter(true, false), StatusFilter::OpenOnly);
-    }
-
-    #[test]
-    fn resolve_status_filter_answered_alone_is_answered_only() {
-        assert_eq!(resolve_status_filter(false, true), StatusFilter::AnsweredOnly);
-    }
 
     // -----------------------------------------------------------------------
     // QuestionsView::to_document — digest shape

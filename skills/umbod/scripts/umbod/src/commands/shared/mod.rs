@@ -34,8 +34,9 @@ fn cwd_project_root() -> Result<std::path::PathBuf> {
 /// Malformed-file variants (`MissingPrompt` / `MissingAnswer` /
 /// `DuplicateId` / `MalformedId`) become `SchemaInvalid` with a
 /// hint to run `umbod validate` and `umbod repair`. `Io` becomes
-/// `IoError`. `AlreadyAnswered` becomes `Refused`.
-/// `QuestionNotFound` becomes `NotFound`.
+/// `IoError`. `AlreadyAnswered` / `AlreadyDismissed` / `NotOpen` /
+/// `NothingToClear` become `Refused` (policy refusals on the
+/// question's current state). `QuestionNotFound` becomes `NotFound`.
 pub fn map_questions_error(topic: &str, err: QuestionsError) -> UmbodError {
     // EXHAUSTIVE: every QuestionsError variant maps to exactly one
     // UmbodError category. New parser variants must be added here.
@@ -55,6 +56,15 @@ pub fn map_questions_error(topic: &str, err: QuestionsError) -> UmbodError {
         QuestionsError::QuestionNotFound { path, id } => {
             UmbodError::NotFound(format!("question {id} not found in {path}"))
         }
+        QuestionsError::AlreadyDismissed { id, .. } => {
+            UmbodError::Refused(format!("{id} is already dismissed"))
+        }
+        QuestionsError::NotOpen { id, current, .. } => UmbodError::Refused(format!(
+            "{id} is not open (current status: {current}); revise only applies to open questions"
+        )),
+        QuestionsError::NothingToClear { id, .. } => {
+            UmbodError::Refused(format!("{id} has nothing to clear (no dismissal or answer present)"))
+        }
     }
 }
 
@@ -68,40 +78,24 @@ pub fn log(topic: &str, cycle: Option<u32>, mode: OutputMode, color: &ColorConfi
     log::run_log(&root, topic, cycle, mode, color)
 }
 
-/// `umbod questions [--all | --topic X] [--open | --answered] [--full]
-/// [--id Q-NNN --answer TEXT [--overwrite | --append]]` shim —
-/// see [`questions::run_questions`].
+/// `umbod questions [--all | --topic X] [--open | --answered] [--full]`
+/// shim — see [`questions::run_questions`].
+///
+/// Read-only: mutation lives in the `umbod answer` / `umbod ask` verbs
+/// (a separate leaf), not here.
 ///
 /// # Errors
 ///
 /// Propagates any error from [`questions::run_questions`].
-#[allow(clippy::too_many_arguments)]
 pub fn questions(
     all: bool,
     topic: Option<&str>,
     open: bool,
     answered: bool,
     full: bool,
-    id: Option<&str>,
-    answer: Option<&str>,
-    overwrite: bool,
-    append: bool,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
     let root = cwd_project_root()?;
-    questions::run_questions(
-        &root,
-        all,
-        topic,
-        open,
-        answered,
-        full,
-        id,
-        answer,
-        overwrite,
-        append,
-        mode,
-        color,
-    )
+    questions::run_questions(&root, all, topic, open, answered, full, mode, color)
 }

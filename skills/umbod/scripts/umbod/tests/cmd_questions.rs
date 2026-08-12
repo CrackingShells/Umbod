@@ -1,5 +1,5 @@
 //! Integration tests for `umbod questions [--all | --topic X] [--open
-//! | --answered] [--id Q-NNN --answer TEXT [--overwrite | --append]]`.
+//! | --answered]` (read-only dashboard).
 //!
 //! Tests cover:
 //! - default filter (no flags) lists open questions across topics;
@@ -7,29 +7,27 @@
 //! - `--topic X` restricts the listing to one topic;
 //! - JSON mode emits the expected schema with `status` field;
 //! - empty match yields a banner row;
-//! - no questions in any topic yields the banner too;
-//! - fill-open: writes the answer block and stamps the PI signature;
-//! - refuse-when-answered: Refused (E_REFUSED) without mode flag;
-//! - --overwrite replaces an existing answer;
-//! - --append adds a signed line below the existing body;
-//! - off-main branch → Refused (E_REFUSED);
-//! - unknown id → NotFound (E_NOTFOUND);
-//! - malformed QUESTIONS.md → SchemaInvalid (E_SCHEMA);
-//! - --overwrite + --append clap conflict → caught at CLI level.
+//! - no questions in any topic yields the banner too.
+//!
+//! The former write-mode tests (`--answer`/`--overwrite`/`--append`) were
+//! deleted here: that functionality moved out of `questions` entirely
+//! when the leaf that rebuilt the model (`apply_mutation` in
+//! `src/questions.rs`) also stripped the `--answer` write branch from
+//! this command. Their coverage is reborn in `tests/cmd_answer.rs`,
+//! owned by the downstream leaf that adds the `umbod answer`/`umbod ask`
+//! verbs — not recreated here.
 
 mod common;
 
 use std::fs;
 use std::path::Path;
 
-use git2::Repository;
 use serde_json::Value;
 use tempfile::tempdir;
 use umbod::cli::OutputMode;
 use umbod::commands::shared::questions::run_questions_to;
 use umbod::state::TopicState;
 use umbod::ux::color::ColorConfig;
-use umbod::ux::error::UmbodError;
 
 fn make_handoff(
     root: &Path,
@@ -115,10 +113,6 @@ fn run_to_string_full(
         open,
         answered,
         full,
-        None,   // id
-        None,   // answer (read mode)
-        false,  // overwrite
-        false,  // append
         mode,
         &color,
         &mut buf,
@@ -501,10 +495,6 @@ fn run_to_string_llm_full(
         open,
         answered,
         full,
-        None,
-        None,
-        false,
-        false,
         OutputMode::Llm,
         &ColorConfig::disabled(),
         &mut buf,
@@ -566,260 +556,3 @@ fn cmd_questions_llm_soft_question_has_tag() {
     );
 }
 
-// ===========================================================================
-// Write-mode integration tests (--answer path)
-// ===========================================================================
-
-/// Initialise a fresh git repository with one commit on `main`.
-/// Required because `run_questions_to` in write mode calls
-/// `assert_head_on_main`.
-fn init_repo_on_main(dir: &Path) {
-    let repo = Repository::init(dir).expect("init");
-    {
-        let mut cfg = repo.config().expect("config");
-        cfg.set_str("user.name", "umbod-test").unwrap();
-        cfg.set_str("user.email", "umbod-test@invalid.local").unwrap();
-    }
-    fs::write(dir.join("README.md"), "init\n").unwrap();
-    {
-        let mut idx = repo.index().expect("index");
-        idx.add_path(Path::new("README.md")).unwrap();
-        idx.write().unwrap();
-        let tree_oid = idx.write_tree().unwrap();
-        let tree = repo.find_tree(tree_oid).unwrap();
-        let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
-        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[]).unwrap();
-    }
-    // Rename to main if git defaulted to a different name.
-    let repo2 = Repository::open(dir).unwrap();
-    let current_name: Option<String> = {
-        let head = repo2.head().unwrap();
-        head.shorthand().map(str::to_owned)
-    };
-    if let Some(name) = current_name {
-        if name != "main" {
-            let repo3 = Repository::open(dir).unwrap();
-            let mut branch = repo3.find_branch(&name, git2::BranchType::Local).unwrap();
-            branch.rename("main", false).unwrap();
-            repo3.set_head("refs/heads/main").unwrap();
-        }
-    }
-}
-
-/// Lay out a synthetic topic with a custom QUESTIONS.md body and a
-/// git repo on main so the write-mode handler's HEAD gate passes.
-fn make_topic_with_questions_on_repo(
-    root: &Path,
-    slug: &str,
-    state: TopicState,
-    questions_md: &str,
-) {
-    init_repo_on_main(root);
-    make_topic_with_questions(root, slug, state, questions_md);
-}
-
-/// Drive `run_questions_to` in write mode and return the result.
-fn run_answer(
-    root: &Path,
-    topic: &str,
-    q_id: &str,
-    answer_text: &str,
-    overwrite: bool,
-    append: bool,
-) -> anyhow::Result<String> {
-    let mut buf: Vec<u8> = Vec::new();
-    run_questions_to(
-        root,
-        false,
-        Some(topic),
-        false,
-        false,
-        false,
-        Some(q_id),
-        Some(answer_text),
-        overwrite,
-        append,
-        OutputMode::Human,
-        &ColorConfig::disabled(),
-        &mut buf,
-    )?;
-    Ok(String::from_utf8(buf).expect("utf-8"))
-}
-
-/// Helper: get the first UmbodError in the anyhow chain, if any.
-fn find_umbod_error(err: &anyhow::Error) -> Option<&UmbodError> {
-    err.chain().find_map(|e| e.downcast_ref::<UmbodError>())
-}
-
-const Q_OPEN_ONLY: &str = "\
-# Questions
-
-## Q-001 concentration range?
-*asked: cycle-001*
-*answer:*
-
-";
-
-const Q_ANSWERED: &str = "\
-# Questions
-
-## Q-001 concentration range?
-*asked: cycle-001*
-*answer:* 1 nM to 10 µM — PI, 2026-05-01
-
-";
-
-const Q_MALFORMED: &str = "\
-# Questions
-
-## Q-001 missing answer line?
-*asked: cycle-001*
-
-## Q-002 second?
-*answer:*
-";
-
-#[test]
-fn cmd_questions_answer_fill_open_writes_block() {
-    let dir = tempdir().unwrap();
-    make_topic_with_questions_on_repo(dir.path(), "alpha", TopicState::Active, Q_OPEN_ONLY);
-
-    let out = run_answer(dir.path(), "alpha", "Q-001", "use float32", false, false).unwrap();
-    assert!(out.contains("Q-001"), "summary must mention Q-001: {out}");
-
-    // Read back and confirm the answer was written.
-    let qs_path = dir.path().join("__threads__/alpha/QUESTIONS.md");
-    let raw = fs::read_to_string(&qs_path).unwrap();
-    assert!(raw.contains("use float32"), "answer text missing: {raw}");
-    assert!(raw.contains("\u{2014} PI,"), "PI signature missing: {raw}");
-    // The question must now be answered when re-parsed.
-    let qs = umbod::questions::parse_questions(&qs_path).unwrap();
-    assert!(!qs[0].is_open(), "question must be answered after write");
-}
-
-#[test]
-fn cmd_questions_answer_refuse_when_already_answered() {
-    let dir = tempdir().unwrap();
-    make_topic_with_questions_on_repo(dir.path(), "alpha", TopicState::Active, Q_ANSWERED);
-
-    let err = run_answer(dir.path(), "alpha", "Q-001", "new answer", false, false).unwrap_err();
-    let umbod_err = find_umbod_error(&err).expect("UmbodError in chain");
-    assert!(
-        matches!(umbod_err, UmbodError::Refused(_)),
-        "expected E_REFUSED, got: {umbod_err:?}",
-    );
-}
-
-#[test]
-fn cmd_questions_answer_overwrite_replaces() {
-    let dir = tempdir().unwrap();
-    make_topic_with_questions_on_repo(dir.path(), "alpha", TopicState::Active, Q_ANSWERED);
-
-    run_answer(dir.path(), "alpha", "Q-001", "revised answer", true, false).unwrap();
-
-    let qs_path = dir.path().join("__threads__/alpha/QUESTIONS.md");
-    let raw = fs::read_to_string(&qs_path).unwrap();
-    assert!(raw.contains("revised answer"), "new answer missing: {raw}");
-    assert!(!raw.contains("1 nM to 10 µM"), "old answer must be gone: {raw}");
-}
-
-#[test]
-fn cmd_questions_answer_append_adds_line() {
-    let dir = tempdir().unwrap();
-    make_topic_with_questions_on_repo(dir.path(), "alpha", TopicState::Active, Q_ANSWERED);
-
-    run_answer(dir.path(), "alpha", "Q-001", "also check bfloat16", false, true).unwrap();
-
-    let qs_path = dir.path().join("__threads__/alpha/QUESTIONS.md");
-    let qs = umbod::questions::parse_questions(&qs_path).unwrap();
-    let ans = qs[0].answer.as_deref().unwrap();
-    // Both the original and the appended line must be present.
-    assert!(ans.contains("1 nM to 10 µM"), "original line must remain: {ans}");
-    assert!(ans.contains("also check bfloat16"), "appended line missing: {ans}");
-    assert!(ans.contains("\u{2014} PI,"), "signature missing: {ans}");
-}
-
-#[test]
-fn cmd_questions_answer_off_main_refused() {
-    let dir = tempdir().unwrap();
-    make_topic_with_questions_on_repo(dir.path(), "alpha", TopicState::Active, Q_OPEN_ONLY);
-
-    // Switch to a topic branch so HEAD is no longer on main.
-    let repo = Repository::open(dir.path()).unwrap();
-    let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
-    repo.branch("topic/alpha", &head_commit, false).unwrap();
-    repo.set_head("refs/heads/topic/alpha").unwrap();
-
-    let err = run_answer(dir.path(), "alpha", "Q-001", "some answer", false, false).unwrap_err();
-    let umbod_err = find_umbod_error(&err).expect("UmbodError in chain");
-    assert!(
-        matches!(umbod_err, UmbodError::Refused(_)),
-        "expected E_REFUSED for off-main, got: {umbod_err:?}",
-    );
-}
-
-#[test]
-fn cmd_questions_answer_unknown_id_not_found() {
-    let dir = tempdir().unwrap();
-    make_topic_with_questions_on_repo(dir.path(), "alpha", TopicState::Active, Q_OPEN_ONLY);
-
-    let err = run_answer(dir.path(), "alpha", "Q-099", "nope", false, false).unwrap_err();
-    let umbod_err = find_umbod_error(&err).expect("UmbodError in chain");
-    assert!(
-        matches!(umbod_err, UmbodError::NotFound(_)),
-        "expected E_NOTFOUND, got: {umbod_err:?}",
-    );
-}
-
-#[test]
-fn cmd_questions_answer_malformed_file_schema_invalid() {
-    let dir = tempdir().unwrap();
-    make_topic_with_questions_on_repo(dir.path(), "alpha", TopicState::Active, Q_MALFORMED);
-
-    let err = run_answer(dir.path(), "alpha", "Q-002", "answer", false, false).unwrap_err();
-    let umbod_err = find_umbod_error(&err).expect("UmbodError in chain");
-    assert!(
-        matches!(umbod_err, UmbodError::SchemaInvalid(_)),
-        "expected E_SCHEMA, got: {umbod_err:?}",
-    );
-    // The error message must mention the repair hint.
-    let msg = format!("{umbod_err}");
-    assert!(
-        msg.contains("umbod validate") || msg.contains("umbod repair"),
-        "repair hint missing in: {msg}",
-    );
-}
-
-#[test]
-fn cmd_questions_overwrite_append_conflict() {
-    // `--overwrite` and `--append` are declared mutually exclusive at the
-    // clap layer, so the binary exits 2 (clap's standard usage-error code)
-    // and prints a message mentioning both flags — no handler logic runs.
-    let status = std::process::Command::new(env!("CARGO_BIN_EXE_umbod"))
-        .args([
-            "questions",
-            "--topic", "x",
-            "--id", "Q-001",
-            "--answer", "t",
-            "--overwrite",
-            "--append",
-        ])
-        .output()
-        .expect("failed to spawn umbod binary");
-
-    assert!(
-        !status.status.success(),
-        "expected non-zero exit for --overwrite + --append conflict, got 0",
-    );
-    assert_eq!(
-        status.status.code(),
-        Some(2),
-        "expected clap usage-error exit code 2, got: {:?}",
-        status.status.code(),
-    );
-    let stderr = String::from_utf8_lossy(&status.stderr);
-    assert!(
-        stderr.contains("--overwrite") && stderr.contains("--append"),
-        "stderr must mention both conflicting flags: {stderr}",
-    );
-}
