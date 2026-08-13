@@ -11,6 +11,21 @@
 //! - [`resolve_topic_pattern`] is the stricter MUTATION-facing resolver:
 //!   it must land on exactly one topic, or refuse with a diagnosable
 //!   [`TopicMatchError`].
+//! - [`canonicalize_q_id`] is the EXACT/CANONICAL axis for question ids:
+//!   given a caller-typed id, it produces the one true zero-padded
+//!   stored form (`Q-1` → `Q-001`). This is easy to confuse with
+//!   [`id_pattern_matches`] (the glob/prefix READ axis just above) —
+//!   the two answer different questions. `id_pattern_matches` asks "does
+//!   this *already-canonical* id match a possibly-permissive pattern?"
+//!   (zero or more results, used for display). `canonicalize_q_id` asks
+//!   "what is the *one* canonical id a caller-typed shorthand refers
+//!   to?" (a pure string rewrite, no matching against any question
+//!   list at all — the caller still does its own exact lookup
+//!   afterwards). Mutation call sites (`apply_mutation`, `umbod answer`,
+//!   `umbod ask --revise`/`--withdraw`) use `canonicalize_q_id`
+//!   specifically because landing on the wrong section is a correctness
+//!   hazard, the same reasoning that keeps [`resolve_topic_pattern`]
+//!   separate from [`topic_pattern_matches`] on the topic side.
 //!
 //! Both surfaces share one matching algorithm — [`resolve_topic_pattern`]
 //! is built directly on top of [`topic_pattern_matches`] (filter + count)
@@ -41,6 +56,7 @@
 
 use regex::Regex;
 
+use crate::questions::format_q_id;
 use crate::topics::Topic;
 
 /// True iff `pattern` contains a glob metacharacter (`*` or `?`).
@@ -110,6 +126,27 @@ pub fn id_pattern_matches(canonical_id: &str, pattern: &str) -> bool {
     } else {
         canonical_id == pattern || canonical_id.starts_with(pattern)
     }
+}
+
+/// Canonicalize a caller-typed Q-ID to its zero-padded stored form.
+///
+/// `Q-1` resolves to `Q-001` — the same rank-parse-then-[`format_q_id`]
+/// rule `apply_mutation`/`next_q_id` have always used. This is the
+/// EXACT/CANONICAL axis (see the module docs): a pure string rewrite
+/// with no matching against any question list, distinct from
+/// [`id_pattern_matches`] (the glob/prefix READ axis that tests an
+/// *already-canonical* id against a pattern).
+///
+/// An id that does not parse as `Q-<digits>` (already canonical, or
+/// genuinely malformed) passes through unchanged — callers rely on
+/// their own exact lookup to report "not found" rather than this
+/// function guessing at an unrecognized shape.
+#[must_use]
+pub fn canonicalize_q_id(q_id: &str) -> String {
+    q_id.strip_prefix("Q-")
+        .and_then(|s| s.parse::<u32>().ok())
+        .map(format_q_id)
+        .unwrap_or_else(|| q_id.to_owned())
 }
 
 /// Resolution failure for [`resolve_topic_pattern`].
@@ -184,7 +221,10 @@ pub fn resolve_topic_pattern<'a>(
 mod tests {
     use std::path::PathBuf;
 
-    use super::{id_pattern_matches, resolve_topic_pattern, topic_pattern_matches, TopicMatchError};
+    use super::{
+        canonicalize_q_id, id_pattern_matches, resolve_topic_pattern, topic_pattern_matches,
+        TopicMatchError,
+    };
     use crate::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
     use crate::topics::Topic;
 
@@ -289,6 +329,28 @@ mod tests {
     #[test]
     fn id_pattern_matches_no_match() {
         assert!(!id_pattern_matches("Q-001", "Q-999"));
+    }
+
+    // --- canonicalize_q_id ------------------------------------------------
+
+    #[test]
+    fn canonicalize_q_id_pads_unpadded_rank() {
+        assert_eq!(canonicalize_q_id("Q-1"), "Q-001");
+        assert_eq!(canonicalize_q_id("Q-42"), "Q-042");
+    }
+
+    #[test]
+    fn canonicalize_q_id_already_canonical_is_unchanged() {
+        assert_eq!(canonicalize_q_id("Q-001"), "Q-001");
+    }
+
+    #[test]
+    fn canonicalize_q_id_non_numeric_suffix_passes_through() {
+        // "Q-01x" does not parse as `Q-<digits>` — it must pass through
+        // unchanged, not be silently coerced toward `Q-010` or any
+        // other rank (that would be glob/prefix behaviour, which lives
+        // in `id_pattern_matches`, not here).
+        assert_eq!(canonicalize_q_id("Q-01x"), "Q-01x");
     }
 
     // --- resolve_topic_pattern -------------------------------------------
