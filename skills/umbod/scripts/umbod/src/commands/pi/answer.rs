@@ -61,7 +61,6 @@ use crate::topics::enumerate_topics;
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
-use crate::ux::render::human::HumanRenderer;
 
 /// Run the `umbod answer` command against a project root, writing to
 /// stdout.
@@ -241,12 +240,14 @@ fn map_topic_match_error(err: TopicMatchError) -> UmbodError {
 /// [`mutation_summary_parts`] so this call site cannot drift from
 /// `ask.rs`'s equivalent summary.
 ///
-/// `details_cap` is set to [`HumanRenderer::DEFAULT_MAX_COL_WIDTH`] so
-/// the human-mode summary line stays terminal-legible even when
-/// `outcome.detail` reveals a long previously-dismissed answer (e.g.
-/// `--clear`) — canon-mandated ASCII `"..."` truncation, human face
-/// only; `--json`/`--format llm` still carry `outcome.detail` in full
-/// via `parts.details_json`/the unchanged LLM branch (v0.8.1 patch).
+/// `details_cap` is set to `100` (a call-site argument, not a shared
+/// table-width constant — see the `// EXPLICIT:` note at the call
+/// site below) so the human-mode summary line stays terminal-legible
+/// even when `outcome.detail` reveals a long previously-dismissed
+/// answer (e.g. `--clear`) — canon-mandated ASCII `"..."` truncation,
+/// human face only; `--json`/`--format llm` still carry
+/// `outcome.detail` in full via `parts.details_json`/the unchanged
+/// LLM branch (v0.8.1 patch).
 fn print_answer_summary<W: std::io::Write>(
     outcome: &MutationOutcome,
     verb: &str,
@@ -269,7 +270,19 @@ fn print_answer_summary<W: std::io::Write>(
             mode,
             color,
             transition: Some((&parts.from, &parts.to)),
-            details_cap: Some(HumanRenderer::DEFAULT_MAX_COL_WIDTH),
+            // EXPLICIT: 100, not `HumanRenderer::DEFAULT_MAX_COL_WIDTH`
+            // (60) — a one-line mutation summary shares its line with
+            // no neighbouring table columns, so its detail budget can
+            // legitimately be wider than a table cell. `--clear`'s
+            // fixed prefix `"cleared dismissal; revealed existing
+            // answer: "` is already 45 chars; at the 60-char table
+            // cap only ~12 chars of the revealed answer would show —
+            // not enough to identify which answer came back. 100
+            // leaves ~52 characters of the answer, enough to
+            // recognise it while keeping the line short. Passed as an
+            // argument at this call site (owner directive: no new
+            // module-level/global constant for this).
+            details_cap: Some(100),
         }),
     )?;
     writeln!(out)?;

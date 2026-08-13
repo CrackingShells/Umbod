@@ -48,7 +48,6 @@ use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
-use crate::ux::render::human::HumanRenderer;
 
 /// Borrowing, mode-agnostic view of `umbod ask`'s CLI inputs.
 ///
@@ -331,7 +330,9 @@ fn run_mutation(req: &AskRequest<'_>, topic: &Topic, mode: OutputMode, color: &C
         // dismissal reason can run long, same rationale as `answer`'s
         // `--clear` (v0.8.1 patch); `--json`/`--format llm` are
         // untouched (`AskMutationOutput.detail`/the LLM branch carry
-        // `outcome.detail` in full).
+        // `outcome.detail` in full). The `100` cap itself is a
+        // call-site argument, not a shared constant — see the
+        // `// EXPLICIT:` note below.
         let verb_object = format!(
             "{mode_label} question {q_id} in topic {slug}",
             mode_label = output.mode,
@@ -350,7 +351,21 @@ fn run_mutation(req: &AskRequest<'_>, topic: &Topic, mode: OutputMode, color: &C
                 mode,
                 color,
                 transition: Some((&parts.from, &parts.to)),
-                details_cap: Some(HumanRenderer::DEFAULT_MAX_COL_WIDTH),
+                // EXPLICIT: 100, not `HumanRenderer::DEFAULT_MAX_COL_WIDTH`
+                // (60) — same call-site argument as `answer`'s
+                // equivalent summary (`src/commands/pi/answer.rs`): a
+                // one-line mutation summary has no neighbouring table
+                // columns to protect, so it can afford a wider detail
+                // budget than a table cell. The motivating case is
+                // shared via `mutation_summary_parts`: `answer
+                // --clear`'s fixed prefix `"cleared dismissal;
+                // revealed existing answer: "` is already 45 chars,
+                // so the 60-char table cap leaves only ~12 chars of
+                // the revealed answer — not enough to identify it.
+                // 100 leaves ~52 characters, enough to recognise it.
+                // Passed as an argument here (owner directive: no new
+                // module-level/global constant for this).
+                details_cap: Some(100),
             }),
         );
     }
