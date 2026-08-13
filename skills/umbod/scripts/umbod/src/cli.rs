@@ -422,7 +422,10 @@ pub enum Command {
         topic: Option<String>,
         /// Restrict to questions whose id matches a pattern (glob with
         /// `*`/`?`, else exact-or-prefix against the zero-padded id) via
-        /// `-i/--id PATTERN`.
+        /// `-i/--id PATTERN`. A bare `Q-1` is a literal PREFIX here (it
+        /// selects the `Q-1xx` decade, not `Q-001`) — unlike `umbod
+        /// answer`/`umbod ask`'s `-i`, which canonicalizes `Q-1` to the
+        /// exact id `Q-001`.
         #[arg(short = 'i', long = "id")]
         id: Option<String>,
         /// Restrict to one or more statuses; comma-separated and/or
@@ -478,7 +481,8 @@ pub enum Command {
         #[arg(short = 't', long = "topic")]
         topic: String,
         /// Exact question id (e.g. `Q-001`; unpadded forms like `Q-1`
-        /// canonicalize the same way `umbod ask` mints ids).
+        /// canonicalize the same way `umbod ask` mints ids) — unlike
+        /// `umbod questions -i`, this is never a glob/prefix pattern.
         #[arg(short = 'i', long = "id")]
         id: String,
         /// Overwrite an existing answer entirely.
@@ -618,6 +622,9 @@ pub enum Command {
         topic: Option<String>,
         /// Target an existing question by Q-ID. Required by
         /// `--revise`/`--withdraw`; rejected when minting a new question.
+        /// An exact id (unpadded forms like `Q-1` canonicalize to
+        /// `Q-001`, the same as `umbod answer`) — never a glob/prefix
+        /// pattern, unlike `umbod questions -i`.
         #[arg(short = 'i', long, requires = "ask_mutation_mode")]
         id: Option<String>,
         /// Question text (create mode, required), revised prompt

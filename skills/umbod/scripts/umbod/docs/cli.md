@@ -830,8 +830,20 @@ are additive (AND, not mutually exclusive):
   matching topic's questions are included (unlike `umbod answer`,
   which requires the pattern to resolve to exactly one topic).
 - `-i/--id <pattern>` — glob against the zero-padded id if the pattern
-  contains a glob character, else exact-or-prefix match (e.g. `Q-01*`
-  or a bare `1` both reach `Q-001`).
+  contains a glob character (e.g. `Q-01*` matches `Q-010`–`Q-019`),
+  else exact-or-prefix match against the zero-padded id (e.g. `Q-01`
+  also reaches the `Q-010`–`Q-019` decade; `Q-001` is exact). **This is
+  a prefix test over the padded string, not a canonicalizing parse**:
+  a bare `Q-1` does NOT reach `Q-001` — read literally, it is a prefix
+  that only starts matching once a `Q-1xx` question exists, so in a
+  project with fewer than 100 questions `umbod questions -i Q-1` prints
+  "(no questions match the filter)". This is the opposite of `umbod
+  answer`/`umbod ask`'s `-i`, which canonicalizes `Q-1` → `Q-001`
+  exactly (see §6 `umbod answer`) — the two commands' `-i` do not share
+  a resolution axis on purpose (`src/matcher.rs`'s module doc calls
+  these the glob/prefix READ axis vs. the exact/canonical MUTATION
+  axis), but it is easy to get bitten by typing `-i Q-1` here expecting
+  the same exact-match behavior `umbod answer -i Q-1` gives you.
 - `--status <open|answered|dismissed|all>` — comma-separated and/or
   repeatable (e.g. `--status open,answered`). Unset defaults to `open`
   only. `all` expands to all three.
@@ -860,7 +872,9 @@ not `--full` is passed, and regardless of `--show`.
 
 **Flags**:
 - `-t, --topic <PATTERN>`: restrict to topics matching a pattern.
-- `-i, --id <PATTERN>`: restrict to questions whose id matches a pattern.
+- `-i, --id <PATTERN>`: restrict to questions whose id matches a
+  pattern — glob, or exact-or-prefix over the zero-padded id (`Q-1`
+  is a literal prefix here, not a canonicalized exact id; see above).
 - `--status <open|answered|dismissed|all>`: comma-separated and/or
   repeatable status filter; default (unset) is `open`.
 - `--show <pair|question|answer>`: render filter; default `pair`.
@@ -962,7 +976,13 @@ exit 7) listing every candidate — the PI must disambiguate with an
 exact slug. A pattern matching no topic is `E_NOTFOUND` (exit 4).
 `-i/--id` is an exact question id (`Q-001`; unpadded forms like `Q-1`
 canonicalize the same way `umbod ask` mints ids — no glob/prefix
-matching here, unlike `umbod questions --id`).
+matching here, unlike `umbod questions --id`). **This is the opposite
+resolution axis from `umbod questions -i`**, which treats an unpadded
+`Q-1` as a literal prefix over the zero-padded id (selecting the
+`Q-1xx` decade, not `Q-001`) — see §6 `umbod questions` above. Typing
+`umbod answer -i Q-1` always targets `Q-001` exactly; typing `umbod
+questions -i Q-1` in a project with fewer than 100 questions returns
+nothing.
 
 Requires HEAD to be on the PI working branch (default `main`; see
 `umbod.pi.branch`) — the same PI-signaling gate as `umbod inbox` /
