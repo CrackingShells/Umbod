@@ -940,6 +940,15 @@ fn is_not_open(e: &QuestionsError) -> bool {
 fn is_nothing_to_clear(e: &QuestionsError) -> bool {
     matches!(e, QuestionsError::NothingToClear { .. })
 }
+fn is_nothing_to_replace(e: &QuestionsError) -> bool {
+    matches!(e, QuestionsError::NothingToReplace { .. })
+}
+fn is_nothing_to_append(e: &QuestionsError) -> bool {
+    matches!(e, QuestionsError::NothingToAppend { .. })
+}
+fn is_no_change_requested(e: &QuestionsError) -> bool {
+    matches!(e, QuestionsError::NoChangeRequested { .. })
+}
 
 enum Expect {
     Transition(QuestionStatus, QuestionStatus),
@@ -968,16 +977,21 @@ fn apply_mutation_table_driven_every_mutation_x_from_state() {
             Expect::Transition(QuestionStatus::Open, QuestionStatus::Answered),
         ),
         (
-            "Open + Answer(Overwrite) -> Answered",
+            // Was `-> Answered` (a silent-fill bug: --replace on a
+            // fully-open question used to act as a plain fill). Fixed
+            // in the v0.8.1 mutation-preconditions leaf: Overwrite is a
+            // target-state precondition, not just a FillOpen guard.
+            "Open + Answer(Overwrite) -> NothingToReplace",
             QuestionStatus::Open,
             Mutation::Answer { mode: AnswerMode::Overwrite, text: "a".to_owned() },
-            Expect::Transition(QuestionStatus::Open, QuestionStatus::Answered),
+            Expect::Error(is_nothing_to_replace),
         ),
         (
-            "Open + Answer(Append) -> Answered",
+            // Was `-> Answered` (the same silent-fill bug for --add).
+            "Open + Answer(Append) -> NothingToAppend",
             QuestionStatus::Open,
             Mutation::Answer { mode: AnswerMode::Append, text: "a".to_owned() },
-            Expect::Transition(QuestionStatus::Open, QuestionStatus::Answered),
+            Expect::Error(is_nothing_to_append),
         ),
         (
             "Answered + Answer(FillOpen) -> AlreadyAnswered",
@@ -1019,6 +1033,23 @@ fn apply_mutation_table_driven_every_mutation_x_from_state() {
             "Dismissed + Revise -> NotOpen",
             QuestionStatus::Dismissed,
             Mutation::Revise { prompt: Some("y?".to_owned()), priority: None },
+            Expect::Error(is_not_open),
+        ),
+        (
+            "Open + Revise(no prompt, no priority) -> NoChangeRequested",
+            QuestionStatus::Open,
+            Mutation::Revise { prompt: None, priority: None },
+            Expect::Error(is_no_change_requested),
+        ),
+        (
+            // Precedence: a dismissed question with neither field given
+            // must refuse as NotOpen, NOT NoChangeRequested — NotOpen
+            // names the real blocker (the question is settled); a
+            // "no change requested" refusal would send the caller down
+            // a dead end (adding text would still be refused).
+            "Dismissed + Revise(no prompt, no priority) -> NotOpen (precedence over NoChangeRequested)",
+            QuestionStatus::Dismissed,
+            Mutation::Revise { prompt: None, priority: None },
             Expect::Error(is_not_open),
         ),
         (
@@ -1077,6 +1108,103 @@ fn apply_mutation_table_driven_every_mutation_x_from_state() {
             }
         }
     }
+}
+
+// --- apply_mutation: Clear reveals a hidden answer only when one exists -----
+
+#[test]
+fn apply_mutation_clear_dismissed_and_answered_names_revealed_answer_in_detail() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("QUESTIONS.md");
+    write_questions(
+        &path,
+        "## Q-001 x?\n*dismissed: moot \u{2014} PI, 2026-05-01*\n*answer:* float32 \u{2014} PI, 2026-05-01\n\n",
+    );
+
+    let outcome = apply_mutation(&path, "Q-001", Mutation::Clear, CTX).unwrap();
+    assert_eq!(outcome.from, QuestionStatus::Dismissed);
+    assert_eq!(outcome.to, QuestionStatus::Answered);
+    assert!(
+        outcome.detail.contains("revealed existing answer: float32"),
+        "detail must name the answer the dismissal was hiding: {}",
+        outcome.detail,
+    );
+    // Semicolon, not em-dash: the summary line already renders
+    // `<from -> to> — <detail>`, so an em-dash inside `detail` would
+    // collide with it.
+    assert!(
+        outcome.detail.contains("cleared dismissal; revealed"),
+        "must be semicolon-separated, not em-dash-separated: {}",
+        outcome.detail,
+    );
+}
+
+#[test]
+fn apply_mutation_clear_dismissed_and_unanswered_detail_omits_revealed_wording() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("QUESTIONS.md");
+    write_questions(
+        &path,
+        "## Q-001 x?\n*dismissed: moot \u{2014} PI, 2026-05-01*\n*answer:*\n\n",
+    );
+
+    let outcome = apply_mutation(&path, "Q-001", Mutation::Clear, CTX).unwrap();
+    assert_eq!(outcome.from, QuestionStatus::Dismissed);
+    assert_eq!(outcome.to, QuestionStatus::Open);
+    assert_eq!(
+        outcome.detail, "cleared dismissal",
+        "an unanswered dismissal must not claim to reveal anything",
+    );
+    assert!(!outcome.detail.contains("revealed"));
+}
+
+// --- apply_mutation: refusal message content --------------------------------
+
+#[test]
+fn apply_mutation_nothing_to_replace_message_names_the_flag() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("QUESTIONS.md");
+    write_questions(&path, "## Q-001 x?\n*answer:*\n\n");
+
+    let err = apply_mutation(
+        &path,
+        "Q-001",
+        Mutation::Answer { mode: AnswerMode::Overwrite, text: "a".to_owned() },
+        CTX,
+    )
+    .unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("nothing to replace"), "got: {msg}");
+    assert!(msg.contains("--replace"), "got: {msg}");
+}
+
+#[test]
+fn apply_mutation_nothing_to_append_message_names_the_flag() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("QUESTIONS.md");
+    write_questions(&path, "## Q-001 x?\n*answer:*\n\n");
+
+    let err = apply_mutation(
+        &path,
+        "Q-001",
+        Mutation::Answer { mode: AnswerMode::Append, text: "a".to_owned() },
+        CTX,
+    )
+    .unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("nothing to add to"), "got: {msg}");
+    assert!(msg.contains("--add"), "got: {msg}");
+}
+
+#[test]
+fn apply_mutation_no_change_requested_message_content() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("QUESTIONS.md");
+    write_questions(&path, "## Q-001 x?\n*answer:*\n\n");
+
+    let err = apply_mutation(&path, "Q-001", Mutation::Revise { prompt: None, priority: None }, CTX)
+        .unwrap_err();
+    assert!(err.to_string().contains("no change"), "got: {err}");
 }
 
 // --- parse_questions_from_str ------------------------------------------------

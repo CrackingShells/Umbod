@@ -11,8 +11,14 @@
 //!   formats to stderr with stable error codes and exit codes.
 //! - [`render`]: the render-from-model foundation — [`render::Document`],
 //!   [`render::Block`], [`render::Field`] and per-format renderers.
+//! - [`text`]: shared text-formatting helpers (currently just
+//!   ellipsis truncation) used by both [`render::human`]'s table
+//!   renderer and [`json`]'s mutation-summary composition, kept in one
+//!   place so the canon's truncation rule has exactly one
+//!   implementation.
 
 pub mod color;
 pub mod error;
 pub mod json;
 pub mod render;
+pub(crate) mod text;

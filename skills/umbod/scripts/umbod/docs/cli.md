@@ -830,8 +830,20 @@ are additive (AND, not mutually exclusive):
   matching topic's questions are included (unlike `umbod answer`,
   which requires the pattern to resolve to exactly one topic).
 - `-i/--id <pattern>` — glob against the zero-padded id if the pattern
-  contains a glob character, else exact-or-prefix match (e.g. `Q-01*`
-  or a bare `1` both reach `Q-001`).
+  contains a glob character (e.g. `Q-01*` matches `Q-010`–`Q-019`),
+  else exact-or-prefix match against the zero-padded id (e.g. `Q-01`
+  also reaches the `Q-010`–`Q-019` decade; `Q-001` is exact). **This is
+  a prefix test over the padded string, not a canonicalizing parse**:
+  a bare `Q-1` does NOT reach `Q-001` — read literally, it is a prefix
+  that only starts matching once a `Q-1xx` question exists, so in a
+  project with fewer than 100 questions `umbod questions -i Q-1` prints
+  "(no questions match the filter)". This is the opposite of `umbod
+  answer`/`umbod ask`'s `-i`, which canonicalizes `Q-1` → `Q-001`
+  exactly (see §6 `umbod answer`) — the two commands' `-i` do not share
+  a resolution axis on purpose (`src/matcher.rs`'s module doc calls
+  these the glob/prefix READ axis vs. the exact/canonical MUTATION
+  axis), but it is easy to get bitten by typing `-i Q-1` here expecting
+  the same exact-match behavior `umbod answer -i Q-1` gives you.
 - `--status <open|answered|dismissed|all>` — comma-separated and/or
   repeatable (e.g. `--status open,answered`). Unset defaults to `open`
   only. `all` expands to all three.
@@ -839,21 +851,61 @@ are additive (AND, not mutually exclusive):
   it never drops a matching row, it only chooses which part of it to
   print. Defaults to `pair` (both question and answer).
 
+**Empty-result hint**: an empty `-i/--id` filter result is not
+necessarily silent. If zero-padding the typed pattern (the same
+rewrite `umbod answer`/`umbod ask` apply via `canonicalize_q_id`)
+lands on a question id that (a) actually exists and (b) would still be
+visible under every other active filter (`-t`, `--status`), the empty
+banner names it:
+
+    $ umbod questions -i Q-1
+    (no questions match the filter — did you mean Q-001? bare -i Q-1 is a
+    prefix over zero-padded ids, so it selects the Q-1xx range)
+
+Two cases stay silent on purpose — do not expect the hint to fire on
+every empty `-i` result:
+- **No padding would help**: e.g. `-i Q-999` when no such question
+  exists at all — the plain `(no questions match the filter)`, no
+  hint.
+- **The padded id exists but the active filters would still exclude
+  it**: most commonly hit through the *default* `--status` filter,
+  which is open-only. `umbod questions -i Q-1` against an
+  already-*answered* `Q-001` prints the bare banner with no hint —
+  naming `Q-001` would be misleading, since the reader would still see
+  nothing after retyping `-i Q-001` under the same default status.
+  Pass `--status all` (or the specific status) to see both the row and
+  the hint. `-t` narrows the candidate pool the same way: only
+  questions in topics `-t` already selected are considered.
+
+The hint is a human-render-only affordance shared by the table and
+`--full` cards paths (both call the same banner builder). `--json` and
+`--format llm` are unaffected — they stay a plain empty array /
+`(none)` regardless of whether the hint would have fired.
+
 Per-question priority is surfaced in every mode: `[soft]` prefix in
 the human render, `"priority": "soft"|"hard"` field in JSON. Legacy
 questions without a recorded priority parse as hard. See `umbod ask
 --hard` for the soft/hard semantics.
 
 **`--full` cards (human output only)**: renders the matching table rows
-as wrapped reading cards — full prompt, full answer body, and (for a
-dismissed question) the dismissal reason — instead of the fixed-width
-table. Composes with every other flag. `--json` and `--format llm` are
-byte-identical whether or not `--full` is passed, and regardless of
-`--show`.
+as wrapped reading cards — one section per row — instead of the
+fixed-width table. `--show` narrows the cards the same way it narrows
+the table: `--show question` keeps the id title, the `topic`/`asked`/
+`status` key-values, and the prompt, dropping the answer and dismissal
+sections; `--show answer` drops the prompt and keeps the answer (or
+its `(no answer registered)` placeholder) plus, when the row is
+dismissed, the dismissal reason — the dismissal tombstone travels with
+the answer half, since it describes how the question was resolved, not
+what was asked. Unset (`pair`, the default) keeps every section, the
+pre-`--show`-aware behavior. Composes with `-t`/`-i`/`--status` for
+filtering. `--json` and `--format llm` are byte-identical whether or
+not `--full` is passed, and regardless of `--show`.
 
 **Flags**:
 - `-t, --topic <PATTERN>`: restrict to topics matching a pattern.
-- `-i, --id <PATTERN>`: restrict to questions whose id matches a pattern.
+- `-i, --id <PATTERN>`: restrict to questions whose id matches a
+  pattern — glob, or exact-or-prefix over the zero-padded id (`Q-1`
+  is a literal prefix here, not a canonicalized exact id; see above).
 - `--status <open|answered|dismissed|all>`: comma-separated and/or
   repeatable status filter; default (unset) is `open`.
 - `--show <pair|question|answer>`: render filter; default `pair`.
@@ -899,6 +951,20 @@ default) for the old `--open` / `--answered` filters.
     Question was dismissed by the PI on 2026-08-12. Last cycle prior to
     dismissal was: (none)
 
+    $ umbod questions -i Q-1
+    (no questions match the filter)
+
+The example above looks silent, but it is the "excluded by `--status`"
+case, not the "no padding helps" case: `Q-001` exists, but the default
+status filter is open-only and `Q-001` is `answered` — naming it would
+be a lie, since retyping `-i Q-001` under the same default would show
+nothing either. Widening the status filter surfaces both the row and
+the hint:
+
+    $ umbod questions -i Q-1 --status all
+    (no questions match the filter — did you mean Q-001? bare -i Q-1 is a
+    prefix over zero-padded ids, so it selects the Q-1xx range)
+
 **See also**: `../../../references/folder-spec.md` §6 (QUESTIONS format,
 including the `*dismissed:*` tombstone), `umbod answer` (below, the
 PI-facing mutation verb), `umbod ask --hard` for the soft/hard priority
@@ -929,8 +995,12 @@ one bare-boolean flag may be set; none set is the default "fill" mode:
   with "nothing to replace" (`E_REFUSED`) if the question has no answer
   yet — omit `--replace` to fill it instead.
 - **`--add`**: appends `TEXT`, newly signed, on a new line below the
-  existing answer body. Both `--replace` and `--add` report the same
-  `answered → answered` transition (the status does not change);
+  existing answer body. Refused with "nothing to add to" (`E_REFUSED`)
+  if the question has no answer yet — omit `--add` to fill it instead
+  (mirrors `--replace`'s refusal; before this was enforced, `--add` on
+  a fully-open question silently behaved as a plain fill instead of
+  refusing). Both `--replace` and `--add` report the same `answered →
+  answered` transition on success (the status does not change);
   `verb_object` in the summary line distinguishes them by wording.
 - **`--dismiss`**: writes a `*dismissed:*` tombstone (see
   `../../../references/folder-spec.md` §6) with actor `PI`. `TEXT` here
@@ -943,7 +1013,12 @@ one bare-boolean flag may be set; none set is the default "fill" mode:
   the dismissal tombstone if present, else the answer body. Never
   removes both in one call. Refused with "nothing to clear"
   (`E_REFUSED`) if neither is present. `TEXT` is forbidden with
-  `--clear`.
+  `--clear`. When clearing the tombstone reveals a still-present prior
+  answer (dismissal never clears an answer underneath it), the human
+  summary names it: `cleared dismissal; revealed existing answer:
+  <answer>`, truncated with ASCII `...` past 120 characters. `--json`
+  and `--format llm` always carry the full untruncated answer in
+  `detail`; only the human-mode line is capped.
 
 `TEXT` is required for every mode except `--dismiss`/`--clear` (where
 it is an optional reason), and is forbidden with `--clear` — both
@@ -955,7 +1030,16 @@ exit 7) listing every candidate — the PI must disambiguate with an
 exact slug. A pattern matching no topic is `E_NOTFOUND` (exit 4).
 `-i/--id` is an exact question id (`Q-001`; unpadded forms like `Q-1`
 canonicalize the same way `umbod ask` mints ids — no glob/prefix
-matching here, unlike `umbod questions --id`).
+matching here, unlike `umbod questions --id`). **This is the opposite
+resolution axis from `umbod questions -i`**, which treats an unpadded
+`Q-1` as a literal prefix over the zero-padded id (selecting the
+`Q-1xx` range, not `Q-001`) — see §6 `umbod questions` above,
+including the empty-result hint `umbod questions` prints when padding
+the pattern would have hit a real, currently-visible question. Typing
+`umbod answer -i Q-1` always targets `Q-001` exactly; typing `umbod
+questions -i Q-1` in a project with fewer than 100 questions returns
+nothing (with a hint naming `Q-001`, unless the default open-only
+`--status` filter or `-t` would hide it too).
 
 Requires HEAD to be on the PI working branch (default `main`; see
 `umbod.pi.branch`) — the same PI-signaling gate as `umbod inbox` /
@@ -969,7 +1053,11 @@ selection-eligible again.
 **Truthful transitions**: every success path prints the real `from →
 to` status transition (`open`/`answered`/`dismissed`) and a matching
 `{id, from, to, detail}` JSON envelope — there is no hardcoded `(open →
-answered)` regardless of the question's actual prior state.
+answered)` regardless of the question's actual prior state. The human
+line composes the transition with the detail (`<from → to> — <detail>`)
+rather than one replacing the other, so e.g. `--clear` names what it
+did (`cleared dismissal`, plus the revealed answer when there was one)
+alongside the transition, not instead of it.
 
 **Flags**:
 - `-t, --topic <PATTERN>`: topic pattern; must resolve to exactly one topic.
@@ -990,8 +1078,9 @@ answered)` regardless of the question's actual prior state.
 - 7 (`E_REFUSED`): `-t` pattern is ambiguous (matches more than one
   topic; every candidate listed); question already answered (fill
   mode; hint names `--replace`/`--add`); `--replace` with no existing
-  answer to replace; question already dismissed (`--dismiss`); nothing
-  to clear (`--clear`); or HEAD is not on the PI working branch.
+  answer to replace; `--add` with no existing answer to append to;
+  question already dismissed (`--dismiss`); nothing to clear
+  (`--clear`); or HEAD is not on the PI working branch.
 - 8 (`E_ARGUMENT`): `TEXT` missing outside `--dismiss`/`--clear`, or
   supplied alongside `--clear` — pure arg-shape checks run before any
   I/O.
@@ -1003,19 +1092,22 @@ answered)` regardless of the question's actual prior state.
 **Examples**:
 
     $ umbod answer -t demo-topic -i Q-001 "1 nM to 10 µM, log-spaced"
-    ✓ answer Q-001 in demo-topic: open → answered
+    ✓ answer Q-001 in demo-topic: open → answered — answer recorded
 
     $ umbod answer -t demo-topic -i Q-001 "correction: 0.5 nM lower bound" --replace
-    ✓ replace Q-001 in demo-topic: answered → answered
+    ✓ replace Q-001 in demo-topic: answered → answered — answer overwritten
 
     $ umbod answer -t demo-topic -i Q-001 "note: verified in cycle 2" --add
-    ✓ append Q-001 in demo-topic: answered → answered
+    ✓ append Q-001 in demo-topic: answered → answered — answer appended
 
     $ umbod answer -t demo-topic -i Q-003 --dismiss
-    ✓ dismiss Q-003 in demo-topic: open → dismissed
+    ✓ dismiss Q-003 in demo-topic: open → dismissed — dismissed by PI: Question was dismissed by the PI on 2026-08-12. Last cycle prior to dismissal was: (none)
 
     $ umbod answer -t demo-topic -i Q-003 --clear
-    ✓ clear Q-003 in demo-topic: dismissed → open
+    ✓ clear Q-003 in demo-topic: dismissed → open — cleared dismissal
+
+    $ umbod answer -t demo-topic -i Q-004 --clear
+    ✓ clear Q-004 in demo-topic: dismissed → answered — cleared dismissal; revealed existing answer: an answer that will get dismissed — PI, 2026-08-13
 
     $ umbod answer -t demo -i Q-001 "x"
     umbod: error[E_REFUSED]: `demo` matches ["demo-topic", "demo-topic-two"] — ambiguous, use an exact slug
@@ -1327,14 +1419,17 @@ verb. Soft open questions never contribute to the derived count.
 **Revise (`--revise -i <Q-NNN>`)**: edits the prompt and/or priority of
 an existing question the agent asked, in place — no new Q-ID, no
 history entry, the section is rewritten. `TEXT` (if given) replaces the
-prompt; `--priority` (if given) replaces the priority; either, both, or
-neither may be supplied (`--revise` with no `TEXT`/`--priority` is a
-no-op that still succeeds, reporting `detail: "no change"`). Refused on
-a question that is not currently `open` (`E_REFUSED`) — revising an
-answered or dismissed record would retroactively rewrite a settled
-question. Use this for the agent's own self-correction path when new
-information changes what it should have asked, without minting a
-duplicate Q-ID.
+prompt; `--priority` (if given) replaces the priority; at least one of
+the two is required — `--revise` with neither `TEXT` nor `--priority`
+is refused (`E_REFUSED`: "requested no change (no prompt or priority
+given); pass TEXT and/or --priority"), not the silent no-op success
+earlier v0.8.x builds reported. Also refused on a question that is not
+currently `open` (`E_REFUSED`) — revising an answered or dismissed
+record would retroactively rewrite a settled question; the not-open
+check runs first, so a no-op revise on a non-open question reports the
+status refusal, not the no-change one. Use this for the agent's own
+self-correction path when new information changes what it should have
+asked, without minting a duplicate Q-ID.
 
 **Withdraw (`--withdraw -i <Q-NNN>`)**: the agent's own retraction of a
 question it asked, distinct from the PI's `umbod answer --dismiss`. `TEXT`
@@ -1382,7 +1477,10 @@ only the quoted question text).
 
 **Flags**:
 - `-t, --topic <PATTERN>`: topic slug or pattern; omit to infer from a `topic/<slug>` HEAD checkout.
-- `-i, --id <Q-NNN>`: target an existing question; required by `--revise`/`--withdraw`, rejected in create mode.
+- `-i, --id <Q-NNN>`: target an existing question; required by
+  `--revise`/`--withdraw`, rejected in create mode. Exact id
+  (canonicalizes `Q-1` → `Q-001`, same as `umbod answer`) — never a
+  glob/prefix pattern, unlike `umbod questions -i`.
 - `--hard`: shorthand for `--priority hard` on create; invalid with `--withdraw`.
 - `--revise`: revise mode (requires `-i`); mutually exclusive with `--withdraw`.
 - `--withdraw`: withdraw mode (requires `-i`); mutually exclusive with `--revise`.
@@ -1396,7 +1494,9 @@ only the quoted question text).
   `topic/<slug>` branch whose `<slug>` no longer exists under
   `__threads__/`.
 - 7 (`E_REFUSED`): `--revise`/`--withdraw` target is not currently
-  `open` (message names the current status).
+  `open` (message names the current status); or `--revise` on an open
+  question with neither `TEXT` nor `--priority` given ("requested no
+  change" — the not-open check takes priority when both would apply).
 - 8 (`E_ARGUMENT`): `-t` pattern is ambiguous (every candidate listed);
   or `-t` omitted and HEAD is not on a `topic/<slug>` branch.
 - 2 (argument parser): `-i` without `--revise`/`--withdraw`; `--hard`
@@ -1417,10 +1517,10 @@ only the quoted question text).
     ✓ ask topic crp-structure-function: Q-006 (soft) appended
 
     $ umbod ask -t crp-structure-function --revise -i Q-005 "Revised: does the disulfide pattern match the canonical knot motif?"
-    ✓ ask topic crp-structure-function: revise question Q-005: revised: prompt
+    ✓ revise question Q-005 in topic crp-structure-function: open → open — revised: prompt
 
     $ umbod ask -t crp-structure-function --withdraw -i Q-005
-    ✓ ask topic crp-structure-function: withdraw question Q-005: dismissed by agent: Question was withdrawn by the agent on 2026-08-12. Last cycle prior to withdrawal was: cycle-004
+    ✓ withdraw question Q-005 in topic crp-structure-function: open → dismissed — dismissed by agent: Question was withdrawn by the agent on 2026-08-12. Last cycle prior to withdrawal was: cycle-004
 
 **See also**: `../../../references/folder-spec.md` §6 (QUESTIONS
 format, including the `*dismissed:*` tombstone written by `--withdraw`),

@@ -392,8 +392,9 @@ pub enum Command {
     ///
     /// Renders the digest (bare invocation) or a flat filtered table
     /// (`-t`/`-i`/`--status`/`--show`, freely combinable). Pass `--full`
-    /// for a per-question card reading view instead of the table (human
-    /// output only — `--json` / `--format llm` are unaffected).
+    /// for a per-question card reading view instead of the table — `--show`
+    /// narrows the cards the same way it narrows the table (human output
+    /// only; `--json` / `--format llm` are unaffected).
     ///
     /// Mutating a question (answering, dismissing, revising) lives in the
     /// `umbod answer` / `umbod ask` verbs, not here.
@@ -404,10 +405,12 @@ pub enum Command {
                       \n\
                       - Bare invocation → digest (per-topic grouping, next_decision, open Qs).\n\
                       - Any of -t/-i/--status/--show → flat filtered table.\n\
-                      - --full → per-question cards (full wrapped prompt, answer body, and\n\
-                      dismissal reason when dismissed), human output only; composes with every\n\
-                      other flag. --json and --format llm are byte-identical across --show and\n\
-                      --full.\n\
+                      - --full → per-question cards instead of the table. Composes with\n\
+                      -t/-i/--status for filtering; --show narrows the cards the same way it\n\
+                      narrows the table — `--show question` keeps the prompt only, `--show\n\
+                      answer` keeps the answer (or its placeholder) plus the dismissal reason,\n\
+                      which travels with the answer half. --json and --format llm are\n\
+                      byte-identical across --show and --full.\n\
                       \n\
                       Mutating a question (answer / dismiss / revise) is done via the\n\
                       `umbod answer` / `umbod ask` verbs, not this command."
@@ -419,7 +422,14 @@ pub enum Command {
         topic: Option<String>,
         /// Restrict to questions whose id matches a pattern (glob with
         /// `*`/`?`, else exact-or-prefix against the zero-padded id) via
-        /// `-i/--id PATTERN`.
+        /// `-i/--id PATTERN`. A bare `Q-1` is a literal PREFIX here (it
+        /// selects the `Q-1xx` range, not `Q-001`) — unlike `umbod
+        /// answer`/`umbod ask`'s `-i`, which canonicalizes `Q-1` to the
+        /// exact id `Q-001`. If this empties the result AND padding the
+        /// pattern would land on a real, currently-visible question, the
+        /// empty-result banner names it (`did you mean Q-001?`); it
+        /// stays silent when no padding would help or the padded id is
+        /// hidden by `--status`/`-t`.
         #[arg(short = 'i', long = "id")]
         id: Option<String>,
         /// Restrict to one or more statuses; comma-separated and/or
@@ -433,7 +443,8 @@ pub enum Command {
         #[arg(long = "show")]
         show: Option<ShowArg>,
         /// Render matching questions as full-prompt reading cards instead
-        /// of the flat table (human output only; `--json` / `--format llm`
+        /// of the flat table. `--show` narrows the cards the same way it
+        /// narrows the table (human output only; `--json` / `--format llm`
         /// are byte-identical with or without this flag).
         #[arg(long)]
         full: bool,
@@ -474,7 +485,8 @@ pub enum Command {
         #[arg(short = 't', long = "topic")]
         topic: String,
         /// Exact question id (e.g. `Q-001`; unpadded forms like `Q-1`
-        /// canonicalize the same way `umbod ask` mints ids).
+        /// canonicalize the same way `umbod ask` mints ids) — unlike
+        /// `umbod questions -i`, this is never a glob/prefix pattern.
         #[arg(short = 'i', long = "id")]
         id: String,
         /// Overwrite an existing answer entirely.
@@ -614,6 +626,9 @@ pub enum Command {
         topic: Option<String>,
         /// Target an existing question by Q-ID. Required by
         /// `--revise`/`--withdraw`; rejected when minting a new question.
+        /// An exact id (unpadded forms like `Q-1` canonicalize to
+        /// `Q-001`, the same as `umbod answer`) — never a glob/prefix
+        /// pattern, unlike `umbod questions -i`.
         #[arg(short = 'i', long, requires = "ask_mutation_mode")]
         id: Option<String>,
         /// Question text (create mode, required), revised prompt
@@ -647,7 +662,8 @@ pub enum Command {
     /// Each `--items` value is the lowercase 64-char SHA-256 hex digest
     /// of an INBOX entry's normalized text. ids come from `umbod show`
     /// output (the `inbox[].id` field in `--json` mode, or the
-    /// `[ID <hex>…]` prefix in human mode).
+    /// `[ID <hex>...]` prefix in human mode — ASCII `"..."`, never the
+    /// retired Unicode `…`).
     ///
     /// `--items` accepts either space-separated values (the
     /// LLM-friendly shape) or a single comma-separated value (the
@@ -663,7 +679,7 @@ pub enum Command {
                       \n\
                       Each --items value is the lowercase 64-char SHA-256 hex digest of an \
                       INBOX entry's normalized text. ids come from `umbod show` output (the \
-                      `inbox[].id` field in --json mode, or the `[ID <hex>…]` prefix in human \
+                      `inbox[].id` field in --json mode, or the `[ID <hex>...]` prefix in human \
                       mode).\n\
                       \n\
                       --items accepts either space-separated values (the LLM-friendly shape) \

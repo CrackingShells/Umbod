@@ -1053,8 +1053,8 @@ fn format_l3_refusal(offenders: &[String]) -> String {
 /// table is the single source of truth: the trigger is derived from the
 /// outcome (`ProposedResolution`/`Escalated` map to their eponymous
 /// triggers; `Open`/`BlockedOnQuestions` map to `CycleCompleted`). The
-/// invariant is that a cycle is always finished from `Active` (wake
-/// selects only `active`/`pi-reviewed`; begin-cycle consumes
+/// invariant is that a cycle is always finished from `Active` (`umbod
+/// next` selects only `active`/`pi-reviewed`; begin-cycle consumes
 /// `pi-reviewed`→`active`; `umbod ask` no longer mutates STATUS
 /// mid-cycle), so every reachable trigger has an edge. A finish on a
 /// non-`Active` STATUS has no such edge and surfaces as a refusal rather
@@ -1511,6 +1511,7 @@ pub fn run_and_print_as(
                 mode,
                 color,
                 transition: None,
+                details_cap: None,
             }),
         );
         if out.stalled {

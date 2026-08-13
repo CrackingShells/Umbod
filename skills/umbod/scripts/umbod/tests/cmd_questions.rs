@@ -10,9 +10,14 @@
 //! - `--show` never changes `--json`/`--format llm` output (3-angle
 //!   parity: a single value, across several filter combinations, and
 //!   under `--format llm`);
-//! - `--full` renders full-prompt cards including the answer body and
-//!   (for a dismissed row) the dismissal reason, and never changes
-//!   `--json`/`--format llm` output;
+//! - `--full` renders full-prompt cards, narrowed by `--show` the same
+//!   way the table is (`question` keeps the prompt, `answer` keeps the
+//!   answer body/placeholder and — since the tombstone travels with the
+//!   answer half — the dismissal reason), and never changes
+//!   `--json`/`--format llm` output for any `--show` value;
+//! - the cross product of `pair|question|answer` x `table|cards` (six
+//!   combinations) each renders exactly its own halves, checked against
+//!   real content from the mixed-status fixture rather than shape alone;
 //! - empty matches yield a banner row.
 //!
 //! The former write-mode tests (`--answer`/`--overwrite`/`--append`),
@@ -242,6 +247,135 @@ fn cmd_questions_id_pattern_restricts_listing() {
     let arr = v.as_array().unwrap();
     assert_eq!(arr.len(), 1, "only Q-002 should match: {arr:?}");
     assert_eq!(arr[0]["id"].as_str(), Some("Q-002"));
+}
+
+/// Fixture spanning two "decades" of sub-100 zero-padded ids
+/// (`Q-001`..`Q-009`, `Q-010`..`Q-015`), all open — the id-pattern
+/// zero-padding collision this leaf fixes only manifests when a
+/// project's ids never reach three digits (see
+/// `matcher::padded_id_hint`'s doc): `Q-1` as a plain pattern is a
+/// prefix test against the canonical id, and no id here starts with
+/// the literal string `Q-1`, even though `Q-001` is the id a caller
+/// typing `Q-1` almost certainly means.
+fn q_fifteen_open() -> String {
+    let mut md = String::from("# Questions\n\n");
+    for n in 1..=15u32 {
+        md.push_str(&format!(
+            "## Q-{n:03} question number {n}?\n*asked: cycle-001*\n*answer:*\n\n",
+        ));
+    }
+    md
+}
+
+#[test]
+fn cmd_questions_bare_sub_100_id_pattern_empty_with_zero_pad_hint() {
+    // The three-case table from the leaf spec, case 1: `-i Q-1` matches
+    // nothing (no id starts with the literal `Q-1`), but padding it
+    // lands on `Q-001`, which IS present — the empty banner must name it.
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, &q_fifteen_open());
+
+    let args = QuestionsReadArgs {
+        id_pattern: Some("Q-1".to_owned()),
+        ..Default::default()
+    };
+    let out = run_to_string(dir.path(), &args, OutputMode::Human);
+    assert!(out.contains("(no questions match"), "expected empty banner: {out}");
+    assert!(out.contains("did you mean"), "hint wording missing: {out}");
+    assert!(out.contains("Q-001"), "hint must name Q-001: {out}");
+}
+
+#[test]
+fn cmd_questions_zero_padded_decade_pattern_matches_normally_no_hint() {
+    // Case 2: `-i Q-01` is a real prefix hit (selects the `01x` decade)
+    // — it must show its 6 rows and carry no hint at all.
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, &q_fifteen_open());
+
+    let args = QuestionsReadArgs {
+        id_pattern: Some("Q-01".to_owned()),
+        ..Default::default()
+    };
+    let json = run_to_string(dir.path(), &args, OutputMode::Json);
+    let v: Value = serde_json::from_str(&json).unwrap();
+    let arr = v.as_array().unwrap();
+    assert_eq!(arr.len(), 6, "Q-01 must match Q-010..Q-015: {arr:?}");
+
+    let human = run_to_string(dir.path(), &args, OutputMode::Human);
+    assert!(!human.contains("did you mean"), "no hint expected on a real hit: {human}");
+    assert!(!human.contains("no questions match"), "must not be empty: {human}");
+}
+
+#[test]
+fn cmd_questions_unmatchable_id_pattern_empty_without_hint() {
+    // Case 3: `-i Q-999` matches nothing, and no amount of padding
+    // would help either (no such question exists) — empty banner,
+    // no hint.
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, &q_fifteen_open());
+
+    let args = QuestionsReadArgs {
+        id_pattern: Some("Q-999".to_owned()),
+        ..Default::default()
+    };
+    let out = run_to_string(dir.path(), &args, OutputMode::Human);
+    assert!(out.contains("(no questions match"), "expected empty banner: {out}");
+    assert!(!out.contains("did you mean"), "padding Q-999 helps nothing: {out}");
+}
+
+#[test]
+fn cmd_questions_zero_pad_hint_identical_in_table_and_cards() {
+    // The hint must appear identically whether or not `--full` is
+    // passed — a hint only visible in one of the two human shapes would
+    // be its own inconsistency.
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, &q_fifteen_open());
+
+    let table_args = QuestionsReadArgs {
+        id_pattern: Some("Q-1".to_owned()),
+        ..Default::default()
+    };
+    let table_out = run_to_string(dir.path(), &table_args, OutputMode::Human);
+
+    let cards_args = QuestionsReadArgs {
+        full: true,
+        ..table_args
+    };
+    let cards_out = run_to_string(dir.path(), &cards_args, OutputMode::Human);
+
+    // Cards carry a "Questions" document title the compact table
+    // doesn't, so compare the banner line itself, not the whole
+    // rendered document.
+    fn banner_line(s: &str) -> &str {
+        s.lines()
+            .find(|l| l.contains("no questions match"))
+            .expect("banner line must be present")
+    }
+    assert_eq!(
+        banner_line(&table_out),
+        banner_line(&cards_out),
+        "empty-result banner (incl. hint) must be identical between table and cards: \
+         table={table_out:?} cards={cards_out:?}",
+    );
+}
+
+#[test]
+fn cmd_questions_zero_pad_hint_never_leaks_into_json_or_llm() {
+    // `--json`/`--format llm` are machine faces: the hint is
+    // human-composition only.
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, &q_fifteen_open());
+
+    let args = QuestionsReadArgs {
+        id_pattern: Some("Q-1".to_owned()),
+        ..Default::default()
+    };
+    let json = run_to_string(dir.path(), &args, OutputMode::Json);
+    assert_eq!(json.trim(), "[]", "empty table JSON must stay a bare array: {json}");
+
+    let llm = run_to_string(dir.path(), &args, OutputMode::Llm);
+    assert!(!llm.contains("did you mean"), "LLM output must never carry the hint: {llm}");
+    assert!(!llm.contains("Q-001"), "LLM output must not name the suggested id either: {llm}");
 }
 
 #[test]
@@ -625,6 +759,86 @@ fn cmd_questions_show_llm_byte_identical() {
     }
 }
 
+/// Cross-product gate: each of the six `pair|question|answer` x
+/// `table|cards` combinations renders exactly its own halves.
+///
+/// This is the test whose absence let the original defect ship: `--show
+/// question --full` and `--show answer --full` used to render
+/// identically (both printed the prompt AND the answer) because the
+/// cards path ignored `--show` entirely. Asserts on real content from
+/// [`Q_MIXED`] (an answered row's answer text, a dismissed row's
+/// reason, the open row's prompt text) rather than structural shape, so
+/// it cannot pass vacuously the way an all-open fixture would.
+#[test]
+fn cmd_questions_show_full_cross_product_renders_own_halves() {
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_MIXED);
+
+    let base_args = QuestionsReadArgs {
+        status: vec![QuestionStatus::Open, QuestionStatus::Answered, QuestionStatus::Dismissed],
+        ..Default::default()
+    };
+
+    // Table shape (`--full` absent): unchanged pre-existing contract —
+    // `--show` toggles the prompt/answer columns; dismissal reason never
+    // appears in the table regardless of `--show`.
+    for (show, expect_prompt, expect_answer) in [
+        (ShowMode::Pair, true, true),
+        (ShowMode::Question, true, false),
+        (ShowMode::Answer, false, true),
+    ] {
+        let args = QuestionsReadArgs {
+            show: Some(show),
+            full: false,
+            ..base_args.clone()
+        };
+        let out = run_to_string(dir.path(), &args, OutputMode::Human);
+        assert_eq!(
+            out.contains("dtype budget?"),
+            expect_prompt,
+            "table --show {show:?}: prompt presence mismatch: {out}",
+        );
+        assert_eq!(
+            out.contains("32 fits"),
+            expect_answer,
+            "table --show {show:?}: answer presence mismatch: {out}",
+        );
+    }
+
+    // Cards shape (`--full` present): the fixed defect. `--show question`
+    // keeps the prompt and drops both the answer section and the
+    // dismissal section; `--show answer` drops the prompt and keeps the
+    // answer section plus the dismissal section (the tombstone travels
+    // with the answer half); `--show pair` keeps everything.
+    for (show, expect_prompt, expect_answer_section, expect_dismissal) in [
+        (ShowMode::Pair, true, true, true),
+        (ShowMode::Question, true, false, false),
+        (ShowMode::Answer, false, true, true),
+    ] {
+        let args = QuestionsReadArgs {
+            show: Some(show),
+            full: true,
+            ..base_args.clone()
+        };
+        let out = run_to_string(dir.path(), &args, OutputMode::Human);
+        assert_eq!(
+            out.contains("dtype budget?"),
+            expect_prompt,
+            "cards --show {show:?}: prompt presence mismatch: {out}",
+        );
+        assert_eq!(
+            out.contains("32 fits"),
+            expect_answer_section,
+            "cards --show {show:?}: answer text presence mismatch: {out}",
+        );
+        assert_eq!(
+            out.contains("superseded by Q-010"),
+            expect_dismissal,
+            "cards --show {show:?}: dismissal reason presence mismatch: {out}",
+        );
+    }
+}
+
 // ===========================================================================
 // --full cards view
 // ===========================================================================
@@ -722,15 +936,21 @@ fn cmd_questions_full_json_byte_identical_to_non_full() {
         ..Default::default()
     };
     let without_full = run_to_string(dir.path(), &base_args, OutputMode::Json);
-    let with_full = run_to_string(
-        dir.path(),
-        &QuestionsReadArgs { full: true, ..base_args },
-        OutputMode::Json,
-    );
-    assert_eq!(
-        without_full, with_full,
-        "--json output must be byte-identical with and without --full",
-    );
+    for show in [ShowMode::Pair, ShowMode::Question, ShowMode::Answer] {
+        let with_full = run_to_string(
+            dir.path(),
+            &QuestionsReadArgs {
+                show: Some(show),
+                full: true,
+                ..base_args.clone()
+            },
+            OutputMode::Json,
+        );
+        assert_eq!(
+            without_full, with_full,
+            "--json output must be byte-identical with and without --full under --show={show:?}",
+        );
+    }
 }
 
 #[test]
@@ -744,15 +964,21 @@ fn cmd_questions_full_json_byte_identical_across_filters() {
             ..Default::default()
         };
         let without_full = run_to_string(dir.path(), &base_args, OutputMode::Json);
-        let with_full = run_to_string(
-            dir.path(),
-            &QuestionsReadArgs { full: true, ..base_args },
-            OutputMode::Json,
-        );
-        assert_eq!(
-            without_full, with_full,
-            "--json parity broke for status={status:?}",
-        );
+        for show in [ShowMode::Pair, ShowMode::Question, ShowMode::Answer] {
+            let with_full = run_to_string(
+                dir.path(),
+                &QuestionsReadArgs {
+                    show: Some(show),
+                    full: true,
+                    ..base_args.clone()
+                },
+                OutputMode::Json,
+            );
+            assert_eq!(
+                without_full, with_full,
+                "--json parity broke for status={status:?} under --show={show:?}",
+            );
+        }
     }
 }
 
@@ -766,15 +992,21 @@ fn cmd_questions_full_llm_byte_identical_to_non_full() {
         ..Default::default()
     };
     let without_full = run_to_string(dir.path(), &base_args, OutputMode::Llm);
-    let with_full = run_to_string(
-        dir.path(),
-        &QuestionsReadArgs { full: true, ..base_args },
-        OutputMode::Llm,
-    );
-    assert_eq!(
-        without_full, with_full,
-        "--format llm output must be byte-identical with and without --full",
-    );
+    for show in [ShowMode::Pair, ShowMode::Question, ShowMode::Answer] {
+        let with_full = run_to_string(
+            dir.path(),
+            &QuestionsReadArgs {
+                show: Some(show),
+                full: true,
+                ..base_args.clone()
+            },
+            OutputMode::Llm,
+        );
+        assert_eq!(
+            without_full, with_full,
+            "--format llm output must be byte-identical with and without --full under --show={show:?}",
+        );
+    }
 }
 
 // ===========================================================================

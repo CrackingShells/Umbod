@@ -14,10 +14,16 @@
 //! - a table-driven matrix proves every `Mutation` × from-state pair
 //!   reports the correct transition, including `--clear`'s
 //!   dismissal-first precedence;
-//! - handler-level refusals (`TEXT` required/forbidden, nothing to
-//!   replace) and the `apply_mutation`-native refusals surfaced through
+//! - handler-level refusals (`TEXT` required/forbidden) and the
+//!   `apply_mutation`-native target-state refusals surfaced through
 //!   `map_questions_error` (already-dismissed, nothing-to-clear,
-//!   already-answered);
+//!   already-answered, nothing-to-replace, nothing-to-add) — `--replace`
+//!   and `--add` are each tested in BOTH directions (refused on a fully
+//!   open question, still succeeding on an already-answered one), since
+//!   a refusal-only test cannot catch an over-broad guard;
+//! - `--clear` on a dismissed-and-answered question names the answer it
+//!   reveals in `detail`; on a dismissed-and-unanswered question it does
+//!   not;
 //! - `-t` pattern ambiguity lists every candidate;
 //! - the off-main branch-alignment refusal.
 
@@ -183,6 +189,38 @@ fn cmd_answer_fill_open_writes_signed_body() {
     );
 }
 
+/// Gate 2 of the v0.8.1 reporting-seam patch: `--clear` on a
+/// dismissed-AND-answered question must show BOTH the truthful
+/// `dismissed → answered` transition AND the `"cleared dismissal"`
+/// detail in human output — pre-patch, `render_summary`'s human branch
+/// replaced `details_human` with the coloured transition whenever
+/// `transition` was `Some`, silently dropping the detail.
+#[test]
+fn cmd_answer_clear_human_shows_transition_and_detail() {
+    let (_dir, root) = setup(FIX_DISMISSED_ANSWERED);
+
+    let out = run_answer_str(
+        &root,
+        "alpha",
+        "Q-001",
+        None,
+        false,
+        false,
+        false,
+        true,
+        OutputMode::Human,
+    )
+    .expect("clear must succeed");
+    assert!(
+        out.contains("dismissed") && out.contains("answered"),
+        "human summary must report the dismissed \u{2192} answered transition: {out}",
+    );
+    assert!(
+        out.contains("cleared dismissal"),
+        "human summary must ALSO report the detail, not just the transition: {out}",
+    );
+}
+
 #[test]
 fn cmd_answer_json_reports_truthful_from_to() {
     let (_dir, root) = setup(FIX_OPEN);
@@ -206,6 +244,21 @@ fn cmd_answer_json_reports_truthful_from_to() {
     assert_eq!(v["details"]["id"], "Q-001");
     assert_eq!(v["details"]["from"], "open");
     assert_eq!(v["details"]["to"], "answered");
+
+    // Gate 4 of the v0.8.1 reporting-seam patch: the OkEnvelope's own
+    // key set, and the `details` fragment's key set, must be exactly
+    // what they were before `render_summary` learned to compose
+    // `transition` with `details_human` — that refactor touches how the
+    // human/LLM lines are built, never the JSON branch (it reads
+    // `details_json` and never `transition`; see `render_summary`'s doc
+    // comment).
+    let mut envelope_keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    envelope_keys.sort_unstable();
+    assert_eq!(envelope_keys, vec!["command", "details", "ok", "topic"]);
+    let mut detail_keys: Vec<&str> = v["details"].as_object().unwrap().keys().map(String::as_str).collect();
+    detail_keys.sort_unstable();
+    assert_eq!(detail_keys, vec!["detail", "from", "id", "to"]);
+    assert_eq!(v["details"]["detail"], "answer recorded");
 }
 
 // ===========================================================================
@@ -348,7 +401,7 @@ fn cmd_answer_transition_matrix_covers_every_mutation_from_state_pair() {
 }
 
 // ===========================================================================
-// Refusals — handler-level (arg shape, nothing to replace)
+// Refusals — handler-level (arg shape, …)
 // ===========================================================================
 
 #[test]
@@ -367,8 +420,17 @@ fn cmd_answer_text_forbidden_with_clear() {
     assert!(err.to_string().contains("forbidden with --clear"), "unexpected message: {err}");
 }
 
+// ===========================================================================
+// Refusals — surfaced from `apply_mutation` via `map_questions_error`
+// ===========================================================================
+
 #[test]
 fn cmd_answer_replace_on_open_question_refused_nothing_to_replace() {
+    // Moved here (was miscategorized as "handler-level") in the
+    // v0.8.1 mutation-preconditions leaf: the "nothing to replace"
+    // check is now a target-state precondition inside `apply_mutation`
+    // itself (`QuestionsError::NothingToReplace`), not a handler-level
+    // pre-parse in `answer.rs`.
     let (_dir, root) = setup(FIX_OPEN);
     let err = run_answer_str(&root, "alpha", "Q-001", Some("text"), true, false, false, false, OutputMode::Human)
         .expect_err("--replace on an open question must refuse");
@@ -378,9 +440,54 @@ fn cmd_answer_replace_on_open_question_refused_nothing_to_replace() {
     );
 }
 
-// ===========================================================================
-// Refusals — surfaced from `apply_mutation` via `map_questions_error`
-// ===========================================================================
+#[test]
+fn cmd_answer_replace_on_answered_question_succeeds() {
+    // Success direction for the refusal above: --replace must still
+    // work on a question that already has an answer to overwrite. A
+    // guard that refused unconditionally would pass the refusal test
+    // above while breaking this one.
+    let (_dir, root) = setup(FIX_ANSWERED);
+    let out = run_answer_str(&root, "alpha", "Q-001", Some("bfloat16"), true, false, false, false, OutputMode::Json)
+        .expect("--replace on an answered question must succeed");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["details"]["from"], "answered");
+    assert_eq!(v["details"]["to"], "answered");
+
+    let body = read_questions(&root, "alpha");
+    assert!(body.contains("bfloat16"), "new answer must be written: {body}");
+    assert!(!body.contains("use float32"), "old answer must be replaced: {body}");
+}
+
+#[test]
+fn cmd_answer_add_on_open_question_refused_nothing_to_add() {
+    // The mirror bug this leaf fixes: `--add` on a fully-open question
+    // used to silently act as a plain fill (reporting `open ->
+    // answered`) instead of refusing. Now surfaced via
+    // `QuestionsError::NothingToAppend`.
+    let (_dir, root) = setup(FIX_OPEN);
+    let err = run_answer_str(&root, "alpha", "Q-001", Some("text"), false, true, false, false, OutputMode::Human)
+        .expect_err("--add on a fully-open question must refuse");
+    let msg = err.to_string();
+    assert!(msg.contains("nothing to add to"), "unexpected message: {msg}");
+    assert!(msg.contains("--add"), "hint must name the real flag: {msg}");
+}
+
+#[test]
+fn cmd_answer_add_on_answered_question_succeeds() {
+    // Success direction for the refusal above: --add must still work
+    // (and actually append, not just avoid erroring) on a question
+    // that already has an answer.
+    let (_dir, root) = setup(FIX_ANSWERED);
+    let out = run_answer_str(&root, "alpha", "Q-001", Some("also consider fp16"), false, true, false, false, OutputMode::Json)
+        .expect("--add on an answered question must succeed");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["details"]["from"], "answered");
+    assert_eq!(v["details"]["to"], "answered");
+
+    let body = read_questions(&root, "alpha");
+    assert!(body.contains("use float32"), "original answer must remain: {body}");
+    assert!(body.contains("also consider fp16"), "appended text must be present: {body}");
+}
 
 #[test]
 fn cmd_answer_dismiss_on_already_dismissed_refused() {
@@ -409,6 +516,36 @@ fn cmd_answer_fill_on_already_answered_refused() {
     // (--replace / --add), never the retired --overwrite / --append.
     assert!(msg.contains("--replace") && msg.contains("--add"), "hint must name real flags: {msg}");
     assert!(!msg.contains("--overwrite") && !msg.contains("--append"), "hint names retired flags: {msg}");
+}
+
+// ===========================================================================
+// --clear on dismissed-and-answered: names the revealed answer
+// ===========================================================================
+
+#[test]
+fn cmd_answer_clear_dismissed_and_answered_names_revealed_answer() {
+    let (_dir, root) = setup(FIX_DISMISSED_ANSWERED);
+    let out = run_answer_str(&root, "alpha", "Q-001", None, false, false, false, true, OutputMode::Json)
+        .expect("--clear on a dismissed-and-answered question must succeed");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    let detail = v["details"]["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("revealed existing answer"),
+        "detail must name the answer the dismissal was hiding: {detail}",
+    );
+}
+
+#[test]
+fn cmd_answer_clear_dismissed_and_unanswered_detail_omits_revealed_wording() {
+    let (_dir, root) = setup(FIX_DISMISSED_UNANSWERED);
+    let out = run_answer_str(&root, "alpha", "Q-001", None, false, false, false, true, OutputMode::Json)
+        .expect("--clear on a dismissed-and-unanswered question must succeed");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    let detail = v["details"]["detail"].as_str().unwrap();
+    assert!(
+        !detail.contains("revealed"),
+        "an unanswered dismissal must not claim to reveal anything: {detail}",
+    );
 }
 
 // ===========================================================================

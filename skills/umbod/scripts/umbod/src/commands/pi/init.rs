@@ -230,6 +230,7 @@ pub fn run_init_as(
             mode,
             color,
             transition: None,
+            details_cap: None,
         }),
     );
     Ok(())

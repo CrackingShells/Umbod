@@ -9,12 +9,14 @@
 //! values directly.
 
 use anyhow::{Context as _, Result};
+use serde_json::{json, Value};
 
 use crate::cli::{OutputMode, QuestionStatusArg, ShowArg};
 use crate::commands::shared::questions_view::ShowMode;
-use crate::questions::{QuestionStatus, QuestionsError};
+use crate::questions::{MutationOutcome, QuestionStatus, QuestionsError};
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
+use crate::ux::render::doc::Field;
 
 pub mod log;
 pub mod questions;
@@ -67,6 +69,67 @@ pub fn map_questions_error(topic: &str, err: QuestionsError) -> UmbodError {
         QuestionsError::NothingToClear { id, .. } => {
             UmbodError::Refused(format!("{id} has nothing to clear (no dismissal or answer present)"))
         }
+        QuestionsError::NothingToReplace { id, .. } => UmbodError::Refused(format!(
+            "{id} has nothing to replace (no existing answer); omit --replace to fill it"
+        )),
+        QuestionsError::NothingToAppend { id, .. } => UmbodError::Refused(format!(
+            "{id} has nothing to add to (no existing answer); omit --add to fill it"
+        )),
+        QuestionsError::NoChangeRequested { id, .. } => UmbodError::Refused(format!(
+            "{id} requested no change (no prompt or priority given); pass TEXT and/or --priority"
+        )),
+    }
+}
+
+/// The pieces of a `render_summary` success line derived from a single
+/// [`MutationOutcome`] — the `(from, to)` transition pair as presentation
+/// [`Field`]s, the `{ "id", "from", "to", "detail" }` JSON fragment, and
+/// the bare `detail` string.
+///
+/// Grouping these lets `answer` and `ask` each build a truthful
+/// `SummaryArgs` (transition + `details_human` + `details_json`) from
+/// one call instead of hand-deriving the pair — the v0.8.1 patch's fix
+/// for `render_summary` silently dropping `answer`'s detail string was
+/// exactly this kind of hand-derivation drifting out of sync. A future
+/// mutation verb that calls [`crate::questions::apply_mutation`] gets
+/// the transition "for free" by going through here instead of
+/// reinventing the split.
+pub struct MutationSummaryParts {
+    /// Status before the mutation, as the [`Field::Outcome`] variant
+    /// `answer`'s summary already used for question status.
+    pub from: Field,
+    /// Status after the mutation.
+    pub to: Field,
+    /// `{ "id": ..., "from": ..., "to": ..., "detail": ... }` — the
+    /// `answer` `--json` shape. `ask`'s JSON path never reaches
+    /// `render_summary` (see `ask.rs` module docs) so this value is
+    /// inert when passed through from there.
+    pub details_json: Value,
+    /// [`MutationOutcome::detail`], unchanged — the free-form prose to
+    /// compose after the transition in `render_summary`.
+    pub detail: String,
+}
+
+/// Derive [`MutationSummaryParts`] from an [`apply_mutation`][apply]
+/// outcome. Both `answer.rs`'s summary and `ask.rs`'s revise/withdraw
+/// human/LLM summary call this instead of hand-building the
+/// `(from, to)` pair.
+///
+/// [apply]: crate::questions::apply_mutation
+#[must_use]
+pub fn mutation_summary_parts(outcome: &MutationOutcome) -> MutationSummaryParts {
+    let from_label = outcome.from.label();
+    let to_label = outcome.to.label();
+    MutationSummaryParts {
+        from: Field::Outcome(from_label.to_owned()),
+        to: Field::Outcome(to_label.to_owned()),
+        details_json: json!({
+            "id": outcome.id,
+            "from": from_label,
+            "to": to_label,
+            "detail": outcome.detail,
+        }),
+        detail: outcome.detail.clone(),
     }
 }
 

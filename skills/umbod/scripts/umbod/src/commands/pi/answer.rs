@@ -26,12 +26,11 @@
 //!
 //! Two refusals are pure CLI-arg-shape checks, run before any I/O:
 //! `TEXT` is required unless `--dismiss`/`--clear`, and forbidden with
-//! `--clear`. One refusal needs the question's current state:
-//! `--replace` on a question with no existing answer ("nothing to
-//! replace"). The remaining refusals — `--dismiss` on an
+//! `--clear`. Every other refusal — `--replace`/`--add` with no
+//! existing answer to replace/append to, `--dismiss` on an
 //! already-dismissed question, `--clear` on a fully-open question, plain
-//! answer on an already-answered question — are already enforced by
-//! [`apply_mutation`] itself and surfaced via
+//! answer on an already-answered question — is a target-state
+//! precondition enforced by [`apply_mutation`] itself and surfaced via
 //! [`crate::commands::shared::map_questions_error`]; this handler does
 //! not duplicate those checks.
 //!
@@ -49,22 +48,19 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 use chrono::Utc;
 use git2::Repository;
-use serde_json::json;
 
 use crate::cli::OutputMode;
-use crate::commands::shared::map_questions_error;
+use crate::commands::shared::{map_questions_error, mutation_summary_parts};
 use crate::cycles::latest_cycle;
 use crate::git_ops::assert_head_on_working_branch;
-use crate::matcher::{resolve_topic_pattern, TopicMatchError};
+use crate::matcher::{canonicalize_q_id, resolve_topic_pattern, TopicMatchError};
 use crate::questions::{
-    apply_mutation, format_q_id, parse_questions, AnswerMode, DismissActor, Mutation,
-    MutationContext, MutationOutcome,
+    apply_mutation, AnswerMode, DismissActor, Mutation, MutationContext, MutationOutcome,
 };
 use crate::topics::enumerate_topics;
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
-use crate::ux::render::doc::Field;
 
 /// Run the `umbod answer` command against a project root, writing to
 /// stdout.
@@ -116,12 +112,10 @@ pub fn run_answer(
 /// - topic enumeration fails, or `topic_pattern` does not resolve to
 ///   exactly one topic (see [`resolve_topic_pattern`]);
 /// - `QUESTIONS.md` fails strict parsing;
-/// - `--replace` is passed on a question with no existing answer
-///   ("nothing to replace");
 /// - [`apply_mutation`] refuses the mutation (already-dismissed,
-///   not-open for revise, nothing-to-clear, already-answered) or hits
-///   an I/O / malformed-file error — mapped via
-///   [`crate::commands::shared::map_questions_error`].
+///   not-open for revise, nothing-to-clear, already-answered,
+///   nothing-to-replace, nothing-to-add) or hits an I/O / malformed-file
+///   error — mapped via [`crate::commands::shared::map_questions_error`].
 #[allow(clippy::too_many_arguments)]
 pub fn run_answer_to<W: std::io::Write>(
     topic_pattern: &str,
@@ -164,29 +158,7 @@ pub fn run_answer_to<W: std::io::Write>(
     })?;
     let resolved = resolve_topic_pattern(&topics, topic_pattern).map_err(map_topic_match_error)?;
 
-    let canonical = canonicalize_id(id);
-
-    // "Nothing to replace" is a handler-level refusal (not modelled in
-    // `QuestionsError`): `--replace` only makes sense when an answer
-    // already exists to overwrite.
-    if replace {
-        let questions = parse_questions(&resolved.questions_path).with_context(|| {
-            format!(
-                "failed to parse QUESTIONS.md for topic `{}`",
-                resolved.slug,
-            )
-        })?;
-        let has_answer = questions
-            .iter()
-            .find(|q| q.id == canonical)
-            .is_some_and(|q| q.answer.is_some());
-        if !has_answer {
-            return Err(UmbodError::Refused(format!(
-                "{canonical} has nothing to replace (no existing answer); omit --replace to fill it"
-            ))
-            .into());
-        }
-    }
+    let canonical = canonicalize_q_id(id);
 
     // EXHAUSTIVE: `answer_mode` is a clap `ArgGroup` of exactly these
     // four booleans, so at most one is `true`; the fifth case (all
@@ -231,17 +203,6 @@ pub fn run_answer_to<W: std::io::Write>(
     Ok(())
 }
 
-/// Canonicalize a caller-typed id (`Q-1` → `Q-001`) exactly the way
-/// [`apply_mutation`] does internally, so the handler's own
-/// "nothing-to-replace" lookup targets the same section
-/// `apply_mutation` will.
-fn canonicalize_id(q_id: &str) -> String {
-    q_id.strip_prefix("Q-")
-        .and_then(|s| s.parse::<u32>().ok())
-        .map(format_q_id)
-        .unwrap_or_else(|| q_id.to_owned())
-}
-
 /// The verb word used in the printed `verb_object` — distinguishes
 /// `--replace` from `--add` even though both report the identical
 /// `answered → answered` transition.
@@ -273,9 +234,24 @@ fn map_topic_match_error(err: TopicMatchError) -> UmbodError {
 /// Print the canonical `umbod answer` success summary: `verb_object`
 /// carries the mode word + target; the transition renders truthfully
 /// from [`MutationOutcome::from`]/[`MutationOutcome::to`] via
-/// [`SummaryArgs::transition`] (human, coloured) with a matching
-/// `details_human` string for the LLM branch (which never consults
-/// `transition`) and a `{id, from, to, detail}` `details_json`.
+/// [`SummaryArgs::transition`] (human: coloured; LLM: plain — both
+/// COMPOSED with `details_human` by [`render_summary`], not replaced by
+/// it) and a `{id, from, to, detail}` `details_json`. Built via
+/// [`mutation_summary_parts`] so this call site cannot drift from
+/// `ask.rs`'s equivalent summary.
+///
+/// `details_cap` is set to `120` (a call-site argument, not a shared
+/// table-width constant — see the `// EXPLICIT:` note at the call
+/// site below) so the human-mode summary line stays terminal-legible
+/// even when `outcome.detail` reveals a long previously-dismissed
+/// answer (e.g. `--clear`) — canon-mandated ASCII `"..."` truncation,
+/// human face only; `--json`/`--format llm` still carry
+/// `outcome.detail` in full via `parts.details_json`/the unchanged
+/// LLM branch (v0.8.1 patch). `120` is chosen so it never clips the
+/// bounded system-generated `default_dismiss_reason` text (117 chars
+/// worst case) — the cap exists to bound unbounded USER content (an
+/// answer of arbitrary length), not to truncate fixed-format system
+/// text that has no legibility gain from being cut.
 fn print_answer_summary<W: std::io::Write>(
     outcome: &MutationOutcome,
     verb: &str,
@@ -284,18 +260,8 @@ fn print_answer_summary<W: std::io::Write>(
     color: &ColorConfig,
     out: &mut W,
 ) -> Result<()> {
-    let from_label = outcome.from.label();
-    let to_label = outcome.to.label();
     let verb_object = format!("{verb} {} in {slug}", outcome.id);
-    let details_human = format!("{from_label} → {to_label} — {}", outcome.detail);
-    let details_json = json!({
-        "id": outcome.id,
-        "from": from_label,
-        "to": to_label,
-        "detail": outcome.detail,
-    });
-    let from_field = Field::Outcome(from_label.to_owned());
-    let to_field = Field::Outcome(to_label.to_owned());
+    let parts = mutation_summary_parts(outcome);
     write!(
         out,
         "{}",
@@ -303,11 +269,35 @@ fn print_answer_summary<W: std::io::Write>(
             command: "answer",
             topic: Some(slug),
             verb_object: &verb_object,
-            details_human: &details_human,
-            details_json,
+            details_human: &parts.detail,
+            details_json: parts.details_json,
             mode,
             color,
-            transition: Some((&from_field, &to_field)),
+            transition: Some((&parts.from, &parts.to)),
+            // EXPLICIT: 120, not `HumanRenderer::DEFAULT_MAX_COL_WIDTH`
+            // (60) — a one-line mutation summary shares its line with
+            // no neighbouring table columns, so its detail budget can
+            // legitimately be wider than a table cell. Two numbers
+            // drive 120, not one:
+            //   - `--clear`'s fixed prefix `"cleared dismissal;
+            //     revealed existing answer: "` is 45 chars; the cap
+            //     must leave enough room after it to identify the
+            //     revealed (unbounded-length, user-authored) answer.
+            //   - `default_dismiss_reason` (questions.rs) is a
+            //     BOUNDED, system-generated string: worst case
+            //     "dismissed by agent: Question was withdrawn by the
+            //     agent on <date>. Last cycle prior to withdrawal
+            //     was: cycle-NNNN" = 117 chars. The cap exists to
+            //     bound unbounded user content, never to clip fixed-
+            //     format system text — truncating it is pure
+            //     information loss with no legibility gain. 120
+            //     clears 117 with headroom, so every auto-filled
+            //     dismiss/withdraw reason renders whole, while
+            //     `--clear` still truncates a long answer (now
+            //     showing ~72 chars of it instead of ~52). Passed as
+            //     an argument at this call site (owner directive: no
+            //     new module-level/global constant for this).
+            details_cap: Some(120),
         }),
     )?;
     writeln!(out)?;

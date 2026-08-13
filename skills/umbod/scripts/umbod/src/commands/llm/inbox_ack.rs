@@ -250,6 +250,7 @@ pub fn run_inbox_ack_as(
                 mode,
                 color,
                 transition: None,
+                details_cap: None,
             }),
         );
     }
@@ -328,8 +329,16 @@ const INBOX_PREVIEW_MAX_CHARS: usize = 60;
 
 /// Build a single-line preview of `entry` capped at
 /// [`INBOX_PREVIEW_MAX_CHARS`]. Embedded newlines collapse to a
-/// single space; trailing whitespace is trimmed; an ellipsis (`…`)
-/// is appended when the entry was truncated.
+/// single space; trailing whitespace is trimmed; an ASCII `"..."`
+/// ellipsis is appended when the entry was truncated (canon
+/// `__canons__/wkas-output-ux/00-guidelines_v0.md` line 179: the
+/// Unicode `…` is a retired glyph and must never be emitted).
+///
+/// The whitespace-collapsing pass above is this function's own
+/// concern; the truncation itself delegates to
+/// [`crate::ux::text::truncate_cell`] (v0.8.1 patch) so this preview
+/// and the table/summary truncation paths share one implementation
+/// instead of two independently-drifting ones.
 fn entry_preview(entry: &str) -> String {
     // EXPLICIT: collapse every run of whitespace (including embedded
     // `\n`) to a single space so the preview is always one line.
@@ -347,21 +356,7 @@ fn entry_preview(entry: &str) -> String {
         }
     }
     let trimmed = collapsed.trim_end();
-    // EXPLICIT: count chars (not bytes) so multibyte UTF-8 entries do
-    // not break the truncation cap on a non-char-boundary slice.
-    let char_count = trimmed.chars().count();
-    if char_count <= INBOX_PREVIEW_MAX_CHARS {
-        return trimmed.to_owned();
-    }
-    let mut out = String::with_capacity(INBOX_PREVIEW_MAX_CHARS * 2 + 4);
-    for (i, ch) in trimmed.chars().enumerate() {
-        if i >= INBOX_PREVIEW_MAX_CHARS {
-            break;
-        }
-        out.push(ch);
-    }
-    out.push('…');
-    out
+    crate::ux::text::truncate_cell(trimmed, INBOX_PREVIEW_MAX_CHARS)
 }
 
 /// Short-form (7-hex-char) display id for human-mode listings, mirroring

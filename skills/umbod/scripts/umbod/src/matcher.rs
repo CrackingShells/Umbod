@@ -11,6 +11,21 @@
 //! - [`resolve_topic_pattern`] is the stricter MUTATION-facing resolver:
 //!   it must land on exactly one topic, or refuse with a diagnosable
 //!   [`TopicMatchError`].
+//! - [`canonicalize_q_id`] is the EXACT/CANONICAL axis for question ids:
+//!   given a caller-typed id, it produces the one true zero-padded
+//!   stored form (`Q-1` → `Q-001`). This is easy to confuse with
+//!   [`id_pattern_matches`] (the glob/prefix READ axis just above) —
+//!   the two answer different questions. `id_pattern_matches` asks "does
+//!   this *already-canonical* id match a possibly-permissive pattern?"
+//!   (zero or more results, used for display). `canonicalize_q_id` asks
+//!   "what is the *one* canonical id a caller-typed shorthand refers
+//!   to?" (a pure string rewrite, no matching against any question
+//!   list at all — the caller still does its own exact lookup
+//!   afterwards). Mutation call sites (`apply_mutation`, `umbod answer`,
+//!   `umbod ask --revise`/`--withdraw`) use `canonicalize_q_id`
+//!   specifically because landing on the wrong section is a correctness
+//!   hazard, the same reasoning that keeps [`resolve_topic_pattern`]
+//!   separate from [`topic_pattern_matches`] on the topic side.
 //!
 //! Both surfaces share one matching algorithm — [`resolve_topic_pattern`]
 //! is built directly on top of [`topic_pattern_matches`] (filter + count)
@@ -41,6 +56,7 @@
 
 use regex::Regex;
 
+use crate::questions::format_q_id;
 use crate::topics::Topic;
 
 /// True iff `pattern` contains a glob metacharacter (`*` or `?`).
@@ -110,6 +126,70 @@ pub fn id_pattern_matches(canonical_id: &str, pattern: &str) -> bool {
     } else {
         canonical_id == pattern || canonical_id.starts_with(pattern)
     }
+}
+
+/// Canonicalize a caller-typed Q-ID to its zero-padded stored form.
+///
+/// `Q-1` resolves to `Q-001` — the same rank-parse-then-[`format_q_id`]
+/// rule `apply_mutation`/`next_q_id` have always used. This is the
+/// EXACT/CANONICAL axis (see the module docs): a pure string rewrite
+/// with no matching against any question list, distinct from
+/// [`id_pattern_matches`] (the glob/prefix READ axis that tests an
+/// *already-canonical* id against a pattern).
+///
+/// An id that does not parse as `Q-<digits>` (already canonical, or
+/// genuinely malformed) passes through unchanged — callers rely on
+/// their own exact lookup to report "not found" rather than this
+/// function guessing at an unrecognized shape.
+#[must_use]
+pub fn canonicalize_q_id(q_id: &str) -> String {
+    q_id.strip_prefix("Q-")
+        .and_then(|s| s.parse::<u32>().ok())
+        .map(format_q_id)
+        .unwrap_or_else(|| q_id.to_owned())
+}
+
+/// Does zero-padding `pattern` (the same rewrite [`canonicalize_q_id`]
+/// applies for mutations) land on a question id that is actually
+/// present in `canonical_ids`?
+///
+/// This exists to explain — and defuse — the collision between this
+/// module's two id axes: `umbod answer -i Q-1` canonicalizes to the
+/// exact id `Q-001` via [`canonicalize_q_id`], while `umbod questions -i
+/// Q-1` runs the same spelling through [`id_pattern_matches`] as a
+/// *prefix* over the canonical zero-padded form — which selects the
+/// whole `Q-1xx` hundred-range (`Q-100`..`Q-199`), not rank 1. Note this
+/// is a *hundred*-range, unlike the `01x` **decade** a two-digit prefix
+/// such as `Q-01` selects; the distinction matters because only the
+/// three-digit-prefix case can be empty in a small project. In a project
+/// whose ids never reach three digits (e.g. `Q-001`..`Q-015`), that
+/// range is empty, so the
+/// read-side query silently returns nothing even though the
+/// mutation-side spelling would have hit `Q-001` exactly. Both
+/// behaviours are correct per their own axis (see the module docs); this
+/// function is the read-only bridge that lets an empty-result banner
+/// name the id the caller probably meant, without ever naming one that
+/// is not actually there.
+///
+/// Returns `None` when padding `pattern` doesn't change it (already
+/// canonical, a glob, or a non-numeric shape — [`canonicalize_q_id`]
+/// passes those through unchanged, so there is no new information to
+/// offer), and `None` when no id in `canonical_ids` matches the padded
+/// form (padding would not have helped — never suggest an id that isn't
+/// there). Otherwise returns the matching canonical id.
+#[must_use]
+pub fn padded_id_hint<'a>(
+    pattern: &str,
+    canonical_ids: impl IntoIterator<Item = &'a str>,
+) -> Option<String> {
+    let padded = canonicalize_q_id(pattern);
+    if padded == pattern {
+        return None;
+    }
+    canonical_ids
+        .into_iter()
+        .find(|id| id_pattern_matches(id, &padded))
+        .map(str::to_owned)
 }
 
 /// Resolution failure for [`resolve_topic_pattern`].
@@ -184,7 +264,10 @@ pub fn resolve_topic_pattern<'a>(
 mod tests {
     use std::path::PathBuf;
 
-    use super::{id_pattern_matches, resolve_topic_pattern, topic_pattern_matches, TopicMatchError};
+    use super::{
+        canonicalize_q_id, id_pattern_matches, padded_id_hint, resolve_topic_pattern,
+        topic_pattern_matches, TopicMatchError,
+    };
     use crate::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
     use crate::topics::Topic;
 
@@ -289,6 +372,73 @@ mod tests {
     #[test]
     fn id_pattern_matches_no_match() {
         assert!(!id_pattern_matches("Q-001", "Q-999"));
+    }
+
+    // --- canonicalize_q_id ------------------------------------------------
+
+    #[test]
+    fn canonicalize_q_id_pads_unpadded_rank() {
+        assert_eq!(canonicalize_q_id("Q-1"), "Q-001");
+        assert_eq!(canonicalize_q_id("Q-42"), "Q-042");
+    }
+
+    #[test]
+    fn canonicalize_q_id_already_canonical_is_unchanged() {
+        assert_eq!(canonicalize_q_id("Q-001"), "Q-001");
+    }
+
+    #[test]
+    fn canonicalize_q_id_non_numeric_suffix_passes_through() {
+        // "Q-01x" does not parse as `Q-<digits>` — it must pass through
+        // unchanged, not be silently coerced toward `Q-010` or any
+        // other rank (that would be glob/prefix behaviour, which lives
+        // in `id_pattern_matches`, not here).
+        assert_eq!(canonicalize_q_id("Q-01x"), "Q-01x");
+    }
+
+    // --- padded_id_hint ---------------------------------------------------
+
+    #[test]
+    fn padded_id_hint_finds_the_exact_padded_id_when_present() {
+        let ids = ["Q-001", "Q-002", "Q-015"];
+        assert_eq!(
+            padded_id_hint("Q-1", ids),
+            Some("Q-001".to_owned()),
+            "bare `Q-1` pads to `Q-001`, which is present",
+        );
+    }
+
+    #[test]
+    fn padded_id_hint_none_when_padding_would_not_help() {
+        // Q-999 is already canonical (padding is a no-op), and no id in
+        // the fixture is Q-999 either way — no amount of padding turns
+        // this into a real hit.
+        let ids = ["Q-001", "Q-002", "Q-015"];
+        assert_eq!(padded_id_hint("Q-999", ids), None);
+    }
+
+    #[test]
+    fn padded_id_hint_none_when_pattern_already_canonical() {
+        // "Q-001" is already in canonical form — canonicalize_q_id is a
+        // no-op, so there is nothing new to suggest even though the id
+        // itself is present.
+        let ids = ["Q-001"];
+        assert_eq!(padded_id_hint("Q-001", ids), None);
+    }
+
+    #[test]
+    fn padded_id_hint_none_for_glob_patterns() {
+        // A glob pattern doesn't parse as `Q-<digits>`, so
+        // canonicalize_q_id passes it through unchanged and the hint
+        // never fires — globs already run against the canonical padded
+        // form, so there is no collision to explain.
+        let ids = ["Q-001", "Q-100"];
+        assert_eq!(padded_id_hint("Q-1*", ids), None);
+    }
+
+    #[test]
+    fn padded_id_hint_none_when_ids_list_is_empty() {
+        assert_eq!(padded_id_hint("Q-1", std::iter::empty()), None);
     }
 
     // --- resolve_topic_pattern -------------------------------------------

@@ -106,13 +106,18 @@ pub fn run_priority_as(
 }
 
 /// Print the canonical priority-change success summary.
+///
+/// `details_human` is passed empty: [`render_summary`] derives
+/// `<from> → <to>` itself from [`SummaryArgs::transition`] in both the
+/// human and LLM branches (see that function's doc comment) — computing
+/// the same string here would only duplicate it.
 fn print_priority_summary(slug: &str, old: Priority, new: Priority, mode: OutputMode, color: &ColorConfig) {
     let from = priority_kebab(old);
     let to = priority_kebab(new);
     let verb_object = format!("priority topic {slug}");
-    let details_human = format!("{from} → {to}");
     let details_json = from_to_value(from, to);
-    // Typed transition lets the human renderer colour the priority words.
+    // Typed transition lets the renderer colour the priority words
+    // (human) or render them plain (LLM).
     let from_field = Field::Priority(old);
     let to_field = Field::Priority(new);
     println!(
@@ -121,11 +126,12 @@ fn print_priority_summary(slug: &str, old: Priority, new: Priority, mode: Output
             command: "priority",
             topic: Some(slug),
             verb_object: &verb_object,
-            details_human: &details_human,
+            details_human: "",
             details_json,
             mode,
             color,
             transition: Some((&from_field, &to_field)),
+            details_cap: None,
         }),
     );
 }

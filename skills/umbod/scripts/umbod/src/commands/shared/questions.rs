@@ -13,10 +13,10 @@
 //! data source for the two read shapes:
 //! - `--json`: `serde_json::to_string_pretty(&view)` — schema unchanged.
 //! - `--format human`: [`QuestionsView::to_document`] → [`HumanRenderer`].
-//! - `--format llm`: [`QuestionsView::to_document`] → [`LlmRenderer`],
-//!   always called with [`ShowMode::Pair`] regardless of the actual
-//!   `--show` value (see [`render_view`]) so `--format llm` output
-//!   never varies with `--show`.
+//! - `--format llm`: [`QuestionsView::to_llm_document`] → [`LlmRenderer`].
+//!   That method takes no `--show`/`--full` parameters (see
+//!   [`render_view`]), so `--format llm` output structurally cannot
+//!   vary with either.
 //!
 //! ## Render dispatch
 //!
@@ -26,7 +26,9 @@
 //!   questions.
 //! - **Any read filter set** → **flat table** — one row per question
 //!   with `topic | Q-ID | prompt | asked-cycle | answer | status`.
-//! - **`--full`** → **cards**, human output only.
+//! - **`--full`** → **cards**, human output only, narrowed by `--show`
+//!   the same way the table is (see [`super::questions_view`]'s module
+//!   doc for the per-half breakdown).
 //!
 //! ## Filter resolution (table mode)
 //!
@@ -61,7 +63,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 
 use crate::commands::shared::questions_view::{
-    fullread_to_document, DigestRowView, QuestionsView, ShowMode, TableRowView,
+    DigestRowView, QuestionsView, RenderOpts, ShowMode, TableRowView,
 };
 use crate::cli::OutputMode;
 use crate::cycles::{cycle_dir_path, latest_cycle, validate_handoff, HandoffFrontmatter};
@@ -388,7 +390,20 @@ pub fn run_questions_to<W: std::io::Write>(
         }
 
         let view = QuestionsView::Digest { rows: digest_rows };
-        render_view(&view, mode, args.full, args.effective_show(), color, out)?;
+        render_view(
+            &view,
+            mode,
+            RenderOpts {
+                show: args.effective_show(),
+                full: args.full,
+                // Digest mode is only reachable with no read filter
+                // active at all (see `digest_mode` above), so there is
+                // no `-i` pattern to hint about here.
+                id_pattern_hint: None,
+            },
+            color,
+            out,
+        )?;
         return Ok(());
     }
 
@@ -401,6 +416,12 @@ pub fn run_questions_to<W: std::io::Write>(
     })?;
 
     let mut rows: Vec<Row> = Vec::new();
+    // Every id + status pair that survives the `-t/--topic` filter,
+    // ignoring `-i/--id` entirely — the candidate pool `id_pattern_hint`
+    // below checks the *padded* pattern against, so the hint can never
+    // name an id that the topic/status filters would have excluded
+    // anyway (which would make it a lie).
+    let mut ids_ignoring_id_filter: Vec<(String, QuestionStatus)> = Vec::new();
     for topic in &topics {
         if let Some(pattern) = &args.topic_pattern {
             if !topic_pattern_matches(&topic.slug, pattern) {
@@ -416,6 +437,7 @@ pub fn run_questions_to<W: std::io::Write>(
         let open_hard_count = qs.iter().filter(|q| q.is_open_hard()).count();
         let display_state = derive_display_state(topic.status.state, open_hard_count);
         for q in qs {
+            ids_ignoring_id_filter.push((q.id.clone(), q.status()));
             if let Some(pattern) = &args.id_pattern {
                 if !id_pattern_matches(&q.id, pattern) {
                     continue;
@@ -435,9 +457,37 @@ pub fn run_questions_to<W: std::io::Write>(
         .filter(|r| effective_status.contains(&r.question.status()))
         .collect();
 
+    // Only computed when the table came back empty AND an `-i` pattern
+    // was actually set — see [`RenderOpts::id_pattern_hint`]. The
+    // candidate pool is status-filtered too (by the same `effective_status`
+    // the table rows themselves were filtered by), so the hint is only
+    // ever raised for an id that would ACTUALLY show up in this exact
+    // view if the caller had typed the padded form instead.
+    let id_pattern_hint = if filtered.is_empty() {
+        args.id_pattern.as_deref().and_then(|pattern| {
+            let candidates = ids_ignoring_id_filter
+                .iter()
+                .filter(|(_, status)| effective_status.contains(status))
+                .map(|(id, _)| id.as_str());
+            crate::matcher::padded_id_hint(pattern, candidates).map(|_padded_id| pattern.to_owned())
+        })
+    } else {
+        None
+    };
+
     let table_rows: Vec<TableRowView> = filtered.iter().map(row_to_view).collect();
     let view = QuestionsView::Table { rows: table_rows };
-    render_view(&view, mode, args.full, args.effective_show(), color, out)?;
+    render_view(
+        &view,
+        mode,
+        RenderOpts {
+            show: args.effective_show(),
+            full: args.full,
+            id_pattern_hint,
+        },
+        color,
+        out,
+    )?;
     Ok(())
 }
 
@@ -448,18 +498,17 @@ pub fn run_questions_to<W: std::io::Write>(
 /// `serde_json::json!` construction, and is invariant to both `full`
 /// and `show`.
 ///
-/// `full` selects the `--full` cards reading view; `show` selects the
-/// `--show` render axis for the plain table. Both are consulted ONLY in
-/// the `Human` arms: `Json` always takes the same path regardless of
-/// either, and `Llm` always renders with [`ShowMode::Pair`] regardless
-/// of the actual `show` value — so neither `--full` nor `--show` can
-/// ever change machine-readable output (HARD REQUIREMENT — see the
-/// `--show`/`--full` parity tests in `tests/cmd_questions.rs`).
+/// `opts` (`show` + `full`) is consulted ONLY in the `Human` arm, via
+/// [`QuestionsView::to_document`]: `Json` always takes the same path
+/// regardless of either field, and `Llm` calls
+/// [`QuestionsView::to_llm_document`] — a method with no `show`/`full`
+/// parameters at all — so neither `--full` nor `--show` can ever change
+/// machine-readable output (HARD REQUIREMENT — see the `--show`/`--full`
+/// parity tests in `tests/cmd_questions.rs`).
 fn render_view<W: std::io::Write>(
     view: &QuestionsView,
     mode: OutputMode,
-    full: bool,
-    show: ShowMode,
+    opts: RenderOpts,
     color: &ColorConfig,
     out: &mut W,
 ) -> Result<()> {
@@ -468,7 +517,7 @@ fn render_view<W: std::io::Write>(
             // Emit the inner rows Vec as a top-level JSON array.
             // EXPLICIT: do NOT serialise `view` itself — the enum wrapper
             // would add a redundant `rows` key. The contract is a bare array.
-            // `full` and `show` are intentionally never read here.
+            // `opts` is intentionally never read here.
             let json = match view {
                 QuestionsView::Digest { rows } => {
                     serde_json::to_string_pretty(rows).unwrap_or_else(|_| "[]".to_owned())
@@ -479,31 +528,29 @@ fn render_view<W: std::io::Write>(
             };
             writeln!(out, "{json}")?;
         }
-        OutputMode::Human if full => {
-            // Cards view: only reachable for QuestionsView::Table since
-            // `digest_mode` excludes `full` upstream, but match on the
-            // rows generically so a future digest+full combination would
-            // still render something sane instead of panicking. Cards
-            // always render every column (see `fullread_to_document`),
-            // so `show` is not threaded through here.
-            let rows: &[TableRowView] = match view {
-                QuestionsView::Table { rows } => rows,
-                QuestionsView::Digest { .. } => &[],
-            };
-            let doc = fullread_to_document(rows);
-            let width = resolve_render_width();
-            let rendered = HumanRenderer::with_width(color, width).render(&doc);
-            write!(out, "{rendered}")?;
-        }
         OutputMode::Human => {
-            let doc = view.to_document(show);
-            let rendered = HumanRenderer::new(color).render(&doc);
+            // Captured before `opts` moves into `to_document` below —
+            // `RenderOpts` is no longer `Copy` now that it carries an
+            // owned `id_pattern_hint: Option<String>` (see that field's
+            // doc), so the `bool` needs pulling out first.
+            let full = opts.full;
+            // `to_document` selects digest / table / cards internally
+            // from `opts.full`, and narrows table/cards by `opts.show`.
+            let doc = view.to_document(opts);
+            // Wrap width is a renderer concern: cards (`--full`) wrap at
+            // the resolved terminal width, the compact table keeps the
+            // renderer's built-in default.
+            let renderer = if full {
+                HumanRenderer::with_width(color, resolve_render_width())
+            } else {
+                HumanRenderer::new(color)
+            };
+            let rendered = renderer.render(&doc);
             write!(out, "{rendered}")?;
         }
         OutputMode::Llm => {
-            // Fixed ShowMode::Pair regardless of `show` — see this
-            // function's doc.
-            let doc = view.to_document(ShowMode::Pair);
+            // No axis parameters — see this function's doc.
+            let doc = view.to_llm_document();
             let rendered = LlmRenderer::new().render(&doc);
             write!(out, "{rendered}")?;
         }

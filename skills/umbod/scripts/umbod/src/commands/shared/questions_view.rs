@@ -12,10 +12,14 @@
 //! - **Any read filter set** (`-t`/`-i`/`--status`/`--show`) → **flat
 //!   table** — one row per question with `topic | Q-ID | prompt | asked
 //!   | answer | status`, narrowed by [`ShowMode`].
-//! - **`--full`** → **cards** — one full-prompt reading card per row,
-//!   always carrying the answer body and (when dismissed) the
-//!   dismissal reason (human output only; `--json`/`--format llm` are
-//!   unaffected).
+//! - **`--full`** → **cards** — one full-prompt reading card per row
+//!   (human output only; `--json`/`--format llm` are unaffected). Like
+//!   the table, cards are narrowed by [`ShowMode`]: `--show question`
+//!   keeps the prompt paragraph and drops the answer/dismissal
+//!   sections, `--show answer` drops the prompt paragraph and keeps
+//!   the answer section (or its placeholder) plus, when the row is
+//!   dismissed, the dismissal section — the dismissal tombstone
+//!   travels with the answer half.
 
 use serde::Serialize;
 
@@ -111,11 +115,11 @@ pub struct TableRowView {
     pub dismissed_by: Option<String>,
 }
 
-/// Render axis for the table view: which half of the question/answer
-/// pair to show. Never a row filter — see the module-level doc and
-/// [`table_to_document`]'s per-column gating. Cards (`--full`, via
-/// [`fullread_to_document`]) always render both halves regardless of
-/// this axis — see that function's doc for the rationale.
+/// Render axis for the human presentation: which half of the
+/// question/answer pair to show. Never a row filter — see the
+/// module-level doc. Applies uniformly to both human shapes: the TABLE
+/// ([`table_to_document`]'s per-column gating) and the CARDS
+/// ([`fullread_to_document`]'s per-section gating, `--full`).
 // EXHAUSTIVE: pair/question/answer is the closed 3-way render axis
 // fixed by the leaf spec; a fourth mode would be a deliberate UX change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,15 +146,52 @@ impl ShowMode {
     }
 }
 
+/// Render options bundle for the human (`--format human`) presentation
+/// of a [`QuestionsView`].
+///
+/// Bundled into one struct — rather than threaded as separate
+/// positional parameters — so a future render axis (a third field) only
+/// touches this struct's definition and its one call site, not every
+/// caller of [`QuestionsView::to_document`].
+///
+/// No longer `Copy`: [`Self::id_pattern_hint`] is an owned `String`
+/// (behind an `Option`), and cloning a short CLI pattern on the rare
+/// empty-result path is cheaper than fighting a borrow through
+/// [`super::questions::render_view`]'s call chain for a struct built
+/// once per invocation, not per row.
+#[derive(Debug, Clone)]
+pub struct RenderOpts {
+    /// Which half of the question/answer pair to render (table AND
+    /// cards; see [`ShowMode`]).
+    pub show: ShowMode,
+    /// `--full`: render one full-prompt card per row instead of the
+    /// compact table. Moot for the DIGEST shape (only reachable without
+    /// `--full`, see the handler's module doc).
+    pub full: bool,
+    /// The raw `-i/--id` pattern as typed, present only when the
+    /// handler has ALREADY confirmed (via
+    /// [`crate::matcher::padded_id_hint`], against the real question
+    /// corpus) that zero-padding it would land on a question that is
+    /// actually present. `None` whenever no such hint applies — no `-i`
+    /// filter was set, the filter matched normally, or padding would
+    /// not have helped — so the empty-result banner in
+    /// [`table_to_document`]/[`fullread_to_document`] only ever computes
+    /// [`crate::matcher::canonicalize_q_id`] on a pattern already known
+    /// to resolve to a real id, never re-deriving or guessing the
+    /// existence check itself.
+    pub id_pattern_hint: Option<String>,
+}
+
 /// Typed view of a `umbod questions` read result — either a per-topic
 /// digest or a flat filtered table.
 ///
-/// This is the single source of truth for all three read output modes:
+/// This is the single source of truth for all read output modes:
 /// - `--json`: `serde_json::to_string_pretty(&view)` — schema unchanged.
 /// - `--format human`: [`QuestionsView::to_document`] → [`HumanRenderer`].
-/// - `--format llm`: [`QuestionsView::to_document`] → [`LlmRenderer`],
-///   always called with [`ShowMode::Pair`] by the handler so
-///   `--format llm` output never varies with `--show`.
+/// - `--format llm`: [`QuestionsView::to_llm_document`] → [`LlmRenderer`].
+///   That method takes no axis parameters, which is what makes
+///   `--format llm` output invariant to `--show`/`--full` — there is no
+///   parameter through which either could reach it.
 // EXHAUSTIVE: two shapes are the stable contract; a new shape (e.g.
 // "calendar" view) is a deliberate UX addition, not a forward-compat hook.
 #[derive(Debug, Clone, Serialize)]
@@ -169,19 +210,52 @@ pub enum QuestionsView {
 }
 
 impl QuestionsView {
-    /// Derive the presentation [`Document`] consumed by human and LLM
-    /// renderers. The JSON shape is never altered here — only the view
-    /// data is re-expressed as semantic blocks.
+    /// Derive the presentation [`Document`] for the human renderer. The
+    /// JSON shape is never altered here — only the view data is
+    /// re-expressed as semantic blocks. This is the single Human entry
+    /// point: it selects digest, table, or cards internally rather than
+    /// leaving that choice to the caller.
     ///
-    /// `show` narrows which half of the question/answer pair the TABLE
-    /// arm renders (see [`table_to_document`]); the DIGEST arm ignores
-    /// it — the digest is only reachable with no filter active, so
-    /// `--show` is moot there.
+    /// `opts.show` narrows which half of the question/answer pair the
+    /// TABLE ([`table_to_document`]) and CARDS ([`fullread_to_document`])
+    /// shapes render; the DIGEST shape ignores it — the digest is only
+    /// reachable with no filter active, so `--show` is moot there.
+    /// `opts.full` selects cards over the compact table; a DIGEST +
+    /// `full` combination is currently unreachable from the CLI (the
+    /// handler excludes `--full` from digest eligibility), but renders
+    /// an empty cards view rather than panicking, matching the
+    /// pre-existing graceful fallback.
     #[must_use]
-    pub fn to_document(&self, show: ShowMode) -> Document {
+    pub fn to_document(&self, opts: RenderOpts) -> Document {
+        let hint = opts.id_pattern_hint.as_deref();
+        match self {
+            QuestionsView::Digest { .. } if opts.full => fullread_to_document(&[], opts.show, hint),
+            QuestionsView::Digest { rows } => digest_to_document(rows),
+            QuestionsView::Table { rows } if opts.full => {
+                fullread_to_document(rows, opts.show, hint)
+            }
+            QuestionsView::Table { rows } => table_to_document(rows, opts.show, hint),
+        }
+    }
+
+    /// Derive the presentation [`Document`] for the LLM (`--format
+    /// llm`) renderer.
+    ///
+    /// Takes no axis parameters: this is the enforcement mechanism for
+    /// the `--format llm` invariant to `--show`/`--full`, rather than a
+    /// call-site convention that could drift. Always the DIGEST or
+    /// TABLE shape at [`ShowMode::Pair`] — cards are a human-only
+    /// presentation and never reach the LLM renderer.
+    #[must_use]
+    pub fn to_llm_document(&self) -> Document {
+        // `id_pattern_hint` is always `None` here: the hint is a
+        // human-composition affordance (see [`RenderOpts::id_pattern_hint`]),
+        // and this method takes no axis parameters at all — the same
+        // enforcement mechanism that keeps `--format llm` invariant to
+        // `--show`/`--full` above.
         match self {
             QuestionsView::Digest { rows } => digest_to_document(rows),
-            QuestionsView::Table { rows } => table_to_document(rows, show),
+            QuestionsView::Table { rows } => table_to_document(rows, ShowMode::Pair, None),
         }
     }
 }
@@ -270,6 +344,26 @@ fn digest_to_document(rows: &[DigestRowView]) -> Document {
     doc
 }
 
+/// Compose the empty-result banner text shared by [`table_to_document`]
+/// and [`fullread_to_document`], so the two human shapes never drift on
+/// wording.
+///
+/// `id_pattern_hint` is `Some(pattern)` only when the handler has
+/// already confirmed the hint is non-lying (see
+/// [`RenderOpts::id_pattern_hint`]); this function then re-derives the
+/// padded form via [`crate::matcher::canonicalize_q_id`] purely for
+/// display — the existence check itself is never repeated here.
+fn empty_filter_banner(id_pattern_hint: Option<&str>) -> String {
+    let Some(pattern) = id_pattern_hint else {
+        return "(no questions match the filter)".to_owned();
+    };
+    let padded = crate::matcher::canonicalize_q_id(pattern);
+    format!(
+        "(no questions match the filter — did you mean {padded}? bare -i {pattern} is a \
+         prefix over zero-padded ids, so it selects the {pattern}xx range)"
+    )
+}
+
 /// Build a [`Document`] for the flat table view.
 ///
 /// `show` gates which of the prompt/answer columns are present —
@@ -282,13 +376,14 @@ fn digest_to_document(rows: &[DigestRowView]) -> Document {
 /// happens upstream in the handler, never here — an empty `rows` slice
 /// still means "no questions match the filter", not "hidden by
 /// `--show`".
-fn table_to_document(rows: &[TableRowView], show: ShowMode) -> Document {
+///
+/// `id_pattern_hint` only affects the empty-result banner (see
+/// [`empty_filter_banner`]) — it never changes row selection.
+fn table_to_document(rows: &[TableRowView], show: ShowMode, id_pattern_hint: Option<&str>) -> Document {
     let mut doc = Document::new(None);
 
     if rows.is_empty() {
-        doc.push(Block::Empty(
-            "(no questions match the filter)".to_owned(),
-        ));
+        doc.push(Block::Empty(empty_filter_banner(id_pattern_hint)));
         return doc;
     }
 
@@ -368,10 +463,19 @@ fn table_to_document(rows: &[TableRowView], show: ShowMode) -> Document {
 /// `[soft]` marker (when present) moves from the prompt text to the
 /// section title, so the paragraph body stays the clean prompt string.
 ///
-/// Cards are the "give me everything" reading view: unlike the table,
-/// they ALWAYS render the answer body (or the `(no answer registered)`
-/// placeholder) and, when the row is dismissed, the dismissal reason —
-/// `--show` narrows the compact table but never trims a card.
+/// `show` gates which half of the card renders, with the same
+/// per-half semantics as [`table_to_document`]: [`ShowMode::Question`]
+/// keeps the id title + `topic`/`asked`/`status` KeyValues + prompt
+/// paragraph and drops the answer section and the dismissal section;
+/// [`ShowMode::Answer`] drops the prompt paragraph and keeps the answer
+/// section (or the `(no answer registered)` placeholder) plus, when the
+/// row is dismissed, the dismissal section — the dismissal tombstone
+/// travels with the answer half since it describes how the question was
+/// resolved, not what was asked. [`ShowMode::Pair`] (default) keeps
+/// every section, matching the pre-`--show`-aware behaviour. The
+/// `topic`/`asked`/`status` KeyValues and the id title stay unconditional
+/// in all three modes — the title keeps the row identifiable even when
+/// the prompt itself is hidden under `--show answer`.
 ///
 /// The accent field drives the human renderer's gutter colour, one hue
 /// per 3-way status: open reuses [`TopicState::NeedsPiReview`] (yellow /
@@ -381,14 +485,20 @@ fn table_to_document(rows: &[TableRowView], show: ShowMode) -> Document {
 /// closing gesture on a topic review, repurposed here as the PI's
 /// closing gesture on a question. All three are members of the canon's
 /// closed colour-role set; no new colour role is introduced.
-#[must_use]
-pub fn fullread_to_document(rows: &[TableRowView]) -> Document {
+///
+/// `id_pattern_hint` only affects the empty-result banner (see
+/// [`empty_filter_banner`]), identically to [`table_to_document`] — the
+/// cards path and the table path must never disagree on whether (or
+/// how) the hint is worded.
+fn fullread_to_document(
+    rows: &[TableRowView],
+    show: ShowMode,
+    id_pattern_hint: Option<&str>,
+) -> Document {
     let mut doc = Document::new(Some("Questions".to_owned()));
 
     if rows.is_empty() {
-        doc.push(Block::Empty(
-            "(no questions match the filter)".to_owned(),
-        ));
+        doc.push(Block::Empty(empty_filter_banner(id_pattern_hint)));
         return doc;
     }
 
@@ -405,33 +515,41 @@ pub fn fullread_to_document(rows: &[TableRowView]) -> Document {
             .asked_cycle
             .map_or_else(|| "-".to_owned(), |n| format!("cycle {n}"));
 
+        // topic/asked/status stay unconditional — `--show`-invariant per
+        // the leaf spec, same as the table's identifying columns.
         let mut blocks = vec![Block::KeyValues(vec![
             ("topic".to_owned(), Field::Plain(row.topic.clone())),
             ("asked".to_owned(), Field::Plain(asked_str)),
             ("status".to_owned(), Field::Outcome(row.status.clone())),
         ])];
-        blocks.push(Block::Paragraph(row.prompt.clone()));
 
-        // Answer body — always rendered (never gated by `--show`), with
-        // the muted placeholder standing in for an empty answer.
-        let answer_text = row
-            .answer
-            .clone()
-            .unwrap_or_else(|| "(no answer registered)".to_owned());
-        blocks.push(Block::Section {
-            title: "answer".to_owned(),
-            blocks: vec![Block::Paragraph(answer_text)],
-            accent: None,
-        });
+        if show.shows_question() {
+            blocks.push(Block::Paragraph(row.prompt.clone()));
+        }
 
-        // Dismissal reason — nested section, only present when dismissed.
-        if row.status == "dismissed" {
-            if let Some(reason) = &row.dismissed_reason {
-                blocks.push(Block::Section {
-                    title: "dismissed".to_owned(),
-                    blocks: vec![Block::Paragraph(reason.clone())],
-                    accent: None,
-                });
+        if show.shows_answer() {
+            // Answer body, with the muted placeholder standing in for an
+            // empty answer.
+            let answer_text = row
+                .answer
+                .clone()
+                .unwrap_or_else(|| "(no answer registered)".to_owned());
+            blocks.push(Block::Section {
+                title: "answer".to_owned(),
+                blocks: vec![Block::Paragraph(answer_text)],
+                accent: None,
+            });
+
+            // Dismissal reason travels with the answer half — nested
+            // section, only present when dismissed.
+            if row.status == "dismissed" {
+                if let Some(reason) = &row.dismissed_reason {
+                    blocks.push(Block::Section {
+                        title: "dismissed".to_owned(),
+                        blocks: vec![Block::Paragraph(reason.clone())],
+                        accent: None,
+                    });
+                }
             }
         }
 
@@ -499,7 +617,11 @@ mod unit {
     #[test]
     fn digest_to_document_has_section_per_topic() {
         let view = make_digest_view("alpha", "active", vec![]);
-        let doc = view.to_document(ShowMode::Pair);
+        let doc = view.to_document(RenderOpts {
+            show: ShowMode::Pair,
+            full: false,
+            id_pattern_hint: None,
+        });
         let section_count = doc
             .blocks
             .iter()
@@ -520,7 +642,11 @@ mod unit {
                 priority: "soft".to_owned(),
             }],
         );
-        let doc = view.to_document(ShowMode::Pair);
+        let doc = view.to_document(RenderOpts {
+            show: ShowMode::Pair,
+            full: false,
+            id_pattern_hint: None,
+        });
         // Find any list item that contains Q-001
         fn find_in_blocks(blocks: &[Block]) -> bool {
             for b in blocks {
@@ -549,7 +675,11 @@ mod unit {
     #[test]
     fn digest_to_document_empty_topics_yields_empty_block() {
         let view = QuestionsView::Digest { rows: vec![] };
-        let doc = view.to_document(ShowMode::Pair);
+        let doc = view.to_document(RenderOpts {
+            show: ShowMode::Pair,
+            full: false,
+            id_pattern_hint: None,
+        });
         let has_empty = doc.blocks.iter().any(|b| matches!(b, Block::Empty(_)));
         assert!(has_empty, "empty digest must produce an Empty block");
     }
@@ -599,7 +729,11 @@ mod unit {
     #[test]
     fn table_to_document_has_table_block() {
         let view = make_table_view("dtype budget?", "hard");
-        let doc = view.to_document(ShowMode::Pair);
+        let doc = view.to_document(RenderOpts {
+            show: ShowMode::Pair,
+            full: false,
+            id_pattern_hint: None,
+        });
         let has_table = doc.blocks.iter().any(|b| matches!(b, Block::Table { .. }));
         assert!(has_table, "table view must produce a Table block");
     }
@@ -607,7 +741,11 @@ mod unit {
     #[test]
     fn table_to_document_headers_include_topic_id_prompt_asked_answer_status() {
         let view = make_table_view("dtype budget?", "hard");
-        let doc = view.to_document(ShowMode::Pair);
+        let doc = view.to_document(RenderOpts {
+            show: ShowMode::Pair,
+            full: false,
+            id_pattern_hint: None,
+        });
         if let Some(Block::Table { headers, .. }) = doc.blocks.iter().find(|b| matches!(b, Block::Table { .. })) {
             for col in &["topic", "id", "prompt", "asked", "answer", "status"] {
                 assert!(
@@ -623,7 +761,11 @@ mod unit {
     #[test]
     fn table_to_document_soft_question_prompt_has_tag() {
         let view = make_table_view("dtype budget?", "soft");
-        let doc = view.to_document(ShowMode::Pair);
+        let doc = view.to_document(RenderOpts {
+            show: ShowMode::Pair,
+            full: false,
+            id_pattern_hint: None,
+        });
         if let Some(Block::Table { rows, .. }) = doc.blocks.iter().find(|b| matches!(b, Block::Table { .. })) {
             // The prompt cell contains the [soft] tag.
             let has_soft_tag = rows.iter().flatten().any(|f| {
@@ -638,7 +780,11 @@ mod unit {
     #[test]
     fn table_to_document_empty_rows_yields_empty_block() {
         let view = QuestionsView::Table { rows: vec![] };
-        let doc = view.to_document(ShowMode::Pair);
+        let doc = view.to_document(RenderOpts {
+            show: ShowMode::Pair,
+            full: false,
+            id_pattern_hint: None,
+        });
         let has_empty = doc.blocks.iter().any(|b| matches!(b, Block::Empty(_)));
         assert!(has_empty, "empty table must produce an Empty block");
     }
@@ -646,7 +792,11 @@ mod unit {
     #[test]
     fn table_to_document_show_question_drops_answer_column() {
         let view = make_table_view("dtype budget?", "hard");
-        let doc = view.to_document(ShowMode::Question);
+        let doc = view.to_document(RenderOpts {
+            show: ShowMode::Question,
+            full: false,
+            id_pattern_hint: None,
+        });
         let Some(Block::Table { headers, .. }) = doc.blocks.iter().find(|b| matches!(b, Block::Table { .. })) else {
             panic!("Table block expected");
         };
@@ -657,7 +807,11 @@ mod unit {
     #[test]
     fn table_to_document_show_answer_drops_prompt_column() {
         let view = make_table_view("dtype budget?", "hard");
-        let doc = view.to_document(ShowMode::Answer);
+        let doc = view.to_document(RenderOpts {
+            show: ShowMode::Answer,
+            full: false,
+            id_pattern_hint: None,
+        });
         let Some(Block::Table { headers, .. }) = doc.blocks.iter().find(|b| matches!(b, Block::Table { .. })) else {
             panic!("Table block expected");
         };
@@ -670,7 +824,11 @@ mod unit {
         let view = QuestionsView::Table {
             rows: vec![make_table_row("dtype budget?", "hard", "open")],
         };
-        let doc = view.to_document(ShowMode::Answer);
+        let doc = view.to_document(RenderOpts {
+            show: ShowMode::Answer,
+            full: false,
+            id_pattern_hint: None,
+        });
         let Some(Block::Table { rows, .. }) = doc.blocks.iter().find(|b| matches!(b, Block::Table { .. })) else {
             panic!("Table block expected");
         };
@@ -683,7 +841,11 @@ mod unit {
     #[test]
     fn table_to_document_status_column_uses_outcome_field() {
         let view = make_table_view("dtype budget?", "hard");
-        let doc = view.to_document(ShowMode::Pair);
+        let doc = view.to_document(RenderOpts {
+            show: ShowMode::Pair,
+            full: false,
+            id_pattern_hint: None,
+        });
         let Some(Block::Table { rows, .. }) = doc.blocks.iter().find(|b| matches!(b, Block::Table { .. })) else {
             panic!("Table block expected");
         };
@@ -733,7 +895,7 @@ mod unit {
             make_full_row("Q-001", "dtype budget?", "hard", "open"),
             make_full_row("Q-002", "batch size?", "hard", "answered"),
         ];
-        let doc = fullread_to_document(&rows);
+        let doc = fullread_to_document(&rows, ShowMode::Pair, None);
         let section_count = doc
             .blocks
             .iter()
@@ -745,7 +907,7 @@ mod unit {
     #[test]
     fn fullread_to_document_soft_marker_in_title_not_prompt() {
         let rows = vec![make_full_row("Q-001", "how many epochs?", "soft", "open")];
-        let doc = fullread_to_document(&rows);
+        let doc = fullread_to_document(&rows, ShowMode::Pair, None);
         let Some(Block::Section { title, blocks, .. }) =
             doc.blocks.iter().find(|b| matches!(b, Block::Section { .. }))
         else {
@@ -761,7 +923,7 @@ mod unit {
     #[test]
     fn fullread_to_document_keyvalues_has_topic_asked_status() {
         let rows = vec![make_full_row("Q-001", "dtype budget?", "hard", "open")];
-        let doc = fullread_to_document(&rows);
+        let doc = fullread_to_document(&rows, ShowMode::Pair, None);
         let Some(Block::Section { blocks, .. }) =
             doc.blocks.iter().find(|b| matches!(b, Block::Section { .. }))
         else {
@@ -782,7 +944,7 @@ mod unit {
         let open_row = make_full_row("Q-001", "dtype budget?", "hard", "open");
         let answered_row = make_full_row("Q-002", "batch size?", "hard", "answered");
         let dismissed_row = make_full_row("Q-003", "cell line?", "hard", "dismissed");
-        let doc = fullread_to_document(&[open_row, answered_row, dismissed_row]);
+        let doc = fullread_to_document(&[open_row, answered_row, dismissed_row], ShowMode::Pair, None);
         let accents: Vec<Option<&Field>> = doc
             .blocks
             .iter()
@@ -801,7 +963,7 @@ mod unit {
     #[test]
     fn fullread_to_document_renders_answer_body_and_dismissal_reason() {
         let rows = vec![make_full_row("Q-001", "dtype budget?", "hard", "dismissed")];
-        let doc = fullread_to_document(&rows);
+        let doc = fullread_to_document(&rows, ShowMode::Pair, None);
         let Some(Block::Section { blocks, .. }) =
             doc.blocks.iter().find(|b| matches!(b, Block::Section { .. }))
         else {
@@ -819,9 +981,59 @@ mod unit {
     }
 
     #[test]
+    fn fullread_to_document_show_question_drops_answer_and_dismissal_sections() {
+        let rows = vec![make_full_row("Q-001", "dtype budget?", "hard", "dismissed")];
+        let doc = fullread_to_document(&rows, ShowMode::Question, None);
+        let Some(Block::Section { blocks, .. }) =
+            doc.blocks.iter().find(|b| matches!(b, Block::Section { .. }))
+        else {
+            panic!("Section block expected");
+        };
+        let has_prompt = blocks
+            .iter()
+            .any(|b| matches!(b, Block::Paragraph(p) if p == "dtype budget?"));
+        assert!(has_prompt, "prompt paragraph must stay under --show question: {blocks:?}");
+        let nested_titles: Vec<&str> = blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Section { title, .. } => Some(title.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(nested_titles.is_empty(), "answer/dismissed sections must be dropped: {nested_titles:?}");
+    }
+
+    #[test]
+    fn fullread_to_document_show_answer_drops_prompt_but_keeps_dismissal() {
+        let rows = vec![make_full_row("Q-001", "dtype budget?", "hard", "dismissed")];
+        let doc = fullread_to_document(&rows, ShowMode::Answer, None);
+        let Some(Block::Section { blocks, .. }) =
+            doc.blocks.iter().find(|b| matches!(b, Block::Section { .. }))
+        else {
+            panic!("Section block expected");
+        };
+        let has_prompt = blocks
+            .iter()
+            .any(|b| matches!(b, Block::Paragraph(p) if p == "dtype budget?"));
+        assert!(!has_prompt, "prompt paragraph must be dropped under --show answer: {blocks:?}");
+        let nested_titles: Vec<&str> = blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Section { title, .. } => Some(title.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(nested_titles.contains(&"answer"), "answer section must stay: {nested_titles:?}");
+        assert!(
+            nested_titles.contains(&"dismissed"),
+            "dismissal tombstone must travel with the answer half: {nested_titles:?}",
+        );
+    }
+
+    #[test]
     fn fullread_to_document_open_row_answer_section_shows_placeholder() {
         let rows = vec![make_full_row("Q-001", "dtype budget?", "hard", "open")];
-        let doc = fullread_to_document(&rows);
+        let doc = fullread_to_document(&rows, ShowMode::Pair, None);
         let Some(Block::Section { blocks, .. }) =
             doc.blocks.iter().find(|b| matches!(b, Block::Section { .. }))
         else {
@@ -838,7 +1050,7 @@ mod unit {
 
     #[test]
     fn fullread_to_document_empty_rows_yields_empty_block() {
-        let doc = fullread_to_document(&[]);
+        let doc = fullread_to_document(&[], ShowMode::Pair, None);
         let has_empty = doc.blocks.iter().any(|b| matches!(b, Block::Empty(_)));
         assert!(has_empty, "empty full view must produce an Empty block");
     }
@@ -846,7 +1058,7 @@ mod unit {
     #[test]
     fn fullread_to_document_has_footer_count() {
         let rows = vec![make_full_row("Q-001", "dtype budget?", "hard", "open")];
-        let doc = fullread_to_document(&rows);
+        let doc = fullread_to_document(&rows, ShowMode::Pair, None);
         let has_footer = doc
             .blocks
             .iter()
@@ -859,7 +1071,7 @@ mod unit {
         let long_prompt =
             "should we use float32 or bfloat16 for the training run given the memory budget constraints on the cluster";
         let rows = vec![make_full_row("Q-001", long_prompt, "hard", "open")];
-        let doc = fullread_to_document(&rows);
+        let doc = fullread_to_document(&rows, ShowMode::Pair, None);
         let out = HumanRenderer::with_width(&ColorConfig::disabled(), 60).render(&doc);
 
         assert!(out.contains("Q-001"), "question id must appear: {out}");
@@ -887,7 +1099,7 @@ mod unit {
     fn fullread_llm_render_contains_full_prompt_text() {
         let long_prompt = "should we use float32 or bfloat16 given the memory budget";
         let rows = vec![make_full_row("Q-001", long_prompt, "hard", "open")];
-        let doc = fullread_to_document(&rows);
+        let doc = fullread_to_document(&rows, ShowMode::Pair, None);
         let out = LlmRenderer::new().render(&doc);
         assert!(out.contains(long_prompt), "LLM render must contain full prompt: {out}");
         assert!(!out.contains('\x1b'), "LLM render must be uncoloured: {out:?}");
@@ -909,7 +1121,11 @@ mod unit {
                 priority: "hard".to_owned(),
             }],
         );
-        let doc = view.to_document(ShowMode::Pair);
+        let doc = view.to_document(RenderOpts {
+            show: ShowMode::Pair,
+            full: false,
+            id_pattern_hint: None,
+        });
         let out = HumanRenderer::new(&ColorConfig::disabled()).render(&doc);
         for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
             assert!(
@@ -922,7 +1138,11 @@ mod unit {
     #[test]
     fn human_no_retired_glyph_table() {
         let view = make_table_view("dtype?", "hard");
-        let doc = view.to_document(ShowMode::Pair);
+        let doc = view.to_document(RenderOpts {
+            show: ShowMode::Pair,
+            full: false,
+            id_pattern_hint: None,
+        });
         let out = HumanRenderer::new(&ColorConfig::disabled()).render(&doc);
         for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
             assert!(
@@ -939,7 +1159,11 @@ mod unit {
     #[test]
     fn llm_digest_is_uncoloured() {
         let view = make_digest_view("alpha", "active", vec![]);
-        let doc = view.to_document(ShowMode::Pair);
+        let doc = view.to_document(RenderOpts {
+            show: ShowMode::Pair,
+            full: false,
+            id_pattern_hint: None,
+        });
         let out = LlmRenderer::new().render(&doc);
         assert!(
             !out.contains('\x1b'),
@@ -950,7 +1174,11 @@ mod unit {
     #[test]
     fn llm_table_is_uncoloured() {
         let view = make_table_view("dtype?", "hard");
-        let doc = view.to_document(ShowMode::Pair);
+        let doc = view.to_document(RenderOpts {
+            show: ShowMode::Pair,
+            full: false,
+            id_pattern_hint: None,
+        });
         let out = LlmRenderer::new().render(&doc);
         assert!(
             !out.contains('\x1b'),
@@ -961,7 +1189,11 @@ mod unit {
     #[test]
     fn llm_table_contains_question_data() {
         let view = make_table_view("dtype budget?", "hard");
-        let doc = view.to_document(ShowMode::Pair);
+        let doc = view.to_document(RenderOpts {
+            show: ShowMode::Pair,
+            full: false,
+            id_pattern_hint: None,
+        });
         let out = LlmRenderer::new().render(&doc);
         assert!(
             out.contains("dtype budget?"),

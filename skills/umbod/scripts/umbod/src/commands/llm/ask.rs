@@ -36,13 +36,13 @@ use git2::Repository;
 use serde::Serialize;
 
 use crate::cli::OutputMode;
-use crate::commands::shared::map_questions_error;
+use crate::commands::shared::{map_questions_error, mutation_summary_parts};
 use crate::cycles::latest_cycle;
 use crate::git_ops::topic_slug_from_head;
-use crate::matcher::{resolve_topic_pattern, TopicMatchError};
+use crate::matcher::{canonicalize_q_id, resolve_topic_pattern, TopicMatchError};
 use crate::questions::{
-    append_question, apply_mutation, format_q_id, parse_questions, DismissActor, Mutation,
-    MutationContext, MutationOutcome, QuestionPriority,
+    append_question, apply_mutation, parse_questions, DismissActor, Mutation, MutationContext,
+    MutationOutcome, QuestionPriority,
 };
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
@@ -257,6 +257,7 @@ fn run_create(req: &AskRequest<'_>, topic: &Topic, mode: OutputMode, color: &Col
                 mode,
                 color,
                 transition: None,
+                details_cap: None,
             }),
         );
     }
@@ -317,23 +318,66 @@ fn run_mutation(req: &AskRequest<'_>, topic: &Topic, mode: OutputMode, color: &C
         let s = serde_json::to_string(&output).context("failed to serialize ask output as JSON")?;
         println!("{s}");
     } else {
+        // Human/LLM only — `AskMutationOutput`'s `--json` shape above is
+        // untouched (ask.rs owns its own JSON strategy; see module docs
+        // on why it does not unify with `answer`'s `OkEnvelope`). The
+        // transition rides through `mutation_summary_parts` so `revise`
+        // reports `open → open`/`open → dismissed` etc. and `withdraw`
+        // reports `open → dismissed`, composed with the existing prose
+        // (`"dismissed by agent: <reason>"`, `"revised: prompt,
+        // priority"`) instead of that prose replacing it. `details_cap`
+        // caps the human-mode composition only — a revised prompt can
+        // run arbitrarily long (user content), same rationale as
+        // `answer`'s `--clear` (v0.8.1 patch), while a `withdraw`'s
+        // auto-filled reason is bounded system text that must render
+        // whole; `--json`/`--format llm` are untouched
+        // (`AskMutationOutput.detail`/the LLM branch carry
+        // `outcome.detail` in full). The `120` cap itself is a
+        // call-site argument, not a shared constant — see the
+        // `// EXPLICIT:` note below.
         let verb_object = format!(
             "{mode_label} question {q_id} in topic {slug}",
             mode_label = output.mode,
             q_id = output.q_id,
             slug = output.topic,
         );
+        let parts = mutation_summary_parts(&outcome);
         println!(
             "{}",
             render_summary(SummaryArgs {
                 command: "ask",
                 topic: Some(&output.topic),
                 verb_object: &verb_object,
-                details_human: &output.detail,
-                details_json: serde_json::Value::Null,
+                details_human: &parts.detail,
+                details_json: parts.details_json,
                 mode,
                 color,
-                transition: None,
+                transition: Some((&parts.from, &parts.to)),
+                // EXPLICIT: 120, not `HumanRenderer::DEFAULT_MAX_COL_WIDTH`
+                // (60) — same call-site argument as `answer`'s
+                // equivalent summary (`src/commands/pi/answer.rs`): a
+                // one-line mutation summary has no neighbouring table
+                // columns to protect, so it can afford a wider detail
+                // budget than a table cell. Two numbers drive 120:
+                //   - `answer --clear`'s fixed prefix `"cleared
+                //     dismissal; revealed existing answer: "` is 45
+                //     chars, motivating a cap wide enough to identify
+                //     the (unbounded, user-authored) revealed answer.
+                //   - `default_dismiss_reason`'s `withdraw` case
+                //     (questions.rs) is BOUNDED system-generated text:
+                //     worst case "dismissed by agent: Question was
+                //     withdrawn by the agent on <date>. Last cycle
+                //     prior to withdrawal was: cycle-NNNN" = 117
+                //     chars. The cap exists to bound unbounded user
+                //     content, never to clip fixed-format system text
+                //     — truncating it is pure information loss with
+                //     no legibility gain. 120 clears 117 with
+                //     headroom, so every auto-filled withdraw reason
+                //     renders whole, while a long revised prompt or
+                //     dismissal reason still truncates. Passed as an
+                //     argument here (owner directive: no new
+                //     module-level/global constant for this).
+                details_cap: Some(120),
             }),
         );
     }
@@ -352,22 +396,17 @@ fn run_mutation(req: &AskRequest<'_>, topic: &Topic, mode: OutputMode, color: &C
 /// stays visible at the CLI layer instead of being baked as an
 /// actor-conditional branch into the shared mutation engine.
 ///
-/// Canonicalizes `q_id` exactly like `apply_mutation`/`next_q_id`/
-/// `format_q_id` (`Q-1` resolves to the section stored as `Q-001`). An
-/// id that matches no question is NOT an error here — it falls through
-/// so `apply_mutation` raises the canonical `QuestionNotFound`, keeping
-/// exactly one error path for "unknown id".
+/// Canonicalizes `q_id` via [`canonicalize_q_id`] (`Q-1` resolves to the
+/// section stored as `Q-001`), the same EXACT/CANONICAL axis
+/// `apply_mutation` uses internally. An id that matches no question is
+/// NOT an error here — it falls through so `apply_mutation` raises the
+/// canonical `QuestionNotFound`, keeping exactly one error path for
+/// "unknown id".
 fn require_open(path: &Path, q_id: &str, flag: &str) -> Result<()> {
     let questions = parse_questions(path)
         .with_context(|| format!("failed to parse QUESTIONS.md at `{}`", path.display()))?;
 
-    // INDEX: mirrors `apply_mutation`'s own canonicalization exactly —
-    // see its doc comment for why this is not glob/prefix matching.
-    let canonical_id: String = q_id
-        .strip_prefix("Q-")
-        .and_then(|s| s.parse::<u32>().ok())
-        .map(format_q_id)
-        .unwrap_or_else(|| q_id.to_owned());
+    let canonical_id: String = canonicalize_q_id(q_id);
 
     if let Some(target) = questions.iter().find(|q| q.id == canonical_id) {
         if !target.is_open() {
