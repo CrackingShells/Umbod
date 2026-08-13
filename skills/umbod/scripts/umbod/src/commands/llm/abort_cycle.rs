@@ -192,6 +192,7 @@ pub fn run_and_print(project_root: &Path, topic: &str, mode: OutputMode, color: 
                 mode,
                 color,
                 transition: None,
+                details_cap: None,
             }),
         );
     }

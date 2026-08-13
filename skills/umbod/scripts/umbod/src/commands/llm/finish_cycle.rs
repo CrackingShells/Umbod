@@ -1511,6 +1511,7 @@ pub fn run_and_print_as(
                 mode,
                 color,
                 transition: None,
+                details_cap: None,
             }),
         );
         if out.stalled {

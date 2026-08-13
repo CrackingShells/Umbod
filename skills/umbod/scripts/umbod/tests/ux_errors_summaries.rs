@@ -239,3 +239,128 @@ fn ux_error_format_uses_json_envelope_under_json_flag() {
     assert!(v["code"].is_string());
     assert!(v["error"].is_string());
 }
+
+// ---------------------------------------------------------------------------
+// 3. `answer --clear` detail cap (v0.8.1 patch) — human capped, machine full
+// ---------------------------------------------------------------------------
+//
+// Regression coverage for the bug this patch fixes: `answer --clear` on a
+// dismissed-and-answered question names the revealed answer in
+// `MutationOutcome::detail`, and `render_summary` composes
+// `<from -> to> - <detail>`. Before the `SummaryArgs::details_cap` fix, a
+// long answer (the real-world trigger was a 1942-character usd-bio answer)
+// turned the human summary into one unreadable line. `--json`/`--format
+// llm` must keep carrying the full text throughout — the cap is a
+// human-terminal-legibility affordance only (canon
+// `00-guidelines_v0.md` line 222).
+
+/// A revealed-answer body long enough to force truncation under the
+/// 60-char `HumanRenderer::DEFAULT_MAX_COL_WIDTH` cap, deliberately
+/// containing an em-dash to stand in for the stray-em-dash symptom
+/// reported against the real usd-bio answer.
+const LONG_ANSWER: &str = "We evaluated three candidate approaches — A, B, and C — \
+and settled on B because it best balances latency against operational cost.";
+
+/// Drive `init` -> `ask` -> `answer` -> `answer --dismiss` -> `answer
+/// --clear` on a fresh topic, returning the new question's id (as
+/// minted by `ask --json`) so the caller can run `answer --clear` under
+/// whichever output mode it wants to assert on.
+fn seed_dismissed_and_answered_question(dir: &Path) -> String {
+    let (code, _stdout, stderr) = run_umbod(dir, &["init", "demo"]);
+    assert_eq!(code, 0, "init failed: {stderr}");
+
+    let (code, stdout, stderr) = run_umbod(dir, &["--json", "ask", "-t", "demo", "why B?"]);
+    assert_eq!(code, 0, "ask failed: {stderr}");
+    let ask_line = stdout.lines().last().expect("ask --json prints one line");
+    let ask_out: Value = serde_json::from_str(ask_line).expect("ask --json must be valid JSON");
+    let id = ask_out["q_id"].as_str().expect("q_id must be a string").to_owned();
+
+    let (code, _stdout, stderr) = run_umbod(dir, &["answer", "-t", "demo", "-i", &id, LONG_ANSWER]);
+    assert_eq!(code, 0, "answer failed: {stderr}");
+
+    let (code, _stdout, stderr) = run_umbod(dir, &["answer", "-t", "demo", "--dismiss", "-i", &id]);
+    assert_eq!(code, 0, "answer --dismiss failed: {stderr}");
+
+    id
+}
+
+#[test]
+fn ux_summary_answer_clear_human_caps_revealed_answer_with_ascii_ellipsis() {
+    if !common::git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let _repo = common::init_repo_with_main_commit(dir.path());
+    let id = seed_dismissed_and_answered_question(dir.path());
+
+    let (code, stdout, stderr) =
+        run_umbod(dir.path(), &["--no-color", "answer", "-t", "demo", "--clear", "-i", &id]);
+    assert_eq!(code, 0, "answer --clear failed: {stderr}");
+    let line = stdout.lines().last().expect("at least one line");
+
+    assert!(
+        line.contains("dismissed") && line.contains("answered"),
+        "summary must still encode the transition: {line:?}"
+    );
+    assert!(
+        line.ends_with("..."),
+        "capped human detail must end in the ASCII ellipsis: {line:?}"
+    );
+    assert!(
+        !line.contains(LONG_ANSWER),
+        "human summary must NOT contain the full revealed answer: {line:?}"
+    );
+    assert!(
+        !line.contains('…'),
+        "human summary must never contain the retired Unicode ellipsis: {line:?}"
+    );
+    // The whole line — gutter, verb_object, transition, and the capped
+    // detail together — must stay comfortably terminal-width, not blow
+    // up into the ~2000-character line the real usd-bio bug produced.
+    assert!(
+        line.chars().count() < 200,
+        "human summary line must stay short even for a long revealed answer: {} chars",
+        line.chars().count()
+    );
+}
+
+#[test]
+fn ux_summary_answer_clear_llm_and_json_carry_full_revealed_answer() {
+    if !common::git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    // Separate sandboxes per output mode: `answer --clear` is a one-shot
+    // mutation (a second `--clear` on an already-cleared question
+    // refuses with `NothingToClear`), so each mode needs its own
+    // dismissed-and-answered question to clear.
+    let llm_dir = tempdir().unwrap();
+    let _llm_repo = common::init_repo_with_main_commit(llm_dir.path());
+    let llm_id = seed_dismissed_and_answered_question(llm_dir.path());
+    let (code, stdout, stderr) = run_umbod(
+        llm_dir.path(),
+        &["--no-color", "--format", "llm", "answer", "-t", "demo", "--clear", "-i", &llm_id],
+    );
+    assert_eq!(code, 0, "answer --clear --format llm failed: {stderr}");
+    assert!(
+        stdout.contains(LONG_ANSWER),
+        "LLM-mode summary must carry the full revealed answer: {stdout:?}"
+    );
+
+    let json_dir = tempdir().unwrap();
+    let _json_repo = common::init_repo_with_main_commit(json_dir.path());
+    let json_id = seed_dismissed_and_answered_question(json_dir.path());
+    let (code, stdout, stderr) = run_umbod(
+        json_dir.path(),
+        &["--json", "answer", "-t", "demo", "--clear", "-i", &json_id],
+    );
+    assert_eq!(code, 0, "answer --clear --json failed: {stderr}");
+    let line = stdout.lines().last().expect("at least one line");
+    let v: Value = serde_json::from_str(line).expect("summary line must be JSON");
+    let detail = v["details"]["detail"].as_str().expect("details.detail must be a string");
+    assert!(
+        detail.contains(LONG_ANSWER),
+        "--json summary must carry the full revealed answer: {detail:?}"
+    );
+}
