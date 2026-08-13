@@ -47,6 +47,7 @@ use std::path::Path;
 
 use regex::Regex;
 
+use crate::matcher::canonicalize_q_id;
 use crate::topics::Topic;
 
 // ---------------------------------------------------------------------------
@@ -380,6 +381,43 @@ pub enum QuestionsError {
         /// Path to the `QUESTIONS.md` file.
         path: String,
         /// The Q-ID with nothing to clear.
+        id: String,
+    },
+    /// `Mutation::Answer { mode: AnswerMode::Overwrite, .. }` was called
+    /// on a question with no existing answer — `--replace` only makes
+    /// sense when there is a prior answer body to replace. The caller
+    /// should omit `--replace` (or pass `--add`) to fill the empty
+    /// block instead.
+    #[error("{id} has nothing to replace in {path} (no existing answer); omit --replace to fill it")]
+    NothingToReplace {
+        /// Path to the `QUESTIONS.md` file.
+        path: String,
+        /// The Q-ID with no existing answer to replace.
+        id: String,
+    },
+    /// `Mutation::Answer { mode: AnswerMode::Append, .. }` was called on
+    /// a question with no existing answer — `--add` only makes sense
+    /// when there is a prior answer body to append below. The caller
+    /// should omit `--add` to fill the empty block instead.
+    #[error("{id} has nothing to add to in {path} (no existing answer); omit --add to fill it")]
+    NothingToAppend {
+        /// Path to the `QUESTIONS.md` file.
+        path: String,
+        /// The Q-ID with no existing answer to append to.
+        id: String,
+    },
+    /// `Mutation::Revise` was called with both `prompt` and `priority`
+    /// absent — nothing was actually requested to change. This check
+    /// runs AFTER the [`QuestionsError::NotOpen`] gate: a non-open
+    /// question refuses for being non-open regardless of whether any
+    /// change was requested, since that refusal points the caller at
+    /// the real blocker (the question is settled) rather than a dead
+    /// end ("add some text and try again").
+    #[error("{id} requested no change in {path} (no prompt or priority given); pass TEXT and/or --priority")]
+    NoChangeRequested {
+        /// Path to the `QUESTIONS.md` file.
+        path: String,
+        /// The Q-ID for which no change was requested.
         id: String,
     },
 }
@@ -1172,9 +1210,16 @@ fn find_section_span(raw: &str, canonical_id: &str) -> Option<(usize, usize)> {
 /// - [`QuestionsError::AlreadyDismissed`] — `Dismiss` on a question
 ///   that already has a tombstone.
 /// - [`QuestionsError::NotOpen`] — `Revise` on a question that is not
-///   currently `Open`.
+///   currently `Open`. Checked BEFORE `NoChangeRequested` — see that
+///   variant's doc for why the precedence is deliberate.
 /// - [`QuestionsError::NothingToClear`] — `Clear` on a question with
 ///   neither a dismissal nor an answer.
+/// - [`QuestionsError::NothingToReplace`] — `Answer{mode: Overwrite}`
+///   on a question with no existing answer.
+/// - [`QuestionsError::NothingToAppend`] — `Answer{mode: Append}` on a
+///   question with no existing answer.
+/// - [`QuestionsError::NoChangeRequested`] — `Revise{prompt: None,
+///   priority: None}` on an otherwise-eligible (open) question.
 /// - Any other [`QuestionsError`] from the strict parser (malformed
 ///   file, I/O failure, …).
 pub fn apply_mutation(
@@ -1185,13 +1230,11 @@ pub fn apply_mutation(
 ) -> QuestionsResult<MutationOutcome> {
     let questions = parse_questions(path)?;
 
-    // Canonicalize exactly like `next_q_id`/`format_q_id`: `Q-1` finds
-    // the section stored as `Q-001`. No glob matching.
-    let canonical_id: String = q_id
-        .strip_prefix("Q-")
-        .and_then(|s| s.parse::<u32>().ok())
-        .map(format_q_id)
-        .unwrap_or_else(|| q_id.to_owned());
+    // Canonicalize exactly like `next_q_id`/`format_q_id` do: `Q-1`
+    // finds the section stored as `Q-001`. No glob matching. Delegates
+    // to `matcher::canonicalize_q_id`, the ONE implementation of this
+    // axis shared with `commands::pi::answer` and `commands::llm::ask`.
+    let canonical_id: String = canonicalize_q_id(q_id);
 
     let target = questions
         .iter()
@@ -1207,11 +1250,39 @@ pub fn apply_mutation(
 
     match mutation {
         Mutation::Answer { mode, text } => {
-            if mode == AnswerMode::FillOpen && target.answer.is_some() {
-                return Err(QuestionsError::AlreadyAnswered {
-                    path: path.display().to_string(),
-                    id: canonical_id,
-                });
+            // EXHAUSTIVE: every (mode, has-existing-answer) pair is a
+            // deliberate policy decision, not an oversight — the three
+            // `Err` arms are the target-state preconditions promised by
+            // `AnswerMode`'s own doc ("Overwrite and Append apply when
+            // the question already has an answer"); the trailing arm
+            // covers the three combinations where the mode's precondition
+            // is satisfied and the mutation proceeds below.
+            match (mode, target.answer.is_some()) {
+                (AnswerMode::FillOpen, true) => {
+                    return Err(QuestionsError::AlreadyAnswered {
+                        path: path.display().to_string(),
+                        id: canonical_id,
+                    });
+                }
+                (AnswerMode::Overwrite, false) => {
+                    return Err(QuestionsError::NothingToReplace {
+                        path: path.display().to_string(),
+                        id: canonical_id,
+                    });
+                }
+                (AnswerMode::Append, false) => {
+                    return Err(QuestionsError::NothingToAppend {
+                        path: path.display().to_string(),
+                        id: canonical_id,
+                    });
+                }
+                // EXPLICIT: no-op — FillOpen on an open question,
+                // Overwrite/Append on an already-answered one are each
+                // the mode's own precondition being satisfied; the
+                // mutation below proceeds unchanged.
+                (AnswerMode::FillOpen, false)
+                | (AnswerMode::Overwrite, true)
+                | (AnswerMode::Append, true) => {}
             }
             let new_line = signed_body(&text, "PI", ctx.today);
             new_q.answer = Some(match (mode, &target.answer) {
@@ -1225,11 +1296,23 @@ pub fn apply_mutation(
             };
         }
         Mutation::Revise { prompt, priority } => {
+            // NotOpen is checked FIRST, before NoChangeRequested: a
+            // dismissed/answered question with no prompt/priority given
+            // must be refused for being settled, not for "no change" —
+            // the two refusals imply different next actions, and
+            // pointing a not-open caller at "add some text" would be a
+            // dead end when the real blocker is the question's status.
             if from != QuestionStatus::Open {
                 return Err(QuestionsError::NotOpen {
                     path: path.display().to_string(),
                     id: canonical_id,
                     current: from,
+                });
+            }
+            if prompt.is_none() && priority.is_none() {
+                return Err(QuestionsError::NoChangeRequested {
+                    path: path.display().to_string(),
+                    id: canonical_id,
                 });
             }
             let mut changed: Vec<&str> = Vec::new();
@@ -1245,11 +1328,10 @@ pub fn apply_mutation(
                 new_q.priority_present = true;
                 changed.push("priority");
             }
-            detail = if changed.is_empty() {
-                "no change".to_owned()
-            } else {
-                format!("revised: {}", changed.join(", "))
-            };
+            // INDEX: the guard above guarantees at least one of
+            // `prompt`/`priority` was `Some`, so `changed` is never
+            // empty here.
+            detail = format!("revised: {}", changed.join(", "));
         }
         Mutation::Dismiss { reason, actor } => {
             if target.dismissed.is_some() {
@@ -1271,7 +1353,17 @@ pub fn apply_mutation(
         Mutation::Clear => {
             if target.dismissed.is_some() {
                 new_q.dismissed = None;
-                detail = "cleared dismissal".to_owned();
+                // Clearing a dismissal on a question that is ALSO
+                // answered reveals a pre-existing answer the PI may not
+                // have seen (it was hidden behind the tombstone, since
+                // `QuestionStatus` precedence puts `Dismissed` above
+                // `Answered`) — name it. Semicolon-separated, not an
+                // em-dash: the summary line already renders `<from ->
+                // to> — <detail>`, so an em-dash here would collide.
+                detail = target.answer.as_ref().map_or_else(
+                    || "cleared dismissal".to_owned(),
+                    |answer| format!("cleared dismissal; revealed existing answer: {answer}"),
+                );
             } else if target.answer.is_some() {
                 new_q.answer = None;
                 detail = "cleared answer".to_owned();
