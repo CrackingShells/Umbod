@@ -158,8 +158,12 @@ pub fn canonicalize_q_id(q_id: &str) -> String {
 /// exact id `Q-001` via [`canonicalize_q_id`], while `umbod questions -i
 /// Q-1` runs the same spelling through [`id_pattern_matches`] as a
 /// *prefix* over the canonical zero-padded form — which selects the
-/// `Q-1xx` decade, not rank 1. In a project whose ids never reach three
-/// digits (e.g. `Q-001`..`Q-015`), that decade is empty, so the
+/// whole `Q-1xx` hundred-range (`Q-100`..`Q-199`), not rank 1. Note this
+/// is a *hundred*-range, unlike the `01x` **decade** a two-digit prefix
+/// such as `Q-01` selects; the distinction matters because only the
+/// three-digit-prefix case can be empty in a small project. In a project
+/// whose ids never reach three digits (e.g. `Q-001`..`Q-015`), that
+/// range is empty, so the
 /// read-side query silently returns nothing even though the
 /// mutation-side spelling would have hit `Q-001` exactly. Both
 /// behaviours are correct per their own axis (see the module docs); this
