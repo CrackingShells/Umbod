@@ -13,10 +13,10 @@
 //! data source for the two read shapes:
 //! - `--json`: `serde_json::to_string_pretty(&view)` — schema unchanged.
 //! - `--format human`: [`QuestionsView::to_document`] → [`HumanRenderer`].
-//! - `--format llm`: [`QuestionsView::to_document`] → [`LlmRenderer`],
-//!   always called with [`ShowMode::Pair`] regardless of the actual
-//!   `--show` value (see [`render_view`]) so `--format llm` output
-//!   never varies with `--show`.
+//! - `--format llm`: [`QuestionsView::to_llm_document`] → [`LlmRenderer`].
+//!   That method takes no `--show`/`--full` parameters (see
+//!   [`render_view`]), so `--format llm` output structurally cannot
+//!   vary with either.
 //!
 //! ## Render dispatch
 //!
@@ -26,7 +26,9 @@
 //!   questions.
 //! - **Any read filter set** → **flat table** — one row per question
 //!   with `topic | Q-ID | prompt | asked-cycle | answer | status`.
-//! - **`--full`** → **cards**, human output only.
+//! - **`--full`** → **cards**, human output only, narrowed by `--show`
+//!   the same way the table is (see [`super::questions_view`]'s module
+//!   doc for the per-half breakdown).
 //!
 //! ## Filter resolution (table mode)
 //!
@@ -61,7 +63,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 
 use crate::commands::shared::questions_view::{
-    fullread_to_document, DigestRowView, QuestionsView, ShowMode, TableRowView,
+    DigestRowView, QuestionsView, RenderOpts, ShowMode, TableRowView,
 };
 use crate::cli::OutputMode;
 use crate::cycles::{cycle_dir_path, latest_cycle, validate_handoff, HandoffFrontmatter};
@@ -388,7 +390,16 @@ pub fn run_questions_to<W: std::io::Write>(
         }
 
         let view = QuestionsView::Digest { rows: digest_rows };
-        render_view(&view, mode, args.full, args.effective_show(), color, out)?;
+        render_view(
+            &view,
+            mode,
+            RenderOpts {
+                show: args.effective_show(),
+                full: args.full,
+            },
+            color,
+            out,
+        )?;
         return Ok(());
     }
 
@@ -437,7 +448,16 @@ pub fn run_questions_to<W: std::io::Write>(
 
     let table_rows: Vec<TableRowView> = filtered.iter().map(row_to_view).collect();
     let view = QuestionsView::Table { rows: table_rows };
-    render_view(&view, mode, args.full, args.effective_show(), color, out)?;
+    render_view(
+        &view,
+        mode,
+        RenderOpts {
+            show: args.effective_show(),
+            full: args.full,
+        },
+        color,
+        out,
+    )?;
     Ok(())
 }
 
@@ -448,18 +468,17 @@ pub fn run_questions_to<W: std::io::Write>(
 /// `serde_json::json!` construction, and is invariant to both `full`
 /// and `show`.
 ///
-/// `full` selects the `--full` cards reading view; `show` selects the
-/// `--show` render axis for the plain table. Both are consulted ONLY in
-/// the `Human` arms: `Json` always takes the same path regardless of
-/// either, and `Llm` always renders with [`ShowMode::Pair`] regardless
-/// of the actual `show` value — so neither `--full` nor `--show` can
-/// ever change machine-readable output (HARD REQUIREMENT — see the
-/// `--show`/`--full` parity tests in `tests/cmd_questions.rs`).
+/// `opts` (`show` + `full`) is consulted ONLY in the `Human` arm, via
+/// [`QuestionsView::to_document`]: `Json` always takes the same path
+/// regardless of either field, and `Llm` calls
+/// [`QuestionsView::to_llm_document`] — a method with no `show`/`full`
+/// parameters at all — so neither `--full` nor `--show` can ever change
+/// machine-readable output (HARD REQUIREMENT — see the `--show`/`--full`
+/// parity tests in `tests/cmd_questions.rs`).
 fn render_view<W: std::io::Write>(
     view: &QuestionsView,
     mode: OutputMode,
-    full: bool,
-    show: ShowMode,
+    opts: RenderOpts,
     color: &ColorConfig,
     out: &mut W,
 ) -> Result<()> {
@@ -468,7 +487,7 @@ fn render_view<W: std::io::Write>(
             // Emit the inner rows Vec as a top-level JSON array.
             // EXPLICIT: do NOT serialise `view` itself — the enum wrapper
             // would add a redundant `rows` key. The contract is a bare array.
-            // `full` and `show` are intentionally never read here.
+            // `opts` is intentionally never read here.
             let json = match view {
                 QuestionsView::Digest { rows } => {
                     serde_json::to_string_pretty(rows).unwrap_or_else(|_| "[]".to_owned())
@@ -479,31 +498,24 @@ fn render_view<W: std::io::Write>(
             };
             writeln!(out, "{json}")?;
         }
-        OutputMode::Human if full => {
-            // Cards view: only reachable for QuestionsView::Table since
-            // `digest_mode` excludes `full` upstream, but match on the
-            // rows generically so a future digest+full combination would
-            // still render something sane instead of panicking. Cards
-            // always render every column (see `fullread_to_document`),
-            // so `show` is not threaded through here.
-            let rows: &[TableRowView] = match view {
-                QuestionsView::Table { rows } => rows,
-                QuestionsView::Digest { .. } => &[],
-            };
-            let doc = fullread_to_document(rows);
-            let width = resolve_render_width();
-            let rendered = HumanRenderer::with_width(color, width).render(&doc);
-            write!(out, "{rendered}")?;
-        }
         OutputMode::Human => {
-            let doc = view.to_document(show);
-            let rendered = HumanRenderer::new(color).render(&doc);
+            // `to_document` selects digest / table / cards internally
+            // from `opts.full`, and narrows table/cards by `opts.show`.
+            let doc = view.to_document(opts);
+            // Wrap width is a renderer concern: cards (`--full`) wrap at
+            // the resolved terminal width, the compact table keeps the
+            // renderer's built-in default.
+            let renderer = if opts.full {
+                HumanRenderer::with_width(color, resolve_render_width())
+            } else {
+                HumanRenderer::new(color)
+            };
+            let rendered = renderer.render(&doc);
             write!(out, "{rendered}")?;
         }
         OutputMode::Llm => {
-            // Fixed ShowMode::Pair regardless of `show` — see this
-            // function's doc.
-            let doc = view.to_document(ShowMode::Pair);
+            // No axis parameters — see this function's doc.
+            let doc = view.to_llm_document();
             let rendered = LlmRenderer::new().render(&doc);
             write!(out, "{rendered}")?;
         }
