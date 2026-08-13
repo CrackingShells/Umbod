@@ -130,9 +130,11 @@ fn show_human_includes_short_inbox_ids() {
     let stdout = String::from_utf8(buf).expect("show stdout must be UTF-8");
 
     // Recompute the expected short ids from the on-disk INBOX and
-    // assert each appears as `[ID <7hex>…]` somewhere in the human
+    // assert each appears as `[ID <7hex>...]` somewhere in the human
     // output. Using entry_digest here is the same byte-equality
     // contract as the JSON test, exercised through the human path.
+    // ASCII `"..."`, never the retired Unicode `…` (v0.8.1 patch:
+    // this was the last Unicode-glyph emission site in `src/`).
     let inbox_text = fs::read_to_string(
         dir.path()
             .join("__threads__")
@@ -147,10 +149,14 @@ fn show_human_includes_short_inbox_ids() {
         // INDEX: `entry_digest` always returns 64-char ASCII hex; the
         // 7-char prefix is the canonical short form.
         let short = &id[..7];
-        let needle = format!("[ID {short}…]");
+        let needle = format!("[ID {short}...]");
         assert!(
             stdout.contains(&needle),
             "human show must include `{needle}`; got:\n{stdout}",
+        );
+        assert!(
+            !stdout.contains('…'),
+            "human show must never contain the retired Unicode ellipsis: {stdout}",
         );
     }
 

@@ -48,7 +48,6 @@ use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
-use crate::ux::render::human::HumanRenderer;
 
 /// Borrowing, mode-agnostic view of `umbod ask`'s CLI inputs.
 ///
@@ -327,11 +326,15 @@ fn run_mutation(req: &AskRequest<'_>, topic: &Topic, mode: OutputMode, color: &C
         // reports `open → dismissed`, composed with the existing prose
         // (`"dismissed by agent: <reason>"`, `"revised: prompt,
         // priority"`) instead of that prose replacing it. `details_cap`
-        // caps the human-mode composition only — a revised prompt or
-        // dismissal reason can run long, same rationale as `answer`'s
-        // `--clear` (v0.8.1 patch); `--json`/`--format llm` are
-        // untouched (`AskMutationOutput.detail`/the LLM branch carry
-        // `outcome.detail` in full).
+        // caps the human-mode composition only — a revised prompt can
+        // run arbitrarily long (user content), same rationale as
+        // `answer`'s `--clear` (v0.8.1 patch), while a `withdraw`'s
+        // auto-filled reason is bounded system text that must render
+        // whole; `--json`/`--format llm` are untouched
+        // (`AskMutationOutput.detail`/the LLM branch carry
+        // `outcome.detail` in full). The `120` cap itself is a
+        // call-site argument, not a shared constant — see the
+        // `// EXPLICIT:` note below.
         let verb_object = format!(
             "{mode_label} question {q_id} in topic {slug}",
             mode_label = output.mode,
@@ -350,7 +353,31 @@ fn run_mutation(req: &AskRequest<'_>, topic: &Topic, mode: OutputMode, color: &C
                 mode,
                 color,
                 transition: Some((&parts.from, &parts.to)),
-                details_cap: Some(HumanRenderer::DEFAULT_MAX_COL_WIDTH),
+                // EXPLICIT: 120, not `HumanRenderer::DEFAULT_MAX_COL_WIDTH`
+                // (60) — same call-site argument as `answer`'s
+                // equivalent summary (`src/commands/pi/answer.rs`): a
+                // one-line mutation summary has no neighbouring table
+                // columns to protect, so it can afford a wider detail
+                // budget than a table cell. Two numbers drive 120:
+                //   - `answer --clear`'s fixed prefix `"cleared
+                //     dismissal; revealed existing answer: "` is 45
+                //     chars, motivating a cap wide enough to identify
+                //     the (unbounded, user-authored) revealed answer.
+                //   - `default_dismiss_reason`'s `withdraw` case
+                //     (questions.rs) is BOUNDED system-generated text:
+                //     worst case "dismissed by agent: Question was
+                //     withdrawn by the agent on <date>. Last cycle
+                //     prior to withdrawal was: cycle-NNNN" = 117
+                //     chars. The cap exists to bound unbounded user
+                //     content, never to clip fixed-format system text
+                //     — truncating it is pure information loss with
+                //     no legibility gain. 120 clears 117 with
+                //     headroom, so every auto-filled withdraw reason
+                //     renders whole, while a long revised prompt or
+                //     dismissal reason still truncates. Passed as an
+                //     argument here (owner directive: no new
+                //     module-level/global constant for this).
+                details_cap: Some(120),
             }),
         );
     }
