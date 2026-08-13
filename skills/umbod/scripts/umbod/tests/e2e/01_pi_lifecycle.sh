@@ -42,7 +42,7 @@ TOPIC="alpha"
 run_umbod init "$TOPIC"
 assert_clean "after init"
 
-run_umbod ask "$TOPIC" "should we ship v2 first?"
+run_umbod ask -t "$TOPIC" "should we ship v2 first?"
 # Expected shape: QUESTIONS.md modified, nothing else. Not `assert_clean`
 # — see the file header for why that would be dishonest here.
 porcelain="$(git status --porcelain)"

@@ -27,7 +27,7 @@ use umbod::commands::pi::show::run_show_to;
 use umbod::commands::pi::status::run_status_to;
 use umbod::commands::pi::validate::run_validate_to_with_mode;
 use umbod::commands::shared::log::run_log_to;
-use umbod::commands::shared::questions::run_questions_to;
+use umbod::commands::shared::questions::{run_questions_to, QuestionsReadArgs};
 use umbod::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
 use umbod::ux::color::ColorConfig;
 
@@ -155,7 +155,7 @@ fn ux_json_asks_returns_array() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), "alpha", TopicState::Active);
     let mut buf: Vec<u8> = Vec::new();
-    run_questions_to(dir.path(), false, None, false, false, false, None, None, false, false, OutputMode::Json, &ColorConfig::disabled(), &mut buf)
+    run_questions_to(dir.path(), &QuestionsReadArgs::default(), OutputMode::Json, &ColorConfig::disabled(), &mut buf)
         .expect("questions digest succeeds");
     let v = json_from_bytes(&buf);
     assert!(
@@ -240,7 +240,7 @@ fn ux_json_questions_emits_valid_json() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), "alpha", TopicState::Active);
     let mut buf: Vec<u8> = Vec::new();
-    run_questions_to(dir.path(), false, None, false, false, false, None, None, false, false, OutputMode::Json, &ColorConfig::disabled(), &mut buf)
+    run_questions_to(dir.path(), &QuestionsReadArgs::default(), OutputMode::Json, &ColorConfig::disabled(), &mut buf)
         .expect("questions succeeds");
     let v = json_from_bytes(&buf);
     assert!(

@@ -304,7 +304,8 @@ fn plan_repair(report: &ValidationReport) -> Vec<RepairAction> {
             | ViolationCode::OrphanCycleDir
             | ViolationCode::CycleDirHashDrift
             | ViolationCode::TaggedCycleStaged
-            | ViolationCode::IntentWriteOnTopic => {}
+            | ViolationCode::IntentWriteOnTopic
+            | ViolationCode::QuestionStrikeDrift => {}
         }
     }
     plan
@@ -371,7 +372,8 @@ fn apply_repair(action: &RepairAction) -> Result<()> {
         | ViolationCode::OrphanCycleDir
         | ViolationCode::CycleDirHashDrift
         | ViolationCode::TaggedCycleStaged
-        | ViolationCode::IntentWriteOnTopic => {
+        | ViolationCode::IntentWriteOnTopic
+        | ViolationCode::QuestionStrikeDrift => {
             return Err(anyhow!(
                 "internal: code `{}` reached apply_repair; planner should have filtered it",
                 action.code.as_str(),

@@ -1,35 +1,40 @@
-//! Integration tests for `umbod questions [--all | --topic X] [--open
-//! | --answered] [--id Q-NNN --answer TEXT [--overwrite | --append]]`.
+//! Integration tests for `umbod questions [-t PATTERN] [-i PATTERN]
+//! [--status ...] [--show ...] [--full]` (read-only dashboard).
 //!
 //! Tests cover:
-//! - default filter (no flags) lists open questions across topics;
-//! - `--answered` filter keeps only answered questions;
-//! - `--topic X` restricts the listing to one topic;
-//! - JSON mode emits the expected schema with `status` field;
-//! - empty match yields a banner row;
-//! - no questions in any topic yields the banner too;
-//! - fill-open: writes the answer block and stamps the PI signature;
-//! - refuse-when-answered: Refused (E_REFUSED) without mode flag;
-//! - --overwrite replaces an existing answer;
-//! - --append adds a signed line below the existing body;
-//! - off-main branch → Refused (E_REFUSED);
-//! - unknown id → NotFound (E_NOTFOUND);
-//! - malformed QUESTIONS.md → SchemaInvalid (E_SCHEMA);
-//! - --overwrite + --append clap conflict → caught at CLI level.
+//! - default (bare) invocation lists the digest, open-only, across topics;
+//! - `--status` selects the 3-way status set (a matrix test proves each
+//!   value shows exactly its own rows, and `all` shows every row);
+//! - `-t`/`-i` pattern filters restrict the listing;
+//! - JSON mode emits the expected schema with a 3-way `status` field;
+//! - `--show` never changes `--json`/`--format llm` output (3-angle
+//!   parity: a single value, across several filter combinations, and
+//!   under `--format llm`);
+//! - `--full` renders full-prompt cards including the answer body and
+//!   (for a dismissed row) the dismissal reason, and never changes
+//!   `--json`/`--format llm` output;
+//! - empty matches yield a banner row.
+//!
+//! The former write-mode tests (`--answer`/`--overwrite`/`--append`),
+//! including the vacuous overwrite/append-conflict test that only
+//! exercised clap's unrecognized-arg error, are gone: that
+//! functionality moved to `umbod answer`, covered in
+//! `tests/cmd_answer.rs`.
 
 mod common;
 
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 
-use git2::Repository;
 use serde_json::Value;
 use tempfile::tempdir;
 use umbod::cli::OutputMode;
-use umbod::commands::shared::questions::run_questions_to;
+use umbod::commands::shared::questions::{run_questions_to, QuestionsReadArgs};
+use umbod::commands::shared::questions_view::ShowMode;
+use umbod::questions::QuestionStatus;
 use umbod::state::TopicState;
 use umbod::ux::color::ColorConfig;
-use umbod::ux::error::UmbodError;
 
 fn make_handoff(
     root: &Path,
@@ -75,55 +80,10 @@ fn make_topic_with_questions(root: &Path, slug: &str, state: TopicState, questio
     fs::write(topic_dir.join("QUESTIONS.md"), questions_md).unwrap();
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_to_string(
-    root: &Path,
-    all: bool,
-    topic_filter: Option<&str>,
-    open: bool,
-    answered: bool,
-    json_mode: bool,
-    // Inert scaffolding arg: this read helper always disables colour for
-    // stable, escape-free assertions regardless of what callers pass.
-    _no_color: bool,
-) -> String {
-    run_to_string_full(root, all, topic_filter, open, answered, false, json_mode)
-}
-
-/// Same as [`run_to_string`] but exposes `--full` for the cards-view tests.
-#[allow(clippy::too_many_arguments)]
-fn run_to_string_full(
-    root: &Path,
-    all: bool,
-    topic_filter: Option<&str>,
-    open: bool,
-    answered: bool,
-    full: bool,
-    json_mode: bool,
-) -> String {
-    let mode = if json_mode {
-        OutputMode::Json
-    } else {
-        OutputMode::Human
-    };
+fn run_to_string(root: &Path, args: &QuestionsReadArgs, mode: OutputMode) -> String {
     let color = ColorConfig::disabled();
     let mut buf: Vec<u8> = Vec::new();
-    run_questions_to(
-        root,
-        all,
-        topic_filter,
-        open,
-        answered,
-        full,
-        None,   // id
-        None,   // answer (read mode)
-        false,  // overwrite
-        false,  // append
-        mode,
-        &color,
-        &mut buf,
-    )
-    .expect("questions must succeed");
+    run_questions_to(root, args, mode, &color, &mut buf).expect("questions must succeed");
     String::from_utf8(buf).expect("utf-8 output")
 }
 
@@ -149,13 +109,38 @@ const Q_OPEN_BETA: &str = "\
 
 const Q_NONE: &str = "# Questions\n";
 
+/// One row per status — the fixture the `--status`/`--show` parity
+/// tests need: an all-open fixture would make those checks tautological
+/// (nothing to hide), so this carries ≥1 open, ≥1 answered, and ≥1
+/// dismissed row.
+const Q_MIXED: &str = "\
+# Questions
+
+## Q-001 dtype budget?
+*asked: cycle-001*
+*answer:*
+
+## Q-002 batch size?
+*asked: cycle-002*
+*answer:* 32 fits.
+
+## Q-003 cell line?
+*asked: cycle-003*
+*dismissed: superseded by Q-010 \u{2014} PI, 2026-01-01*
+*answer:*
+";
+
+// ===========================================================================
+// Default / digest
+// ===========================================================================
+
 #[test]
 fn cmd_questions_default_lists_open_across_topics() {
     let dir = tempdir().unwrap();
     make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
     make_topic_with_questions(dir.path(), "beta", TopicState::Blocked, Q_OPEN_BETA);
 
-    let out = run_to_string(dir.path(), false, None, false, false, false, true);
+    let out = run_to_string(dir.path(), &QuestionsReadArgs::default(), OutputMode::Json);
     // Both open questions present.
     assert!(out.contains("alpha"), "alpha topic missing: {out}");
     assert!(out.contains("Q-001"), "Q-001 missing: {out}");
@@ -167,120 +152,19 @@ fn cmd_questions_default_lists_open_across_topics() {
 }
 
 #[test]
-fn cmd_questions_answered_filter_hides_open() {
-    let dir = tempdir().unwrap();
-    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
-
-    let out = run_to_string(dir.path(), false, None, false, true, false, true);
-    // Only Q-002 (answered) should show.
-    assert!(out.contains("batch size?"), "answered Q must show: {out}");
-    assert!(!out.contains("dtype budget?"), "open Q must be hidden: {out}");
-}
-
-#[test]
-fn cmd_questions_topic_filter_restricts_listing() {
-    let dir = tempdir().unwrap();
-    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
-    make_topic_with_questions(dir.path(), "beta", TopicState::Blocked, Q_OPEN_BETA);
-
-    let out = run_to_string(dir.path(), false, Some("alpha"), false, false, false, true);
-    assert!(out.contains("alpha"), "alpha must show");
-    assert!(!out.contains("beta"), "beta must not show: {out}");
-    assert!(!out.contains("cell line?"), "beta question must not show: {out}");
-}
-
-#[test]
-fn cmd_questions_unknown_topic_yields_empty_banner() {
-    let dir = tempdir().unwrap();
-    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
-
-    let out = run_to_string(dir.path(), false, Some("ghost"), false, false, false, true);
-    assert!(out.contains("(no questions match"), "expected banner, got: {out}");
-}
-
-#[test]
-fn cmd_questions_empty_questions_files_yields_banner() {
-    let dir = tempdir().unwrap();
-    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_NONE);
-    make_topic_with_questions(dir.path(), "beta", TopicState::Active, Q_NONE);
-
-    let out = run_to_string(dir.path(), true, None, false, false, false, true);
-    assert!(out.contains("(no questions match"), "expected banner, got: {out}");
-}
-
-#[test]
-fn cmd_questions_json_emits_array_with_status_field() {
-    let dir = tempdir().unwrap();
-    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
-
-    // Use --open flag to trigger table mode; open-only filter → one row.
-    let out = run_to_string(dir.path(), false, None, true, false, true, true);
-    let v: Value = serde_json::from_str(&out).expect("json parse");
-    let arr = v.as_array().expect("top-level array");
-    assert_eq!(arr.len(), 1, "expected one open question row");
-    let row = &arr[0];
-    assert_eq!(row["topic"].as_str(), Some("alpha"));
-    assert_eq!(row["id"].as_str(), Some("Q-001"));
-    assert_eq!(row["status"].as_str(), Some("open"));
-    assert_eq!(row["asked_cycle"].as_u64(), Some(1));
-    assert!(row["answer"].is_null(), "open question answer is null: {row}");
-}
-
-#[test]
-fn cmd_questions_json_answered_filter_includes_answer_text() {
-    let dir = tempdir().unwrap();
-    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
-
-    let out = run_to_string(dir.path(), false, None, false, true, true, true);
-    let v: Value = serde_json::from_str(&out).expect("json parse");
-    let arr = v.as_array().expect("top-level array");
-    assert_eq!(arr.len(), 1);
-    let row = &arr[0];
-    assert_eq!(row["id"].as_str(), Some("Q-002"));
-    assert_eq!(row["status"].as_str(), Some("answered"));
-    assert!(
-        row["answer"].as_str().unwrap_or("").contains("32 fits"),
-        "answer text should be preserved: {row}"
-    );
-}
-
-#[test]
-fn cmd_questions_human_table_includes_header_columns() {
-    let dir = tempdir().unwrap();
-    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
-
-    // Use --open flag to trigger table mode; renders a fixed-width table.
-    let out = run_to_string(dir.path(), false, None, true, false, false, true);
-    // Header row.
-    assert!(out.contains("topic"));
-    assert!(out.contains("id"));
-    assert!(out.contains("prompt"));
-    assert!(out.contains("asked"));
-    assert!(out.contains("answer"));
-    // Footer count.
-    assert!(out.contains("(1 question)"), "footer count missing: {out}");
-}
-
-#[test]
 fn questions_digest_when_no_filter() {
     // Bare `umbod questions` (no flags) renders the digest — per-topic
-    // grouping with next_decision and open-only questions. This covers
-    // the relocated `asks` behaviour.
+    // grouping with next_decision and open-only questions.
     //
     // `Q_OPEN_ALPHA`'s Q-001 carries no explicit `*priority:*` line, so
     // it parses as `hard` (the legacy-question default) and is open —
     // meaning the persisted `active` state must render as the *derived*
-    // `blocked` overlay here (see `derive_display_state` in
-    // `commands/shared/questions.rs`, and the sibling
-    // `questions_digest_active_with_no_open_hard_questions_stays_active`
-    // / `questions_table_topic_state_derives_blocked_for_open_hard_question`
-    // tests below), not the raw persisted state.
+    // `blocked` overlay here, not the raw persisted state.
     let dir = tempdir().unwrap();
     make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
     make_handoff(dir.path(), "alpha", 1, "open", "address dtype budget");
 
-    // JSON digest mode: array of per-topic objects.
-    let out = run_to_string(dir.path(), false, None, false, false, true, true);
+    let out = run_to_string(dir.path(), &QuestionsReadArgs::default(), OutputMode::Json);
     let v: Value = serde_json::from_str(&out).expect("json parse");
     let arr = v.as_array().expect("top-level array");
     assert_eq!(arr.len(), 1, "one topic row");
@@ -294,7 +178,6 @@ fn questions_digest_when_no_filter() {
     );
     assert_eq!(row["next_decision"].as_str(), Some("address dtype budget"));
     assert_eq!(row["latest_cycle"].as_u64(), Some(1));
-    // Only open question Q-001 should appear in the digest.
     let qs = row["open_questions"].as_array().unwrap();
     assert_eq!(qs.len(), 1, "only open questions in digest");
     assert_eq!(qs[0]["id"].as_str(), Some("Q-001"));
@@ -303,9 +186,6 @@ fn questions_digest_when_no_filter() {
 
 #[test]
 fn questions_digest_active_with_no_open_hard_questions_stays_active() {
-    // Sibling of `questions_digest_when_no_filter`: an `active` topic
-    // whose only open question is `soft` (or fully answered) must NOT be
-    // overlaid as blocked — the derivation is hard-question-specific.
     let dir = tempdir().unwrap();
     const Q_SOFT_ONLY: &str = "\
 # Questions
@@ -317,7 +197,7 @@ fn questions_digest_active_with_no_open_hard_questions_stays_active() {
 ";
     make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_SOFT_ONLY);
 
-    let out = run_to_string(dir.path(), false, None, false, false, true, true);
+    let out = run_to_string(dir.path(), &QuestionsReadArgs::default(), OutputMode::Json);
     let v: Value = serde_json::from_str(&out).expect("json parse");
     let row = &v.as_array().unwrap()[0];
     assert_eq!(
@@ -327,17 +207,269 @@ fn questions_digest_active_with_no_open_hard_questions_stays_active() {
     );
 }
 
+// ===========================================================================
+// -t / -i pattern filters
+// ===========================================================================
+
 #[test]
-fn questions_table_topic_state_derives_blocked_for_open_hard_question() {
-    // Sibling of `questions_digest_when_no_filter` for the flat
-    // `TableRowView.topic_state` field: `--topic` (any read filter)
-    // renders the table, and the JSON `topic_state` must carry the same
-    // derived-blocked overlay as the digest's `state` field.
+fn cmd_questions_topic_pattern_restricts_listing() {
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
+    make_topic_with_questions(dir.path(), "beta", TopicState::Blocked, Q_OPEN_BETA);
+
+    let args = QuestionsReadArgs {
+        topic_pattern: Some("alpha".to_owned()),
+        ..Default::default()
+    };
+    let out = run_to_string(dir.path(), &args, OutputMode::Json);
+    assert!(out.contains("alpha"), "alpha must show");
+    assert!(!out.contains("beta"), "beta must not show: {out}");
+    assert!(!out.contains("cell line?"), "beta question must not show: {out}");
+}
+
+#[test]
+fn cmd_questions_id_pattern_restricts_listing() {
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_MIXED);
+
+    let args = QuestionsReadArgs {
+        id_pattern: Some("Q-002".to_owned()),
+        status: vec![QuestionStatus::Open, QuestionStatus::Answered, QuestionStatus::Dismissed],
+        ..Default::default()
+    };
+    let out = run_to_string(dir.path(), &args, OutputMode::Json);
+    let v: Value = serde_json::from_str(&out).unwrap();
+    let arr = v.as_array().unwrap();
+    assert_eq!(arr.len(), 1, "only Q-002 should match: {arr:?}");
+    assert_eq!(arr[0]["id"].as_str(), Some("Q-002"));
+}
+
+#[test]
+fn cmd_questions_unknown_topic_yields_empty_banner() {
     let dir = tempdir().unwrap();
     make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
 
-    let out = run_to_string(dir.path(), false, Some("alpha"), true, false, true, true);
+    let args = QuestionsReadArgs {
+        topic_pattern: Some("ghost".to_owned()),
+        ..Default::default()
+    };
+    // The banner is human/LLM prose, not part of the JSON contract
+    // (an empty match serialises to a bare `[]`); render human here.
+    let out = run_to_string(dir.path(), &args, OutputMode::Human);
+    assert!(out.contains("(no questions match"), "expected banner, got: {out}");
+}
+
+#[test]
+fn cmd_questions_empty_questions_files_yields_banner() {
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_NONE);
+    make_topic_with_questions(dir.path(), "beta", TopicState::Active, Q_NONE);
+
+    let args = QuestionsReadArgs {
+        status: vec![QuestionStatus::Open],
+        ..Default::default()
+    };
+    let out = run_to_string(dir.path(), &args, OutputMode::Human);
+    assert!(out.contains("(no questions match"), "expected banner, got: {out}");
+}
+
+// ===========================================================================
+// --status
+// ===========================================================================
+
+#[test]
+fn cmd_questions_status_matrix_each_value_shows_exactly_its_rows() {
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_MIXED);
+
+    for (status, expect_id) in [
+        (QuestionStatus::Open, "Q-001"),
+        (QuestionStatus::Answered, "Q-002"),
+        (QuestionStatus::Dismissed, "Q-003"),
+    ] {
+        let args = QuestionsReadArgs {
+            status: vec![status],
+            ..Default::default()
+        };
+        let out = run_to_string(dir.path(), &args, OutputMode::Json);
+        let v: Value = serde_json::from_str(&out).unwrap();
+        let arr = v.as_array().unwrap();
+        assert_eq!(
+            arr.len(),
+            1,
+            "--status {} must show exactly one row: {arr:?}",
+            status.label(),
+        );
+        assert_eq!(arr[0]["id"].as_str(), Some(expect_id));
+        assert_eq!(arr[0]["status"].as_str(), Some(status.label()));
+    }
+}
+
+#[test]
+fn cmd_questions_status_all_shows_every_row() {
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_MIXED);
+
+    let args = QuestionsReadArgs {
+        status: vec![QuestionStatus::Open, QuestionStatus::Answered, QuestionStatus::Dismissed],
+        ..Default::default()
+    };
+    let out = run_to_string(dir.path(), &args, OutputMode::Json);
+    let v: Value = serde_json::from_str(&out).unwrap();
+    let arr = v.as_array().unwrap();
+    assert_eq!(arr.len(), 3, "all three statuses must show: {arr:?}");
+}
+
+#[test]
+fn cmd_questions_status_answered_hides_open_and_dismissed() {
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_MIXED);
+
+    let args = QuestionsReadArgs {
+        status: vec![QuestionStatus::Answered],
+        ..Default::default()
+    };
+    let out = run_to_string(dir.path(), &args, OutputMode::Json);
+    assert!(out.contains("batch size?"), "answered Q must show: {out}");
+    assert!(!out.contains("dtype budget?"), "open Q must be hidden: {out}");
+    assert!(!out.contains("cell line?"), "dismissed Q must be hidden: {out}");
+}
+
+#[test]
+fn cmd_questions_cli_status_flag_parses_comma_and_repeatable_and_all() {
+    // Exercises the clap `Vec<QuestionStatusArg>` wiring itself (comma
+    // delimiter + repeatable + the `all` alias) — every other test in
+    // this file drives `QuestionsReadArgs` directly and never touches
+    // clap parsing.
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_MIXED);
+
+    for args in [
+        vec!["questions", "--status", "open,answered"],
+        vec!["questions", "--status", "open", "--status", "answered"],
+        vec!["questions", "--status", "all"],
+    ] {
+        let output = Command::new(common::umbod_bin())
+            .args(&args)
+            .current_dir(dir.path())
+            .output()
+            .expect("spawn umbod");
+        assert!(
+            output.status.success(),
+            "umbod {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+
+    // The three retired flags must exit non-zero (clap "unexpected
+    // argument").
+    for retired in ["--open", "--answered", "--all"] {
+        let output = Command::new(common::umbod_bin())
+            .args(["questions", retired])
+            .current_dir(dir.path())
+            .output()
+            .expect("spawn umbod");
+        assert!(
+            !output.status.success(),
+            "umbod questions {retired} must be retired (non-zero exit)",
+        );
+    }
+}
+
+// ===========================================================================
+// JSON schema
+// ===========================================================================
+
+#[test]
+fn cmd_questions_json_emits_array_with_status_field() {
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
+
+    let args = QuestionsReadArgs {
+        status: vec![QuestionStatus::Open],
+        ..Default::default()
+    };
+    let out = run_to_string(dir.path(), &args, OutputMode::Json);
     let v: Value = serde_json::from_str(&out).expect("json parse");
+    let arr = v.as_array().expect("top-level array");
+    assert_eq!(arr.len(), 1, "expected one open question row");
+    let row = &arr[0];
+    assert_eq!(row["topic"].as_str(), Some("alpha"));
+    assert_eq!(row["id"].as_str(), Some("Q-001"));
+    assert_eq!(row["status"].as_str(), Some("open"));
+    assert_eq!(row["asked_cycle"].as_u64(), Some(1));
+    assert!(row["answer"].is_null(), "open question answer is null: {row}");
+    assert!(row["dismissed_reason"].is_null());
+}
+
+#[test]
+fn cmd_questions_json_answered_filter_includes_answer_text() {
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
+
+    let args = QuestionsReadArgs {
+        status: vec![QuestionStatus::Answered],
+        ..Default::default()
+    };
+    let out = run_to_string(dir.path(), &args, OutputMode::Json);
+    let v: Value = serde_json::from_str(&out).expect("json parse");
+    let arr = v.as_array().expect("top-level array");
+    assert_eq!(arr.len(), 1);
+    let row = &arr[0];
+    assert_eq!(row["id"].as_str(), Some("Q-002"));
+    assert_eq!(row["status"].as_str(), Some("answered"));
+    assert!(
+        row["answer"].as_str().unwrap_or("").contains("32 fits"),
+        "answer text should be preserved: {row}"
+    );
+}
+
+#[test]
+fn cmd_questions_json_dismissed_row_carries_tombstone_fields() {
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_MIXED);
+
+    let args = QuestionsReadArgs {
+        status: vec![QuestionStatus::Dismissed],
+        ..Default::default()
+    };
+    let out = run_to_string(dir.path(), &args, OutputMode::Json);
+    let v: Value = serde_json::from_str(&out).unwrap();
+    let row = &v.as_array().unwrap()[0];
+    assert_eq!(row["status"].as_str(), Some("dismissed"));
+    assert_eq!(row["dismissed_reason"].as_str(), Some("superseded by Q-010"));
+    assert_eq!(row["dismissed_date"].as_str(), Some("2026-01-01"));
+    assert_eq!(row["dismissed_by"].as_str(), Some("PI"));
+}
+
+#[test]
+fn cmd_questions_human_table_includes_header_columns() {
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
+
+    let args = QuestionsReadArgs {
+        status: vec![QuestionStatus::Open],
+        ..Default::default()
+    };
+    let out = run_to_string(dir.path(), &args, OutputMode::Human);
+    for col in ["topic", "id", "prompt", "asked", "answer", "status"] {
+        assert!(out.contains(col), "header `{col}` missing: {out}");
+    }
+    assert!(out.contains("(1 question)"), "footer count missing: {out}");
+}
+
+#[test]
+fn questions_table_topic_state_derives_blocked_for_open_hard_question() {
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
+
+    let args = QuestionsReadArgs {
+        topic_pattern: Some("alpha".to_owned()),
+        status: vec![QuestionStatus::Open],
+        ..Default::default()
+    };
+    let out = run_to_string(dir.path(), &args, OutputMode::Json);
+    let v: Value = serde_json::from_str(&out).unwrap();
     let arr = v.as_array().expect("top-level array");
     assert_eq!(arr.len(), 1, "one open hard question row");
     assert_eq!(
@@ -350,23 +482,147 @@ fn questions_table_topic_state_derives_blocked_for_open_hard_question() {
 
 #[test]
 fn questions_table_when_filtered() {
-    // `umbod questions --topic alpha` (any filter flag) renders the flat
-    // table rather than the digest.
     let dir = tempdir().unwrap();
     make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
     make_topic_with_questions(dir.path(), "beta", TopicState::Blocked, Q_OPEN_BETA);
 
-    // Human table mode with a topic filter.
-    let out = run_to_string(dir.path(), false, Some("alpha"), false, false, false, true);
-    // Table header columns present.
+    let args = QuestionsReadArgs {
+        topic_pattern: Some("alpha".to_owned()),
+        ..Default::default()
+    };
+    let out = run_to_string(dir.path(), &args, OutputMode::Human);
     assert!(out.contains("topic"), "header topic column: {out}");
     assert!(out.contains("id"), "header id column: {out}");
     assert!(out.contains("prompt"), "header prompt column: {out}");
-    // Only alpha data, not beta.
     assert!(out.contains("dtype budget?"), "alpha Q-001 prompt: {out}");
     assert!(!out.contains("cell line?"), "beta must be filtered: {out}");
-    // Footer present.
     assert!(out.contains("question"), "footer missing: {out}");
+}
+
+// ===========================================================================
+// --show — render axis and machine-face parity
+// ===========================================================================
+
+#[test]
+fn cmd_questions_show_question_drops_answer_column_human() {
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
+
+    let args = QuestionsReadArgs {
+        status: vec![QuestionStatus::Answered],
+        show: Some(ShowMode::Question),
+        ..Default::default()
+    };
+    let out = run_to_string(dir.path(), &args, OutputMode::Human);
+    assert!(out.contains("batch size?"), "prompt must still render: {out}");
+    assert!(!out.contains("32 fits"), "answer text must be hidden under --show question: {out}");
+}
+
+#[test]
+fn cmd_questions_show_answer_open_row_renders_placeholder_human() {
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
+
+    let args = QuestionsReadArgs {
+        status: vec![QuestionStatus::Open],
+        show: Some(ShowMode::Answer),
+        ..Default::default()
+    };
+    let out = run_to_string(dir.path(), &args, OutputMode::Human);
+    assert!(!out.contains("dtype budget?"), "prompt must be hidden under --show answer: {out}");
+    assert!(
+        out.contains("(no answer registered)"),
+        "open row must render the placeholder under --show answer: {out}",
+    );
+}
+
+#[test]
+fn cmd_questions_show_json_byte_identical_single_value() {
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_MIXED);
+
+    let base_args = QuestionsReadArgs {
+        status: vec![QuestionStatus::Open, QuestionStatus::Answered, QuestionStatus::Dismissed],
+        ..Default::default()
+    };
+    let base = run_to_string(dir.path(), &base_args, OutputMode::Json);
+
+    for show in [ShowMode::Pair, ShowMode::Question, ShowMode::Answer] {
+        let args = QuestionsReadArgs {
+            show: Some(show),
+            ..base_args.clone()
+        };
+        let with_show = run_to_string(dir.path(), &args, OutputMode::Json);
+        assert_eq!(
+            base, with_show,
+            "--json must be byte-identical regardless of --show={show:?}",
+        );
+    }
+}
+
+#[test]
+fn cmd_questions_show_json_byte_identical_across_filters() {
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_MIXED);
+
+    let filter_combos: Vec<QuestionsReadArgs> = vec![
+        QuestionsReadArgs {
+            status: vec![QuestionStatus::Open],
+            ..Default::default()
+        },
+        QuestionsReadArgs {
+            status: vec![QuestionStatus::Answered],
+            ..Default::default()
+        },
+        QuestionsReadArgs {
+            status: vec![QuestionStatus::Dismissed],
+            ..Default::default()
+        },
+        QuestionsReadArgs {
+            status: vec![QuestionStatus::Open, QuestionStatus::Answered, QuestionStatus::Dismissed],
+            topic_pattern: Some("alpha".to_owned()),
+            ..Default::default()
+        },
+    ];
+
+    for base_args in filter_combos {
+        let base = run_to_string(dir.path(), &base_args, OutputMode::Json);
+        for show in [ShowMode::Pair, ShowMode::Question, ShowMode::Answer] {
+            let args = QuestionsReadArgs {
+                show: Some(show),
+                ..base_args.clone()
+            };
+            let with_show = run_to_string(dir.path(), &args, OutputMode::Json);
+            assert_eq!(
+                base, with_show,
+                "--json parity broke for {base_args:?} under --show={show:?}",
+            );
+        }
+    }
+}
+
+#[test]
+fn cmd_questions_show_llm_byte_identical() {
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_MIXED);
+
+    let base_args = QuestionsReadArgs {
+        status: vec![QuestionStatus::Open, QuestionStatus::Answered, QuestionStatus::Dismissed],
+        ..Default::default()
+    };
+    let base = run_to_string(dir.path(), &base_args, OutputMode::Llm);
+
+    for show in [ShowMode::Pair, ShowMode::Question, ShowMode::Answer] {
+        let args = QuestionsReadArgs {
+            show: Some(show),
+            ..base_args.clone()
+        };
+        let with_show = run_to_string(dir.path(), &args, OutputMode::Llm);
+        assert_eq!(
+            base, with_show,
+            "--format llm must be byte-identical regardless of --show={show:?}",
+        );
+    }
 }
 
 // ===========================================================================
@@ -395,7 +651,12 @@ fn cmd_questions_full_human_renders_cards_not_table() {
     // binary reads or sets COLUMNS, so this does not race under the
     // default multi-threaded test runner.
     std::env::set_var("COLUMNS", "60");
-    let out = run_to_string_full(dir.path(), false, Some("alpha"), false, false, true, false);
+    let args = QuestionsReadArgs {
+        topic_pattern: Some("alpha".to_owned()),
+        full: true,
+        ..Default::default()
+    };
+    let out = run_to_string(dir.path(), &args, OutputMode::Human);
     std::env::remove_var("COLUMNS");
 
     assert!(out.contains("Q-001"), "question id must appear: {out}");
@@ -403,9 +664,6 @@ fn cmd_questions_full_human_renders_cards_not_table() {
         assert!(out.contains(word), "word `{word}` missing: {out}");
     }
     assert!(out.contains("▏"), "gutter glyph must appear in cards view: {out}");
-    // Must NOT look like the flat table: no wide header row of bare
-    // column names glued together the table way, and no giant run of
-    // spaces the fixed-width table pads with for a long prompt column.
     assert!(
         !out.contains("topic  id  prompt"),
         "must not contain table-style glued headers: {out}",
@@ -417,22 +675,58 @@ fn cmd_questions_full_human_renders_cards_not_table() {
 }
 
 #[test]
+fn cmd_questions_full_renders_answer_body_and_dismissal_reason() {
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_MIXED);
+
+    let args = QuestionsReadArgs {
+        status: vec![QuestionStatus::Open, QuestionStatus::Answered, QuestionStatus::Dismissed],
+        full: true,
+        ..Default::default()
+    };
+    let out = run_to_string(dir.path(), &args, OutputMode::Human);
+    assert!(out.contains("32 fits"), "answered row's answer body must render in cards: {out}");
+    assert!(
+        out.contains("superseded by Q-010"),
+        "dismissed row's dismissal reason must render in cards: {out}",
+    );
+    assert!(
+        out.contains("(no answer registered)"),
+        "open row's answer section must show the placeholder in cards: {out}",
+    );
+}
+
+#[test]
 fn cmd_questions_full_empty_result_yields_banner() {
     let dir = tempdir().unwrap();
     make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
 
-    let out = run_to_string_full(dir.path(), false, Some("ghost"), false, false, true, false);
+    let args = QuestionsReadArgs {
+        topic_pattern: Some("ghost".to_owned()),
+        full: true,
+        ..Default::default()
+    };
+    let out = run_to_string(dir.path(), &args, OutputMode::Human);
     assert!(out.contains("(no questions match"), "expected banner, got: {out}");
 }
 
 #[test]
 fn cmd_questions_full_json_byte_identical_to_non_full() {
     let dir = tempdir().unwrap();
-    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_MIXED);
     make_topic_with_questions(dir.path(), "beta", TopicState::Blocked, Q_OPEN_BETA);
 
-    let without_full = run_to_string_full(dir.path(), false, Some("alpha"), false, false, false, true);
-    let with_full = run_to_string_full(dir.path(), false, Some("alpha"), false, false, true, true);
+    let base_args = QuestionsReadArgs {
+        topic_pattern: Some("alpha".to_owned()),
+        status: vec![QuestionStatus::Open, QuestionStatus::Answered, QuestionStatus::Dismissed],
+        ..Default::default()
+    };
+    let without_full = run_to_string(dir.path(), &base_args, OutputMode::Json);
+    let with_full = run_to_string(
+        dir.path(),
+        &QuestionsReadArgs { full: true, ..base_args },
+        OutputMode::Json,
+    );
     assert_eq!(
         without_full, with_full,
         "--json output must be byte-identical with and without --full",
@@ -441,17 +735,23 @@ fn cmd_questions_full_json_byte_identical_to_non_full() {
 
 #[test]
 fn cmd_questions_full_json_byte_identical_across_filters() {
-    // Cover the compose-with-filters requirement: --full --topic X --json
-    // must equal --topic X --json for several filter combinations.
     let dir = tempdir().unwrap();
-    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_MIXED);
 
-    for (open, answered) in [(false, false), (true, false), (false, true)] {
-        let without_full = run_to_string_full(dir.path(), true, None, open, answered, false, true);
-        let with_full = run_to_string_full(dir.path(), true, None, open, answered, true, true);
+    for status in [QuestionStatus::Open, QuestionStatus::Answered, QuestionStatus::Dismissed] {
+        let base_args = QuestionsReadArgs {
+            status: vec![status],
+            ..Default::default()
+        };
+        let without_full = run_to_string(dir.path(), &base_args, OutputMode::Json);
+        let with_full = run_to_string(
+            dir.path(),
+            &QuestionsReadArgs { full: true, ..base_args },
+            OutputMode::Json,
+        );
         assert_eq!(
             without_full, with_full,
-            "--json parity broke for (open={open}, answered={answered})",
+            "--json parity broke for status={status:?}",
         );
     }
 }
@@ -459,10 +759,18 @@ fn cmd_questions_full_json_byte_identical_across_filters() {
 #[test]
 fn cmd_questions_full_llm_byte_identical_to_non_full() {
     let dir = tempdir().unwrap();
-    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_MIXED);
 
-    let without_full = run_to_string_llm_full(dir.path(), false, Some("alpha"), true, false, false);
-    let with_full = run_to_string_llm_full(dir.path(), false, Some("alpha"), true, false, true);
+    let base_args = QuestionsReadArgs {
+        status: vec![QuestionStatus::Open, QuestionStatus::Answered, QuestionStatus::Dismissed],
+        ..Default::default()
+    };
+    let without_full = run_to_string(dir.path(), &base_args, OutputMode::Llm);
+    let with_full = run_to_string(
+        dir.path(),
+        &QuestionsReadArgs { full: true, ..base_args },
+        OutputMode::Llm,
+    );
     assert_eq!(
         without_full, with_full,
         "--format llm output must be byte-identical with and without --full",
@@ -473,60 +781,18 @@ fn cmd_questions_full_llm_byte_identical_to_non_full() {
 // --format llm read tests
 // ===========================================================================
 
-fn run_to_string_llm(
-    root: &Path,
-    all: bool,
-    topic_filter: Option<&str>,
-    open: bool,
-    answered: bool,
-) -> String {
-    run_to_string_llm_full(root, all, topic_filter, open, answered, false)
-}
-
-/// Same as [`run_to_string_llm`] but exposes `--full` for the LLM-parity test.
-#[allow(clippy::too_many_arguments)]
-fn run_to_string_llm_full(
-    root: &Path,
-    all: bool,
-    topic_filter: Option<&str>,
-    open: bool,
-    answered: bool,
-    full: bool,
-) -> String {
-    let mut buf: Vec<u8> = Vec::new();
-    run_questions_to(
-        root,
-        all,
-        topic_filter,
-        open,
-        answered,
-        full,
-        None,
-        None,
-        false,
-        false,
-        OutputMode::Llm,
-        &ColorConfig::disabled(),
-        &mut buf,
-    )
-    .expect("questions llm must succeed");
-    String::from_utf8(buf).expect("utf-8 output")
-}
-
 #[test]
 fn cmd_questions_llm_digest_is_uncoloured() {
     let dir = tempdir().unwrap();
     make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
 
-    // Bare invocation → digest mode.
-    let out = run_to_string_llm(dir.path(), false, None, false, false);
+    let out = run_to_string(dir.path(), &QuestionsReadArgs::default(), OutputMode::Llm);
     assert!(
         !out.contains('\x1b'),
         "LLM digest must contain no ANSI escapes; got: {out:?}",
     );
     assert!(out.contains("alpha"), "topic slug must appear: {out}");
     assert!(out.contains("dtype budget?"), "open Q must appear: {out}");
-    // Answered Q-002 filtered out of the digest.
     assert!(!out.contains("batch size?"), "answered Q must not appear: {out}");
 }
 
@@ -535,8 +801,11 @@ fn cmd_questions_llm_table_is_uncoloured() {
     let dir = tempdir().unwrap();
     make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_OPEN_ALPHA);
 
-    // --open filter → table mode.
-    let out = run_to_string_llm(dir.path(), false, None, true, false);
+    let args = QuestionsReadArgs {
+        status: vec![QuestionStatus::Open],
+        ..Default::default()
+    };
+    let out = run_to_string(dir.path(), &args, OutputMode::Llm);
     assert!(
         !out.contains('\x1b'),
         "LLM table must contain no ANSI escapes; got: {out:?}",
@@ -558,268 +827,9 @@ fn cmd_questions_llm_soft_question_has_tag() {
     let dir = tempdir().unwrap();
     make_topic_with_questions(dir.path(), "alpha", TopicState::Active, Q_SOFT);
 
-    // Digest mode.
-    let out = run_to_string_llm(dir.path(), false, None, false, false);
+    let out = run_to_string(dir.path(), &QuestionsReadArgs::default(), OutputMode::Llm);
     assert!(
         out.contains("[soft]"),
         "soft question must have [soft] tag in LLM digest; got: {out:?}",
-    );
-}
-
-// ===========================================================================
-// Write-mode integration tests (--answer path)
-// ===========================================================================
-
-/// Initialise a fresh git repository with one commit on `main`.
-/// Required because `run_questions_to` in write mode calls
-/// `assert_head_on_main`.
-fn init_repo_on_main(dir: &Path) {
-    let repo = Repository::init(dir).expect("init");
-    {
-        let mut cfg = repo.config().expect("config");
-        cfg.set_str("user.name", "umbod-test").unwrap();
-        cfg.set_str("user.email", "umbod-test@invalid.local").unwrap();
-    }
-    fs::write(dir.join("README.md"), "init\n").unwrap();
-    {
-        let mut idx = repo.index().expect("index");
-        idx.add_path(Path::new("README.md")).unwrap();
-        idx.write().unwrap();
-        let tree_oid = idx.write_tree().unwrap();
-        let tree = repo.find_tree(tree_oid).unwrap();
-        let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
-        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[]).unwrap();
-    }
-    // Rename to main if git defaulted to a different name.
-    let repo2 = Repository::open(dir).unwrap();
-    let current_name: Option<String> = {
-        let head = repo2.head().unwrap();
-        head.shorthand().map(str::to_owned)
-    };
-    if let Some(name) = current_name {
-        if name != "main" {
-            let repo3 = Repository::open(dir).unwrap();
-            let mut branch = repo3.find_branch(&name, git2::BranchType::Local).unwrap();
-            branch.rename("main", false).unwrap();
-            repo3.set_head("refs/heads/main").unwrap();
-        }
-    }
-}
-
-/// Lay out a synthetic topic with a custom QUESTIONS.md body and a
-/// git repo on main so the write-mode handler's HEAD gate passes.
-fn make_topic_with_questions_on_repo(
-    root: &Path,
-    slug: &str,
-    state: TopicState,
-    questions_md: &str,
-) {
-    init_repo_on_main(root);
-    make_topic_with_questions(root, slug, state, questions_md);
-}
-
-/// Drive `run_questions_to` in write mode and return the result.
-fn run_answer(
-    root: &Path,
-    topic: &str,
-    q_id: &str,
-    answer_text: &str,
-    overwrite: bool,
-    append: bool,
-) -> anyhow::Result<String> {
-    let mut buf: Vec<u8> = Vec::new();
-    run_questions_to(
-        root,
-        false,
-        Some(topic),
-        false,
-        false,
-        false,
-        Some(q_id),
-        Some(answer_text),
-        overwrite,
-        append,
-        OutputMode::Human,
-        &ColorConfig::disabled(),
-        &mut buf,
-    )?;
-    Ok(String::from_utf8(buf).expect("utf-8"))
-}
-
-/// Helper: get the first UmbodError in the anyhow chain, if any.
-fn find_umbod_error(err: &anyhow::Error) -> Option<&UmbodError> {
-    err.chain().find_map(|e| e.downcast_ref::<UmbodError>())
-}
-
-const Q_OPEN_ONLY: &str = "\
-# Questions
-
-## Q-001 concentration range?
-*asked: cycle-001*
-*answer:*
-
-";
-
-const Q_ANSWERED: &str = "\
-# Questions
-
-## Q-001 concentration range?
-*asked: cycle-001*
-*answer:* 1 nM to 10 µM — PI, 2026-05-01
-
-";
-
-const Q_MALFORMED: &str = "\
-# Questions
-
-## Q-001 missing answer line?
-*asked: cycle-001*
-
-## Q-002 second?
-*answer:*
-";
-
-#[test]
-fn cmd_questions_answer_fill_open_writes_block() {
-    let dir = tempdir().unwrap();
-    make_topic_with_questions_on_repo(dir.path(), "alpha", TopicState::Active, Q_OPEN_ONLY);
-
-    let out = run_answer(dir.path(), "alpha", "Q-001", "use float32", false, false).unwrap();
-    assert!(out.contains("Q-001"), "summary must mention Q-001: {out}");
-
-    // Read back and confirm the answer was written.
-    let qs_path = dir.path().join("__threads__/alpha/QUESTIONS.md");
-    let raw = fs::read_to_string(&qs_path).unwrap();
-    assert!(raw.contains("use float32"), "answer text missing: {raw}");
-    assert!(raw.contains("\u{2014} PI,"), "PI signature missing: {raw}");
-    // The question must now be answered when re-parsed.
-    let qs = umbod::questions::parse_questions(&qs_path).unwrap();
-    assert!(!qs[0].is_open(), "question must be answered after write");
-}
-
-#[test]
-fn cmd_questions_answer_refuse_when_already_answered() {
-    let dir = tempdir().unwrap();
-    make_topic_with_questions_on_repo(dir.path(), "alpha", TopicState::Active, Q_ANSWERED);
-
-    let err = run_answer(dir.path(), "alpha", "Q-001", "new answer", false, false).unwrap_err();
-    let umbod_err = find_umbod_error(&err).expect("UmbodError in chain");
-    assert!(
-        matches!(umbod_err, UmbodError::Refused(_)),
-        "expected E_REFUSED, got: {umbod_err:?}",
-    );
-}
-
-#[test]
-fn cmd_questions_answer_overwrite_replaces() {
-    let dir = tempdir().unwrap();
-    make_topic_with_questions_on_repo(dir.path(), "alpha", TopicState::Active, Q_ANSWERED);
-
-    run_answer(dir.path(), "alpha", "Q-001", "revised answer", true, false).unwrap();
-
-    let qs_path = dir.path().join("__threads__/alpha/QUESTIONS.md");
-    let raw = fs::read_to_string(&qs_path).unwrap();
-    assert!(raw.contains("revised answer"), "new answer missing: {raw}");
-    assert!(!raw.contains("1 nM to 10 µM"), "old answer must be gone: {raw}");
-}
-
-#[test]
-fn cmd_questions_answer_append_adds_line() {
-    let dir = tempdir().unwrap();
-    make_topic_with_questions_on_repo(dir.path(), "alpha", TopicState::Active, Q_ANSWERED);
-
-    run_answer(dir.path(), "alpha", "Q-001", "also check bfloat16", false, true).unwrap();
-
-    let qs_path = dir.path().join("__threads__/alpha/QUESTIONS.md");
-    let qs = umbod::questions::parse_questions(&qs_path).unwrap();
-    let ans = qs[0].answer.as_deref().unwrap();
-    // Both the original and the appended line must be present.
-    assert!(ans.contains("1 nM to 10 µM"), "original line must remain: {ans}");
-    assert!(ans.contains("also check bfloat16"), "appended line missing: {ans}");
-    assert!(ans.contains("\u{2014} PI,"), "signature missing: {ans}");
-}
-
-#[test]
-fn cmd_questions_answer_off_main_refused() {
-    let dir = tempdir().unwrap();
-    make_topic_with_questions_on_repo(dir.path(), "alpha", TopicState::Active, Q_OPEN_ONLY);
-
-    // Switch to a topic branch so HEAD is no longer on main.
-    let repo = Repository::open(dir.path()).unwrap();
-    let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
-    repo.branch("topic/alpha", &head_commit, false).unwrap();
-    repo.set_head("refs/heads/topic/alpha").unwrap();
-
-    let err = run_answer(dir.path(), "alpha", "Q-001", "some answer", false, false).unwrap_err();
-    let umbod_err = find_umbod_error(&err).expect("UmbodError in chain");
-    assert!(
-        matches!(umbod_err, UmbodError::Refused(_)),
-        "expected E_REFUSED for off-main, got: {umbod_err:?}",
-    );
-}
-
-#[test]
-fn cmd_questions_answer_unknown_id_not_found() {
-    let dir = tempdir().unwrap();
-    make_topic_with_questions_on_repo(dir.path(), "alpha", TopicState::Active, Q_OPEN_ONLY);
-
-    let err = run_answer(dir.path(), "alpha", "Q-099", "nope", false, false).unwrap_err();
-    let umbod_err = find_umbod_error(&err).expect("UmbodError in chain");
-    assert!(
-        matches!(umbod_err, UmbodError::NotFound(_)),
-        "expected E_NOTFOUND, got: {umbod_err:?}",
-    );
-}
-
-#[test]
-fn cmd_questions_answer_malformed_file_schema_invalid() {
-    let dir = tempdir().unwrap();
-    make_topic_with_questions_on_repo(dir.path(), "alpha", TopicState::Active, Q_MALFORMED);
-
-    let err = run_answer(dir.path(), "alpha", "Q-002", "answer", false, false).unwrap_err();
-    let umbod_err = find_umbod_error(&err).expect("UmbodError in chain");
-    assert!(
-        matches!(umbod_err, UmbodError::SchemaInvalid(_)),
-        "expected E_SCHEMA, got: {umbod_err:?}",
-    );
-    // The error message must mention the repair hint.
-    let msg = format!("{umbod_err}");
-    assert!(
-        msg.contains("umbod validate") || msg.contains("umbod repair"),
-        "repair hint missing in: {msg}",
-    );
-}
-
-#[test]
-fn cmd_questions_overwrite_append_conflict() {
-    // `--overwrite` and `--append` are declared mutually exclusive at the
-    // clap layer, so the binary exits 2 (clap's standard usage-error code)
-    // and prints a message mentioning both flags — no handler logic runs.
-    let status = std::process::Command::new(env!("CARGO_BIN_EXE_umbod"))
-        .args([
-            "questions",
-            "--topic", "x",
-            "--id", "Q-001",
-            "--answer", "t",
-            "--overwrite",
-            "--append",
-        ])
-        .output()
-        .expect("failed to spawn umbod binary");
-
-    assert!(
-        !status.status.success(),
-        "expected non-zero exit for --overwrite + --append conflict, got 0",
-    );
-    assert_eq!(
-        status.status.code(),
-        Some(2),
-        "expected clap usage-error exit code 2, got: {:?}",
-        status.status.code(),
-    );
-    let stderr = String::from_utf8_lossy(&status.stderr);
-    assert!(
-        stderr.contains("--overwrite") && stderr.contains("--append"),
-        "stderr must mention both conflicting flags: {stderr}",
     );
 }

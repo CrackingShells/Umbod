@@ -79,7 +79,7 @@ the PI working branch and inherited by `topic/<slug>`.
 | `STATUS.md` | explicit overrides → `paused` / `closed` / `active`; priority; `stall_threshold`; `review_cadence`; `ack` → `pi-reviewed` | auto-updates after every cycle: `state` (→ `needs-pi-review`, or `stalled` at the brake, or stays `active` under `on-milestones`), `escalation_reason`, `proposed_resolution` |
 | `INTENT.md` | initial brief + revisions (each revision is a resolution-shaped signal) | reads only |
 | `INBOX.md` | append unstructured notes (or `umbod inbox --append`) | reads, acks via `umbod inbox-ack`, never edits in place |
-| `QUESTIONS.md` | answers via `umbod questions --topic <t> --id <Q-NNN> --answer "..."` (auto-signs with PI + date); hand-editing is the documented fallback | asks via `umbod ask` (auto-incremented Q-NNN); never hand-edits |
+| `QUESTIONS.md` | answers/dismisses/clears via `umbod answer -t <t> -i <Q-NNN> "..." [--replace\|--add\|--dismiss\|--clear]` (auto-signs with PI + date); hand-editing is the documented fallback | asks via `umbod ask` (auto-incremented Q-NNN); revises/withdraws its own open questions via `umbod ask --revise`/`--withdraw`; never hand-edits |
 | `cycles/cycle-NNN/*` | reads only | `WORKLOG.md` authored in place from `begin-cycle`; `HANDOFF.md`/`ARTIFACTS.md` written at `finish-cycle`; all three immutable after seal |
 
 PI commentary on a finalized cycle goes through `INBOX.md` with a
@@ -261,7 +261,9 @@ yellow warning *before* the stall fires.
 ## 6. QUESTIONS.md format
 
 Strict schema; required for algorithmic detection of open questions. Each
-question is an `## Q-NNN <prompt>` H2 with two metadata lines.
+question is an `## Q-NNN <prompt>` H2 followed by, in order: an optional
+`*asked:*` line, an optional `*priority:*` line, an optional
+`*dismissed:*` tombstone, then the required `*answer:*` line.
 
 ```markdown
 # Questions
@@ -272,7 +274,13 @@ question is an `## Q-NNN <prompt>` H2 with two metadata lines.
 
 ## Q-002 Concentration range for the binding assay?
 *asked: cycle-003*
+*priority: soft*
 *answer:* 1 nM to 10 µM, log-spaced. — PI, 2026-05-04
+
+## Q-003 ~~Should we widen scope to mutants?~~
+*priority: soft*
+*dismissed: Question was dismissed by the PI on 2026-08-12. Last cycle prior to dismissal was: cycle-004 — PI, 2026-08-12*
+*answer:*
 ```
 
 Parsing rules:
@@ -280,17 +288,22 @@ Parsing rules:
 | Rule | Detail |
 |------|--------|
 | Question ID | `## Q-NNN` (zero-padded, three digits). Auto-incremented by `umbod ask`. |
-| `*asked:*` line | `cycle-NNN` of the cycle that asked. Single line. |
-| `*answer:*` line | The PI answers via `umbod questions --topic <t> --id <Q-NNN> --answer "..."`. The CLI writes `<text> — PI, <UTC date>` atomically. Hand-editing the file directly is allowed as a fallback (e.g. for multi-paragraph answers) but the `umbod` path is preferred because it validates the whole file first and signs automatically. |
-| Open ↔ answered | A Q is **open iff** the `*answer:*` block is empty/whitespace. **Answered iff** any non-blank content follows. No `[open]/[answered]` tag — content presence IS the state. |
-| Authoring discipline | LLM asks via `umbod ask`. PI answers via `umbod questions --answer` (or hand-edits as a fallback). LLM never edits an existing question. Pass `--overwrite` to replace an existing answer; `--append` to add a follow-up line below. |
-| Validation | `umbod validate` flags missing Q-ID, duplicate ID, missing `*asked:*` or `*answer:*` lines. |
+| `*asked:*` line | `cycle-NNN` of the cycle that asked. Single line. Omitted for a question asked before any cycle exists. |
+| `*priority:*` line | `soft` (default, non-blocking) or `hard` (blocking; see §4–5). Omitted on legacy questions authored before this field existed — those parse as `hard`, preserving the pre-priority blocking semantic. |
+| `*dismissed:*` tombstone | `*dismissed: <reason> — <PI\|agent>, <date>*`, present iff the question was dismissed (PI, via `umbod answer --dismiss`) or withdrawn (agent, via `umbod ask --withdraw`) — the actor label in the signature suffix is how a reader tells the two apart. Its presence is authoritative for the `dismissed` status regardless of whether an `*answer:*` also exists underneath it. The H2 prompt is wrapped in `~~…~~` strikethrough purely as a visual echo of the tombstone — the tombstone line, not the strike, is what parsing keys off. |
+| `*answer:*` line | Required; empty iff no answer yet. The PI writes it via `umbod answer -t <t> -i <Q-NNN> "..."`, which writes `<text> — PI, <UTC date>` atomically (`--replace` overwrites, `--add` appends a further signed line below). Hand-editing the file directly is allowed as a fallback (e.g. for multi-paragraph answers) but the `umbod` path is preferred because it validates the whole file first and signs automatically. |
+| Status (open / answered / dismissed) | Three-way, precedence **dismissed > answered > open**. **Dismissed iff** a `*dismissed:*` tombstone is present — regardless of the answer block. Else **answered iff** the `*answer:*` block has non-blank content. Else **open**. No inline `[open]/[answered]/[dismissed]` tag — line presence IS the state. |
+| Authoring discipline | LLM asks new questions via `umbod ask`. PI answers, replaces, dismisses, or clears via `umbod answer` (or hand-edits as a fallback). **The LLM is not locked out of every existing question** — `umbod ask --revise -i <Q-NNN>` edits the prompt/priority of its own still-*open* question in place, and `umbod ask --withdraw -i <Q-NNN>` retracts one, mirroring the PI's `--dismiss`; both are refused on an answered or dismissed question, so a settled record is still never rewritten. Outside `--revise`/`--withdraw`, the LLM never touches an existing question directly. |
+| Validation | `umbod validate` flags missing Q-ID, duplicate ID, missing `*answer:*` line. |
 
 Open hard questions exclude the topic from `umbod next` selection (§4–5)
 — they do not gate `umbod begin-cycle` directly. `begin-cycle` has no
 open-question check of its own; it trusts that `next` already filtered
 on this, so the only way to reach `begin-cycle` with an open hard
 question outstanding is to bypass `next` and pass the topic explicitly.
+A dismissed question (regardless of priority) is not open, so it never
+contributes to that count either — dismissing the last open hard
+question makes the topic selectable again exactly as answering it would.
 
 ## 7. INBOX.md format
 

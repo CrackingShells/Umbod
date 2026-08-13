@@ -357,6 +357,31 @@ pub fn working_branch(repo: &Repository) -> String {
     working_branch_config(repo).unwrap_or_else(|| "main".to_owned())
 }
 
+/// The `<slug>` half of HEAD's branch name, iff HEAD is on `topic/<slug>`.
+///
+/// Returns `None` — not an error — for every shape that is not "on a
+/// `topic/*` branch":
+/// - HEAD is detached (its shorthand is the literal `"HEAD"`, which does
+///   not carry the `topic/` prefix);
+/// - the repo has no commits yet, so `repo.head()` itself returns `Err`
+///   (pre-`umbod init` state);
+/// - HEAD is on some other branch, including one that merely *contains*
+///   the substring `"topic"` without the exact `topic/` prefix (e.g.
+///   `"my-topic-experiment"`).
+///
+/// This is the single implementation absorbed from the inline
+/// `shorthand().starts_with("topic/")` copy that used to live in
+/// [`crate::validate::check_intent_write_protection`].
+#[must_use]
+pub fn topic_slug_from_head(repo: &Repository) -> Option<String> {
+    let head = repo.head().ok()?;
+    // BORROW: `shorthand` returns a borrowed view of the ref name owned
+    // by `head`; `strip_prefix` + `to_owned` produce an independent
+    // `String` before `head` drops.
+    let shorthand = head.shorthand()?;
+    shorthand.strip_prefix("topic/").map(str::to_owned)
+}
+
 // ===========================================================================
 // Step 2: Snapshot refs for `umbod diff`
 // ===========================================================================

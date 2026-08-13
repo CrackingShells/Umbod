@@ -163,6 +163,22 @@ pub enum PriorityLevel {
     Low,
 }
 
+/// `--priority` value for `umbod ask`'s create/`--revise` modes.
+///
+/// Deliberately CLI-local rather than deriving `ValueEnum` directly on
+/// [`crate::questions::QuestionPriority`]: this module is the crate's
+/// one blessed `clap`-dependency boundary (mirroring [`CycleOutcome`],
+/// which plays the same role for the cycle-outcome domain type) — the
+/// business-logic modules under `commands/` and `questions.rs` stay
+/// `clap`-free. [`crate::commands::llm::ask`] maps this 1:1 onto
+/// `QuestionPriority`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+// EXHAUSTIVE: mirrors QuestionPriority's closed hard/soft taxonomy.
+pub enum AskPriorityArg {
+    Hard,
+    Soft,
+}
+
 /// Filter for `umbod search-reports --type`. Stub set; the writing-reports
 /// extension owns the canonical taxonomy and will be wired in a later leaf.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -173,6 +189,39 @@ pub enum ReportType {
     Issue,
     Test,
     Knowledge,
+}
+
+/// Status filter value for `umbod questions --status`.
+///
+/// Comma-separated and/or repeatable on the command line (e.g.
+/// `--status open,answered` or `--status open --status answered`);
+/// `All` is a convenience alias that expands to all three real statuses
+/// — it is never itself a [`crate::questions::QuestionStatus`] variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+// EXHAUSTIVE: mirrors QuestionStatus's closed 3-way taxonomy plus the
+// `all` convenience alias; a new question status is a deliberate model
+// change that must extend both enums together.
+pub enum QuestionStatusArg {
+    Open,
+    Answered,
+    Dismissed,
+    /// Expands to `open` + `answered` + `dismissed`.
+    All,
+}
+
+/// Render axis for `umbod questions --show`: which half of the
+/// question/answer pair to render. A RENDER filter only — never drops a
+/// row, never rejects a `--status` combination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+// EXHAUSTIVE: pair/question/answer is the closed 3-way render axis
+// fixed by the leaf spec; a fourth mode is a deliberate UX change.
+pub enum ShowArg {
+    /// Show both the question and the answer (default).
+    Pair,
+    /// Show only the question.
+    Question,
+    /// Show only the answer.
+    Answer,
 }
 
 /// Every subcommand surfaced by the `umbod` binary.
@@ -339,75 +388,107 @@ pub enum Command {
         re_cycle: Option<u32>,
     },
 
-    /// Cross-topic question dashboard and in-place answer writer.
+    /// Cross-topic question dashboard (read-only).
     ///
-    /// **Read mode** (no `--answer`): renders the digest (bare invocation)
-    /// or a flat filtered table (`--all`, `--topic`, `--open`, `--answered`).
-    /// Pass `--full` for a per-question card reading view instead of the
-    /// table (human output only — `--json` / `--format llm` are unaffected).
+    /// Renders the digest (bare invocation) or a flat filtered table
+    /// (`-t`/`-i`/`--status`/`--show`, freely combinable). Pass `--full`
+    /// for a per-question card reading view instead of the table (human
+    /// output only — `--json` / `--format llm` are unaffected).
     ///
-    /// **Write mode** (`--answer`): answer the question identified by
-    /// `--topic` + `--id` in place. By default refuses if the question is
-    /// already answered; pass `--overwrite` to replace or `--append` to add
-    /// a follow-up line below the existing answer.
+    /// Mutating a question (answering, dismissing, revising) lives in the
+    /// `umbod answer` / `umbod ask` verbs, not here.
     #[command(
         next_help_heading = "PI signaling",
-        about = "[Shared] Question dashboard / in-place answer writer",
-        long_about = "Cross-topic question dashboard and in-place answer writer.\n\
+        about = "[Shared] Question dashboard (read-only)",
+        long_about = "Cross-topic question dashboard (read-only).\n\
                       \n\
-                      Read mode (no --answer):\n\
                       - Bare invocation → digest (per-topic grouping, next_decision, open Qs).\n\
-                      - Any read flag → flat filtered table.\n\
-                      - --full → per-question cards (full wrapped prompt), human output only;\n\
-                      composes with --topic/--open/--answered/--all. --json and --format llm\n\
-                      are byte-identical whether or not --full is passed.\n\
+                      - Any of -t/-i/--status/--show → flat filtered table.\n\
+                      - --full → per-question cards (full wrapped prompt, answer body, and\n\
+                      dismissal reason when dismissed), human output only; composes with every\n\
+                      other flag. --json and --format llm are byte-identical across --show and\n\
+                      --full.\n\
                       \n\
-                      Write mode (--answer TEXT --topic SLUG --id Q-NNN):\n\
-                      - Writes 'TEXT — PI, <UTC date>' into the question's *answer:* block.\n\
-                      - Refuses if already answered unless --overwrite (replace) or --append\n\
-                      (add below existing). --overwrite and --append are mutually exclusive.\n\
-                      - Requires HEAD to be on main (PI signaling gate)."
+                      Mutating a question (answer / dismiss / revise) is done via the\n\
+                      `umbod answer` / `umbod ask` verbs, not this command."
     )]
     Questions {
-        /// Show questions for every topic (default: current/active topics).
-        #[arg(long, conflicts_with = "topic")]
-        all: bool,
-        /// Restrict the listing to a single topic by slug.
-        #[arg(long)]
+        /// Restrict to topics matching a pattern (glob with `*`/`?`, else
+        /// substring) via `-t/--topic PATTERN`.
+        #[arg(short = 't', long = "topic")]
         topic: Option<String>,
-        /// Restrict to open questions (default when neither flag is set).
-        #[arg(long, conflicts_with = "answered")]
-        open: bool,
-        /// Restrict to answered questions.
-        #[arg(long)]
-        answered: bool,
+        /// Restrict to questions whose id matches a pattern (glob with
+        /// `*`/`?`, else exact-or-prefix against the zero-padded id) via
+        /// `-i/--id PATTERN`.
+        #[arg(short = 'i', long = "id")]
+        id: Option<String>,
+        /// Restrict to one or more statuses; comma-separated and/or
+        /// repeatable (e.g. `--status open,answered`). Default (unset)
+        /// is `open`. `all` expands to open+answered+dismissed.
+        #[arg(long = "status", value_delimiter = ',')]
+        status: Vec<QuestionStatusArg>,
+        /// Choose what to render: the question+answer pair (default),
+        /// only the question, or only the answer. A render filter only —
+        /// never drops a row.
+        #[arg(long = "show")]
+        show: Option<ShowArg>,
         /// Render matching questions as full-prompt reading cards instead
         /// of the flat table (human output only; `--json` / `--format llm`
         /// are byte-identical with or without this flag).
         #[arg(long)]
         full: bool,
+    },
 
-        // ---- write mode flags ----
-
-        /// Question ID to answer (e.g. `Q-001`). Required with `--answer`.
-        #[arg(long, requires = "answer")]
-        id: Option<String>,
-
-        /// Answer text to write into the question's `*answer:*` block.
-        /// Requires `--topic` and `--id`. Appends `— PI, <UTC date>`
-        /// automatically.
-        #[arg(long, requires = "topic", requires = "id")]
-        answer: Option<String>,
-
-        /// Replace an existing answer (requires `--answer`; mutually
-        /// exclusive with `--append`).
-        #[arg(long, requires = "answer", conflicts_with = "append")]
-        overwrite: bool,
-
-        /// Add a signed line below the existing answer (requires `--answer`;
-        /// mutually exclusive with `--overwrite`).
-        #[arg(long, requires = "answer", conflicts_with = "overwrite")]
-        append: bool,
+    /// Answer, replace, dismiss, or clear a question — the PI-facing
+    /// question mutation verb.
+    ///
+    /// Exactly one mode applies per invocation: the default (fill an
+    /// open question's empty answer block), `--replace` (overwrite an
+    /// existing answer), `--add` (append to an existing answer),
+    /// `--dismiss` (write a dismissal tombstone), or `--clear` (remove
+    /// the dismissal tombstone if present, else the answer). `TEXT` is
+    /// required for every mode except `--dismiss`/`--clear` (optional
+    /// reason there) and is forbidden with `--clear`.
+    #[command(
+        next_help_heading = "PI signaling",
+        about = "[PI] Answer/replace/dismiss/clear a question",
+        long_about = "Answer, replace, dismiss, or clear a question.\n\
+                      \n\
+                      Exactly one mode applies per invocation:\n  \
+                      - (default) fill an open question's empty answer block\n  \
+                      - --replace  overwrite an existing answer\n  \
+                      - --add      append to an existing answer\n  \
+                      - --dismiss  write a dismissal tombstone (reason optional)\n  \
+                      - --clear    remove the dismissal tombstone if present, else the answer\n\
+                      \n\
+                      TEXT is required for every mode except --dismiss/--clear (optional reason\n\
+                      there), and is forbidden with --clear. -t/--topic resolves to exactly one\n\
+                      topic (ambiguous patterns are refused, listing every candidate); -i/--id\n\
+                      is an exact question id."
+    )]
+    Answer {
+        /// Answer/reason text. Required unless `--dismiss`/`--clear`;
+        /// forbidden with `--clear`.
+        text: Option<String>,
+        /// Topic pattern; must resolve to exactly one topic.
+        #[arg(short = 't', long = "topic")]
+        topic: String,
+        /// Exact question id (e.g. `Q-001`; unpadded forms like `Q-1`
+        /// canonicalize the same way `umbod ask` mints ids).
+        #[arg(short = 'i', long = "id")]
+        id: String,
+        /// Overwrite an existing answer entirely.
+        #[arg(long, group = "answer_mode")]
+        replace: bool,
+        /// Append to an existing answer.
+        #[arg(long, group = "answer_mode")]
+        add: bool,
+        /// Dismiss the question (PI tombstone).
+        #[arg(long, group = "answer_mode")]
+        dismiss: bool,
+        /// Clear the dismissal tombstone if present, else the answer.
+        #[arg(long, group = "answer_mode")]
+        clear: bool,
     },
 
     // ----- LLM cycle -----
@@ -470,49 +551,95 @@ pub enum Command {
     AbortCycle { topic: String },
 
     // ----- LLM signaling -----
-    /// Atomically append a question to QUESTIONS.md with a stable ID.
+    /// Ask, revise, or withdraw a question in QUESTIONS.md.
     ///
-    /// Default behaviour records the question with `*priority: soft*` —
-    /// the cycle keeps running and the LLM can still produce useful
-    /// work around the open question. `--hard` writes
-    /// `*priority: hard*` instead, which the topic-selection predicate
-    /// then derives as `blocked: N open hard question(s)` (excluded
-    /// from selection) until the PI answers — see `umbod next --explain`.
+    /// Three modes, selected by flag:
     ///
-    /// Use `--hard` when the cycle genuinely cannot proceed without the
-    /// answer. Use the default when the question is steering-shaped:
-    /// "I would like guidance, but I have non-blocking work to do
-    /// while you think about it."
+    /// - **Create** (default, neither `--revise` nor `--withdraw`):
+    ///   atomically appends a new question with a stable ID. Records
+    ///   `*priority: soft*` by default — the cycle keeps running and the
+    ///   LLM can still produce useful work around the open question.
+    ///   `--hard` (or `--priority hard`) writes `*priority: hard*`
+    ///   instead, which the topic-selection predicate then derives as
+    ///   `blocked: N open hard question(s)` (excluded from selection)
+    ///   until the PI answers — see `umbod next --explain`.
+    /// - **Revise** (`--revise -i <Q-ID>`): edits the prompt and/or
+    ///   priority of an existing OPEN question in place. `TEXT` (if
+    ///   given) replaces the prompt; `--priority` (if given) replaces
+    ///   the priority. Refused on a non-open question.
+    /// - **Withdraw** (`--withdraw -i <Q-ID>`): the agent's own retraction
+    ///   of an existing OPEN question (records actor `agent`, distinct
+    ///   from the PI's `umbod answer --dismiss`). `TEXT` (if given) is
+    ///   the withdrawal reason; omitted, it auto-fills. Refused on a
+    ///   non-open question. No branch gate — agents run this mid-cycle
+    ///   on `topic/<slug>`.
+    ///
+    /// `-t/--topic` is optional: when omitted, the topic is inferred from
+    /// a `topic/<slug>` HEAD checkout (erroring clearly, never guessing,
+    /// when HEAD is not on one). When given, it resolves as a pattern
+    /// (exact slug, glob, or substring) via the shared topic matcher,
+    /// listing every candidate on ambiguity.
     #[command(
         next_help_heading = "LLM signaling",
-        about = "[LLM] Ask a question (soft by default; --hard to block)",
-        long_about = "Atomically append a question to QUESTIONS.md with a stable ID.\n\
+        about = "[LLM] Ask, revise, or withdraw a question (soft by default; --hard to block)",
+        long_about = "Ask, revise, or withdraw a question in QUESTIONS.md.\n\
                       \n\
-                      Default behaviour records the question as soft (`*priority: soft*`): \
-                      the cycle keeps running and the LLM can still produce useful work \
-                      around the open question. Pass --hard to write `*priority: hard*`; \
-                      the topic-selection predicate then derives the topic as \
-                      `blocked: N open hard question(s)` (excluded from the next selection) \
-                      until the PI answers — see `umbod next --explain`.\n\
+                      Three modes, selected by flag:\n\
+                      \n  \
+                      - Create (default, neither --revise nor --withdraw): atomically \
+                      appends a new question with a stable ID. Records `*priority: soft*` \
+                      by default; --hard (or --priority hard) writes `*priority: hard*`, \
+                      which the topic-selection predicate then derives as `blocked: N open \
+                      hard question(s)` until the PI answers — see `umbod next --explain`.\n  \
+                      - Revise (--revise -i <Q-ID>): edits the prompt and/or priority of an \
+                      existing OPEN question in place. Refused on a non-open question.\n  \
+                      - Withdraw (--withdraw -i <Q-ID>): the agent's own retraction of an \
+                      existing OPEN question (actor `agent`). TEXT is an optional reason \
+                      (auto-fills when omitted). Refused on a non-open question. No branch \
+                      gate — agents run this mid-cycle on `topic/<slug>`.\n\
                       \n\
-                      Use --hard when the cycle genuinely cannot proceed without the \
-                      answer. Use the default when the question is steering-shaped: \
-                      \"I would like guidance, but I have non-blocking work to do while \
-                      you think about it.\"\n\
+                      -t/--topic is optional: omit it to infer the topic from a \
+                      `topic/<slug>` HEAD checkout (errors clearly, never guesses, when HEAD \
+                      is not on one). When given, it resolves as a pattern (exact slug, glob, \
+                      or substring), listing every candidate on ambiguity.\n\
                       \n\
                       Legacy QUESTIONS.md files authored before the priority field \
                       existed parse as all-hard so the original blocking semantic is \
                       preserved on upgrade."
     )]
     Ask {
-        topic: String,
-        /// The question text (atomic append; do not hand-edit QUESTIONS.md).
-        question: String,
+        /// Topic slug or pattern. Omit to infer from a `topic/<slug>`
+        /// HEAD checkout.
+        #[arg(short = 't', long)]
+        topic: Option<String>,
+        /// Target an existing question by Q-ID. Required by
+        /// `--revise`/`--withdraw`; rejected when minting a new question.
+        #[arg(short = 'i', long, requires = "ask_mutation_mode")]
+        id: Option<String>,
+        /// Question text (create mode, required), revised prompt
+        /// (`--revise`, optional), or withdrawal reason (`--withdraw`,
+        /// optional — auto-fills when omitted).
+        #[arg(required_unless_present_any = ["revise", "withdraw"])]
+        text: Option<String>,
         /// Mark the question as cycle-blocking (`*priority: hard*`).
-        /// Without this flag the question is recorded as soft and the
-        /// topic stays `active`.
-        #[arg(long)]
+        /// Shorthand for `--priority hard`; without it (and without
+        /// `--priority`) a newly created question is recorded as soft.
+        /// Invalid with `--withdraw` (mirrors `--priority`), since a
+        /// withdrawal carries no priority.
+        #[arg(long, conflicts_with = "priority", conflicts_with = "withdraw")]
         hard: bool,
+        /// Revise the prompt and/or priority of an existing OPEN
+        /// question (requires `-i`).
+        #[arg(long, group = "ask_mutation_mode", requires = "id")]
+        revise: bool,
+        /// Withdraw (agent-side retraction of) an existing OPEN question
+        /// (requires `-i`).
+        #[arg(long, group = "ask_mutation_mode", requires = "id")]
+        withdraw: bool,
+        /// Explicit priority for create/`--revise` (`hard` or `soft`).
+        /// Invalid with `--withdraw`.
+        #[arg(long, value_enum, conflicts_with = "withdraw")]
+        priority: Option<AskPriorityArg>,
     },
 
     /// Acknowledge consumed INBOX items so the CLI can clear them atomically.

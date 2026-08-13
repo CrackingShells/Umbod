@@ -44,7 +44,13 @@ section (before `finish-cycle`). See `references/verifier-mandate.md`.
 to `QUESTIONS.md` and the `umbod questions` dashboard without
 halting the cycle. Use `umbod ask --hard` only when the cycle truly cannot
 proceed. **Never bury steering questions in report bodies.** See
-`references/honesty-contract.md` §6.
+`references/honesty-contract.md` §6. If a question you asked turns out
+stale or wrong, self-correct with `umbod ask --revise` (edit the prompt/
+priority in place) or `umbod ask --withdraw` (retract it) — both
+open-only, agent-side, no PI branch gate. The PI's mirror-image verb is
+`umbod answer` — including `--dismiss`, its counterpart to
+`--withdraw` — for the PI to answer, replace, dismiss, or clear a
+question; see `references/umbod-patterns.md` §2 and §7.
 
 ## Cycle protocol overview
 

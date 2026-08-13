@@ -1,51 +1,84 @@
-//! `umbod ask <topic> "<question>" [--hard]` — atomic append to a
-//! topic's `QUESTIONS.md` with an auto-incremented Q-ID.
+//! `umbod ask` — create, revise, or withdraw a QUESTIONS.md entry.
 //!
-//! Step 1 of the cmd-llm-signaling leaf. Atomically:
+//! Three modes, dispatched on `req.revise` / `req.withdraw`:
 //!
-//! 1. Resolves the topic via [`enumerate_topics`]; refuses on unknown slug.
-//! 2. Looks up the latest cycle via [`latest_cycle`]. If a cycle exists
-//!    on disk, the new question is stamped `*asked: cycle-N*`; otherwise
-//!    the `asked:` line is omitted (pre-cycle ask, e.g. while the LLM is
-//!    drafting the very first question for a brand-new topic).
-//! 3. Delegates to [`append_question`], which mints the next `Q-NNN`,
-//!    writes the section atomically (temp + rename), and returns the
-//!    minted ID. The per-question priority is recorded as
-//!    `*priority: soft*` (default) or `*priority: hard*` (when `--hard`
-//!    was passed).
-//! 4. Prints the minted ID + topic slug + priority as either a
-//!    single-line human summary or a
-//!    `{ "q_id": ..., "topic": ..., "priority": "soft"|"hard" }` JSON
-//!    object.
+//! 1. **Create** (neither flag set): atomically appends a new question
+//!    via [`append_question`], minting the next `Q-NNN`. Priority
+//!    defaults to [`QuestionPriority::Soft`] when `req.priority` is
+//!    `None`.
+//! 2. **Revise** (`req.revise`): edits the prompt and/or priority of an
+//!    existing question via [`apply_mutation`]'s [`Mutation::Revise`].
+//!    `apply_mutation` itself refuses on a non-open question
+//!    ([`crate::questions::QuestionsError::NotOpen`]).
+//! 3. **Withdraw** (`req.withdraw`): the agent's own retraction of an
+//!    existing question via [`apply_mutation`]'s [`Mutation::Dismiss`]
+//!    with [`DismissActor::Agent`]. Unlike `Revise`, `apply_mutation`'s
+//!    `Dismiss` branch does NOT itself gate on open status (a PI
+//!    dismissing an already-answered stale question is a legitimate use
+//!    of the same mutation) — [`require_open`] enforces the
+//!    agent-withdraw-is-open-only policy at this handler instead.
 //!
-//! Re-using [`append_question`] keeps the on-disk format and the
-//! atomicity guarantee in one place: the writer is exercised by
-//! `tests/questions_parser.rs` and now (transitively) by the cmd-ask
-//! integration tests.
+//! `-t/--topic` is optional in all three modes: [`resolve_topic`]
+//! resolves an explicit pattern via [`resolve_topic_pattern`], or (when
+//! absent) infers the topic from a `topic/<slug>` HEAD checkout via
+//! [`topic_slug_from_head`]. Inference never guesses silently — a HEAD
+//! that is not on a `topic/*` branch is a hard error demanding `-t`.
 //!
-//! # Soft vs hard semantics
-//!
-//! Soft `umbod ask` records a steering question without halting the
-//! cycle: the topic stays `active`, the agent keeps producing the work
-//! it can do without the answer, and the open question surfaces in
-//! `umbod questions` so the PI sees it. Hard `umbod ask`
-//! preserves the legacy "cycle cannot proceed" semantic: the topic is
-//! excluded from `umbod next` selection (derived `blocked`) until the
-//! PI fills the `*answer:*` block.
+//! `--hard` is folded into `req.priority` by the CLI-dispatch boundary
+//! (`crate::main::resolve_ask_priority`), not here — this module only
+//! ever sees the resolved [`QuestionPriority`].
 
 use std::path::Path;
 
-use anyhow::{anyhow, Context as _, Result};
+use anyhow::{Context as _, Result};
+use chrono::Utc;
+use git2::Repository;
 use serde::Serialize;
 
 use crate::cli::OutputMode;
+use crate::commands::shared::map_questions_error;
 use crate::cycles::latest_cycle;
-use crate::questions::{append_question, QuestionPriority};
+use crate::git_ops::topic_slug_from_head;
+use crate::matcher::{resolve_topic_pattern, TopicMatchError};
+use crate::questions::{
+    append_question, apply_mutation, format_q_id, parse_questions, DismissActor, Mutation,
+    MutationContext, MutationOutcome, QuestionPriority,
+};
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
+use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
 
-/// JSON output schema for `umbod ask`.
+/// Borrowing, mode-agnostic view of `umbod ask`'s CLI inputs.
+///
+/// Mirrors [`crate::cli::Command::Ask`] one-for-one, minus `--hard`
+/// (folded into `priority` by the dispatch boundary — see the module
+/// docs).
+#[derive(Debug, Clone, Copy)]
+pub struct AskRequest<'a> {
+    /// Topic slug or pattern; `None` triggers HEAD inference (see
+    /// [`resolve_topic`]).
+    pub topic: Option<&'a str>,
+    /// Target question id. Only read in revise/withdraw mode; clap's
+    /// `requires`/`conflicts_with` wiring on `Command::Ask` guarantees
+    /// it is `Some` there and rejects it in create mode.
+    pub id: Option<&'a str>,
+    /// Question text (create mode, guaranteed `Some` by clap), revised
+    /// prompt (revise, optional), or withdrawal reason (withdraw,
+    /// optional — auto-fills when omitted).
+    pub text: Option<&'a str>,
+    /// `--revise` mode selected.
+    pub revise: bool,
+    /// `--withdraw` mode selected.
+    pub withdraw: bool,
+    /// Explicit priority override for create/revise. `None` means "use
+    /// the mode default" in create mode (soft) or "leave unchanged" in
+    /// revise mode. Always `None` in withdraw mode (clap rejects
+    /// `--priority --withdraw`).
+    pub priority: Option<QuestionPriority>,
+}
+
+/// JSON output schema for `umbod ask` in create mode.
 ///
 /// Mirrors the leaf spec's `{ "q_id": "Q-NNN", "topic": "<slug>",
 /// "priority": "soft"|"hard" }` shape. Field order matches the
@@ -61,34 +94,48 @@ pub struct AskOutput {
     pub priority: &'static str,
 }
 
-/// Run the `umbod ask` command end-to-end.
+/// JSON output schema for `umbod ask --revise` / `umbod ask --withdraw`.
+#[derive(Debug, Clone, Serialize)]
+pub struct AskMutationOutput {
+    /// Canonical Q-ID (e.g. `Q-001`).
+    pub q_id: String,
+    /// The topic slug the question belongs to.
+    pub topic: String,
+    /// `"revise"` or `"withdraw"`.
+    pub mode: &'static str,
+    /// Status before the mutation (`"open"`, `"answered"`, `"dismissed"`).
+    pub from: String,
+    /// Status after the mutation.
+    pub to: String,
+    /// Human-readable summary of what changed.
+    pub detail: String,
+}
+
+/// Run the `umbod ask` command end-to-end (create, revise, or withdraw).
 ///
-/// `project_root` is the project / worktree root; tests bypass the
-/// cwd resolver in [`crate::commands::llm`] and pass an explicit
-/// `tempfile::tempdir()` path here. `hard` mirrors the clap flag:
-/// `false` (default) records the question as soft (cycle keeps
-/// running); `true` records it as hard so the topic is excluded from
-/// selection as (derived) `blocked` until answered. `json` toggles the
-/// output shape: `false`
-/// prints a single-line human summary; `true` prints a JSON object
-/// with `q_id`, `topic`, and `priority` fields.
+/// `project_root` is the project / worktree root; tests bypass the cwd
+/// resolver in [`crate::commands::llm`] and pass an explicit
+/// `tempfile::tempdir()` path here.
 ///
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] when:
 /// - topic enumeration fails (e.g. `__threads__/` missing or a sibling
 ///   `STATUS.md` is malformed);
-/// - `topic` does not match any enumerated slug;
-/// - reading `cycles/` to resolve `latest_cycle` fails (other than
-///   `NotFound`, which is treated as "no cycles yet");
-/// - [`append_question`] fails (parse error on a malformed
-///   `QUESTIONS.md`, or any I/O error during the atomic write);
-/// - JSON serialization fails when `json` is `true` (essentially
-///   impossible for the closed schema).
+/// - `req.topic` does not resolve to exactly one topic
+///   ([`TopicMatchError::NoMatch`] / [`TopicMatchError::Ambiguous`]);
+/// - `req.topic` is `None` and HEAD is not on a `topic/<slug>` branch
+///   (or the repo cannot be opened at all);
+/// - reading `cycles/` to resolve [`latest_cycle`] fails (other than
+///   `NotFound`, treated as "no cycles yet");
+/// - (withdraw only) the target question is not open ([`require_open`]);
+/// - [`append_question`] / [`apply_mutation`] fail (parse error on a
+///   malformed `QUESTIONS.md`, unknown id, non-open revise, already-
+///   dismissed withdraw, or any I/O error during the atomic write);
+/// - JSON serialization fails (essentially impossible for these closed
+///   schemas).
 pub fn run_ask(
-    topic: &str,
-    question_text: &str,
-    hard: bool,
+    req: AskRequest<'_>,
     project_root: &Path,
     mode: OutputMode,
     color: &ColorConfig,
@@ -99,30 +146,97 @@ pub fn run_ask(
             project_root.display()
         )
     })?;
-    let resolved = find_topic(&topics, topic)?;
+    let topic = resolve_topic(&topics, req.topic, project_root)?;
+
+    if req.revise || req.withdraw {
+        run_mutation(&req, topic, mode, color)
+    } else {
+        run_create(&req, topic, mode, color)
+    }
+}
+
+/// Resolve the target topic for `umbod ask`.
+///
+/// - `topic_arg = Some(pattern)`: resolved via [`resolve_topic_pattern`]
+///   (exact slug, glob, or substring; ambiguity lists every candidate).
+/// - `topic_arg = None`: inferred from HEAD via [`topic_slug_from_head`].
+///   A repo that cannot be opened folds into the same outcome as a
+///   detached/non-topic HEAD — either way the caller must pass `-t`
+///   explicitly. This function never guesses a topic; every path either
+///   resolves to exactly one topic or returns an error.
+fn resolve_topic<'a>(
+    topics: &'a [Topic],
+    topic_arg: Option<&str>,
+    project_root: &Path,
+) -> Result<&'a Topic> {
+    match topic_arg {
+        Some(pattern) => {
+            resolve_topic_pattern(topics, pattern).map_err(|e| map_topic_match_error(e).into())
+        }
+        None => {
+            let inferred = Repository::open(project_root)
+                .ok()
+                .and_then(|repo| topic_slug_from_head(&repo));
+            let Some(slug) = inferred else {
+                return Err(UmbodError::InvalidArgument(
+                    "cannot infer topic: HEAD is not on a `topic/<slug>` branch; pass -t/--topic explicitly"
+                        .to_owned(),
+                )
+                .into());
+            };
+            topics.iter().find(|t| t.slug == slug).ok_or_else(|| {
+                UmbodError::NotFound(format!(
+                    "HEAD is on `topic/{slug}` but no topic `{slug}` exists under __threads__/"
+                ))
+                .into()
+            })
+        }
+    }
+}
+
+/// Map a [`TopicMatchError`] to a [`UmbodError`] for `umbod ask`'s `-t`
+/// pattern resolution path.
+fn map_topic_match_error(err: TopicMatchError) -> UmbodError {
+    match err {
+        TopicMatchError::NoMatch(pattern) => {
+            UmbodError::NotFound(format!("no topic matches `{pattern}`"))
+        }
+        TopicMatchError::Ambiguous { pattern, candidates } => UmbodError::InvalidArgument(format!(
+            "`{pattern}` matches {candidates:?} — ambiguous, use an exact slug"
+        )),
+    }
+}
+
+/// Create mode: mint a new question via [`append_question`].
+fn run_create(req: &AskRequest<'_>, topic: &Topic, mode: OutputMode, color: &ColorConfig) -> Result<()> {
+    // INDEX: clap's `required_unless_present_any = ["revise", "withdraw"]`
+    // on `Command::Ask::text` guarantees `Some` here — `run_create` is
+    // only reached when neither flag is set.
+    let text = req
+        .text
+        .expect("clap guarantees TEXT is present in create mode");
 
     // Pre-cycle ask is legitimate (the LLM may file an `errands`-shaped
     // question before begin-cycle ever runs); a missing `cycles/` dir
     // surfaces as `Ok(None)` from `latest_cycle`, which we map to
     // "omit the `asked:` line".
-    let asked_cycle = latest_cycle(resolved)
-        .with_context(|| format!("failed to read cycles for topic `{topic}`"))?;
+    let asked_cycle = latest_cycle(topic)
+        .with_context(|| format!("failed to read cycles for topic `{}`", topic.slug))?;
 
-    // EXPLICIT: the soft default is the new behaviour from R01-amendment
-    // "umbod-ask softening"; `--hard` opts back into the legacy blocking
-    // semantic for genuinely cycle-blocking questions.
-    let priority = if hard {
-        QuestionPriority::Hard
-    } else {
-        QuestionPriority::Soft
-    };
+    // EXPLICIT: absent an explicit override, a newly minted question
+    // defaults to soft — the new behaviour from R01-amendment
+    // "umbod-ask softening"; `--hard`/`--priority hard` opt back into
+    // the legacy blocking semantic for genuinely cycle-blocking
+    // questions.
+    let priority = req.priority.unwrap_or(QuestionPriority::Soft);
 
-    let new_id = append_question(&resolved.questions_path, question_text, asked_cycle, priority)
-        .with_context(|| format!("failed to append question to QUESTIONS.md for topic `{topic}`"))?;
+    let new_id = append_question(&topic.questions_path, text, asked_cycle, priority).with_context(
+        || format!("failed to append question to QUESTIONS.md for topic `{}`", topic.slug),
+    )?;
 
     let output = AskOutput {
         q_id: new_id,
-        topic: resolved.slug.clone(),
+        topic: topic.slug.clone(),
         priority: priority.label(),
     };
 
@@ -149,12 +263,120 @@ pub fn run_ask(
     Ok(())
 }
 
-/// Locate the [`Topic`] matching `slug` in the enumerated list.
-fn find_topic<'a>(topics: &'a [Topic], slug: &str) -> Result<&'a Topic> {
-    // BORROW: returns a shared reference into the caller's Vec; no
-    // ownership transfer.
-    topics
-        .iter()
-        .find(|t| t.slug == slug)
-        .ok_or_else(|| anyhow!("topic `{slug}` not found under __threads__/"))
+/// Revise/withdraw mode: apply a [`Mutation`] via [`apply_mutation`].
+fn run_mutation(req: &AskRequest<'_>, topic: &Topic, mode: OutputMode, color: &ColorConfig) -> Result<()> {
+    // INDEX: clap's `requires = "id"` on both `--revise` and
+    // `--withdraw` guarantees `Some` here.
+    let id = req
+        .id
+        .expect("clap guarantees -i is present in revise/withdraw mode");
+
+    // `Mutation::Revise` is refused by `apply_mutation` itself on a
+    // non-open question (`QuestionsError::NotOpen`); `Mutation::Dismiss`
+    // is not (see module docs), so withdraw needs its own gate here.
+    if req.withdraw {
+        require_open(&topic.questions_path, id, "--withdraw")?;
+    }
+
+    let today = Utc::now().format("%Y-%m-%d").to_string();
+    let cycle = latest_cycle(topic)
+        .with_context(|| format!("failed to read cycles for topic `{}`", topic.slug))?;
+    let ctx = MutationContext { today: &today, cycle };
+
+    let (mode_label, mutation): (&'static str, Mutation) = if req.revise {
+        (
+            "revise",
+            Mutation::Revise {
+                prompt: req.text.map(str::to_owned),
+                priority: req.priority,
+            },
+        )
+    } else {
+        (
+            "withdraw",
+            Mutation::Dismiss {
+                reason: req.text.map(str::to_owned),
+                actor: DismissActor::Agent,
+            },
+        )
+    };
+
+    let outcome: MutationOutcome = apply_mutation(&topic.questions_path, id, mutation, ctx)
+        .map_err(|e| map_questions_error(&topic.slug, e))?;
+
+    let output = AskMutationOutput {
+        q_id: outcome.id.clone(),
+        topic: topic.slug.clone(),
+        mode: mode_label,
+        from: outcome.from.to_string(),
+        to: outcome.to.to_string(),
+        detail: outcome.detail.clone(),
+    };
+
+    if matches!(mode, OutputMode::Json) {
+        let s = serde_json::to_string(&output).context("failed to serialize ask output as JSON")?;
+        println!("{s}");
+    } else {
+        let verb_object = format!(
+            "{mode_label} question {q_id} in topic {slug}",
+            mode_label = output.mode,
+            q_id = output.q_id,
+            slug = output.topic,
+        );
+        println!(
+            "{}",
+            render_summary(SummaryArgs {
+                command: "ask",
+                topic: Some(&output.topic),
+                verb_object: &verb_object,
+                details_human: &output.detail,
+                details_json: serde_json::Value::Null,
+                mode,
+                color,
+                transition: None,
+            }),
+        );
+    }
+    Ok(())
+}
+
+/// Refuse `--withdraw` on a question that is not currently open.
+///
+/// [`apply_mutation`]'s `Mutation::Dismiss` branch does not itself gate
+/// on status — a PI dismissing an already-answered, stale question is a
+/// legitimate use of the same mutation — but the agent-facing
+/// `--withdraw` mode is scoped to OPEN questions only: an agent
+/// withdraws its own still-open question, it does not override a
+/// settled record. This performs one extra parse (the file is
+/// re-parsed again inside `apply_mutation`) so the open-only policy
+/// stays visible at the CLI layer instead of being baked as an
+/// actor-conditional branch into the shared mutation engine.
+///
+/// Canonicalizes `q_id` exactly like `apply_mutation`/`next_q_id`/
+/// `format_q_id` (`Q-1` resolves to the section stored as `Q-001`). An
+/// id that matches no question is NOT an error here — it falls through
+/// so `apply_mutation` raises the canonical `QuestionNotFound`, keeping
+/// exactly one error path for "unknown id".
+fn require_open(path: &Path, q_id: &str, flag: &str) -> Result<()> {
+    let questions = parse_questions(path)
+        .with_context(|| format!("failed to parse QUESTIONS.md at `{}`", path.display()))?;
+
+    // INDEX: mirrors `apply_mutation`'s own canonicalization exactly —
+    // see its doc comment for why this is not glob/prefix matching.
+    let canonical_id: String = q_id
+        .strip_prefix("Q-")
+        .and_then(|s| s.parse::<u32>().ok())
+        .map(format_q_id)
+        .unwrap_or_else(|| q_id.to_owned());
+
+    if let Some(target) = questions.iter().find(|q| q.id == canonical_id) {
+        if !target.is_open() {
+            return Err(UmbodError::Refused(format!(
+                "{canonical_id} is not open (current status: {}); {flag} only applies to open questions",
+                target.status(),
+            ))
+            .into());
+        }
+    }
+    Ok(())
 }

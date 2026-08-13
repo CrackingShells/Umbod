@@ -60,10 +60,12 @@ const SUBCOMMANDS: &[&str] = &[
     "repair",
     "log",
     "search-reports",
+    "doctor",
     // PI signaling
     "ack",
     "inbox",
     "questions",
+    "answer",
     // LLM cycle
     "diff",
     "begin-cycle",
@@ -95,11 +97,16 @@ fn help_smoke_each_subcommand() {
 
 #[test]
 fn help_smoke_subcommand_count() {
-    // Hard fail-loud guard: 22 distinct subcommands after retiring `wake`
-    // (see roadmap leaf retire_wake_autoflip.md Step 1).
+    // Hard fail-loud guard: 24 distinct subcommands. The binary exposes
+    // 24 (`answer` added this campaign); the list previously omitted
+    // `doctor`, so it under-counted at 23 and never smoke-tested
+    // `umbod doctor --help` — corrected here. This count is
+    // necessary-not-sufficient: it catches a dropped/duplicated clap
+    // variant, but a real mutation test (see `tests/cmd_answer.rs`) is
+    // what actually proves a verb works.
     assert_eq!(
         SUBCOMMANDS.len(),
-        22,
-        "subcommand list drifted from the leaf spec"
+        24,
+        "subcommand list drifted from the actual clap surface"
     );
 }
