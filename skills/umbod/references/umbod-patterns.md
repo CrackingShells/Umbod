@@ -137,17 +137,18 @@ branch gate, since you're already running these on `topic/<slug>`.
 
 ```bash
 # Revise: edit the prompt and/or priority of your own open question in
-# place. Either TEXT or --priority (or both) may be given; omitting
-# both is a harmless no-op.
+# place. Either TEXT or --priority (or both) must be given — omitting
+# both is refused (E_REFUSED: "requested no change"), not a silent
+# no-op.
 umbod ask -t <slug> --revise -i Q-005 "Revised: does the disulfide pattern match the canonical knot motif?"
-# → ✓ ask topic <slug>: revise question Q-005: revised: prompt
+# → ✓ revise question Q-005 in topic <slug>: open → open — revised: prompt
 
 # Withdraw: retract your own open question outright. TEXT is an
 # optional reason (auto-fills when omitted). Writes the same
 # *dismissed:* tombstone the PI's `umbod answer --dismiss` writes, but
 # signed `agent` instead of `PI` (folder-spec.md §6).
 umbod ask -t <slug> --withdraw -i Q-005
-# → ✓ ask topic <slug>: withdraw question Q-005: dismissed by agent: ...
+# → ✓ withdraw question Q-005 in topic <slug>: open → dismissed — dismissed by agent: ...
 ```
 
 The PI's counterpart to withdraw is `umbod answer --dismiss` (§7 below)
@@ -158,7 +159,8 @@ scoped to the agent's own still-open questions only.
 ## 3. I am consuming PI signals (INBOX-ack)
 
 PI INBOX entries carry SHA-256 ids visible in `umbod show --json` output
-(and the human form of `show` prints `[ID <7hex>…]` prefixes). Pass the
+(and the human form of `show` prints `[ID <7hex>...]` prefixes — ASCII
+`"..."`, never the retired Unicode `…`). Pass the
 full 64-char hex digest of each entry you consumed.
 
 ```bash
