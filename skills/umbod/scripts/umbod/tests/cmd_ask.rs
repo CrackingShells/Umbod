@@ -13,8 +13,9 @@
 //!    straight to stdout) and from `main` with no `-t` (clear refusal).
 //! 3. **Revise / withdraw** (in-process `run_ask` + `apply_mutation` to
 //!    fabricate non-open fixtures): text-only / priority-only / both
-//!    revise, refusal on answered/dismissed questions, and the
-//!    `--withdraw` tombstone's `agent` actor. The stall-counter
+//!    revise, the no-change refusal (and its precedence under `NotOpen`
+//!    on a dismissed question), refusal on answered/dismissed questions,
+//!    and the `--withdraw` tombstone's `agent` actor. The stall-counter
 //!    consequence of `--withdraw` is the `ripple_integrity` leaf's to
 //!    test, not this one's.
 //! 4. **Clap arity table** (binary-spawn, exit-code only): `--revise`
@@ -485,6 +486,68 @@ fn ask_revise_both_text_and_priority() {
     let q = parsed_q1(dir.path(), TOPIC);
     assert_eq!(q.prompt, "new prompt");
     assert_eq!(q.priority, QuestionPriority::Hard);
+}
+
+#[test]
+fn ask_revise_no_change_refused() {
+    // Defect fixed by the v0.8.1 mutation-preconditions leaf: `--revise`
+    // with neither `TEXT` nor `--priority` used to exit 0 reporting "no
+    // change" — a spec-stated refusal that had been dropped. It must
+    // now be an explicit, specific refusal.
+    let dir = tempdir().unwrap();
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
+    run_ask(
+        create_req(Some(TOPIC), "original prompt", None),
+        dir.path(),
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .unwrap();
+
+    let err = run_ask(
+        revise_req(Some(TOPIC), "Q-001", None, None),
+        dir.path(),
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .expect_err("--revise with neither TEXT nor --priority must be refused");
+    let msg = err.to_string();
+    assert!(msg.contains("no change"), "expected a specific no-change refusal, got: {msg}");
+
+    // The refusal must be a no-op: the question is untouched.
+    let q = parsed_q1(dir.path(), TOPIC);
+    assert_eq!(q.prompt, "original prompt");
+    assert_eq!(q.priority, QuestionPriority::Soft);
+}
+
+#[test]
+fn ask_revise_no_change_on_dismissed_question_is_not_open_not_no_change() {
+    // Precedence test: on a question that is BOTH not-open AND given no
+    // change to apply, `NotOpen` must fire first — it names the real
+    // blocker (the question is settled), whereas `NoChangeRequested`
+    // would send the caller down a dead end (adding text would still be
+    // refused).
+    let dir = tempdir().unwrap();
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
+    run_ask(
+        create_req(Some(TOPIC), "will be dismissed", None),
+        dir.path(),
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .unwrap();
+    pi_dismiss_q1(dir.path(), TOPIC);
+
+    let err = run_ask(
+        revise_req(Some(TOPIC), "Q-001", None, None),
+        dir.path(),
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .expect_err("revise on a dismissed question must be refused");
+    let msg = err.to_string();
+    assert!(msg.contains("not open"), "expected NotOpen to take precedence, got: {msg}");
+    assert!(!msg.contains("no change"), "must not report NoChangeRequested here: {msg}");
 }
 
 #[test]

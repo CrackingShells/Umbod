@@ -39,10 +39,10 @@ use crate::cli::OutputMode;
 use crate::commands::shared::{map_questions_error, mutation_summary_parts};
 use crate::cycles::latest_cycle;
 use crate::git_ops::topic_slug_from_head;
-use crate::matcher::{resolve_topic_pattern, TopicMatchError};
+use crate::matcher::{canonicalize_q_id, resolve_topic_pattern, TopicMatchError};
 use crate::questions::{
-    append_question, apply_mutation, format_q_id, parse_questions, DismissActor, Mutation,
-    MutationContext, MutationOutcome, QuestionPriority,
+    append_question, apply_mutation, parse_questions, DismissActor, Mutation, MutationContext,
+    MutationOutcome, QuestionPriority,
 };
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
@@ -361,22 +361,17 @@ fn run_mutation(req: &AskRequest<'_>, topic: &Topic, mode: OutputMode, color: &C
 /// stays visible at the CLI layer instead of being baked as an
 /// actor-conditional branch into the shared mutation engine.
 ///
-/// Canonicalizes `q_id` exactly like `apply_mutation`/`next_q_id`/
-/// `format_q_id` (`Q-1` resolves to the section stored as `Q-001`). An
-/// id that matches no question is NOT an error here — it falls through
-/// so `apply_mutation` raises the canonical `QuestionNotFound`, keeping
-/// exactly one error path for "unknown id".
+/// Canonicalizes `q_id` via [`canonicalize_q_id`] (`Q-1` resolves to the
+/// section stored as `Q-001`), the same EXACT/CANONICAL axis
+/// `apply_mutation` uses internally. An id that matches no question is
+/// NOT an error here — it falls through so `apply_mutation` raises the
+/// canonical `QuestionNotFound`, keeping exactly one error path for
+/// "unknown id".
 fn require_open(path: &Path, q_id: &str, flag: &str) -> Result<()> {
     let questions = parse_questions(path)
         .with_context(|| format!("failed to parse QUESTIONS.md at `{}`", path.display()))?;
 
-    // INDEX: mirrors `apply_mutation`'s own canonicalization exactly —
-    // see its doc comment for why this is not glob/prefix matching.
-    let canonical_id: String = q_id
-        .strip_prefix("Q-")
-        .and_then(|s| s.parse::<u32>().ok())
-        .map(format_q_id)
-        .unwrap_or_else(|| q_id.to_owned());
+    let canonical_id: String = canonicalize_q_id(q_id);
 
     if let Some(target) = questions.iter().find(|q| q.id == canonical_id) {
         if !target.is_open() {

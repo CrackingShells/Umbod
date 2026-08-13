@@ -26,12 +26,11 @@
 //!
 //! Two refusals are pure CLI-arg-shape checks, run before any I/O:
 //! `TEXT` is required unless `--dismiss`/`--clear`, and forbidden with
-//! `--clear`. One refusal needs the question's current state:
-//! `--replace` on a question with no existing answer ("nothing to
-//! replace"). The remaining refusals — `--dismiss` on an
+//! `--clear`. Every other refusal — `--replace`/`--add` with no
+//! existing answer to replace/append to, `--dismiss` on an
 //! already-dismissed question, `--clear` on a fully-open question, plain
-//! answer on an already-answered question — are already enforced by
-//! [`apply_mutation`] itself and surfaced via
+//! answer on an already-answered question — is a target-state
+//! precondition enforced by [`apply_mutation`] itself and surfaced via
 //! [`crate::commands::shared::map_questions_error`]; this handler does
 //! not duplicate those checks.
 //!
@@ -54,10 +53,9 @@ use crate::cli::OutputMode;
 use crate::commands::shared::{map_questions_error, mutation_summary_parts};
 use crate::cycles::latest_cycle;
 use crate::git_ops::assert_head_on_working_branch;
-use crate::matcher::{resolve_topic_pattern, TopicMatchError};
+use crate::matcher::{canonicalize_q_id, resolve_topic_pattern, TopicMatchError};
 use crate::questions::{
-    apply_mutation, format_q_id, parse_questions, AnswerMode, DismissActor, Mutation,
-    MutationContext, MutationOutcome,
+    apply_mutation, AnswerMode, DismissActor, Mutation, MutationContext, MutationOutcome,
 };
 use crate::topics::enumerate_topics;
 use crate::ux::color::ColorConfig;
@@ -114,12 +112,10 @@ pub fn run_answer(
 /// - topic enumeration fails, or `topic_pattern` does not resolve to
 ///   exactly one topic (see [`resolve_topic_pattern`]);
 /// - `QUESTIONS.md` fails strict parsing;
-/// - `--replace` is passed on a question with no existing answer
-///   ("nothing to replace");
 /// - [`apply_mutation`] refuses the mutation (already-dismissed,
-///   not-open for revise, nothing-to-clear, already-answered) or hits
-///   an I/O / malformed-file error — mapped via
-///   [`crate::commands::shared::map_questions_error`].
+///   not-open for revise, nothing-to-clear, already-answered,
+///   nothing-to-replace, nothing-to-add) or hits an I/O / malformed-file
+///   error — mapped via [`crate::commands::shared::map_questions_error`].
 #[allow(clippy::too_many_arguments)]
 pub fn run_answer_to<W: std::io::Write>(
     topic_pattern: &str,
@@ -162,29 +158,7 @@ pub fn run_answer_to<W: std::io::Write>(
     })?;
     let resolved = resolve_topic_pattern(&topics, topic_pattern).map_err(map_topic_match_error)?;
 
-    let canonical = canonicalize_id(id);
-
-    // "Nothing to replace" is a handler-level refusal (not modelled in
-    // `QuestionsError`): `--replace` only makes sense when an answer
-    // already exists to overwrite.
-    if replace {
-        let questions = parse_questions(&resolved.questions_path).with_context(|| {
-            format!(
-                "failed to parse QUESTIONS.md for topic `{}`",
-                resolved.slug,
-            )
-        })?;
-        let has_answer = questions
-            .iter()
-            .find(|q| q.id == canonical)
-            .is_some_and(|q| q.answer.is_some());
-        if !has_answer {
-            return Err(UmbodError::Refused(format!(
-                "{canonical} has nothing to replace (no existing answer); omit --replace to fill it"
-            ))
-            .into());
-        }
-    }
+    let canonical = canonicalize_q_id(id);
 
     // EXHAUSTIVE: `answer_mode` is a clap `ArgGroup` of exactly these
     // four booleans, so at most one is `true`; the fifth case (all
@@ -227,17 +201,6 @@ pub fn run_answer_to<W: std::io::Write>(
 
     print_answer_summary(&outcome, verb_for(replace, add, dismiss, clear), &resolved.slug, mode, color, out)?;
     Ok(())
-}
-
-/// Canonicalize a caller-typed id (`Q-1` → `Q-001`) exactly the way
-/// [`apply_mutation`] does internally, so the handler's own
-/// "nothing-to-replace" lookup targets the same section
-/// `apply_mutation` will.
-fn canonicalize_id(q_id: &str) -> String {
-    q_id.strip_prefix("Q-")
-        .and_then(|s| s.parse::<u32>().ok())
-        .map(format_q_id)
-        .unwrap_or_else(|| q_id.to_owned())
 }
 
 /// The verb word used in the printed `verb_object` — distinguishes

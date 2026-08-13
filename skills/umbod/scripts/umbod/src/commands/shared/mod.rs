@@ -69,6 +69,15 @@ pub fn map_questions_error(topic: &str, err: QuestionsError) -> UmbodError {
         QuestionsError::NothingToClear { id, .. } => {
             UmbodError::Refused(format!("{id} has nothing to clear (no dismissal or answer present)"))
         }
+        QuestionsError::NothingToReplace { id, .. } => UmbodError::Refused(format!(
+            "{id} has nothing to replace (no existing answer); omit --replace to fill it"
+        )),
+        QuestionsError::NothingToAppend { id, .. } => UmbodError::Refused(format!(
+            "{id} has nothing to add to (no existing answer); omit --add to fill it"
+        )),
+        QuestionsError::NoChangeRequested { id, .. } => UmbodError::Refused(format!(
+            "{id} requested no change (no prompt or priority given); pass TEXT and/or --priority"
+        )),
     }
 }
 
