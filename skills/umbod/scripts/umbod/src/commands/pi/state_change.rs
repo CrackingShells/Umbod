@@ -134,6 +134,14 @@ fn commit_state_change(
 /// human form `▏ <verb> topic <slug>: <from> → <to>` (human mode)
 /// or the terse plain form (LLM mode), routed through
 /// [`render_summary`].
+///
+/// `details_human` is passed empty: [`render_summary`] renders the
+/// `<from> → <to>` pair itself from [`SummaryArgs::transition`] in both
+/// the human and LLM branches, so recomputing the same string here
+/// would just be a duplicate that `render_summary` used to discard
+/// silently (a state-change/priority commit message still spells out
+/// `<from> → <to>` in prose — see [`commit_state_change`] — this
+/// summary line is a separate, user-facing rendering of the same data).
 pub fn print_state_change_summary(
     command: &str,
     slug: &str,
@@ -154,9 +162,9 @@ pub fn print_state_change_summary(
     let from_s = from.to_string();
     let to_s = to.to_string();
     let verb_object = format!("{verb} topic {slug}");
-    let details_human = format!("{from_s} → {to_s}");
     let details_json = from_to_value(&from_s, &to_s);
-    // Typed transition lets the human renderer colour the state words.
+    // Typed transition lets the renderer colour the state words (human)
+    // or render them plain (LLM) — see render_summary's doc comment.
     let from_field = Field::State(from);
     let to_field = Field::State(to);
     println!(
@@ -165,7 +173,7 @@ pub fn print_state_change_summary(
             command,
             topic: Some(slug),
             verb_object: &verb_object,
-            details_human: &details_human,
+            details_human: "",
             details_json,
             mode,
             color,

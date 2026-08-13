@@ -137,21 +137,44 @@ pub struct SummaryArgs<'a> {
     pub mode: OutputMode,
     /// Colour configuration. Pass [`ColorConfig::disabled()`] in tests.
     pub color: &'a ColorConfig,
-    /// Optional typed `(from, to)` pair for state/priority transitions.
-    /// When `Some`, the human branch paints each endpoint via [`paint_field`]
-    /// and joins them with ` → `. Ignored by the JSON and LLM branches.
+    /// Optional typed `(from, to)` pair for state/priority/question-status
+    /// transitions. When `Some`, both the human and LLM branches render
+    /// `<from> → <to>` (human: coloured via [`paint_field`]; LLM: plain,
+    /// via a disabled [`ColorConfig`]) and COMPOSE it with
+    /// `details_human` — see [`compose_details`]. Ignored by the JSON
+    /// branch, which reads `details_json` only.
     pub transition: Option<(&'a Field, &'a Field)>,
+}
+
+/// Join a rendered `<from> → <to>` transition string with the free-form
+/// `details_human` detail.
+///
+/// Owner-approved composition (v0.8.1 patch, `render_summary`
+/// no longer lets `transition` silently discard `details_human`):
+/// `<transition>` alone when `detail` is empty, `<transition> —
+/// <detail>` when both are present, and `detail` alone when there is no
+/// transition at all (the pre-existing non-transition behaviour).
+fn compose_details(transition: Option<String>, detail: &str) -> String {
+    match transition {
+        Some(t) if detail.is_empty() => t,
+        Some(t) => format!("{t} — {detail}"),
+        None => detail.to_owned(),
+    }
 }
 
 /// Format a mutating-command success summary as a single line.
 ///
 /// - [`OutputMode::Json`] → single-line compact [`OkEnvelope`] (UNCHANGED).
 /// - [`OutputMode::Human`] → green gutter `▏ ` (via `Severity::Ok` accent)
-///   followed by `<verb_object>: <details_human>` (no `✓` glyph).
-///   When [`SummaryArgs::transition`] is `Some((from, to))` the details are
-///   replaced by `<from_coloured> → <to_coloured>`.
-/// - [`OutputMode::Llm`] → terse plain `<verb_object>: <details_human>`
-///   (no gutter, no colour).
+///   followed by `<verb_object>: <details>`, where `<details>` COMPOSES
+///   [`SummaryArgs::transition`] (coloured `<from> → <to>` via
+///   [`paint_field`]) with `details_human` per [`compose_details`] —
+///   the transition no longer replaces the detail string, it precedes
+///   it.
+/// - [`OutputMode::Llm`] → terse plain `<verb_object>: <details>` (no
+///   gutter, no colour). `<details>` composes the SAME transition,
+///   rendered with [`ColorConfig::disabled`] so the endpoints stay
+///   plain text, with `details_human` exactly as the human branch does.
 #[must_use]
 pub fn render_summary(args: SummaryArgs<'_>) -> String {
     let SummaryArgs {
@@ -179,12 +202,9 @@ pub fn render_summary(args: SummaryArgs<'_>) -> String {
                 severity: Severity::Ok,
             };
             let gutter = paint_accent_glyph(&accent, GUTTER_GLYPH, color);
-            // When a typed transition is provided, colour the endpoints.
-            let details = if let Some((from, to)) = transition {
-                format!("{} → {}", paint_field(from, color), paint_field(to, color))
-            } else {
-                details_human.to_owned()
-            };
+            let transition_str =
+                transition.map(|(from, to)| format!("{} → {}", paint_field(from, color), paint_field(to, color)));
+            let details = compose_details(transition_str, details_human);
             if details.is_empty() {
                 format!("{gutter} {verb_object}")
             } else {
@@ -194,10 +214,20 @@ pub fn render_summary(args: SummaryArgs<'_>) -> String {
         OutputMode::Llm => {
             // Terse plain — no gutter, no colour. LLM consumers parse
             // structured output; the gutter and ANSI escapes waste tokens.
-            if details_human.is_empty() {
+            // The transition (when present) still renders here — via a
+            // disabled ColorConfig so the endpoints stay plain text —
+            // composed with details_human the same way the human branch
+            // composes it. Skipping this would silently drop the
+            // transition from every LLM-mode summary once the human
+            // branch stops duplicating it into details_human.
+            let plain = ColorConfig::disabled();
+            let transition_str =
+                transition.map(|(from, to)| format!("{} → {}", paint_field(from, &plain), paint_field(to, &plain)));
+            let details = compose_details(transition_str, details_human);
+            if details.is_empty() {
                 verb_object.to_owned()
             } else {
-                format!("{verb_object}: {details_human}")
+                format!("{verb_object}: {details}")
             }
         }
     }
