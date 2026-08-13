@@ -950,8 +950,12 @@ one bare-boolean flag may be set; none set is the default "fill" mode:
   with "nothing to replace" (`E_REFUSED`) if the question has no answer
   yet — omit `--replace` to fill it instead.
 - **`--add`**: appends `TEXT`, newly signed, on a new line below the
-  existing answer body. Both `--replace` and `--add` report the same
-  `answered → answered` transition (the status does not change);
+  existing answer body. Refused with "nothing to add to" (`E_REFUSED`)
+  if the question has no answer yet — omit `--add` to fill it instead
+  (mirrors `--replace`'s refusal; before this was enforced, `--add` on
+  a fully-open question silently behaved as a plain fill instead of
+  refusing). Both `--replace` and `--add` report the same `answered →
+  answered` transition on success (the status does not change);
   `verb_object` in the summary line distinguishes them by wording.
 - **`--dismiss`**: writes a `*dismissed:*` tombstone (see
   `../../../references/folder-spec.md` §6) with actor `PI`. `TEXT` here
@@ -964,7 +968,12 @@ one bare-boolean flag may be set; none set is the default "fill" mode:
   the dismissal tombstone if present, else the answer body. Never
   removes both in one call. Refused with "nothing to clear"
   (`E_REFUSED`) if neither is present. `TEXT` is forbidden with
-  `--clear`.
+  `--clear`. When clearing the tombstone reveals a still-present prior
+  answer (dismissal never clears an answer underneath it), the human
+  summary names it: `cleared dismissal; revealed existing answer:
+  <answer>`, truncated with ASCII `...` past 120 characters. `--json`
+  and `--format llm` always carry the full untruncated answer in
+  `detail`; only the human-mode line is capped.
 
 `TEXT` is required for every mode except `--dismiss`/`--clear` (where
 it is an optional reason), and is forbidden with `--clear` — both
@@ -996,7 +1005,11 @@ selection-eligible again.
 **Truthful transitions**: every success path prints the real `from →
 to` status transition (`open`/`answered`/`dismissed`) and a matching
 `{id, from, to, detail}` JSON envelope — there is no hardcoded `(open →
-answered)` regardless of the question's actual prior state.
+answered)` regardless of the question's actual prior state. The human
+line composes the transition with the detail (`<from → to> — <detail>`)
+rather than one replacing the other, so e.g. `--clear` names what it
+did (`cleared dismissal`, plus the revealed answer when there was one)
+alongside the transition, not instead of it.
 
 **Flags**:
 - `-t, --topic <PATTERN>`: topic pattern; must resolve to exactly one topic.
@@ -1017,8 +1030,9 @@ answered)` regardless of the question's actual prior state.
 - 7 (`E_REFUSED`): `-t` pattern is ambiguous (matches more than one
   topic; every candidate listed); question already answered (fill
   mode; hint names `--replace`/`--add`); `--replace` with no existing
-  answer to replace; question already dismissed (`--dismiss`); nothing
-  to clear (`--clear`); or HEAD is not on the PI working branch.
+  answer to replace; `--add` with no existing answer to append to;
+  question already dismissed (`--dismiss`); nothing to clear
+  (`--clear`); or HEAD is not on the PI working branch.
 - 8 (`E_ARGUMENT`): `TEXT` missing outside `--dismiss`/`--clear`, or
   supplied alongside `--clear` — pure arg-shape checks run before any
   I/O.
@@ -1030,19 +1044,22 @@ answered)` regardless of the question's actual prior state.
 **Examples**:
 
     $ umbod answer -t demo-topic -i Q-001 "1 nM to 10 µM, log-spaced"
-    ✓ answer Q-001 in demo-topic: open → answered
+    ✓ answer Q-001 in demo-topic: open → answered — answer recorded
 
     $ umbod answer -t demo-topic -i Q-001 "correction: 0.5 nM lower bound" --replace
-    ✓ replace Q-001 in demo-topic: answered → answered
+    ✓ replace Q-001 in demo-topic: answered → answered — answer overwritten
 
     $ umbod answer -t demo-topic -i Q-001 "note: verified in cycle 2" --add
-    ✓ append Q-001 in demo-topic: answered → answered
+    ✓ append Q-001 in demo-topic: answered → answered — answer appended
 
     $ umbod answer -t demo-topic -i Q-003 --dismiss
-    ✓ dismiss Q-003 in demo-topic: open → dismissed
+    ✓ dismiss Q-003 in demo-topic: open → dismissed — dismissed by PI: Question was dismissed by the PI on 2026-08-12. Last cycle prior to dismissal was: (none)
 
     $ umbod answer -t demo-topic -i Q-003 --clear
-    ✓ clear Q-003 in demo-topic: dismissed → open
+    ✓ clear Q-003 in demo-topic: dismissed → open — cleared dismissal
+
+    $ umbod answer -t demo-topic -i Q-004 --clear
+    ✓ clear Q-004 in demo-topic: dismissed → answered — cleared dismissal; revealed existing answer: an answer that will get dismissed — PI, 2026-08-13
 
     $ umbod answer -t demo -i Q-001 "x"
     umbod: error[E_REFUSED]: `demo` matches ["demo-topic", "demo-topic-two"] — ambiguous, use an exact slug
@@ -1354,14 +1371,17 @@ verb. Soft open questions never contribute to the derived count.
 **Revise (`--revise -i <Q-NNN>`)**: edits the prompt and/or priority of
 an existing question the agent asked, in place — no new Q-ID, no
 history entry, the section is rewritten. `TEXT` (if given) replaces the
-prompt; `--priority` (if given) replaces the priority; either, both, or
-neither may be supplied (`--revise` with no `TEXT`/`--priority` is a
-no-op that still succeeds, reporting `detail: "no change"`). Refused on
-a question that is not currently `open` (`E_REFUSED`) — revising an
-answered or dismissed record would retroactively rewrite a settled
-question. Use this for the agent's own self-correction path when new
-information changes what it should have asked, without minting a
-duplicate Q-ID.
+prompt; `--priority` (if given) replaces the priority; at least one of
+the two is required — `--revise` with neither `TEXT` nor `--priority`
+is refused (`E_REFUSED`: "requested no change (no prompt or priority
+given); pass TEXT and/or --priority"), not the silent no-op success
+earlier v0.8.x builds reported. Also refused on a question that is not
+currently `open` (`E_REFUSED`) — revising an answered or dismissed
+record would retroactively rewrite a settled question; the not-open
+check runs first, so a no-op revise on a non-open question reports the
+status refusal, not the no-change one. Use this for the agent's own
+self-correction path when new information changes what it should have
+asked, without minting a duplicate Q-ID.
 
 **Withdraw (`--withdraw -i <Q-NNN>`)**: the agent's own retraction of a
 question it asked, distinct from the PI's `umbod answer --dismiss`. `TEXT`
@@ -1409,7 +1429,10 @@ only the quoted question text).
 
 **Flags**:
 - `-t, --topic <PATTERN>`: topic slug or pattern; omit to infer from a `topic/<slug>` HEAD checkout.
-- `-i, --id <Q-NNN>`: target an existing question; required by `--revise`/`--withdraw`, rejected in create mode.
+- `-i, --id <Q-NNN>`: target an existing question; required by
+  `--revise`/`--withdraw`, rejected in create mode. Exact id
+  (canonicalizes `Q-1` → `Q-001`, same as `umbod answer`) — never a
+  glob/prefix pattern, unlike `umbod questions -i`.
 - `--hard`: shorthand for `--priority hard` on create; invalid with `--withdraw`.
 - `--revise`: revise mode (requires `-i`); mutually exclusive with `--withdraw`.
 - `--withdraw`: withdraw mode (requires `-i`); mutually exclusive with `--revise`.
@@ -1423,7 +1446,9 @@ only the quoted question text).
   `topic/<slug>` branch whose `<slug>` no longer exists under
   `__threads__/`.
 - 7 (`E_REFUSED`): `--revise`/`--withdraw` target is not currently
-  `open` (message names the current status).
+  `open` (message names the current status); or `--revise` on an open
+  question with neither `TEXT` nor `--priority` given ("requested no
+  change" — the not-open check takes priority when both would apply).
 - 8 (`E_ARGUMENT`): `-t` pattern is ambiguous (every candidate listed);
   or `-t` omitted and HEAD is not on a `topic/<slug>` branch.
 - 2 (argument parser): `-i` without `--revise`/`--withdraw`; `--hard`
@@ -1444,10 +1469,10 @@ only the quoted question text).
     ✓ ask topic crp-structure-function: Q-006 (soft) appended
 
     $ umbod ask -t crp-structure-function --revise -i Q-005 "Revised: does the disulfide pattern match the canonical knot motif?"
-    ✓ ask topic crp-structure-function: revise question Q-005: revised: prompt
+    ✓ revise question Q-005 in topic crp-structure-function: open → open — revised: prompt
 
     $ umbod ask -t crp-structure-function --withdraw -i Q-005
-    ✓ ask topic crp-structure-function: withdraw question Q-005: dismissed by agent: Question was withdrawn by the agent on 2026-08-12. Last cycle prior to withdrawal was: cycle-004
+    ✓ withdraw question Q-005 in topic crp-structure-function: open → dismissed — dismissed by agent: Question was withdrawn by the agent on 2026-08-12. Last cycle prior to withdrawal was: cycle-004
 
 **See also**: `../../../references/folder-spec.md` §6 (QUESTIONS
 format, including the `*dismissed:*` tombstone written by `--withdraw`),
