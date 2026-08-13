@@ -149,6 +149,45 @@ pub fn canonicalize_q_id(q_id: &str) -> String {
         .unwrap_or_else(|| q_id.to_owned())
 }
 
+/// Does zero-padding `pattern` (the same rewrite [`canonicalize_q_id`]
+/// applies for mutations) land on a question id that is actually
+/// present in `canonical_ids`?
+///
+/// This exists to explain — and defuse — the collision between this
+/// module's two id axes: `umbod answer -i Q-1` canonicalizes to the
+/// exact id `Q-001` via [`canonicalize_q_id`], while `umbod questions -i
+/// Q-1` runs the same spelling through [`id_pattern_matches`] as a
+/// *prefix* over the canonical zero-padded form — which selects the
+/// `Q-1xx` decade, not rank 1. In a project whose ids never reach three
+/// digits (e.g. `Q-001`..`Q-015`), that decade is empty, so the
+/// read-side query silently returns nothing even though the
+/// mutation-side spelling would have hit `Q-001` exactly. Both
+/// behaviours are correct per their own axis (see the module docs); this
+/// function is the read-only bridge that lets an empty-result banner
+/// name the id the caller probably meant, without ever naming one that
+/// is not actually there.
+///
+/// Returns `None` when padding `pattern` doesn't change it (already
+/// canonical, a glob, or a non-numeric shape — [`canonicalize_q_id`]
+/// passes those through unchanged, so there is no new information to
+/// offer), and `None` when no id in `canonical_ids` matches the padded
+/// form (padding would not have helped — never suggest an id that isn't
+/// there). Otherwise returns the matching canonical id.
+#[must_use]
+pub fn padded_id_hint<'a>(
+    pattern: &str,
+    canonical_ids: impl IntoIterator<Item = &'a str>,
+) -> Option<String> {
+    let padded = canonicalize_q_id(pattern);
+    if padded == pattern {
+        return None;
+    }
+    canonical_ids
+        .into_iter()
+        .find(|id| id_pattern_matches(id, &padded))
+        .map(str::to_owned)
+}
+
 /// Resolution failure for [`resolve_topic_pattern`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TopicMatchError {
@@ -222,8 +261,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        canonicalize_q_id, id_pattern_matches, resolve_topic_pattern, topic_pattern_matches,
-        TopicMatchError,
+        canonicalize_q_id, id_pattern_matches, padded_id_hint, resolve_topic_pattern,
+        topic_pattern_matches, TopicMatchError,
     };
     use crate::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
     use crate::topics::Topic;
@@ -351,6 +390,51 @@ mod tests {
         // other rank (that would be glob/prefix behaviour, which lives
         // in `id_pattern_matches`, not here).
         assert_eq!(canonicalize_q_id("Q-01x"), "Q-01x");
+    }
+
+    // --- padded_id_hint ---------------------------------------------------
+
+    #[test]
+    fn padded_id_hint_finds_the_exact_padded_id_when_present() {
+        let ids = ["Q-001", "Q-002", "Q-015"];
+        assert_eq!(
+            padded_id_hint("Q-1", ids),
+            Some("Q-001".to_owned()),
+            "bare `Q-1` pads to `Q-001`, which is present",
+        );
+    }
+
+    #[test]
+    fn padded_id_hint_none_when_padding_would_not_help() {
+        // Q-999 is already canonical (padding is a no-op), and no id in
+        // the fixture is Q-999 either way — no amount of padding turns
+        // this into a real hit.
+        let ids = ["Q-001", "Q-002", "Q-015"];
+        assert_eq!(padded_id_hint("Q-999", ids), None);
+    }
+
+    #[test]
+    fn padded_id_hint_none_when_pattern_already_canonical() {
+        // "Q-001" is already in canonical form — canonicalize_q_id is a
+        // no-op, so there is nothing new to suggest even though the id
+        // itself is present.
+        let ids = ["Q-001"];
+        assert_eq!(padded_id_hint("Q-001", ids), None);
+    }
+
+    #[test]
+    fn padded_id_hint_none_for_glob_patterns() {
+        // A glob pattern doesn't parse as `Q-<digits>`, so
+        // canonicalize_q_id passes it through unchanged and the hint
+        // never fires — globs already run against the canonical padded
+        // form, so there is no collision to explain.
+        let ids = ["Q-001", "Q-100"];
+        assert_eq!(padded_id_hint("Q-1*", ids), None);
+    }
+
+    #[test]
+    fn padded_id_hint_none_when_ids_list_is_empty() {
+        assert_eq!(padded_id_hint("Q-1", std::iter::empty()), None);
     }
 
     // --- resolve_topic_pattern -------------------------------------------

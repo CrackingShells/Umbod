@@ -149,11 +149,17 @@ impl ShowMode {
 /// Render options bundle for the human (`--format human`) presentation
 /// of a [`QuestionsView`].
 ///
-/// Bundled into one `Copy` struct — rather than threaded as separate
+/// Bundled into one struct — rather than threaded as separate
 /// positional parameters — so a future render axis (a third field) only
 /// touches this struct's definition and its one call site, not every
 /// caller of [`QuestionsView::to_document`].
-#[derive(Debug, Clone, Copy)]
+///
+/// No longer `Copy`: [`Self::id_pattern_hint`] is an owned `String`
+/// (behind an `Option`), and cloning a short CLI pattern on the rare
+/// empty-result path is cheaper than fighting a borrow through
+/// [`super::questions::render_view`]'s call chain for a struct built
+/// once per invocation, not per row.
+#[derive(Debug, Clone)]
 pub struct RenderOpts {
     /// Which half of the question/answer pair to render (table AND
     /// cards; see [`ShowMode`]).
@@ -162,6 +168,18 @@ pub struct RenderOpts {
     /// compact table. Moot for the DIGEST shape (only reachable without
     /// `--full`, see the handler's module doc).
     pub full: bool,
+    /// The raw `-i/--id` pattern as typed, present only when the
+    /// handler has ALREADY confirmed (via
+    /// [`crate::matcher::padded_id_hint`], against the real question
+    /// corpus) that zero-padding it would land on a question that is
+    /// actually present. `None` whenever no such hint applies — no `-i`
+    /// filter was set, the filter matched normally, or padding would
+    /// not have helped — so the empty-result banner in
+    /// [`table_to_document`]/[`fullread_to_document`] only ever computes
+    /// [`crate::matcher::canonicalize_q_id`] on a pattern already known
+    /// to resolve to a real id, never re-deriving or guessing the
+    /// existence check itself.
+    pub id_pattern_hint: Option<String>,
 }
 
 /// Typed view of a `umbod questions` read result — either a per-topic
@@ -209,11 +227,14 @@ impl QuestionsView {
     /// pre-existing graceful fallback.
     #[must_use]
     pub fn to_document(&self, opts: RenderOpts) -> Document {
+        let hint = opts.id_pattern_hint.as_deref();
         match self {
-            QuestionsView::Digest { .. } if opts.full => fullread_to_document(&[], opts.show),
+            QuestionsView::Digest { .. } if opts.full => fullread_to_document(&[], opts.show, hint),
             QuestionsView::Digest { rows } => digest_to_document(rows),
-            QuestionsView::Table { rows } if opts.full => fullread_to_document(rows, opts.show),
-            QuestionsView::Table { rows } => table_to_document(rows, opts.show),
+            QuestionsView::Table { rows } if opts.full => {
+                fullread_to_document(rows, opts.show, hint)
+            }
+            QuestionsView::Table { rows } => table_to_document(rows, opts.show, hint),
         }
     }
 
@@ -227,9 +248,14 @@ impl QuestionsView {
     /// presentation and never reach the LLM renderer.
     #[must_use]
     pub fn to_llm_document(&self) -> Document {
+        // `id_pattern_hint` is always `None` here: the hint is a
+        // human-composition affordance (see [`RenderOpts::id_pattern_hint`]),
+        // and this method takes no axis parameters at all — the same
+        // enforcement mechanism that keeps `--format llm` invariant to
+        // `--show`/`--full` above.
         match self {
             QuestionsView::Digest { rows } => digest_to_document(rows),
-            QuestionsView::Table { rows } => table_to_document(rows, ShowMode::Pair),
+            QuestionsView::Table { rows } => table_to_document(rows, ShowMode::Pair, None),
         }
     }
 }
@@ -318,6 +344,26 @@ fn digest_to_document(rows: &[DigestRowView]) -> Document {
     doc
 }
 
+/// Compose the empty-result banner text shared by [`table_to_document`]
+/// and [`fullread_to_document`], so the two human shapes never drift on
+/// wording.
+///
+/// `id_pattern_hint` is `Some(pattern)` only when the handler has
+/// already confirmed the hint is non-lying (see
+/// [`RenderOpts::id_pattern_hint`]); this function then re-derives the
+/// padded form via [`crate::matcher::canonicalize_q_id`] purely for
+/// display — the existence check itself is never repeated here.
+fn empty_filter_banner(id_pattern_hint: Option<&str>) -> String {
+    let Some(pattern) = id_pattern_hint else {
+        return "(no questions match the filter)".to_owned();
+    };
+    let padded = crate::matcher::canonicalize_q_id(pattern);
+    format!(
+        "(no questions match the filter — did you mean {padded}? bare -i {pattern} is a \
+         prefix over zero-padded ids, so it selects the {pattern}xx range)"
+    )
+}
+
 /// Build a [`Document`] for the flat table view.
 ///
 /// `show` gates which of the prompt/answer columns are present —
@@ -330,13 +376,14 @@ fn digest_to_document(rows: &[DigestRowView]) -> Document {
 /// happens upstream in the handler, never here — an empty `rows` slice
 /// still means "no questions match the filter", not "hidden by
 /// `--show`".
-fn table_to_document(rows: &[TableRowView], show: ShowMode) -> Document {
+///
+/// `id_pattern_hint` only affects the empty-result banner (see
+/// [`empty_filter_banner`]) — it never changes row selection.
+fn table_to_document(rows: &[TableRowView], show: ShowMode, id_pattern_hint: Option<&str>) -> Document {
     let mut doc = Document::new(None);
 
     if rows.is_empty() {
-        doc.push(Block::Empty(
-            "(no questions match the filter)".to_owned(),
-        ));
+        doc.push(Block::Empty(empty_filter_banner(id_pattern_hint)));
         return doc;
     }
 
@@ -438,13 +485,20 @@ fn table_to_document(rows: &[TableRowView], show: ShowMode) -> Document {
 /// closing gesture on a topic review, repurposed here as the PI's
 /// closing gesture on a question. All three are members of the canon's
 /// closed colour-role set; no new colour role is introduced.
-fn fullread_to_document(rows: &[TableRowView], show: ShowMode) -> Document {
+///
+/// `id_pattern_hint` only affects the empty-result banner (see
+/// [`empty_filter_banner`]), identically to [`table_to_document`] — the
+/// cards path and the table path must never disagree on whether (or
+/// how) the hint is worded.
+fn fullread_to_document(
+    rows: &[TableRowView],
+    show: ShowMode,
+    id_pattern_hint: Option<&str>,
+) -> Document {
     let mut doc = Document::new(Some("Questions".to_owned()));
 
     if rows.is_empty() {
-        doc.push(Block::Empty(
-            "(no questions match the filter)".to_owned(),
-        ));
+        doc.push(Block::Empty(empty_filter_banner(id_pattern_hint)));
         return doc;
     }
 
@@ -566,6 +620,7 @@ mod unit {
         let doc = view.to_document(RenderOpts {
             show: ShowMode::Pair,
             full: false,
+            id_pattern_hint: None,
         });
         let section_count = doc
             .blocks
@@ -590,6 +645,7 @@ mod unit {
         let doc = view.to_document(RenderOpts {
             show: ShowMode::Pair,
             full: false,
+            id_pattern_hint: None,
         });
         // Find any list item that contains Q-001
         fn find_in_blocks(blocks: &[Block]) -> bool {
@@ -622,6 +678,7 @@ mod unit {
         let doc = view.to_document(RenderOpts {
             show: ShowMode::Pair,
             full: false,
+            id_pattern_hint: None,
         });
         let has_empty = doc.blocks.iter().any(|b| matches!(b, Block::Empty(_)));
         assert!(has_empty, "empty digest must produce an Empty block");
@@ -675,6 +732,7 @@ mod unit {
         let doc = view.to_document(RenderOpts {
             show: ShowMode::Pair,
             full: false,
+            id_pattern_hint: None,
         });
         let has_table = doc.blocks.iter().any(|b| matches!(b, Block::Table { .. }));
         assert!(has_table, "table view must produce a Table block");
@@ -686,6 +744,7 @@ mod unit {
         let doc = view.to_document(RenderOpts {
             show: ShowMode::Pair,
             full: false,
+            id_pattern_hint: None,
         });
         if let Some(Block::Table { headers, .. }) = doc.blocks.iter().find(|b| matches!(b, Block::Table { .. })) {
             for col in &["topic", "id", "prompt", "asked", "answer", "status"] {
@@ -705,6 +764,7 @@ mod unit {
         let doc = view.to_document(RenderOpts {
             show: ShowMode::Pair,
             full: false,
+            id_pattern_hint: None,
         });
         if let Some(Block::Table { rows, .. }) = doc.blocks.iter().find(|b| matches!(b, Block::Table { .. })) {
             // The prompt cell contains the [soft] tag.
@@ -723,6 +783,7 @@ mod unit {
         let doc = view.to_document(RenderOpts {
             show: ShowMode::Pair,
             full: false,
+            id_pattern_hint: None,
         });
         let has_empty = doc.blocks.iter().any(|b| matches!(b, Block::Empty(_)));
         assert!(has_empty, "empty table must produce an Empty block");
@@ -734,6 +795,7 @@ mod unit {
         let doc = view.to_document(RenderOpts {
             show: ShowMode::Question,
             full: false,
+            id_pattern_hint: None,
         });
         let Some(Block::Table { headers, .. }) = doc.blocks.iter().find(|b| matches!(b, Block::Table { .. })) else {
             panic!("Table block expected");
@@ -748,6 +810,7 @@ mod unit {
         let doc = view.to_document(RenderOpts {
             show: ShowMode::Answer,
             full: false,
+            id_pattern_hint: None,
         });
         let Some(Block::Table { headers, .. }) = doc.blocks.iter().find(|b| matches!(b, Block::Table { .. })) else {
             panic!("Table block expected");
@@ -764,6 +827,7 @@ mod unit {
         let doc = view.to_document(RenderOpts {
             show: ShowMode::Answer,
             full: false,
+            id_pattern_hint: None,
         });
         let Some(Block::Table { rows, .. }) = doc.blocks.iter().find(|b| matches!(b, Block::Table { .. })) else {
             panic!("Table block expected");
@@ -780,6 +844,7 @@ mod unit {
         let doc = view.to_document(RenderOpts {
             show: ShowMode::Pair,
             full: false,
+            id_pattern_hint: None,
         });
         let Some(Block::Table { rows, .. }) = doc.blocks.iter().find(|b| matches!(b, Block::Table { .. })) else {
             panic!("Table block expected");
@@ -830,7 +895,7 @@ mod unit {
             make_full_row("Q-001", "dtype budget?", "hard", "open"),
             make_full_row("Q-002", "batch size?", "hard", "answered"),
         ];
-        let doc = fullread_to_document(&rows, ShowMode::Pair);
+        let doc = fullread_to_document(&rows, ShowMode::Pair, None);
         let section_count = doc
             .blocks
             .iter()
@@ -842,7 +907,7 @@ mod unit {
     #[test]
     fn fullread_to_document_soft_marker_in_title_not_prompt() {
         let rows = vec![make_full_row("Q-001", "how many epochs?", "soft", "open")];
-        let doc = fullread_to_document(&rows, ShowMode::Pair);
+        let doc = fullread_to_document(&rows, ShowMode::Pair, None);
         let Some(Block::Section { title, blocks, .. }) =
             doc.blocks.iter().find(|b| matches!(b, Block::Section { .. }))
         else {
@@ -858,7 +923,7 @@ mod unit {
     #[test]
     fn fullread_to_document_keyvalues_has_topic_asked_status() {
         let rows = vec![make_full_row("Q-001", "dtype budget?", "hard", "open")];
-        let doc = fullread_to_document(&rows, ShowMode::Pair);
+        let doc = fullread_to_document(&rows, ShowMode::Pair, None);
         let Some(Block::Section { blocks, .. }) =
             doc.blocks.iter().find(|b| matches!(b, Block::Section { .. }))
         else {
@@ -879,7 +944,7 @@ mod unit {
         let open_row = make_full_row("Q-001", "dtype budget?", "hard", "open");
         let answered_row = make_full_row("Q-002", "batch size?", "hard", "answered");
         let dismissed_row = make_full_row("Q-003", "cell line?", "hard", "dismissed");
-        let doc = fullread_to_document(&[open_row, answered_row, dismissed_row], ShowMode::Pair);
+        let doc = fullread_to_document(&[open_row, answered_row, dismissed_row], ShowMode::Pair, None);
         let accents: Vec<Option<&Field>> = doc
             .blocks
             .iter()
@@ -898,7 +963,7 @@ mod unit {
     #[test]
     fn fullread_to_document_renders_answer_body_and_dismissal_reason() {
         let rows = vec![make_full_row("Q-001", "dtype budget?", "hard", "dismissed")];
-        let doc = fullread_to_document(&rows, ShowMode::Pair);
+        let doc = fullread_to_document(&rows, ShowMode::Pair, None);
         let Some(Block::Section { blocks, .. }) =
             doc.blocks.iter().find(|b| matches!(b, Block::Section { .. }))
         else {
@@ -918,7 +983,7 @@ mod unit {
     #[test]
     fn fullread_to_document_show_question_drops_answer_and_dismissal_sections() {
         let rows = vec![make_full_row("Q-001", "dtype budget?", "hard", "dismissed")];
-        let doc = fullread_to_document(&rows, ShowMode::Question);
+        let doc = fullread_to_document(&rows, ShowMode::Question, None);
         let Some(Block::Section { blocks, .. }) =
             doc.blocks.iter().find(|b| matches!(b, Block::Section { .. }))
         else {
@@ -941,7 +1006,7 @@ mod unit {
     #[test]
     fn fullread_to_document_show_answer_drops_prompt_but_keeps_dismissal() {
         let rows = vec![make_full_row("Q-001", "dtype budget?", "hard", "dismissed")];
-        let doc = fullread_to_document(&rows, ShowMode::Answer);
+        let doc = fullread_to_document(&rows, ShowMode::Answer, None);
         let Some(Block::Section { blocks, .. }) =
             doc.blocks.iter().find(|b| matches!(b, Block::Section { .. }))
         else {
@@ -968,7 +1033,7 @@ mod unit {
     #[test]
     fn fullread_to_document_open_row_answer_section_shows_placeholder() {
         let rows = vec![make_full_row("Q-001", "dtype budget?", "hard", "open")];
-        let doc = fullread_to_document(&rows, ShowMode::Pair);
+        let doc = fullread_to_document(&rows, ShowMode::Pair, None);
         let Some(Block::Section { blocks, .. }) =
             doc.blocks.iter().find(|b| matches!(b, Block::Section { .. }))
         else {
@@ -985,7 +1050,7 @@ mod unit {
 
     #[test]
     fn fullread_to_document_empty_rows_yields_empty_block() {
-        let doc = fullread_to_document(&[], ShowMode::Pair);
+        let doc = fullread_to_document(&[], ShowMode::Pair, None);
         let has_empty = doc.blocks.iter().any(|b| matches!(b, Block::Empty(_)));
         assert!(has_empty, "empty full view must produce an Empty block");
     }
@@ -993,7 +1058,7 @@ mod unit {
     #[test]
     fn fullread_to_document_has_footer_count() {
         let rows = vec![make_full_row("Q-001", "dtype budget?", "hard", "open")];
-        let doc = fullread_to_document(&rows, ShowMode::Pair);
+        let doc = fullread_to_document(&rows, ShowMode::Pair, None);
         let has_footer = doc
             .blocks
             .iter()
@@ -1006,7 +1071,7 @@ mod unit {
         let long_prompt =
             "should we use float32 or bfloat16 for the training run given the memory budget constraints on the cluster";
         let rows = vec![make_full_row("Q-001", long_prompt, "hard", "open")];
-        let doc = fullread_to_document(&rows, ShowMode::Pair);
+        let doc = fullread_to_document(&rows, ShowMode::Pair, None);
         let out = HumanRenderer::with_width(&ColorConfig::disabled(), 60).render(&doc);
 
         assert!(out.contains("Q-001"), "question id must appear: {out}");
@@ -1034,7 +1099,7 @@ mod unit {
     fn fullread_llm_render_contains_full_prompt_text() {
         let long_prompt = "should we use float32 or bfloat16 given the memory budget";
         let rows = vec![make_full_row("Q-001", long_prompt, "hard", "open")];
-        let doc = fullread_to_document(&rows, ShowMode::Pair);
+        let doc = fullread_to_document(&rows, ShowMode::Pair, None);
         let out = LlmRenderer::new().render(&doc);
         assert!(out.contains(long_prompt), "LLM render must contain full prompt: {out}");
         assert!(!out.contains('\x1b'), "LLM render must be uncoloured: {out:?}");
@@ -1059,6 +1124,7 @@ mod unit {
         let doc = view.to_document(RenderOpts {
             show: ShowMode::Pair,
             full: false,
+            id_pattern_hint: None,
         });
         let out = HumanRenderer::new(&ColorConfig::disabled()).render(&doc);
         for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
@@ -1075,6 +1141,7 @@ mod unit {
         let doc = view.to_document(RenderOpts {
             show: ShowMode::Pair,
             full: false,
+            id_pattern_hint: None,
         });
         let out = HumanRenderer::new(&ColorConfig::disabled()).render(&doc);
         for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
@@ -1095,6 +1162,7 @@ mod unit {
         let doc = view.to_document(RenderOpts {
             show: ShowMode::Pair,
             full: false,
+            id_pattern_hint: None,
         });
         let out = LlmRenderer::new().render(&doc);
         assert!(
@@ -1109,6 +1177,7 @@ mod unit {
         let doc = view.to_document(RenderOpts {
             show: ShowMode::Pair,
             full: false,
+            id_pattern_hint: None,
         });
         let out = LlmRenderer::new().render(&doc);
         assert!(
@@ -1123,6 +1192,7 @@ mod unit {
         let doc = view.to_document(RenderOpts {
             show: ShowMode::Pair,
             full: false,
+            id_pattern_hint: None,
         });
         let out = LlmRenderer::new().render(&doc);
         assert!(

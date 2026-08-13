@@ -396,6 +396,10 @@ pub fn run_questions_to<W: std::io::Write>(
             RenderOpts {
                 show: args.effective_show(),
                 full: args.full,
+                // Digest mode is only reachable with no read filter
+                // active at all (see `digest_mode` above), so there is
+                // no `-i` pattern to hint about here.
+                id_pattern_hint: None,
             },
             color,
             out,
@@ -412,6 +416,12 @@ pub fn run_questions_to<W: std::io::Write>(
     })?;
 
     let mut rows: Vec<Row> = Vec::new();
+    // Every id + status pair that survives the `-t/--topic` filter,
+    // ignoring `-i/--id` entirely — the candidate pool `id_pattern_hint`
+    // below checks the *padded* pattern against, so the hint can never
+    // name an id that the topic/status filters would have excluded
+    // anyway (which would make it a lie).
+    let mut ids_ignoring_id_filter: Vec<(String, QuestionStatus)> = Vec::new();
     for topic in &topics {
         if let Some(pattern) = &args.topic_pattern {
             if !topic_pattern_matches(&topic.slug, pattern) {
@@ -427,6 +437,7 @@ pub fn run_questions_to<W: std::io::Write>(
         let open_hard_count = qs.iter().filter(|q| q.is_open_hard()).count();
         let display_state = derive_display_state(topic.status.state, open_hard_count);
         for q in qs {
+            ids_ignoring_id_filter.push((q.id.clone(), q.status()));
             if let Some(pattern) = &args.id_pattern {
                 if !id_pattern_matches(&q.id, pattern) {
                     continue;
@@ -446,6 +457,24 @@ pub fn run_questions_to<W: std::io::Write>(
         .filter(|r| effective_status.contains(&r.question.status()))
         .collect();
 
+    // Only computed when the table came back empty AND an `-i` pattern
+    // was actually set — see [`RenderOpts::id_pattern_hint`]. The
+    // candidate pool is status-filtered too (by the same `effective_status`
+    // the table rows themselves were filtered by), so the hint is only
+    // ever raised for an id that would ACTUALLY show up in this exact
+    // view if the caller had typed the padded form instead.
+    let id_pattern_hint = if filtered.is_empty() {
+        args.id_pattern.as_deref().and_then(|pattern| {
+            let candidates = ids_ignoring_id_filter
+                .iter()
+                .filter(|(_, status)| effective_status.contains(status))
+                .map(|(id, _)| id.as_str());
+            crate::matcher::padded_id_hint(pattern, candidates).map(|_padded_id| pattern.to_owned())
+        })
+    } else {
+        None
+    };
+
     let table_rows: Vec<TableRowView> = filtered.iter().map(row_to_view).collect();
     let view = QuestionsView::Table { rows: table_rows };
     render_view(
@@ -454,6 +483,7 @@ pub fn run_questions_to<W: std::io::Write>(
         RenderOpts {
             show: args.effective_show(),
             full: args.full,
+            id_pattern_hint,
         },
         color,
         out,
@@ -499,13 +529,18 @@ fn render_view<W: std::io::Write>(
             writeln!(out, "{json}")?;
         }
         OutputMode::Human => {
+            // Captured before `opts` moves into `to_document` below —
+            // `RenderOpts` is no longer `Copy` now that it carries an
+            // owned `id_pattern_hint: Option<String>` (see that field's
+            // doc), so the `bool` needs pulling out first.
+            let full = opts.full;
             // `to_document` selects digest / table / cards internally
             // from `opts.full`, and narrows table/cards by `opts.show`.
             let doc = view.to_document(opts);
             // Wrap width is a renderer concern: cards (`--full`) wrap at
             // the resolved terminal width, the compact table keeps the
             // renderer's built-in default.
-            let renderer = if opts.full {
+            let renderer = if full {
                 HumanRenderer::with_width(color, resolve_render_width())
             } else {
                 HumanRenderer::new(color)

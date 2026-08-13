@@ -249,6 +249,135 @@ fn cmd_questions_id_pattern_restricts_listing() {
     assert_eq!(arr[0]["id"].as_str(), Some("Q-002"));
 }
 
+/// Fixture spanning two "decades" of sub-100 zero-padded ids
+/// (`Q-001`..`Q-009`, `Q-010`..`Q-015`), all open — the id-pattern
+/// zero-padding collision this leaf fixes only manifests when a
+/// project's ids never reach three digits (see
+/// `matcher::padded_id_hint`'s doc): `Q-1` as a plain pattern is a
+/// prefix test against the canonical id, and no id here starts with
+/// the literal string `Q-1`, even though `Q-001` is the id a caller
+/// typing `Q-1` almost certainly means.
+fn q_fifteen_open() -> String {
+    let mut md = String::from("# Questions\n\n");
+    for n in 1..=15u32 {
+        md.push_str(&format!(
+            "## Q-{n:03} question number {n}?\n*asked: cycle-001*\n*answer:*\n\n",
+        ));
+    }
+    md
+}
+
+#[test]
+fn cmd_questions_bare_sub_100_id_pattern_empty_with_zero_pad_hint() {
+    // The three-case table from the leaf spec, case 1: `-i Q-1` matches
+    // nothing (no id starts with the literal `Q-1`), but padding it
+    // lands on `Q-001`, which IS present — the empty banner must name it.
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, &q_fifteen_open());
+
+    let args = QuestionsReadArgs {
+        id_pattern: Some("Q-1".to_owned()),
+        ..Default::default()
+    };
+    let out = run_to_string(dir.path(), &args, OutputMode::Human);
+    assert!(out.contains("(no questions match"), "expected empty banner: {out}");
+    assert!(out.contains("did you mean"), "hint wording missing: {out}");
+    assert!(out.contains("Q-001"), "hint must name Q-001: {out}");
+}
+
+#[test]
+fn cmd_questions_zero_padded_decade_pattern_matches_normally_no_hint() {
+    // Case 2: `-i Q-01` is a real prefix hit (selects the `01x` decade)
+    // — it must show its 6 rows and carry no hint at all.
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, &q_fifteen_open());
+
+    let args = QuestionsReadArgs {
+        id_pattern: Some("Q-01".to_owned()),
+        ..Default::default()
+    };
+    let json = run_to_string(dir.path(), &args, OutputMode::Json);
+    let v: Value = serde_json::from_str(&json).unwrap();
+    let arr = v.as_array().unwrap();
+    assert_eq!(arr.len(), 6, "Q-01 must match Q-010..Q-015: {arr:?}");
+
+    let human = run_to_string(dir.path(), &args, OutputMode::Human);
+    assert!(!human.contains("did you mean"), "no hint expected on a real hit: {human}");
+    assert!(!human.contains("no questions match"), "must not be empty: {human}");
+}
+
+#[test]
+fn cmd_questions_unmatchable_id_pattern_empty_without_hint() {
+    // Case 3: `-i Q-999` matches nothing, and no amount of padding
+    // would help either (no such question exists) — empty banner,
+    // no hint.
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, &q_fifteen_open());
+
+    let args = QuestionsReadArgs {
+        id_pattern: Some("Q-999".to_owned()),
+        ..Default::default()
+    };
+    let out = run_to_string(dir.path(), &args, OutputMode::Human);
+    assert!(out.contains("(no questions match"), "expected empty banner: {out}");
+    assert!(!out.contains("did you mean"), "padding Q-999 helps nothing: {out}");
+}
+
+#[test]
+fn cmd_questions_zero_pad_hint_identical_in_table_and_cards() {
+    // The hint must appear identically whether or not `--full` is
+    // passed — a hint only visible in one of the two human shapes would
+    // be its own inconsistency.
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, &q_fifteen_open());
+
+    let table_args = QuestionsReadArgs {
+        id_pattern: Some("Q-1".to_owned()),
+        ..Default::default()
+    };
+    let table_out = run_to_string(dir.path(), &table_args, OutputMode::Human);
+
+    let cards_args = QuestionsReadArgs {
+        full: true,
+        ..table_args
+    };
+    let cards_out = run_to_string(dir.path(), &cards_args, OutputMode::Human);
+
+    // Cards carry a "Questions" document title the compact table
+    // doesn't, so compare the banner line itself, not the whole
+    // rendered document.
+    fn banner_line(s: &str) -> &str {
+        s.lines()
+            .find(|l| l.contains("no questions match"))
+            .expect("banner line must be present")
+    }
+    assert_eq!(
+        banner_line(&table_out),
+        banner_line(&cards_out),
+        "empty-result banner (incl. hint) must be identical between table and cards: \
+         table={table_out:?} cards={cards_out:?}",
+    );
+}
+
+#[test]
+fn cmd_questions_zero_pad_hint_never_leaks_into_json_or_llm() {
+    // `--json`/`--format llm` are machine faces: the hint is
+    // human-composition only.
+    let dir = tempdir().unwrap();
+    make_topic_with_questions(dir.path(), "alpha", TopicState::Active, &q_fifteen_open());
+
+    let args = QuestionsReadArgs {
+        id_pattern: Some("Q-1".to_owned()),
+        ..Default::default()
+    };
+    let json = run_to_string(dir.path(), &args, OutputMode::Json);
+    assert_eq!(json.trim(), "[]", "empty table JSON must stay a bare array: {json}");
+
+    let llm = run_to_string(dir.path(), &args, OutputMode::Llm);
+    assert!(!llm.contains("did you mean"), "LLM output must never carry the hint: {llm}");
+    assert!(!llm.contains("Q-001"), "LLM output must not name the suggested id either: {llm}");
+}
+
 #[test]
 fn cmd_questions_unknown_topic_yields_empty_banner() {
     let dir = tempdir().unwrap();
