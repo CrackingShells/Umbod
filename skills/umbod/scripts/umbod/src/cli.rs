@@ -647,7 +647,8 @@ pub enum Command {
     /// Each `--items` value is the lowercase 64-char SHA-256 hex digest
     /// of an INBOX entry's normalized text. ids come from `umbod show`
     /// output (the `inbox[].id` field in `--json` mode, or the
-    /// `[ID <hex>…]` prefix in human mode).
+    /// `[ID <hex>...]` prefix in human mode — ASCII `"..."`, never the
+    /// retired Unicode `…`).
     ///
     /// `--items` accepts either space-separated values (the
     /// LLM-friendly shape) or a single comma-separated value (the
@@ -663,7 +664,7 @@ pub enum Command {
                       \n\
                       Each --items value is the lowercase 64-char SHA-256 hex digest of an \
                       INBOX entry's normalized text. ids come from `umbod show` output (the \
-                      `inbox[].id` field in --json mode, or the `[ID <hex>…]` prefix in human \
+                      `inbox[].id` field in --json mode, or the `[ID <hex>...]` prefix in human \
                       mode).\n\
                       \n\
                       --items accepts either space-separated values (the LLM-friendly shape) \

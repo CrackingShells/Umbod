@@ -284,12 +284,20 @@ impl ShowView {
         // grep this output for `[ID <hex>` and pass the matching full id
         // back to `umbod inbox-ack --items <id>`. Full 64-char ids live
         // in the JSON view; human/llm paths print the 7-char prefix.
+        //
+        // EXPLICIT: the trailing marker after the short id is ASCII
+        // `"..."`, never the retired Unicode `…` (canon
+        // `__canons__/wkas-output-ux/00-tokens_v0.md` lines 82-84: the
+        // Unicode ellipsis is forbidden as a truncation indicator, and
+        // `[ID <hex>...]` is exactly that — signalling the 7-char
+        // prefix is not the full id). v0.8.1 patch: this was the last
+        // Unicode-glyph emission site in `src/`.
         let inbox_items: Vec<String> = self
             .inbox
             .iter()
             .map(|e| {
                 let short = short_entry_id(&e.id);
-                format!("[ID {short}…]  {preview}", preview = e.preview)
+                format!("[ID {short}...]  {preview}", preview = e.preview)
             })
             .collect();
         let inbox_section_title = format!("Inbox ({})", self.inbox.len());
