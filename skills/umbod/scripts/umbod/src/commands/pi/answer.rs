@@ -240,14 +240,18 @@ fn map_topic_match_error(err: TopicMatchError) -> UmbodError {
 /// [`mutation_summary_parts`] so this call site cannot drift from
 /// `ask.rs`'s equivalent summary.
 ///
-/// `details_cap` is set to `100` (a call-site argument, not a shared
+/// `details_cap` is set to `120` (a call-site argument, not a shared
 /// table-width constant — see the `// EXPLICIT:` note at the call
 /// site below) so the human-mode summary line stays terminal-legible
 /// even when `outcome.detail` reveals a long previously-dismissed
 /// answer (e.g. `--clear`) — canon-mandated ASCII `"..."` truncation,
 /// human face only; `--json`/`--format llm` still carry
 /// `outcome.detail` in full via `parts.details_json`/the unchanged
-/// LLM branch (v0.8.1 patch).
+/// LLM branch (v0.8.1 patch). `120` is chosen so it never clips the
+/// bounded system-generated `default_dismiss_reason` text (117 chars
+/// worst case) — the cap exists to bound unbounded USER content (an
+/// answer of arbitrary length), not to truncate fixed-format system
+/// text that has no legibility gain from being cut.
 fn print_answer_summary<W: std::io::Write>(
     outcome: &MutationOutcome,
     verb: &str,
@@ -270,19 +274,30 @@ fn print_answer_summary<W: std::io::Write>(
             mode,
             color,
             transition: Some((&parts.from, &parts.to)),
-            // EXPLICIT: 100, not `HumanRenderer::DEFAULT_MAX_COL_WIDTH`
+            // EXPLICIT: 120, not `HumanRenderer::DEFAULT_MAX_COL_WIDTH`
             // (60) — a one-line mutation summary shares its line with
             // no neighbouring table columns, so its detail budget can
-            // legitimately be wider than a table cell. `--clear`'s
-            // fixed prefix `"cleared dismissal; revealed existing
-            // answer: "` is already 45 chars; at the 60-char table
-            // cap only ~12 chars of the revealed answer would show —
-            // not enough to identify which answer came back. 100
-            // leaves ~52 characters of the answer, enough to
-            // recognise it while keeping the line short. Passed as an
-            // argument at this call site (owner directive: no new
-            // module-level/global constant for this).
-            details_cap: Some(100),
+            // legitimately be wider than a table cell. Two numbers
+            // drive 120, not one:
+            //   - `--clear`'s fixed prefix `"cleared dismissal;
+            //     revealed existing answer: "` is 45 chars; the cap
+            //     must leave enough room after it to identify the
+            //     revealed (unbounded-length, user-authored) answer.
+            //   - `default_dismiss_reason` (questions.rs) is a
+            //     BOUNDED, system-generated string: worst case
+            //     "dismissed by agent: Question was withdrawn by the
+            //     agent on <date>. Last cycle prior to withdrawal
+            //     was: cycle-NNNN" = 117 chars. The cap exists to
+            //     bound unbounded user content, never to clip fixed-
+            //     format system text — truncating it is pure
+            //     information loss with no legibility gain. 120
+            //     clears 117 with headroom, so every auto-filled
+            //     dismiss/withdraw reason renders whole, while
+            //     `--clear` still truncates a long answer (now
+            //     showing ~72 chars of it instead of ~52). Passed as
+            //     an argument at this call site (owner directive: no
+            //     new module-level/global constant for this).
+            details_cap: Some(120),
         }),
     )?;
     writeln!(out)?;
