@@ -107,9 +107,17 @@ grep '^version' Cargo.toml
 ### 4. Commit the changelog and version bump
 
 ```sh
-git add CHANGELOG.md Cargo.toml
+git add CHANGELOG.md Cargo.toml Cargo.lock
 git commit -m "chore(umbod-semver): bump to $NEXT"
 ```
+
+`Cargo.lock` is **not** optional here: it records the crate's own version, so the
+next `cargo build` rewrites it whether or not you staged it. Omit it and the
+release build stamps `umbod --version` with a `dirty` suffix from a tree that is
+only dirty because of the bump you just made — and `umbod doctor`'s staleness
+check reads that same stamp. The `v0.8.0` bump commit staged all three files;
+this line previously named only two, which is how a `dirty` v0.8.1 build was
+produced and then had to be amended.
 
 ### 5. Tag the release commit
 
