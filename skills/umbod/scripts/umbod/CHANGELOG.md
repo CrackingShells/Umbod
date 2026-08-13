@@ -3,6 +3,28 @@
 All notable changes to the `umbod` skill are documented here.
 Only commits that touch `skills/umbod/` (the crate source and skill docs) are included.
 
+## [0.8.1] - 2026-08-13
+
+### Bug Fixes
+
+- *(umbod-questions)* Thread ShowMode through the cards view
+- *(umbod-reporting-seam)* Compose transition with details_human, not replace it
+- *(umbod-reporting-seam)* Route answer/ask summaries through mutation_summary_parts
+- *(umbod-questions)* Move Answer/Replace/Add/Revise/Clear preconditions into apply_mutation
+- *(umbod-answer)* Drop handler-level nothing-to-replace parse now that apply_mutation owns it
+- *(umbod-answer)* Cap render_summary's human-mode detail, opt-in per caller
+- *(umbod-answer)* Widen mutation-summary detail cap to 100 as a call-site argument
+- *(umbod-answer)* Raise mutation-summary cap 100 -> 120, name both bounds
+- *(umbod-show)* Retire the last Unicode ellipsis emission site
+- *(umbod-questions-id-hint)* Add matcher::padded_id_hint predicate
+- *(umbod-questions-id-hint)* Surface the zero-pad hint in the empty banner
+
+### Refactor
+
+- *(umbod-reporting-seam)* Add mutation_summary_parts shared helper
+- *(umbod-matcher)* Add canonicalize_q_id, the shared Q-ID canonicalization axis
+- *(umbod-ux)* Promote truncate_cell to shared src/ux/text.rs
+- *(umbod-inbox-ack)* Fold entry_preview's truncation into truncate_cell
 ## [0.8.0] - 2026-08-13
 
 ### Bug Fixes
