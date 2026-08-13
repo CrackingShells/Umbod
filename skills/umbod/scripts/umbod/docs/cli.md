@@ -851,6 +851,37 @@ are additive (AND, not mutually exclusive):
   it never drops a matching row, it only chooses which part of it to
   print. Defaults to `pair` (both question and answer).
 
+**Empty-result hint**: an empty `-i/--id` filter result is not
+necessarily silent. If zero-padding the typed pattern (the same
+rewrite `umbod answer`/`umbod ask` apply via `canonicalize_q_id`)
+lands on a question id that (a) actually exists and (b) would still be
+visible under every other active filter (`-t`, `--status`), the empty
+banner names it:
+
+    $ umbod questions -i Q-1
+    (no questions match the filter — did you mean Q-001? bare -i Q-1 is a
+    prefix over zero-padded ids, so it selects the Q-1xx range)
+
+Two cases stay silent on purpose — do not expect the hint to fire on
+every empty `-i` result:
+- **No padding would help**: e.g. `-i Q-999` when no such question
+  exists at all — the plain `(no questions match the filter)`, no
+  hint.
+- **The padded id exists but the active filters would still exclude
+  it**: most commonly hit through the *default* `--status` filter,
+  which is open-only. `umbod questions -i Q-1` against an
+  already-*answered* `Q-001` prints the bare banner with no hint —
+  naming `Q-001` would be misleading, since the reader would still see
+  nothing after retyping `-i Q-001` under the same default status.
+  Pass `--status all` (or the specific status) to see both the row and
+  the hint. `-t` narrows the candidate pool the same way: only
+  questions in topics `-t` already selected are considered.
+
+The hint is a human-render-only affordance shared by the table and
+`--full` cards paths (both call the same banner builder). `--json` and
+`--format llm` are unaffected — they stay a plain empty array /
+`(none)` regardless of whether the hint would have fired.
+
 Per-question priority is surfaced in every mode: `[soft]` prefix in
 the human render, `"priority": "soft"|"hard"` field in JSON. Legacy
 questions without a recorded priority parse as hard. See `umbod ask
@@ -920,6 +951,20 @@ default) for the old `--open` / `--answered` filters.
     Question was dismissed by the PI on 2026-08-12. Last cycle prior to
     dismissal was: (none)
 
+    $ umbod questions -i Q-1
+    (no questions match the filter)
+
+The example above looks silent, but it is the "excluded by `--status`"
+case, not the "no padding helps" case: `Q-001` exists, but the default
+status filter is open-only and `Q-001` is `answered` — naming it would
+be a lie, since retyping `-i Q-001` under the same default would show
+nothing either. Widening the status filter surfaces both the row and
+the hint:
+
+    $ umbod questions -i Q-1 --status all
+    (no questions match the filter — did you mean Q-001? bare -i Q-1 is a
+    prefix over zero-padded ids, so it selects the Q-1xx range)
+
 **See also**: `../../../references/folder-spec.md` §6 (QUESTIONS format,
 including the `*dismissed:*` tombstone), `umbod answer` (below, the
 PI-facing mutation verb), `umbod ask --hard` for the soft/hard priority
@@ -988,10 +1033,13 @@ canonicalize the same way `umbod ask` mints ids — no glob/prefix
 matching here, unlike `umbod questions --id`). **This is the opposite
 resolution axis from `umbod questions -i`**, which treats an unpadded
 `Q-1` as a literal prefix over the zero-padded id (selecting the
-`Q-1xx` decade, not `Q-001`) — see §6 `umbod questions` above. Typing
+`Q-1xx` range, not `Q-001`) — see §6 `umbod questions` above,
+including the empty-result hint `umbod questions` prints when padding
+the pattern would have hit a real, currently-visible question. Typing
 `umbod answer -i Q-1` always targets `Q-001` exactly; typing `umbod
 questions -i Q-1` in a project with fewer than 100 questions returns
-nothing.
+nothing (with a hint naming `Q-001`, unless the default open-only
+`--status` filter or `-t` would hide it too).
 
 Requires HEAD to be on the PI working branch (default `main`; see
 `umbod.pi.branch`) — the same PI-signaling gate as `umbod inbox` /

@@ -423,9 +423,13 @@ pub enum Command {
         /// Restrict to questions whose id matches a pattern (glob with
         /// `*`/`?`, else exact-or-prefix against the zero-padded id) via
         /// `-i/--id PATTERN`. A bare `Q-1` is a literal PREFIX here (it
-        /// selects the `Q-1xx` decade, not `Q-001`) — unlike `umbod
+        /// selects the `Q-1xx` range, not `Q-001`) — unlike `umbod
         /// answer`/`umbod ask`'s `-i`, which canonicalizes `Q-1` to the
-        /// exact id `Q-001`.
+        /// exact id `Q-001`. If this empties the result AND padding the
+        /// pattern would land on a real, currently-visible question, the
+        /// empty-result banner names it (`did you mean Q-001?`); it
+        /// stays silent when no padding would help or the padded id is
+        /// hidden by `--status`/`-t`.
         #[arg(short = 'i', long = "id")]
         id: Option<String>,
         /// Restrict to one or more statuses; comma-separated and/or
