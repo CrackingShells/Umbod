@@ -21,11 +21,13 @@
 //! - The `*asked: cycle-N*` line is optional; absent → `asked_cycle: None`.
 //! - The `*priority: soft*` / `*priority: hard*` line is optional. When
 //!   present it controls whether the question gates the topic FSM:
-//!   `hard` open questions flip the topic to `blocked` at wake; `soft`
-//!   open questions are surfaced in the dashboards but do not block the
-//!   cycle. **Absence-of-line defaults to `hard`** so any QUESTIONS.md
-//!   authored before this field existed keeps the original "ask blocks"
-//!   semantic untouched.
+//!   an open `hard` question makes [`count_open_hard`] non-zero, which
+//!   `umbod next`/`show`/`questions` derive at read time into a live
+//!   `blocked: N open hard question(s)` exclusion reason — nothing is
+//!   persisted to `STATUS.md`; `soft` open questions are surfaced in
+//!   the dashboards but do not block the cycle. **Absence-of-line
+//!   defaults to `hard`** so any QUESTIONS.md authored before this
+//!   field existed keeps the original "ask blocks" semantic untouched.
 //! - The `*answer:*` line is required. Anything between `*answer:*` and the
 //!   next `## ` (or EOF) — including content on the same line as
 //!   `*answer:*` itself — is the answer body.
@@ -57,11 +59,13 @@ use crate::topics::Topic;
 /// Per-question priority that controls whether an open question gates
 /// the topic FSM.
 ///
-/// `Hard` is the legacy / default behaviour: an open hard question flips
-/// the topic to `blocked` at the next `wake` so the LLM stops producing
-/// progress-shaped output until the PI answers. `Soft` records the
-/// steering question without halting the cycle — the topic keeps running
-/// while the LLM works around the open question.
+/// `Hard` is the legacy / default behaviour: an open hard question is
+/// counted by [`count_open_hard`], which `umbod next`/`show`/`questions`
+/// derive at read time into a live `blocked: N open hard question(s)`
+/// exclusion reason so the LLM stops producing progress-shaped output
+/// until the PI answers — nothing is persisted to `STATUS.md`. `Soft`
+/// records the steering question without halting the cycle — the topic
+/// keeps running while the LLM works around the open question.
 ///
 /// Absence of a `*priority:*` line in `QUESTIONS.md` parses as
 /// [`QuestionPriority::Hard`] so any file authored before this field
@@ -254,9 +258,10 @@ impl Question {
     }
 
     /// `true` iff the question is open AND its priority is
-    /// [`QuestionPriority::Hard`]. This is the predicate the wake-time
-    /// auto-flip rules use to decide whether a topic should be observed
-    /// as `blocked`: only hard open questions gate the FSM.
+    /// [`QuestionPriority::Hard`]. This is the predicate
+    /// [`count_open_hard`] sums, which `umbod next`/`show`/`questions`
+    /// derive at read time into the `blocked` overlay: only hard open
+    /// questions gate the FSM, and the gate is never persisted.
     #[must_use]
     pub fn is_open_hard(&self) -> bool {
         self.is_open() && matches!(self.priority, QuestionPriority::Hard)
@@ -796,9 +801,12 @@ pub fn count_open_at(path: &Path) -> QuestionsResult<usize> {
     Ok(qs.iter().filter(|q| q.is_open()).count())
 }
 
-/// Count *hard* open questions for `topic` — the predicate the wake-time
-/// auto-flip rules use to decide whether a topic should be observed as
-/// `blocked`.
+/// Count *hard* open questions for `topic` — the predicate `umbod
+/// next`/`show`/`questions` evaluate at read time to decide whether a
+/// topic should be rendered `blocked`. Nothing is persisted: a
+/// non-zero count derives the exclusion reason `blocked: N open hard
+/// question(s)` fresh on every call; there is no `wake` step and no
+/// stored `state: blocked`.
 ///
 /// Soft open questions are surfaced in `umbod questions`
 /// but do not contribute to this count: they record a
@@ -874,7 +882,9 @@ pub fn next_q_id(path: &Path) -> QuestionsResult<String> {
 /// The `priority` argument is recorded verbatim in a `*priority:* …`
 /// line emitted between `*asked:* …` (when present) and `*answer:*`.
 /// Hard is the legacy / blocking default; soft records the steering
-/// question without flipping the topic to `blocked` at the next wake.
+/// question without contributing to [`count_open_hard`], the live
+/// count `umbod next`/`show`/`questions` derive the `blocked` overlay
+/// from.
 ///
 /// # Errors
 ///

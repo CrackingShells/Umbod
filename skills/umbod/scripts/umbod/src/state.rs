@@ -23,7 +23,8 @@ use std::path::Path;
 /// in later steps) using the kebab-case spellings shown in the design plan.
 /// Seven variants only — fewer would lose information per the FSM derivation
 /// in R01 (extended with `PiReviewed` so PI acknowledgement is an explicit,
-/// persisted state rather than a signal inferred lazily at wake).
+/// persisted state rather than a signal inferred lazily at topic-selection
+/// time — see `umbod next`).
 // EXHAUSTIVE: the FSM is closed by design — adding an eighth state would be
 // a protocol change requiring coordinated edits to STATUS.md schema, the
 // transition table, the signal-classification predicates, and `umbod next`
@@ -33,18 +34,25 @@ use std::path::Path;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TopicState {
-    /// LLM may pick the topic on the next `wake`.
+    /// LLM may pick the topic at the next `umbod next` selection.
     Active,
     /// Cycle ended under per-cycle / on-milestones cadence; awaits PI signal.
     NeedsPiReview,
     /// PI ran `umbod ack`; their input is waiting for the LLM to pick up.
-    /// Wake-eligible like `Active`, but consumed at `begin-cycle` (→ `Active`)
-    /// so the LLM knows fresh PI input has been incorporated. Set only by the
-    /// explicit `umbod ack` command (`NeedsPiReview → PiReviewed`).
+    /// Selection-eligible like `Active`, but consumed at `begin-cycle` (→
+    /// `Active`) so the LLM knows fresh PI input has been incorporated. Set
+    /// only by the explicit `umbod ack` command (`NeedsPiReview →
+    /// PiReviewed`).
     PiReviewed,
-    /// LLM ran `umbod ask`; at least one open question gates progress.
+    /// Legacy state only — nothing produces it anymore (kept for
+    /// parse/display of pre-existing `STATUS.md` files). An open hard
+    /// question no longer persists a state transition: it is a derived
+    /// overlay that `umbod next`/`show`/`questions` compute at read time
+    /// from [`crate::questions::count_open_hard`] and render as `blocked`
+    /// without ever writing `state: blocked` here.
     Blocked,
-    /// PI ran `umbod pause`; LLM skips on wake until `umbod resume`.
+    /// PI ran `umbod pause`; LLM skips this topic at `umbod next`
+    /// selection until `umbod resume`.
     Paused,
     /// Stall brake fired (N consecutive cycle-done without resolution).
     /// Only `umbod resume` exits — forces explicit PI acknowledgement.
@@ -154,7 +162,8 @@ pub const fn can_transition(
 
         // From PiReviewed — consumed at begin-cycle; PI may still pause/close.
         // No stall edge: `umbod ack` resets the stall counter and `pi-reviewed`
-        // is a wake no-op, so the brake is unreachable from here.
+        // is a no-op at `umbod next` selection, so the brake is unreachable
+        // from here.
         (PiReviewed, CycleStarted) => Active,
         (PiReviewed, UmbodPause) => Paused,
         (PiReviewed, UmbodClose) => Closed,
@@ -597,7 +606,7 @@ use std::collections::HashMap;
 ///
 /// Explicit `umbod ack` is no longer a signal class: it sets the
 /// `pi-reviewed` state synchronously (see [`TopicState::PiReviewed`]),
-/// so there is nothing to infer at wake.
+/// so there is nothing to infer at `umbod next` selection time.
 // EXHAUSTIVE: the table is closed in the design plan (as amended by the
 // ripple-integrity leaf). Adding a variant would require a
 // corresponding row in the design doc and is a protocol-visible change.
@@ -1005,11 +1014,16 @@ pub fn count_open_questions(topic_root: &Path) -> std::io::Result<usize> {
 
 /// Count *hard* open questions in `QUESTIONS.md` under `topic_root`.
 ///
-/// This is the predicate the wake-time auto-flip rules use to decide
-/// whether a topic should be observed as `blocked`:
+/// This is the predicate `umbod next`/`show`/`questions` evaluate at
+/// read time to decide whether a topic should be *rendered* `blocked` —
+/// a derived overlay on top of whatever [`TopicState`] is actually
+/// persisted, never a state transition:
 ///
-/// - `Active → Blocked` fires when this count is `>= 1`.
-/// - `Blocked → Active` fires when this count is `0`.
+/// - Count `>= 1` → the topic is excluded from `umbod next` selection
+///   with reason `` blocked: N open hard question(s) `` and rendered
+///   with the `blocked` accent.
+/// - Count `0` → the overlay lifts on the very next read; there is no
+///   PI "unblock" verb, and nothing is written back to `STATUS.md`.
 ///
 /// Soft open questions surface in `umbod questions` but
 /// are deliberately excluded from this count: a soft question records
