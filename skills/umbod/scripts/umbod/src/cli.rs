@@ -392,8 +392,9 @@ pub enum Command {
     ///
     /// Renders the digest (bare invocation) or a flat filtered table
     /// (`-t`/`-i`/`--status`/`--show`, freely combinable). Pass `--full`
-    /// for a per-question card reading view instead of the table (human
-    /// output only — `--json` / `--format llm` are unaffected).
+    /// for a per-question card reading view instead of the table — `--show`
+    /// narrows the cards the same way it narrows the table (human output
+    /// only; `--json` / `--format llm` are unaffected).
     ///
     /// Mutating a question (answering, dismissing, revising) lives in the
     /// `umbod answer` / `umbod ask` verbs, not here.
@@ -404,10 +405,12 @@ pub enum Command {
                       \n\
                       - Bare invocation → digest (per-topic grouping, next_decision, open Qs).\n\
                       - Any of -t/-i/--status/--show → flat filtered table.\n\
-                      - --full → per-question cards (full wrapped prompt, answer body, and\n\
-                      dismissal reason when dismissed), human output only; composes with every\n\
-                      other flag. --json and --format llm are byte-identical across --show and\n\
-                      --full.\n\
+                      - --full → per-question cards instead of the table. Composes with\n\
+                      -t/-i/--status for filtering; --show narrows the cards the same way it\n\
+                      narrows the table — `--show question` keeps the prompt only, `--show\n\
+                      answer` keeps the answer (or its placeholder) plus the dismissal reason,\n\
+                      which travels with the answer half. --json and --format llm are\n\
+                      byte-identical across --show and --full.\n\
                       \n\
                       Mutating a question (answer / dismiss / revise) is done via the\n\
                       `umbod answer` / `umbod ask` verbs, not this command."
@@ -433,7 +436,8 @@ pub enum Command {
         #[arg(long = "show")]
         show: Option<ShowArg>,
         /// Render matching questions as full-prompt reading cards instead
-        /// of the flat table (human output only; `--json` / `--format llm`
+        /// of the flat table. `--show` narrows the cards the same way it
+        /// narrows the table (human output only; `--json` / `--format llm`
         /// are byte-identical with or without this flag).
         #[arg(long)]
         full: bool,

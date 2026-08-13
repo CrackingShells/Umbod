@@ -845,11 +845,18 @@ questions without a recorded priority parse as hard. See `umbod ask
 --hard` for the soft/hard semantics.
 
 **`--full` cards (human output only)**: renders the matching table rows
-as wrapped reading cards — full prompt, full answer body, and (for a
-dismissed question) the dismissal reason — instead of the fixed-width
-table. Composes with every other flag. `--json` and `--format llm` are
-byte-identical whether or not `--full` is passed, and regardless of
-`--show`.
+as wrapped reading cards — one section per row — instead of the
+fixed-width table. `--show` narrows the cards the same way it narrows
+the table: `--show question` keeps the id title, the `topic`/`asked`/
+`status` key-values, and the prompt, dropping the answer and dismissal
+sections; `--show answer` drops the prompt and keeps the answer (or
+its `(no answer registered)` placeholder) plus, when the row is
+dismissed, the dismissal reason — the dismissal tombstone travels with
+the answer half, since it describes how the question was resolved, not
+what was asked. Unset (`pair`, the default) keeps every section, the
+pre-`--show`-aware behavior. Composes with `-t`/`-i`/`--status` for
+filtering. `--json` and `--format llm` are byte-identical whether or
+not `--full` is passed, and regardless of `--show`.
 
 **Flags**:
 - `-t, --topic <PATTERN>`: restrict to topics matching a pattern.
