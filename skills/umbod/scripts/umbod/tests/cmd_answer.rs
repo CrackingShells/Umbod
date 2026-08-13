@@ -183,6 +183,38 @@ fn cmd_answer_fill_open_writes_signed_body() {
     );
 }
 
+/// Gate 2 of the v0.8.1 reporting-seam patch: `--clear` on a
+/// dismissed-AND-answered question must show BOTH the truthful
+/// `dismissed → answered` transition AND the `"cleared dismissal"`
+/// detail in human output — pre-patch, `render_summary`'s human branch
+/// replaced `details_human` with the coloured transition whenever
+/// `transition` was `Some`, silently dropping the detail.
+#[test]
+fn cmd_answer_clear_human_shows_transition_and_detail() {
+    let (_dir, root) = setup(FIX_DISMISSED_ANSWERED);
+
+    let out = run_answer_str(
+        &root,
+        "alpha",
+        "Q-001",
+        None,
+        false,
+        false,
+        false,
+        true,
+        OutputMode::Human,
+    )
+    .expect("clear must succeed");
+    assert!(
+        out.contains("dismissed") && out.contains("answered"),
+        "human summary must report the dismissed \u{2192} answered transition: {out}",
+    );
+    assert!(
+        out.contains("cleared dismissal"),
+        "human summary must ALSO report the detail, not just the transition: {out}",
+    );
+}
+
 #[test]
 fn cmd_answer_json_reports_truthful_from_to() {
     let (_dir, root) = setup(FIX_OPEN);
@@ -206,6 +238,21 @@ fn cmd_answer_json_reports_truthful_from_to() {
     assert_eq!(v["details"]["id"], "Q-001");
     assert_eq!(v["details"]["from"], "open");
     assert_eq!(v["details"]["to"], "answered");
+
+    // Gate 4 of the v0.8.1 reporting-seam patch: the OkEnvelope's own
+    // key set, and the `details` fragment's key set, must be exactly
+    // what they were before `render_summary` learned to compose
+    // `transition` with `details_human` — that refactor touches how the
+    // human/LLM lines are built, never the JSON branch (it reads
+    // `details_json` and never `transition`; see `render_summary`'s doc
+    // comment).
+    let mut envelope_keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    envelope_keys.sort_unstable();
+    assert_eq!(envelope_keys, vec!["command", "details", "ok", "topic"]);
+    let mut detail_keys: Vec<&str> = v["details"].as_object().unwrap().keys().map(String::as_str).collect();
+    detail_keys.sort_unstable();
+    assert_eq!(detail_keys, vec!["detail", "from", "id", "to"]);
+    assert_eq!(v["details"]["detail"], "answer recorded");
 }
 
 // ===========================================================================

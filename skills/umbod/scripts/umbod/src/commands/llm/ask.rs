@@ -36,7 +36,7 @@ use git2::Repository;
 use serde::Serialize;
 
 use crate::cli::OutputMode;
-use crate::commands::shared::map_questions_error;
+use crate::commands::shared::{map_questions_error, mutation_summary_parts};
 use crate::cycles::latest_cycle;
 use crate::git_ops::topic_slug_from_head;
 use crate::matcher::{resolve_topic_pattern, TopicMatchError};
@@ -317,23 +317,32 @@ fn run_mutation(req: &AskRequest<'_>, topic: &Topic, mode: OutputMode, color: &C
         let s = serde_json::to_string(&output).context("failed to serialize ask output as JSON")?;
         println!("{s}");
     } else {
+        // Human/LLM only — `AskMutationOutput`'s `--json` shape above is
+        // untouched (ask.rs owns its own JSON strategy; see module docs
+        // on why it does not unify with `answer`'s `OkEnvelope`). The
+        // transition rides through `mutation_summary_parts` so `revise`
+        // reports `open → open`/`open → dismissed` etc. and `withdraw`
+        // reports `open → dismissed`, composed with the existing prose
+        // (`"dismissed by agent: <reason>"`, `"revised: prompt,
+        // priority"`) instead of that prose replacing it.
         let verb_object = format!(
             "{mode_label} question {q_id} in topic {slug}",
             mode_label = output.mode,
             q_id = output.q_id,
             slug = output.topic,
         );
+        let parts = mutation_summary_parts(&outcome);
         println!(
             "{}",
             render_summary(SummaryArgs {
                 command: "ask",
                 topic: Some(&output.topic),
                 verb_object: &verb_object,
-                details_human: &output.detail,
-                details_json: serde_json::Value::Null,
+                details_human: &parts.detail,
+                details_json: parts.details_json,
                 mode,
                 color,
-                transition: None,
+                transition: Some((&parts.from, &parts.to)),
             }),
         );
     }

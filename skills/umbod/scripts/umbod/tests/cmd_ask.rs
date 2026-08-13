@@ -661,6 +661,198 @@ fn ask_withdraw_refused_on_already_dismissed_question() {
 }
 
 // ----------------------------------------------------------------------------
+// Human-mode transition + prose — gate 3 of the v0.8.1 reporting-seam
+// patch. Pre-patch, `--revise`/`--withdraw` hardcoded `transition:
+// None`, so human output showed only the retained prose
+// (`"revised: prompt"`, `"dismissed by agent: <reason>"`) with no
+// `from → to`. Fixing that by mirroring `answer.rs`'s
+// `Some((from_field, to_field))` would have been the wrong fix (see
+// module docs) if it replaced `details_human` — `render_summary` now
+// COMPOSES the two, so both must appear together.
+// ----------------------------------------------------------------------------
+
+#[test]
+fn cmd_ask_revise_human_shows_transition_and_prose() {
+    let dir = tempdir().unwrap();
+    let _repo = common::init_repo_with_main_commit(dir.path());
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
+    run_ask(
+        create_req(Some(TOPIC), "original prompt", None),
+        dir.path(),
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .unwrap();
+
+    let output = Command::new(common::umbod_bin())
+        .args(["ask", "-t", TOPIC, "-i", "Q-001", "--revise", "revised prompt"])
+        .current_dir(dir.path())
+        .output()
+        .expect("failed to spawn umbod binary; run `cargo build` first");
+    assert!(
+        output.status.success(),
+        "revise must succeed; stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("open") && stdout.contains("\u{2192}"),
+        "human summary must report the open \u{2192} open transition: {stdout}",
+    );
+    assert!(
+        stdout.contains("revised: prompt"),
+        "human summary must ALSO retain the revise prose: {stdout}",
+    );
+}
+
+#[test]
+fn cmd_ask_withdraw_human_shows_transition_and_prose() {
+    let dir = tempdir().unwrap();
+    let _repo = common::init_repo_with_main_commit(dir.path());
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
+    run_ask(
+        create_req(Some(TOPIC), "moot question", None),
+        dir.path(),
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .unwrap();
+
+    let output = Command::new(common::umbod_bin())
+        .args(["ask", "-t", TOPIC, "-i", "Q-001", "--withdraw", "no longer needed"])
+        .current_dir(dir.path())
+        .output()
+        .expect("failed to spawn umbod binary; run `cargo build` first");
+    assert!(
+        output.status.success(),
+        "withdraw must succeed; stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("open") && stdout.contains("dismissed"),
+        "human summary must report the open \u{2192} dismissed transition: {stdout}",
+    );
+    assert!(
+        stdout.contains("dismissed by agent: no longer needed"),
+        "human summary must ALSO retain the withdraw prose: {stdout}",
+    );
+}
+
+// ----------------------------------------------------------------------------
+// `--json` shape — gate 4 of the v0.8.1 reporting-seam patch: `ask`'s
+// own AskOutput / AskMutationOutput schemas must stay byte-for-byte the
+// same key set after render_summary's human/LLM branches learned to
+// compose `transition` with `details_human` (ask.rs's `if
+// matches!(mode, OutputMode::Json)` branch is untouched code, but this
+// asserts it, rather than leaving the guarantee to inspection).
+// ----------------------------------------------------------------------------
+
+#[test]
+fn cmd_ask_json_create_shape_unchanged() {
+    let dir = tempdir().unwrap();
+    let _repo = common::init_repo_with_main_commit(dir.path());
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
+
+    let output = Command::new(common::umbod_bin())
+        .args(["--json", "ask", "-t", TOPIC, "json shape question?"])
+        .current_dir(dir.path())
+        .output()
+        .expect("failed to spawn umbod binary; run `cargo build` first");
+    assert!(
+        output.status.success(),
+        "create must succeed; stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&output.stdout).expect("stdout must be valid JSON");
+    let obj = v.as_object().expect("AskOutput must serialize as a JSON object");
+    let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        vec!["priority", "q_id", "topic"],
+        "AskOutput's key set must be exactly {{q_id, topic, priority}}; got {v}"
+    );
+    assert_eq!(v["q_id"], "Q-001");
+    assert_eq!(v["topic"], TOPIC);
+    assert_eq!(v["priority"], "soft");
+}
+
+#[test]
+fn cmd_ask_json_revise_shape_unchanged() {
+    let dir = tempdir().unwrap();
+    let _repo = common::init_repo_with_main_commit(dir.path());
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
+    run_ask(
+        create_req(Some(TOPIC), "original prompt", None),
+        dir.path(),
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .unwrap();
+
+    let output = Command::new(common::umbod_bin())
+        .args(["--json", "ask", "-t", TOPIC, "-i", "Q-001", "--revise", "revised prompt"])
+        .current_dir(dir.path())
+        .output()
+        .expect("failed to spawn umbod binary; run `cargo build` first");
+    assert!(
+        output.status.success(),
+        "revise must succeed; stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&output.stdout).expect("stdout must be valid JSON");
+    let obj = v.as_object().expect("AskMutationOutput must serialize as a JSON object");
+    let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        vec!["detail", "from", "mode", "q_id", "to", "topic"],
+        "AskMutationOutput's key set must be exactly {{q_id, topic, mode, from, to, detail}}; got {v}"
+    );
+    assert_eq!(v["mode"], "revise");
+    assert_eq!(v["from"], "open");
+    assert_eq!(v["to"], "open");
+}
+
+#[test]
+fn cmd_ask_json_withdraw_shape_unchanged() {
+    let dir = tempdir().unwrap();
+    let _repo = common::init_repo_with_main_commit(dir.path());
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
+    run_ask(
+        create_req(Some(TOPIC), "moot question", None),
+        dir.path(),
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .unwrap();
+
+    let output = Command::new(common::umbod_bin())
+        .args(["--json", "ask", "-t", TOPIC, "-i", "Q-001", "--withdraw", "no longer needed"])
+        .current_dir(dir.path())
+        .output()
+        .expect("failed to spawn umbod binary; run `cargo build` first");
+    assert!(
+        output.status.success(),
+        "withdraw must succeed; stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&output.stdout).expect("stdout must be valid JSON");
+    let obj = v.as_object().expect("AskMutationOutput must serialize as a JSON object");
+    let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        vec!["detail", "from", "mode", "q_id", "to", "topic"],
+        "AskMutationOutput's key set must be exactly {{q_id, topic, mode, from, to, detail}}; got {v}"
+    );
+    assert_eq!(v["mode"], "withdraw");
+    assert_eq!(v["from"], "open");
+    assert_eq!(v["to"], "dismissed");
+}
+
+// ----------------------------------------------------------------------------
 // Clap arity table — retired/illegal argument shapes, all exit 2
 // ----------------------------------------------------------------------------
 

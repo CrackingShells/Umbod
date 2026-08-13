@@ -49,10 +49,9 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 use chrono::Utc;
 use git2::Repository;
-use serde_json::json;
 
 use crate::cli::OutputMode;
-use crate::commands::shared::map_questions_error;
+use crate::commands::shared::{map_questions_error, mutation_summary_parts};
 use crate::cycles::latest_cycle;
 use crate::git_ops::assert_head_on_working_branch;
 use crate::matcher::{resolve_topic_pattern, TopicMatchError};
@@ -64,7 +63,6 @@ use crate::topics::enumerate_topics;
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
-use crate::ux::render::doc::Field;
 
 /// Run the `umbod answer` command against a project root, writing to
 /// stdout.
@@ -273,9 +271,11 @@ fn map_topic_match_error(err: TopicMatchError) -> UmbodError {
 /// Print the canonical `umbod answer` success summary: `verb_object`
 /// carries the mode word + target; the transition renders truthfully
 /// from [`MutationOutcome::from`]/[`MutationOutcome::to`] via
-/// [`SummaryArgs::transition`] (human, coloured) with a matching
-/// `details_human` string for the LLM branch (which never consults
-/// `transition`) and a `{id, from, to, detail}` `details_json`.
+/// [`SummaryArgs::transition`] (human: coloured; LLM: plain — both
+/// COMPOSED with `details_human` by [`render_summary`], not replaced by
+/// it) and a `{id, from, to, detail}` `details_json`. Built via
+/// [`mutation_summary_parts`] so this call site cannot drift from
+/// `ask.rs`'s equivalent summary.
 fn print_answer_summary<W: std::io::Write>(
     outcome: &MutationOutcome,
     verb: &str,
@@ -284,18 +284,8 @@ fn print_answer_summary<W: std::io::Write>(
     color: &ColorConfig,
     out: &mut W,
 ) -> Result<()> {
-    let from_label = outcome.from.label();
-    let to_label = outcome.to.label();
     let verb_object = format!("{verb} {} in {slug}", outcome.id);
-    let details_human = format!("{from_label} → {to_label} — {}", outcome.detail);
-    let details_json = json!({
-        "id": outcome.id,
-        "from": from_label,
-        "to": to_label,
-        "detail": outcome.detail,
-    });
-    let from_field = Field::Outcome(from_label.to_owned());
-    let to_field = Field::Outcome(to_label.to_owned());
+    let parts = mutation_summary_parts(outcome);
     write!(
         out,
         "{}",
@@ -303,11 +293,11 @@ fn print_answer_summary<W: std::io::Write>(
             command: "answer",
             topic: Some(slug),
             verb_object: &verb_object,
-            details_human: &details_human,
-            details_json,
+            details_human: &parts.detail,
+            details_json: parts.details_json,
             mode,
             color,
-            transition: Some((&from_field, &to_field)),
+            transition: Some((&parts.from, &parts.to)),
         }),
     )?;
     writeln!(out)?;
