@@ -3,6 +3,33 @@
 All notable changes to the `umbod` skill are documented here.
 Only commits that touch `skills/umbod/` (the crate source and skill docs) are included.
 
+## [0.8.0] - 2026-08-13
+
+### Bug Fixes
+
+- *(umbod-questions)* Prune obsolete write-mode tests, restore cargo test
+- *(umbod-questions)* Stop injecting absent priority line on serialize
+- *(umbod-fsm)* Dismissal is not an answer; collapse stall partition
+- *(umbod-questions)* Zero-pad asked-cycle label in serialize_section
+- *(umbod-answer)* AlreadyAnswered hint names --replace/--add, not retired flags
+- *(umbod-ask)* Reject --hard with --withdraw, matching --priority
+- *(umbod-ask)* Resolve mod matcher; collision after rebase
+
+### Features
+
+- *(umbod-matcher)* Add shared topic/id pattern matcher
+- *(umbod-questions)* Add dismissed status, tombstone grammar, one signature composer
+- *(umbod-questions)* Rebuild writer as serialize_section + apply_mutation
+- *(umbod-fsm)* PI dismissal signal, show status field, strike-drift lint
+- *(umbod-questions)* Read-only dashboard with combinable filters and --show
+- *(umbod-answer)* Add answer verb with truthful transitions
+- *(umbod-ask)* Shared grammar, revise/withdraw, HEAD inference
+
+### Refactor
+
+- *(umbod-gitops)* Add topic_slug_from_head, absorb validate inline copy
+- *(umbod-questions)* Strip set_answer and the questions write branch
+- *(umbod-questions)* Extract questions_view module
 ## [0.7.4] - 2026-08-03
 
 ### Bug Fixes
