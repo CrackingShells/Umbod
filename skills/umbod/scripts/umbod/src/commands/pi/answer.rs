@@ -61,6 +61,7 @@ use crate::topics::enumerate_topics;
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
+use crate::ux::render::human::HumanRenderer;
 
 /// Run the `umbod answer` command against a project root, writing to
 /// stdout.
@@ -239,6 +240,13 @@ fn map_topic_match_error(err: TopicMatchError) -> UmbodError {
 /// it) and a `{id, from, to, detail}` `details_json`. Built via
 /// [`mutation_summary_parts`] so this call site cannot drift from
 /// `ask.rs`'s equivalent summary.
+///
+/// `details_cap` is set to [`HumanRenderer::DEFAULT_MAX_COL_WIDTH`] so
+/// the human-mode summary line stays terminal-legible even when
+/// `outcome.detail` reveals a long previously-dismissed answer (e.g.
+/// `--clear`) — canon-mandated ASCII `"..."` truncation, human face
+/// only; `--json`/`--format llm` still carry `outcome.detail` in full
+/// via `parts.details_json`/the unchanged LLM branch (v0.8.1 patch).
 fn print_answer_summary<W: std::io::Write>(
     outcome: &MutationOutcome,
     verb: &str,
@@ -261,6 +269,7 @@ fn print_answer_summary<W: std::io::Write>(
             mode,
             color,
             transition: Some((&parts.from, &parts.to)),
+            details_cap: Some(HumanRenderer::DEFAULT_MAX_COL_WIDTH),
         }),
     )?;
     writeln!(out)?;

@@ -250,6 +250,7 @@ pub fn run_inbox_ack_as(
                 mode,
                 color,
                 transition: None,
+                details_cap: None,
             }),
         );
     }

@@ -387,6 +387,7 @@ fn print_ack_summary(topic: &str, state: TopicState, outcome: &CommitOutcome, mo
             mode,
             color,
             transition: None,
+            details_cap: None,
         }),
     );
 }

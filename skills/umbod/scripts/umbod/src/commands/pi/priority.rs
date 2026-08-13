@@ -131,6 +131,7 @@ fn print_priority_summary(slug: &str, old: Priority, new: Priority, mode: Output
             mode,
             color,
             transition: Some((&from_field, &to_field)),
+            details_cap: None,
         }),
     );
 }

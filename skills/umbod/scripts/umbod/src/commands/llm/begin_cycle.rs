@@ -409,6 +409,7 @@ pub fn run_begin_cycle_as(
                 mode,
                 color,
                 transition: None,
+                details_cap: None,
             }),
         );
         println!("  branch: {}", output.branch);

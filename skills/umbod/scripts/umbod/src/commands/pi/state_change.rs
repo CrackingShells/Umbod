@@ -178,6 +178,7 @@ pub fn print_state_change_summary(
             mode,
             color,
             transition: Some((&from_field, &to_field)),
+            details_cap: None,
         }),
     );
 }

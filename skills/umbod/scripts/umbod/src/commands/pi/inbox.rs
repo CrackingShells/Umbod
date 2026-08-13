@@ -114,6 +114,7 @@ pub fn run_inbox_append(
             mode,
             color,
             transition: None,
+            details_cap: None,
         }),
     );
     Ok(())

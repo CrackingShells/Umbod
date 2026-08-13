@@ -48,6 +48,7 @@ use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
+use crate::ux::render::human::HumanRenderer;
 
 /// Borrowing, mode-agnostic view of `umbod ask`'s CLI inputs.
 ///
@@ -257,6 +258,7 @@ fn run_create(req: &AskRequest<'_>, topic: &Topic, mode: OutputMode, color: &Col
                 mode,
                 color,
                 transition: None,
+                details_cap: None,
             }),
         );
     }
@@ -324,7 +326,12 @@ fn run_mutation(req: &AskRequest<'_>, topic: &Topic, mode: OutputMode, color: &C
         // reports `open → open`/`open → dismissed` etc. and `withdraw`
         // reports `open → dismissed`, composed with the existing prose
         // (`"dismissed by agent: <reason>"`, `"revised: prompt,
-        // priority"`) instead of that prose replacing it.
+        // priority"`) instead of that prose replacing it. `details_cap`
+        // caps the human-mode composition only — a revised prompt or
+        // dismissal reason can run long, same rationale as `answer`'s
+        // `--clear` (v0.8.1 patch); `--json`/`--format llm` are
+        // untouched (`AskMutationOutput.detail`/the LLM branch carry
+        // `outcome.detail` in full).
         let verb_object = format!(
             "{mode_label} question {q_id} in topic {slug}",
             mode_label = output.mode,
@@ -343,6 +350,7 @@ fn run_mutation(req: &AskRequest<'_>, topic: &Topic, mode: OutputMode, color: &C
                 mode,
                 color,
                 transition: Some((&parts.from, &parts.to)),
+                details_cap: Some(HumanRenderer::DEFAULT_MAX_COL_WIDTH),
             }),
         );
     }
