@@ -17,6 +17,7 @@ use umbod::commands::pi::next::run_next_to;
 use umbod::commands::shared::questions::{run_questions_to, QuestionsReadArgs};
 use umbod::state::{Priority, StatusFrontmatter, TopicState};
 use umbod::ux::color::ColorConfig;
+use umbod::ux::render::doc::RETIRED_GLYPHS;
 
 /// Lay out a synthetic topic at `<root>/__threads__/<slug>/`.
 /// NOT moved to `tests/common`: `STATUS.md`/`INTENT.md` seed content
@@ -154,7 +155,7 @@ fn cmd_asks_human_lists_topic_headers() {
     assert!(buf.contains("[active]"), "[active] state must appear: {buf}");
     assert!(buf.contains("[blocked]"), "[blocked] state must appear: {buf}");
     // No retired glyphs.
-    for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
+    for &g in RETIRED_GLYPHS {
         assert!(!buf.contains(g), "retired glyph `{g}` must not appear: {buf}");
     }
 }
@@ -250,7 +251,7 @@ fn cmd_next_llm_mode_is_terse_and_uncoloured() {
         "llm output must not contain ANSI escapes: {output:?}",
     );
     // No retired glyphs.
-    for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
+    for &g in RETIRED_GLYPHS {
         assert!(!output.contains(g), "retired glyph `{g}` must not appear: {output}");
     }
 }

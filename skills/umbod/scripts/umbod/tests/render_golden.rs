@@ -21,12 +21,9 @@
 
 use umbod::state::TopicState;
 use umbod::ux::color::detect_for_writer;
-use umbod::ux::render::doc::{Block, Document, Field, Severity};
+use umbod::ux::render::doc::{Block, Document, Field, RETIRED_GLYPHS, Severity};
 use umbod::ux::render::human::HumanRenderer;
 use umbod::ux::render::llm::LlmRenderer;
-
-/// Retired glyphs that must never appear in any renderer's output.
-const RETIRED_GLYPHS: &[&str] = &["✓", "✗", "⚠", "⏸", "🔒"];
 
 /// Build the representative document used for all three golden assertions.
 fn representative_doc() -> Document {

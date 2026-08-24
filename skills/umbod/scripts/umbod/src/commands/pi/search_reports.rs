@@ -411,6 +411,7 @@ fn strip_version_suffix(rest: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::ux::color::{detect_for_writer, ColorConfig};
+    use crate::ux::render::doc::RETIRED_GLYPHS;
 
     fn color_on() -> ColorConfig {
         detect_for_writer(false, true)
@@ -504,7 +505,7 @@ mod tests {
         let doc = view.to_document();
         // Test with colour on to catch any inadvertent glyph insertion.
         let out = HumanRenderer::new(&color_on()).render(&doc);
-        for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
+        for &g in RETIRED_GLYPHS {
             assert!(
                 !out.contains(g),
                 "retired glyph `{g}` must not appear in human output; got: {out:?}",

@@ -77,7 +77,7 @@ release. Run from the crate root so `cliff.toml` is picked up automatically.
 
 Pass `--tag "$NEXT"` so the new section is labeled `## [<version>]` rather than
 `## [unreleased]` — the `v<NEXT>` tag does not exist yet at this point (it is created
-in step 5), so without `--tag` git-cliff cannot know the pending version and labels
+in step 6), so without `--tag` git-cliff cannot know the pending version and labels
 the section "unreleased".
 
 ### 3. Bump the version in Cargo.toml
@@ -104,10 +104,35 @@ Verify the edit:
 grep '^version' Cargo.toml
 ```
 
-### 4. Commit the changelog and version bump
+### 4. Prove the CLI doc is a real capture
 
 ```sh
-git add CHANGELOG.md Cargo.toml Cargo.lock
+cargo build --release
+cargo run --example regen_docs -- --check
+```
+
+`docs/cli.md`'s `**Examples**:` blocks are generated, not hand-typed — the
+`regen_docs` example drives the just-bumped tree's own compiled binary against a
+throwaway sandbox repo and diffs the result against what is committed (see that
+file's module header for the determinism contract and the exact normalization
+rules). The `cargo build --release` first is not optional: `regen_docs` runs
+`target/release/umbod` as-is and does not detect a stale binary, so without a
+fresh build the gate would silently check the doc against a *previous* build's
+output — a false verdict either way. Building first makes the captured binary the
+one this release actually ships. Running it here, right after the version bump and right before the bump
+commit, is what makes "the doc matches this release" a checked fact instead of a
+hope: a doc that drifted since the last edit fails loudly, with a diff, instead of
+silently riding along into the tagged commit. This gate exists precisely because
+the doc used to drift — hand-maintained examples carried a retired output glyph
+and a missing render-canon gutter that no reviewer caught before this generator
+did. On failure, run `cargo run --example regen_docs -- --write`, review the diff
+(it touches only `**Examples**:` blocks — see the file header), and stage the
+result into the bump commit below.
+
+### 5. Commit the changelog and version bump
+
+```sh
+git add CHANGELOG.md Cargo.toml Cargo.lock docs/cli.md
 git commit -m "chore(umbod-semver): bump to $NEXT"
 ```
 
@@ -117,9 +142,12 @@ release build stamps `umbod --version` with a `dirty` suffix from a tree that is
 only dirty because of the bump you just made — and `umbod doctor`'s staleness
 check reads that same stamp. The `v0.8.0` bump commit staged all three files;
 this line previously named only two, which is how a `dirty` v0.8.1 build was
-produced and then had to be amended.
+produced and then had to be amended. `docs/cli.md` joins the staged set for the
+same reason `Cargo.lock` does: step 4 may have rewritten it, and leaving a
+regenerated-but-uncommitted doc out of the bump commit is exactly the kind of gap
+step 4 exists to close.
 
-### 5. Tag the release commit
+### 6. Tag the release commit
 
 ```sh
 git tag -a "$NEXT" -m "release: $NEXT"
@@ -128,7 +156,7 @@ git tag -a "$NEXT" -m "release: $NEXT"
 The tag must be annotated (`-a`) so `git cliff` finds it correctly as a release
 boundary in future runs.
 
-### 6. Verify the build
+### 7. Verify the build
 
 ```sh
 cargo build 2>&1 | tail -5

@@ -581,7 +581,7 @@ mod tests {
     use super::*;
     use crate::state::TopicState;
     use crate::ux::color::{detect_for_writer, ColorConfig};
-    use crate::ux::render::doc::{Block, DiffLine, Document, Field, Severity};
+    use crate::ux::render::doc::{Block, DiffLine, Document, Field, RETIRED_GLYPHS, Severity};
     use std::path::PathBuf;
 
     fn color_on() -> ColorConfig {
@@ -780,7 +780,7 @@ mod tests {
         let out = HumanRenderer::new(&color_on()).render(&doc);
         assert!(out.contains("\x1b[31m"), "bad callout must have red");
         // Check that no retired glyph appears
-        for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
+        for &g in RETIRED_GLYPHS {
             assert!(!out.contains(g), "retired glyph `{g}` must not appear");
         }
     }

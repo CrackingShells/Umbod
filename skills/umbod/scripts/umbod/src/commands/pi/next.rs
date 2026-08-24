@@ -339,7 +339,7 @@ fn build_next_view(traces: &[CandidateTrace], winner: Option<&str>, explain: boo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ux::render::doc::Block;
+    use crate::ux::render::doc::{Block, RETIRED_GLYPHS};
 
     fn minimal_view_winner(winner: &str) -> NextView {
         NextView {
@@ -455,7 +455,7 @@ mod tests {
         let view = view_with_trace("alpha");
         let doc = view.to_document();
         let rendered = HumanRenderer::new(&ColorConfig::disabled()).render(&doc);
-        for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
+        for &g in RETIRED_GLYPHS {
             assert!(
                 !rendered.contains(g),
                 "retired glyph `{g}` must not appear in human output; got:\n{rendered}",
