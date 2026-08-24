@@ -23,6 +23,7 @@ use umbod::cycles::{create_cycle_dir, cycle_dir_path, write_cycle_files, FinishC
 use umbod::state::{write_stall_counter, Priority, StatusFrontmatter, TopicState};
 use umbod::topics::enumerate_topics;
 use umbod::ux::color::{detect_for_writer, ColorConfig};
+use umbod::ux::render::doc::RETIRED_GLYPHS;
 
 /// Lay out a synthetic topic at `<root>/__threads__/<slug>/` with the
 /// four PI files and the supplied frontmatter.
@@ -284,7 +285,7 @@ fn cmd_show_human_renders_all_sections() {
     assert!(buf.contains("Open questions"), "Open questions section must appear: {buf}");
     assert!(buf.contains("Q-001"), "open question id must appear: {buf}");
     // No retired glyphs.
-    for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
+    for &g in RETIRED_GLYPHS {
         assert!(!buf.contains(g), "retired glyph `{g}` must not appear: {buf}");
     }
 }
@@ -338,7 +339,7 @@ fn cmd_status_human_contains_no_retired_glyphs() {
     .expect("status must succeed");
     let out = String::from_utf8(buf).expect("output must be utf-8");
 
-    for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
+    for &g in RETIRED_GLYPHS {
         assert!(
             !out.contains(g),
             "retired glyph `{g}` must not appear in status human output; got: {out:?}"

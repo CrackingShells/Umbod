@@ -594,7 +594,7 @@ mod unit {
     use super::*;
     use crate::state::TopicState;
     use crate::ux::color::ColorConfig;
-    use crate::ux::render::doc::Block;
+    use crate::ux::render::doc::{Block, RETIRED_GLYPHS};
     use crate::ux::render::llm::LlmRenderer;
 
     // -----------------------------------------------------------------------
@@ -1127,7 +1127,7 @@ mod unit {
             id_pattern_hint: None,
         });
         let out = HumanRenderer::new(&ColorConfig::disabled()).render(&doc);
-        for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
+        for &g in RETIRED_GLYPHS {
             assert!(
                 !out.contains(g),
                 "retired glyph `{g}` must not appear; got: {out:?}",
@@ -1144,7 +1144,7 @@ mod unit {
             id_pattern_hint: None,
         });
         let out = HumanRenderer::new(&ColorConfig::disabled()).render(&doc);
-        for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
+        for &g in RETIRED_GLYPHS {
             assert!(
                 !out.contains(g),
                 "retired glyph `{g}` must not appear; got: {out:?}",

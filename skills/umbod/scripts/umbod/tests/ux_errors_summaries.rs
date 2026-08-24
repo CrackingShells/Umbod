@@ -27,6 +27,7 @@ use std::process::Command;
 use serde_json::Value;
 use tempfile::tempdir;
 use umbod::ux::error::UmbodError;
+use umbod::ux::render::doc::RETIRED_GLYPHS;
 
 // ---------------------------------------------------------------------------
 // 1. Error taxonomy — pure unit tests
@@ -192,7 +193,7 @@ fn ux_error_format_uses_stable_envelope_for_unknown_topic() {
         "stderr must contain the ▏ gutter glyph: {stderr:?}"
     );
     // No retired glyphs.
-    for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
+    for &g in RETIRED_GLYPHS {
         assert!(!stderr.contains(g), "retired glyph `{g}` must not appear: {stderr:?}");
     }
     // When spawned via `Command`, stderr is piped — not a TTY — so no

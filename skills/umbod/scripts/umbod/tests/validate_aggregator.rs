@@ -12,6 +12,7 @@ use tempfile::tempdir;
 use umbod::topics::{enumerate_topics, Topic};
 use umbod::commands::pi::validate::ValidateNoFixView;
 use umbod::ux::color::ColorConfig;
+use umbod::ux::render::doc::RETIRED_GLYPHS;
 use umbod::ux::render::human::HumanRenderer;
 use umbod::ux::render::llm::LlmRenderer;
 use umbod::validate::{validate_project, validate_topic, ViolationCode};
@@ -175,7 +176,7 @@ fn validate_aggregator_human_marks_clean_topic() {
     assert!(text.contains("alpha"), "topic slug must appear: {text}");
     assert!(text.contains("clean"), "clean severity word must appear: {text}");
     // No retired glyphs.
-    for glyph in ["✓", "✗", "⚠", "⏸", "🔒"] {
+    for &glyph in RETIRED_GLYPHS {
         assert!(!text.contains(glyph), "retired glyph `{glyph}` in: {text}");
     }
 }

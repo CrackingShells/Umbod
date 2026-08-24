@@ -279,7 +279,7 @@ fn build_diff_hunks(from_text: &str, to_text: &str) -> Vec<DiffLine> {
 mod tests {
     use super::*;
     use crate::ux::color::{detect_for_writer, ColorConfig};
-    use crate::ux::render::doc::Block;
+    use crate::ux::render::doc::{Block, RETIRED_GLYPHS};
 
     fn color_on() -> ColorConfig {
         detect_for_writer(false, true)
@@ -403,7 +403,7 @@ mod tests {
         for view in [view_with_changes(), view_no_changes()] {
             let doc = view.to_document();
             let out = HumanRenderer::new(&color_on()).render(&doc);
-            for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
+            for &g in RETIRED_GLYPHS {
                 assert!(
                     !out.contains(g),
                     "retired glyph `{g}` must not appear; got: {out:?}"

@@ -25,6 +25,21 @@ use std::path::PathBuf;
 
 use crate::state::{Priority, TopicState};
 
+/// Glyphs retired by the output-UX canon and forbidden in ALL rendered
+/// output, on every face (human, JSON, LLM/Markdown).
+///
+/// Authority: `__canons__/wkas-output-ux/00-tokens_v0.md`, "Marker set"
+/// section — status is conveyed by a coloured word, never a glyph, because
+/// a glyph that merely restates what colour+word already convey reads as
+/// toy-like. `→` (U+2192, state transitions) is the one sanctioned
+/// standalone glyph and is deliberately absent from this list.
+///
+/// This is the single source of truth for the retired set: both the human
+/// renderer's own tests and the `docs/cli.md` fidelity guard in
+/// `tests/help_smoke.rs` assert against this constant so the two checks
+/// can never silently drift apart.
+pub const RETIRED_GLYPHS: &[&str] = &["✓", "✗", "⚠", "⏸", "🔒"];
+
 /// The top-level presentation model returned by every command handler.
 ///
 /// `title` is an optional banner used by the human renderer as a section

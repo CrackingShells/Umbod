@@ -390,6 +390,7 @@ fn apply_repair(action: &RepairAction) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ux::render::doc::RETIRED_GLYPHS;
     use crate::validate::{ValidationReport, Violation};
     use std::path::PathBuf;
 
@@ -535,7 +536,7 @@ mod tests {
         let doc = view.to_document();
         let color = ColorConfig::disabled();
         let out = HumanRenderer::new(&color).render(&doc);
-        for glyph in ["✓", "✗", "⚠", "⏸", "🔒"] {
+        for &glyph in RETIRED_GLYPHS {
             assert!(
                 !out.contains(glyph),
                 "retired glyph `{glyph}` must not appear in human output"

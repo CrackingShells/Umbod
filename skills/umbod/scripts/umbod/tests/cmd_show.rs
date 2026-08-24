@@ -22,6 +22,7 @@ use umbod::commands::llm::inbox_ack::entry_digest;
 use umbod::commands::pi::show::run_show_to;
 use umbod::topics::{append_inbox, enumerate_topics};
 use umbod::ux::color::ColorConfig;
+use umbod::ux::render::doc::RETIRED_GLYPHS;
 
 /// Scaffold a topic at `<project>/__threads__/<slug>/` with the
 /// canonical four PI files. Mirrors `cmd_wake_diff.rs` for
@@ -167,7 +168,7 @@ fn show_human_includes_short_inbox_ids() {
     );
 
     // Canon compliance: no retired glyphs.
-    for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
+    for &g in RETIRED_GLYPHS {
         assert!(
             !stdout.contains(g),
             "human show must not emit retired glyph `{g}`; got:\n{stdout}",

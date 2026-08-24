@@ -410,6 +410,7 @@ fn handoff_first_line_summary(path: &Path) -> String {
 mod tests {
     use super::*;
     use crate::ux::color::detect_for_writer;
+    use crate::ux::render::doc::RETIRED_GLYPHS;
 
     fn color_on() -> ColorConfig {
         detect_for_writer(false, true)
@@ -601,7 +602,7 @@ mod tests {
         for view in [single_view(), index_view()] {
             let doc = view.to_document();
             let out = HumanRenderer::new(&color_on()).render(&doc);
-            for g in ["✓", "✗", "⚠", "⏸", "🔒"] {
+            for &g in RETIRED_GLYPHS {
                 assert!(
                     !out.contains(g),
                     "retired glyph `{g}` must not appear in human output; got: {out:?}",

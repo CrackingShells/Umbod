@@ -493,6 +493,7 @@ pub fn run_validate_to_with_mode<W: std::io::Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ux::render::doc::RETIRED_GLYPHS;
     use crate::validate::{FixApplied, FixSkipped, ValidationReport, Violation, ViolationCode};
     use std::path::PathBuf;
 
@@ -843,7 +844,7 @@ mod tests {
         let doc = view.to_document();
         let out = LlmRenderer::new().render(&doc);
         assert!(out.contains("dry-run"), "LLM output must mention dry-run");
-        for glyph in ["✓", "✗", "⚠", "⏸", "🔒"] {
+        for &glyph in RETIRED_GLYPHS {
             assert!(
                 !out.contains(glyph),
                 "retired glyph `{glyph}` must not appear"
@@ -861,7 +862,7 @@ mod tests {
         let doc = view.to_document();
         let color = crate::ux::color::ColorConfig::disabled();
         let out = HumanRenderer::new(&color).render(&doc);
-        for glyph in ["✓", "✗", "⚠", "⏸", "🔒"] {
+        for &glyph in RETIRED_GLYPHS {
             assert!(
                 !out.contains(glyph),
                 "retired glyph `{glyph}` must not appear in human output"
@@ -885,7 +886,7 @@ mod tests {
         let doc = view.to_document();
         let color = crate::ux::color::ColorConfig::disabled();
         let out = HumanRenderer::new(&color).render(&doc);
-        for glyph in ["✓", "✗", "⚠", "⏸", "🔒"] {
+        for &glyph in RETIRED_GLYPHS {
             assert!(
                 !out.contains(glyph),
                 "retired glyph `{glyph}` must not appear in human output"
