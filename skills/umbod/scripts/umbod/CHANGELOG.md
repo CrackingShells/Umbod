@@ -3,6 +3,11 @@
 All notable changes to the `umbod` skill are documented here.
 Only commits that touch `skills/umbod/` (the crate source and skill docs) are included.
 
+## [0.8.2] - 2026-08-24
+
+### Refactor
+
+- *(umbod-retired-glyphs)* Promote retired-glyph set to one const
 ## [0.8.1] - 2026-08-13
 
 ### Bug Fixes
