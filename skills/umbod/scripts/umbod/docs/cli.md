@@ -271,7 +271,7 @@ a flag on the current `umbod init` command line.)
 **Examples**:
 
     $ umbod init crp-structure-function
-    initialized __threads__/crp-structure-function/ on main; topic/crp-structure-function created
+    ▏ initialized topic crp-structure-function: branch topic/crp-structure-function, INTENT.md at __threads__/crp-structure-function/INTENT.md
 
 **See also**: `../../../references/folder-spec.md` §1 (layout), `../../../references/git-discipline.md` §1
 (branch creation) and §2 (worktree ownership).
@@ -297,7 +297,7 @@ the substrate. Must run on the PI working branch (default `main`; see
 **Examples**:
 
     $ umbod pause crp-structure-function
-    state: active → paused
+    ▏ paused topic crp-structure-function: pi-reviewed → paused
 
 **See also**: `../../../references/folder-spec.md` §4 (FSM).
 
@@ -324,7 +324,7 @@ worktree is refused.
 **Examples**:
 
     $ umbod resume crp-structure-function
-    state: stalled → active (stall counter reset)
+    ▏ resumed topic crp-structure-function: paused → active
 
 **See also**: `../../../references/folder-spec.md` §4 (FSM), §5 (stall counter mechanics).
 
@@ -354,7 +354,7 @@ working branch (default `main`; see `umbod.pi.branch`); invoking from a
 **Examples**:
 
     $ umbod reopen crp-structure-function --confirm
-    state: closed → active (topic/crp-structure-function re-created off main)
+    ▏ reopened topic crp-structure-function: closed → active
 
 **See also**: `../../../references/folder-spec.md` §4, `../../../references/git-discipline.md` §2.
 
@@ -389,7 +389,7 @@ command should return.
 **Examples**:
 
     $ umbod close crp-structure-function
-    closed topic crp-structure-function: needs-pi-review → closed
+    ▏ closed topic crp-structure-function: active → closed
 
 **See also**: `../../../references/git-discipline.md` §1 (`--no-ff` rationale for
 the cycle-boundary merge-back), §2 (branch checkout ownership).
@@ -416,8 +416,8 @@ refused.
 
 **Examples**:
 
-    $ umbod priority grant-2026-jst high
-    priority: normal → high
+    $ umbod priority crp-structure-function high
+    ▏ priority topic crp-structure-function: normal → high
 
 **See also**: `../../../references/folder-spec.md` §3 (STATUS schema).
 
@@ -476,10 +476,11 @@ a PI actually runs to see what needs attention.
 **Examples**:
 
     $ umbod status
-    topic                       state            pri    last  stall
-    crp-structure-function      active           high   003   1/3
-    grant-2026-jst              needs-pi-review  normal 002   0/3
-    _errands                    active           low    011   0/3
+    topic                   state            priority  last-outcome  open-Qs  escalated  age(days)  stall
+    crp-structure-function  pi-reviewed      high      open          2        no         0          0/3
+    demo-topic              pi-reviewed      normal    -             0        no         0          0/3
+    demo-topic-two          pi-reviewed      normal    -             0        no         0          0/3
+    grant-2026-jst          needs-pi-review  normal    -             0        no         0          0/3
 
 **See also**: `../../../references/folder-spec.md` §3 (computed-live fields), §5 (stall
 counter), `../../../references/cycle-protocol.md` §1.
@@ -504,6 +505,72 @@ needed.
 **Examples**:
 
     $ umbod show crp-structure-function
+    ▏ crp-structure-function
+    ▏ Status
+    ▏   state: pi-reviewed
+    ▏   derived_state: pi-reviewed
+    ▏   priority: high
+    ▏   review_cadence: per-cycle
+    ▏   stall_threshold: 3
+    ▏   escalation_reason: -
+    ▏   proposed_resolution: false
+
+    ▏ Intent
+    ▏ ---
+    ▏ topic: crp-structure-function
+    ▏ created: <date>
+    ▏ ---
+    ▏ Brief
+    ▏
+    ▏ <PI fills this in>
+
+    ▏ Latest cycle: cycle-000
+    ▏ HANDOFF.md
+    ▏ ---
+    ▏ cycle: 0
+    ▏ topic: crp-structure-function
+    ▏ artifacts:
+    ▏   - reports/crp-structure-function/r01-knowledge.md
+    ▏ roadmap_refs: []
+    ▏ next_decision: scan literature for canonical knot variants
+    ▏ outcome: open
+    ▏ ---
+    ▏ Cycle 000 HANDOFF
+    ▏
+    ▏ Outcome: open
+    ▏
+    ▏ Next decision: scan literature for canonical knot variants
+    ▏ WORKLOG.md
+    ▏ WORKLOG — crp-structure-function cycle-000
+    ▏
+    ▏ Decision record
+    ▏
+    ▏ Work executed
+    ▏
+    ▏ Verifier verdict
+    ▏
+    ▏ Continuity notes
+    ▏
+    ▏   - investigated the disulfide pattern; filed report r01
+
+    ▏ Open questions (2)
+    ▏   - Q-001  Concentration range for the binding assay? [soft]
+    ▏   - Q-003  another soft question mid-cycle [soft]
+
+    ▏ Inbox (0)
+    ▏ (none)
+
+    ▏ Recent commits
+    ▏   - <sha>  chore(crp-structure-function): consume pi-reviewed
+    ▏   - <sha>  pi-ack(crp-structure-function): acknowledge review (STATUS)
+    ▏   - <sha>  chore(crp-structure-function): close cycle-000
+    ▏   - <sha>  Merge topic/crp-structure-function into main (close cycle-000)
+    ▏   - <sha>  docs(crp-structure-function): file r01 knowledge report; record Q-001..Q-003
+    ▏   - <sha>  chore(crp-structure-function): consume 2 inbox item(s) for cycle-000
+    ▏   - <sha>  chore(crp-structure-function): consume 2 inbox item(s) for cycle-000
+    ▏   - <sha>  chore(crp-structure-function): write WORKLOG template for cycle-000
+    ▏   - <sha>  pi-ack(crp-structure-function): acknowledge review (INBOX)
+    ▏   - <sha>  chore(crp-structure-function): state change closed → active
 
 **See also**: `../../../references/folder-spec.md` §3, `../../../references/cycle-protocol.md` §3 (manifest order).
 
@@ -559,11 +626,12 @@ coming up" and for the LLM double-checking a `no_eligible_topic` result.
 **Examples**:
 
     $ umbod next --explain
-    next selection: crp-structure-function
-    ranking trace
-      - crp-structure-function [active] priority=high  selected: yes (priority + tiebreak winner)
-      - grant-2026-jst [needs-pi-review] priority=normal  excluded: run `umbod ack`
-      - legacy-note [active] priority=normal  excluded: blocked: 1 open hard question(s)
+    ▏ next selection: crp-structure-function
+    ▏ ranking trace
+    ▏   - crp-structure-function [pi-reviewed] priority=high  selected: yes (priority + tiebreak winner)
+    ▏   - demo-topic [pi-reviewed] priority=normal  selected: no (lower priority / newer cycle than winner)
+    ▏   - demo-topic-two [pi-reviewed] priority=normal  selected: no (lower priority / newer cycle than winner)
+    ▏   - grant-2026-jst [needs-pi-review] priority=normal  excluded: run `umbod ack`
 
 **See also**: `../../../references/cycle-protocol.md` §2 (Step 0), `../../../references/folder-spec.md` §4
 (the eligibility predicate), `umbod begin-cycle` (§7, the next step in the cycle).
@@ -617,9 +685,22 @@ matters), so PI commits from the PI working branch no longer trip the pre-commit
 **Examples**:
 
     $ umbod validate
-    crp-structure-function  OK
-    grant-2026-jst          ERR  STATUS.md: 'topic' (grant-2026) does not match folder name
-    1 topic with violations; rerun with `umbod repair grant-2026-jst --confirm`
+    umbod validate
+    crp-structure-function (8 checks)
+      status: clean
+
+    demo-topic (8 checks)
+      status: clean
+
+    demo-topic-two (8 checks)
+      status: clean
+
+    grant-2026-jst (1 violation(s) across 1 checks)
+      code: status-frontmatter-schema
+      file: __threads__/grant-2026-jst/STATUS.md
+      message: invalid STATUS schema in __threads__/grant-2026-jst/STATUS.md: `stall_threshold` must be >= 1
+
+    error: 4 topic(s), 1 violation(s)
 
 **See also**: `umbod repair` (per-topic), `../../../references/folder-spec.md` §3 (schema).
 
@@ -646,8 +727,12 @@ working branch (default `main`; see `umbod.pi.branch`); invoking from a
 **Examples**:
 
     $ umbod repair grant-2026-jst
-    plan: rewrite STATUS.md 'topic' field grant-2026 → grant-2026-jst
-    (re-run with --confirm to apply)
+    umbod repair grant-2026-jst
+    warn: dry-run repair for `grant-2026-jst` (1 action(s)). Pass --confirm to apply.
+    Actions
+      would: status-frontmatter-schema
+      file: __threads__/grant-2026-jst/STATUS.md
+      change: re-emit STATUS frontmatter with safe defaults for missing optional fields
 
 **See also**: `umbod validate`, `../../../references/folder-spec.md` §3.
 
@@ -671,7 +756,41 @@ worktree and the LLM from re-deriving the path.
 
 **Examples**:
 
-    $ umbod log crp-structure-function --cycle 2
+    $ umbod log crp-structure-function
+    crp-structure-function — cycle index (1 cycles)
+    cycle      outcome  summary
+    cycle-000  open     Outcome: **open**
+
+    $ umbod log crp-structure-function --cycle 0
+    crp-structure-function cycle-000
+    HANDOFF.md
+    ---
+    cycle: 0
+    topic: crp-structure-function
+    artifacts:
+      - reports/crp-structure-function/r01-knowledge.md
+    roadmap_refs: []
+    next_decision: scan literature for canonical knot variants
+    outcome: open
+    ---
+    Cycle 000 HANDOFF
+
+    Outcome: open
+
+    Next decision: scan literature for canonical knot variants
+
+    WORKLOG.md
+    WORKLOG — crp-structure-function cycle-000
+
+    Decision record
+
+    Work executed
+
+    Verifier verdict
+
+    Continuity notes
+
+      - investigated the disulfide pattern; filed report r01
 
 **See also**: `../../../references/folder-spec.md` §1 (cycle dir layout), `../../../references/cycle-protocol.md`
 §3 (manifest order).
@@ -699,8 +818,12 @@ LLM's cycle-start context-gathering.
 
 **Examples**:
 
-    $ umbod search-reports "disulfide pattern" --topic crp-structure-function
-    __reports__/crp-structure-function/r02-architecture.md:14: ...inhibitor-cystine-knot...
+    $ umbod search-reports disulfide --topic crp-structure-function
+    __reports__/crp-structure-function/r01-knowledge.md
+      path: __reports__/crp-structure-function/r01-knowledge.md
+      meta: topic=crp-structure-function  name=knowledge.md
+      - 1: # r01 - knowledge - disulfide pattern survey
+      - 3: Findings on the inhibitor-cystine-knot disulfide pattern for
 
 **See also**: the `writing-reports` skill, `../../../references/folder-spec.md` §10.
 
@@ -751,7 +874,7 @@ invoking from a `topic/<slug>` worktree is refused.
 **Examples**:
 
     $ umbod ack crp-structure-function
-    ack topic crp-structure-function: → pi-reviewed; 1 file committed (a1b2c3d)
+    ▏ ack topic crp-structure-function: → pi-reviewed; 1 file committed (<sha>)
 
 **See also**: `../../../references/folder-spec.md` §4 (the `pi-reviewed`
 state) and §5 (resolution-shaped signals), Commit conventions (above) for
@@ -785,7 +908,8 @@ invoking from a `topic/<slug>` worktree is refused.
 
 **Examples**:
 
-    $ umbod inbox crp-structure-function --append "next cycle: also check oxidation state" --re-cycle 2
+    $ umbod inbox crp-structure-function --append "please prioritise the migration path"
+    ▏ inbox topic crp-structure-function: entry appended
 
 **See also**: `../../../references/folder-spec.md` §5, §7 (INBOX format and `re:` tag).
 
@@ -926,32 +1050,60 @@ default) for the old `--open` / `--answered` filters.
 **Examples**:
 
     $ umbod questions
-    demo-topic [blocked]
-      state: blocked
-      next: (no cycle yet)
-    open questions (2):
-      - Q-002 Is the disulfide pattern even correct?
-      - Q-004 Should we widen scope to mutants? [soft]
+    crp-structure-function [pi-reviewed]
+    ▏   state: pi-reviewed
+    ▏   next: scan literature for canonical knot variants
+    ▏ open questions (2)
+    ▏   - Q-001 Concentration range for the binding assay? [soft]
+    ▏   - Q-003 another soft question mid-cycle [soft]
+
+    ▏   latest cycle: cycle-000
+
+    demo-topic [pi-reviewed]
+    ▏   state: pi-reviewed
+    ▏   next: (no cycle yet)
+    ▏ open questions (1)
+    ▏   - Q-002 Should we widen scope to mutants? [soft]
+
+
+    demo-topic-two [pi-reviewed]
+    ▏   state: pi-reviewed
+    ▏   next: (no cycle yet)
+    ▏ open questions: (none)
+
+    grant-2026-jst [needs-pi-review]
+    ▏   state: needs-pi-review
+    ▏   next: (no cycle yet)
+    ▏ open questions: (none)
 
     $ umbod questions --status all
-    topic       id     prompt                                             asked  answer                                      status
-    demo-topic  Q-001  [soft] Concentration range for the binding assay?  -      1 nM to 10 µM, log-spaced — PI, 2026-08-12  answered
-    demo-topic  Q-002  Is the disulfide pattern even correct?             -      (no answer registered)                      open
-    demo-topic  Q-003  [soft] Should we widen scope to mutants?           -      (no answer registered)                      dismissed
+    topic                   id     prompt                                                        asked  answer                                                        status
+    crp-structure-function  Q-001  [soft] Concentration range for the binding assay?             0      (no answer registered)                                        open
+    crp-structure-function  Q-002  Revised: does the disulfide pattern match the canonical k...  0      (no answer registered)                                        dismissed
+    crp-structure-function  Q-003  [soft] another soft question mid-cycle                        0      (no answer registered)                                        open
+    demo-topic              Q-001  [soft] Concentration range for the binding assay?             -      0.5 nM to 10 uM, log-spaced (corrected lower bound) — PI,...  answered
+    demo-topic              Q-002  [soft] Should we widen scope to mutants?                      -      (no answer registered)                                        open
+    demo-topic              Q-003  [soft] Should the batch job alert on partial failures?        -      yes, page on-call above a 5 percent failure rate — PI, 20...  answered
+    (6 questions)
 
-    $ umbod questions --id Q-003 --status all --full
-    Q-003 [soft]
-      topic: demo-topic
-      status: dismissed
-    Should we widen scope to mutants?
-    answer
-    (no answer registered)
+    $ umbod questions --id Q-002 -t demo-topic --status all --full
+    Questions
+    Q-002 [soft]
+    ▏   topic: demo-topic
+    ▏   asked: -
+    ▏   status: dismissed
+    ▏ Should we widen scope to mutants?
+    ▏ answer
+    ▏ (no answer registered)
 
-    dismissed
-    Question was dismissed by the PI on 2026-08-12. Last cycle prior to
-    dismissal was: (none)
+    ▏ dismissed
+    ▏ Question was dismissed by the PI on <date>. Last cycle prior to dismissal
+    ▏ was: (none)
 
-    $ umbod questions -i Q-1
+
+    (1 question)
+
+    $ umbod questions -t demo-topic -i Q-1
     (no questions match the filter)
 
 The example above looks silent, but it is the "excluded by `--status`"
@@ -961,9 +1113,8 @@ be a lie, since retyping `-i Q-001` under the same default would show
 nothing either. Widening the status filter surfaces both the row and
 the hint:
 
-    $ umbod questions -i Q-1 --status all
-    (no questions match the filter — did you mean Q-001? bare -i Q-1 is a
-    prefix over zero-padded ids, so it selects the Q-1xx range)
+    $ umbod questions -t demo-topic -i Q-1 --status all
+    (no questions match the filter — did you mean Q-001? bare -i Q-1 is a prefix over zero-padded ids, so it selects the Q-1xx range)
 
 **See also**: `../../../references/folder-spec.md` §6 (QUESTIONS format,
 including the `*dismissed:*` tombstone), `umbod answer` (below, the
@@ -1091,26 +1242,26 @@ alongside the transition, not instead of it.
 
 **Examples**:
 
-    $ umbod answer -t demo-topic -i Q-001 "1 nM to 10 µM, log-spaced"
-    ✓ answer Q-001 in demo-topic: open → answered — answer recorded
+    $ umbod answer -t demo-topic -i Q-001 "1 nM to 10 uM, log-spaced"
+    ▏ answer Q-001 in demo-topic: open → answered — answer recorded
 
-    $ umbod answer -t demo-topic -i Q-001 "correction: 0.5 nM lower bound" --replace
-    ✓ replace Q-001 in demo-topic: answered → answered — answer overwritten
+    $ umbod answer -t demo-topic -i Q-001 "additionally verified against the 2024 reference panel" --add
+    ▏ append Q-001 in demo-topic: answered → answered — answer appended
 
-    $ umbod answer -t demo-topic -i Q-001 "note: verified in cycle 2" --add
-    ✓ append Q-001 in demo-topic: answered → answered — answer appended
+    $ umbod answer -t demo-topic -i Q-001 "0.5 nM to 10 uM, log-spaced (corrected lower bound)" --replace
+    ▏ replace Q-001 in demo-topic: answered → answered — answer overwritten
 
-    $ umbod answer -t demo-topic -i Q-003 --dismiss
-    ✓ dismiss Q-003 in demo-topic: open → dismissed — dismissed by PI: Question was dismissed by the PI on 2026-08-12. Last cycle prior to dismissal was: (none)
+    $ umbod answer -t demo-topic -i Q-002 --dismiss
+    ▏ dismiss Q-002 in demo-topic: open → dismissed — dismissed by PI: Question was dismissed by the PI on <date>. Last cycle prior to dismissal was: (none)
+
+    $ umbod answer -t demo-topic -i Q-002 --clear
+    ▏ clear Q-002 in demo-topic: dismissed → open — cleared dismissal
 
     $ umbod answer -t demo-topic -i Q-003 --clear
-    ✓ clear Q-003 in demo-topic: dismissed → open — cleared dismissal
+    ▏ clear Q-003 in demo-topic: dismissed → answered — cleared dismissal; revealed existing answer: yes, page on-call above a 5 percent failure rate — PI, <date>
 
-    $ umbod answer -t demo-topic -i Q-004 --clear
-    ✓ clear Q-004 in demo-topic: dismissed → answered — cleared dismissal; revealed existing answer: an answer that will get dismissed — PI, 2026-08-13
-
-    $ umbod answer -t demo -i Q-001 "x"
-    umbod: error[E_REFUSED]: `demo` matches ["demo-topic", "demo-topic-two"] — ambiguous, use an exact slug
+    $ umbod answer -t demo -i Q-001 x
+    ▏ error[E_REFUSED]: `demo` matches ["demo-topic", "demo-topic-two"] — ambiguous, use an exact slug
 
 **See also**: `../../../references/folder-spec.md` §6 (QUESTIONS format,
 `*dismissed:*` tombstone), `umbod questions` (above, the read-only
@@ -1155,7 +1306,63 @@ content-hashed, not mtime-based).
 
 **Examples**:
 
-    $ umbod diff crp-structure-function --from 2
+    $ umbod diff crp-structure-function --from 0
+    → PI-file diff: topic=`crp-structure-function` from=cycle-000 to=current
+    INBOX.md
+    -# Inbox
+    -<timestamp>
+    -please prioritise the migration path
+    -
+    -<timestamp>
+    -context: the migration touches the auth service too
+    -
+    -<timestamp>
+    -context: coordinate with the platform team before cutover
+    -
+    -<timestamp>
+    -context: freeze window starts next Friday
+    -
+
+    QUESTIONS.md
+    -# Questions
+    +# Questions
+    +
+    +## Q-001 Concentration range for the binding assay?
+    +*asked: cycle-000*
+    +*priority: soft*
+    +*answer:*
+    +
+    +## Q-002 ~~Revised: does the disulfide pattern match the canonical knot motif?~~
+    +*asked: cycle-000*
+    +*priority: hard*
+    +*dismissed: Question was withdrawn by the agent on <date>. Last cycle prior to withdrawal was: cycle-000 — agent, <date>*
+    +*answer:*
+    +
+    +## Q-003 another soft question mid-cycle
+    +*asked: cycle-000*
+    +*priority: soft*
+    +*answer:*
+    +
+
+    STATUS.md
+    ----
+    -topic: crp-structure-function
+    -state: active
+    -priority: high
+    -review_cadence: per-cycle
+    -stall_threshold: 3
+    -proposed_resolution: false
+    ----
+    -crp-structure-function: scaffold topic — fill in INTENT.md with the brief.
+    +---
+    +topic: crp-structure-function
+    +state: needs-pi-review
+    +priority: high
+    +review_cadence: per-cycle
+    +stall_threshold: 3
+    +proposed_resolution: false
+    +---
+    +crp-structure-function: scaffold topic — fill in INTENT.md with the brief.
 
 **See also**: `../../../references/cycle-protocol.md` §3 (manifest item 9), `../../../references/git-discipline.md`
 §5 (snapshot ref namespace).
@@ -1213,9 +1420,9 @@ happens here, at cycle-open time, once a topic is actually committed to.
 **Examples**:
 
     $ umbod begin-cycle crp-structure-function
-    begin-cycle topic crp-structure-function: cycle-003
+    ▏ begin-cycle topic crp-structure-function: cycle-000
       branch: topic/crp-structure-function
-      cycle dir: __threads__/crp-structure-function/cycles/cycle-003
+      cycle dir: __threads__/crp-structure-function/cycles/cycle-000
       manifest:
         - __threads__/crp-structure-function/STATUS.md
         - __threads__/crp-structure-function/INTENT.md
@@ -1332,9 +1539,9 @@ retry. The cycle tag pointer is never re-stamped.
     $ umbod finish-cycle crp-structure-function \
         --outcome open \
         --next-decision "scan literature for canonical knot variants" \
-        --artifacts __reports__/crp-structure-function/r03-knowledge.md \
-        --roadmap-refs crp-survey/L02
-    cycle-003 closed; tag cycle/crp-structure-function/003 pushed; STATUS → needs-pi-review
+        --artifacts __reports__/crp-structure-function/r01-knowledge.md
+    ▏ finish-cycle topic crp-structure-function: cycle-000 outcome=Open state=needs-pi-review
+      stall counter: 1, tagged: true
 
 **See also**: `../../../references/cycle-protocol.md` §7 (Step 5), `../../../references/honesty-contract.md`
 §4 (outcome discipline) and §5 (escalation triggers),
@@ -1364,7 +1571,7 @@ next `begin-cycle` will reuse the same NNN.
 **Examples**:
 
     $ umbod abort-cycle crp-structure-function
-    aborted cycle-003 (snapshot ref deleted; next begin-cycle will reuse 003)
+    ▏ abort-cycle topic crp-structure-function: cycle-001 discarded (__threads__/crp-structure-function/cycles/cycle-001)
 
 **See also**: `../../../references/git-discipline.md` §4 (immutability), `../../../references/cycle-protocol.md` §4.
 
@@ -1508,19 +1715,19 @@ only the quoted question text).
 **Examples**:
 
     $ umbod ask -t crp-structure-function "Concentration range for the binding assay?"
-    ✓ ask topic crp-structure-function: Q-004 (soft) appended
+    ▏ ask topic crp-structure-function: Q-001 (soft) appended
 
     $ umbod ask -t crp-structure-function "Is the disulfide pattern even correct?" --hard
-    ✓ ask topic crp-structure-function: Q-005 (hard) appended
+    ▏ ask topic crp-structure-function: Q-002 (hard) appended
 
     $ umbod ask "another soft question mid-cycle"
-    ✓ ask topic crp-structure-function: Q-006 (soft) appended
+    ▏ ask topic crp-structure-function: Q-003 (soft) appended
 
-    $ umbod ask -t crp-structure-function --revise -i Q-005 "Revised: does the disulfide pattern match the canonical knot motif?"
-    ✓ revise question Q-005 in topic crp-structure-function: open → open — revised: prompt
+    $ umbod ask --revise -i Q-002 "Revised: does the disulfide pattern match the canonical knot motif?"
+    ▏ revise question Q-002 in topic crp-structure-function: open → open — revised: prompt
 
-    $ umbod ask -t crp-structure-function --withdraw -i Q-005
-    ✓ withdraw question Q-005 in topic crp-structure-function: open → dismissed — dismissed by agent: Question was withdrawn by the agent on 2026-08-12. Last cycle prior to withdrawal was: cycle-004
+    $ umbod ask --withdraw -i Q-002
+    ▏ withdraw question Q-002 in topic crp-structure-function: open → dismissed — dismissed by agent: Question was withdrawn by the agent on <date>. Last cycle prior to withdrawal was: cycle-000
 
 **See also**: `../../../references/folder-spec.md` §6 (QUESTIONS
 format, including the `*dismissed:*` tombstone written by `--withdraw`),
@@ -1564,8 +1771,11 @@ argv slot.
 
 **Examples**:
 
-    $ umbod inbox-ack crp-structure-function --items i3 i4
+    $ umbod inbox-ack crp-structure-function --items i1 i2
+    ▏ inbox-ack topic crp-structure-function: 2 entries archived to `__threads__/crp-structure-function/cycles/cycle-000/INBOX-consumed.md` (cycle-000). [commit <sha>]
+
     $ umbod inbox-ack crp-structure-function --items i3,i4
+    ▏ inbox-ack topic crp-structure-function: 2 entries archived to `__threads__/crp-structure-function/cycles/cycle-000/INBOX-consumed.md` (cycle-000). [commit <sha>]
 
 **See also**: `../../../references/folder-spec.md` §7 (INBOX two-phase ack model),
 `../../../references/cycle-protocol.md` §5 (decide step).
