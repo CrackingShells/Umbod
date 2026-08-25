@@ -12,12 +12,17 @@
 //! are examined. With `--recursive`, the whole subtree under `path` is
 //! walked via `walkdir`.
 //!
-//! A candidate collides — and is skipped with a reason instead of
-//! queued for registration — when its auto-derived name (its
-//! directory's basename) is already a registered project name, when
-//! its absolute path is already registered under a different name, or
-//! when an earlier candidate in the SAME scan already claimed that
-//! name (two discovered directories sharing a basename).
+//! A candidate is skipped with a reason instead of queued for
+//! registration when:
+//! - its auto-derived name (its directory's basename) fails
+//!   [`crate::matcher::validate_slug`] (e.g. `MyProject`, `2024-report`,
+//!   `My Data`) — checked BEFORE any collision lookup, since an invalid
+//!   name would make [`crate::config::ProjectRegistry::add`] itself
+//!   fail;
+//! - that name is already a registered project name;
+//! - its absolute path is already registered under a different name;
+//! - or an earlier candidate in the SAME scan already claimed that name
+//!   (two discovered directories sharing a basename).
 
 use std::path::{Path, PathBuf};
 
@@ -27,6 +32,7 @@ use walkdir::WalkDir;
 
 use crate::cli::OutputMode;
 use crate::config::ProjectRegistry;
+use crate::matcher::{validate_slug, SLUG_PATTERN};
 use crate::topics::is_umbod_project;
 use crate::ux::color::ColorConfig;
 use crate::ux::render::doc::{Block, Document, Field, Severity};
@@ -37,8 +43,9 @@ use crate::ux::render::emit_view;
 // ---------------------------------------------------------------------------
 
 /// What `umbod discover` will do (or did) with one candidate directory.
-// EXHAUSTIVE: a candidate is either queued to register or skipped for a
-// named reason; a third outcome would be a deliberate UX addition.
+// EXHAUSTIVE: a candidate is either queued to register, skipped for a
+// naming/path collision, or skipped for an invalid derived name; a
+// fourth outcome would be a deliberate UX addition.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CandidateAction {
@@ -49,6 +56,17 @@ pub enum CandidateAction {
     /// earlier same-named candidate in this scan. `reason` is a
     /// human-readable explanation surfaced verbatim by every renderer.
     SkipCollision {
+        /// Why this candidate was skipped.
+        reason: String,
+    },
+    /// The auto-derived name (the directory's basename) fails
+    /// [`crate::matcher::validate_slug`] — e.g. `MyProject`,
+    /// `2024-report`, `My Data`. Checked BEFORE collision lookups so a
+    /// batch `--confirm` never aborts mid-loop on
+    /// [`ProjectRegistry::add`]'s own slug validation: every OTHER
+    /// candidate in the same scan still gets classified and, if valid
+    /// and non-colliding, registered.
+    SkipInvalidName {
         /// Why this candidate was skipped.
         reason: String,
     },
@@ -110,7 +128,8 @@ impl DiscoverView {
                 let action_field = match &c.action {
                     CandidateAction::Add if self.dry_run => Field::Outcome("add (preview)".to_owned()),
                     CandidateAction::Add => Field::Outcome("added".to_owned()),
-                    CandidateAction::SkipCollision { reason } => Field::Severity {
+                    CandidateAction::SkipCollision { reason }
+                    | CandidateAction::SkipInvalidName { reason } => Field::Severity {
                         text: format!("skip: {reason}"),
                         severity: Severity::Warn,
                     },
@@ -246,30 +265,44 @@ pub(crate) fn scan_candidates(
         }
 
         let name = derive_name(&dir);
-        let abs_path = absolutize_for_comparison(&dir)?;
 
-        let action = if let Some(existing) = registry.get(&name) {
-            CandidateAction::SkipCollision {
+        // Invalid-name check runs BEFORE any collision lookup: a
+        // basename that fails `validate_slug` would make
+        // `ProjectRegistry::add` itself fail, and that must never abort
+        // the whole `--confirm` batch mid-loop (see the module docs).
+        let action = if validate_slug(&name).is_err() {
+            CandidateAction::SkipInvalidName {
                 reason: format!(
-                    "name `{name}` already registered (-> {})",
-                    existing.path.display()
+                    "basename `{name}` is not a valid project name (must match {SLUG_PATTERN})"
                 ),
             }
-        } else if let Some(existing_name) = registry
-            .list()
-            .find(|(_, entry)| entry.path == abs_path)
-            .map(|(n, _)| n.to_owned())
-        {
-            CandidateAction::SkipCollision {
-                reason: format!("path already registered as `{existing_name}`"),
-            }
-        } else if claimed_names.contains(&name) {
-            CandidateAction::SkipCollision {
-                reason: format!("name `{name}` already claimed by another candidate in this scan"),
-            }
         } else {
-            claimed_names.insert(name.clone());
-            CandidateAction::Add
+            let abs_path = absolutize_for_comparison(&dir)?;
+            if let Some(existing) = registry.get(&name) {
+                CandidateAction::SkipCollision {
+                    reason: format!(
+                        "name `{name}` already registered (-> {})",
+                        existing.path.display()
+                    ),
+                }
+            } else if let Some(existing_name) = registry
+                .list()
+                .find(|(_, entry)| entry.path == abs_path)
+                .map(|(n, _)| n.to_owned())
+            {
+                CandidateAction::SkipCollision {
+                    reason: format!("path already registered as `{existing_name}`"),
+                }
+            } else if claimed_names.contains(&name) {
+                CandidateAction::SkipCollision {
+                    reason: format!(
+                        "name `{name}` already claimed by another candidate in this scan"
+                    ),
+                }
+            } else {
+                claimed_names.insert(name.clone());
+                CandidateAction::Add
+            }
         };
 
         out.push(DiscoverCandidateView {
@@ -293,6 +326,15 @@ pub(crate) fn scan_candidates(
 /// candidate and saves the registry once (atomic write, via
 /// [`ProjectRegistry::save`]).
 ///
+/// Every `Add` candidate has already passed `validate_slug` and every
+/// collision check in [`scan_candidates`], so [`ProjectRegistry::add`]
+/// is not expected to ever fail here. Defensively, though, if it EVER
+/// does (a future invariant this function doesn't know about), that
+/// one candidate is demoted to a skip with the error as its reason and
+/// the batch continues — a surprising failure on one candidate must
+/// never abort the whole run bare (no `save()`, no rendered view, every
+/// sibling candidate silently lost).
+///
 /// # Errors
 ///
 /// Returns an error if the registry cannot be loaded or saved, if a
@@ -308,15 +350,20 @@ pub fn run(
     let dry_run = !confirm;
 
     let mut registry = ProjectRegistry::load().context("failed to load project registry")?;
-    let candidates = scan_candidates(&path, recursive, &registry)
+    let mut candidates = scan_candidates(&path, recursive, &registry)
         .with_context(|| format!("failed to scan `{}` for umbod project roots", path.display()))?;
 
     if confirm {
-        for candidate in &candidates {
+        for candidate in &mut candidates {
             if matches!(candidate.action, CandidateAction::Add) {
-                registry
-                    .add(&candidate.name, candidate.path.clone())
-                    .with_context(|| format!("failed to register `{}`", candidate.name))?;
+                if let Err(err) = registry.add(&candidate.name, candidate.path.clone()) {
+                    // See the defensive note above: demote rather than
+                    // abort so every sibling candidate still gets
+                    // processed and the view still renders.
+                    candidate.action = CandidateAction::SkipCollision {
+                        reason: format!("registration failed unexpectedly: {err}"),
+                    };
+                }
             }
         }
         registry.save().context("failed to save project registry")?;
@@ -522,6 +569,46 @@ mod tests {
         assert!(
             matches!(candidate.action, CandidateAction::SkipCollision { .. }),
             "name collision must be skipped: {candidate:?}"
+        );
+    }
+
+    /// BLOCKER regression guard: a directory whose basename fails
+    /// `validate_slug` must be classified `SkipInvalidName`, not `Add`
+    /// — the whole point being that a batch `--confirm` must never
+    /// abort mid-loop on `ProjectRegistry::add`'s own slug validation.
+    /// A valid sibling directory in the same scan must be unaffected.
+    #[test]
+    fn scan_candidates_skips_invalid_basename_and_still_finds_valid_sibling() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("MyProject/__threads__")).unwrap();
+        std::fs::create_dir_all(root.join("valid-proj/__threads__")).unwrap();
+
+        let registry = ProjectRegistry::default();
+        let candidates = scan_candidates(root, false, &registry).expect("scan");
+
+        let invalid = candidates
+            .iter()
+            .find(|c| c.name == "MyProject")
+            .expect("MyProject must still appear as a candidate, just skipped");
+        assert!(
+            matches!(invalid.action, CandidateAction::SkipInvalidName { .. }),
+            "invalid basename must be SkipInvalidName, not Add: {invalid:?}"
+        );
+        if let CandidateAction::SkipInvalidName { reason } = &invalid.action {
+            assert!(
+                reason.contains("not a valid project name"),
+                "reason must explain the invalid-name skip: {reason:?}"
+            );
+        }
+
+        let valid = candidates
+            .iter()
+            .find(|c| c.name == "valid-proj")
+            .expect("valid-proj must be discovered");
+        assert!(
+            matches!(valid.action, CandidateAction::Add),
+            "the valid sibling must still be queued to Add: {valid:?}"
         );
     }
 }

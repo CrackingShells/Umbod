@@ -305,3 +305,95 @@ fn confirm_is_idempotent_on_a_second_run() {
     let (code2, _out2, err2) = run_umbod(config_dir.path(), &["discover", path, "--confirm"]);
     assert_eq!(code2, 0, "second --confirm run should also exit 0 (idempotent); stderr={err2}");
 }
+
+// ---------------------------------------------------------------------------
+// BLOCKER regression: an invalid-slug basename must not abort the batch
+// ---------------------------------------------------------------------------
+
+/// Fixture mixing a directory whose basename fails `validate_slug`
+/// (`MyInvalidName` — uppercase letters are not in the slug alphabet)
+/// with two ordinary valid directories, all under one root.
+fn build_invalid_name_fixture() -> tempfile::TempDir {
+    let workspace = tempdir().expect("workspace tempdir");
+    let root = workspace.path();
+
+    fs::create_dir_all(root.join("MyInvalidName/__threads__")).expect("mkdir invalid-name project");
+    fs::create_dir_all(root.join("valid-one/__threads__")).expect("mkdir valid-one");
+    fs::create_dir_all(root.join("valid-two/__threads__")).expect("mkdir valid-two");
+
+    workspace
+}
+
+#[test]
+fn dry_run_shows_invalid_basename_as_skip_not_add() {
+    let workspace = build_invalid_name_fixture();
+    let config_dir = tempdir().expect("config dir");
+
+    let (code, stdout, stderr) = run_umbod(
+        config_dir.path(),
+        &["--json", "discover", workspace.path().to_str().unwrap()],
+    );
+    assert_eq!(code, 0, "dry-run discover must still exit 0; stderr={stderr}");
+
+    let parsed: Value = serde_json::from_str(&stdout).expect("valid JSON — the view must render");
+    let candidates = parsed["candidates"].as_array().expect("candidates array");
+
+    let invalid = candidates
+        .iter()
+        .find(|c| c["name"].as_str() == Some("MyInvalidName"))
+        .expect("MyInvalidName must still appear as a candidate, just skipped");
+    assert_eq!(
+        invalid["action"]["kind"].as_str(),
+        Some("skip_invalid_name"),
+        "invalid basename must be skip_invalid_name, not add: {invalid:?}"
+    );
+
+    for valid_name in ["valid-one", "valid-two"] {
+        let valid = candidates
+            .iter()
+            .find(|c| c["name"].as_str() == Some(valid_name))
+            .unwrap_or_else(|| panic!("{valid_name} must be discovered: {candidates:?}"));
+        assert_eq!(
+            valid["action"]["kind"].as_str(),
+            Some("add"),
+            "{valid_name} must still be queued to add: {valid:?}"
+        );
+    }
+}
+
+/// The blocker itself: under `--confirm`, an invalid-basename sibling
+/// must not abort the whole batch — every valid, non-colliding
+/// candidate in the same scan must still be registered, exit 0, and
+/// the view must still render (not a bare `E_INTERNAL`).
+#[test]
+fn confirm_registers_valid_siblings_despite_invalid_basename_present() {
+    let workspace = build_invalid_name_fixture();
+    let config_dir = tempdir().expect("config dir");
+
+    let (code, stdout, stderr) = run_umbod(
+        config_dir.path(),
+        &[
+            "--json",
+            "discover",
+            workspace.path().to_str().unwrap(),
+            "--confirm",
+        ],
+    );
+    assert_eq!(
+        code, 0,
+        "an invalid basename among the candidates must not abort --confirm; stderr={stderr}"
+    );
+
+    // The view must have rendered (not a bare error) — parseable JSON
+    // with the full candidate set, action kinds included.
+    let parsed: Value = serde_json::from_str(&stdout).expect("valid JSON — the view must have rendered");
+    assert_eq!(parsed["dry_run"].as_bool(), Some(false));
+
+    let saved = fs::read_to_string(config_dir.path().join("projects.toml")).expect("read projects.toml");
+    assert!(saved.contains("valid-one"), "valid-one must be registered: {saved:?}");
+    assert!(saved.contains("valid-two"), "valid-two must be registered: {saved:?}");
+    assert!(
+        !saved.contains("MyInvalidName"),
+        "the invalid basename must never reach the registry: {saved:?}"
+    );
+}
