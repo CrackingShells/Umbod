@@ -111,3 +111,19 @@ fn e2e_05_phantom_dirty_gate() {
 fn e2e_06_questions_answer_dismiss() {
     run_scenario("06_questions_answer_dismiss.sh");
 }
+
+/// `umbod project` + `umbod discover` end-to-end, added by the
+/// v0.9.0 Project API campaign: a multi-step session against the same
+/// on-disk `projects.toml` across several fresh `umbod` processes
+/// (preview-vs-`--confirm` agreement, a later mutation observing an
+/// earlier one's persisted state) plus the Project API's defining
+/// seam — a root-consuming command (`status`) reached via
+/// `--project NAME` from a cwd nowhere near the registered root — none
+/// of which the in-process handler tests
+/// (`tests/cmd_project.rs`/`tests/cmd_discover.rs`/
+/// `tests/cmd_root_resolution.rs`) can observe, since each of their
+/// assertions spawns its own single fresh process.
+#[test]
+fn e2e_07_project_discover() {
+    run_scenario("07_project_discover.sh");
+}

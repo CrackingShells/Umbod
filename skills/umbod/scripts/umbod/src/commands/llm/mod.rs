@@ -1,11 +1,12 @@
 //! LLM-facing handler entry points.
 //!
 //! Each public function here is what `src/main.rs::dispatch` calls for
-//! one LLM-facing subcommand. The thin shims resolve the project root
-//! from the current working directory (R01 §"Folder protocol" locks
-//! `umbod` to a cwd-rooted CLI) and delegate to a per-subcommand module
-//! that holds the real logic. Tests bypass this resolver and call each
-//! command's `run_*` entry point with an explicit `project_root`.
+//! one LLM-facing subcommand. The thin shims receive the already-resolved
+//! project root (`--project` / `--directory` / cwd default — see
+//! `main::resolve_project_root`) from `dispatch` and delegate to a
+//! per-subcommand module that holds the real logic. Tests bypass
+//! `dispatch` and call each command's `run_*` entry point with an
+//! explicit `project_root`.
 //!
 //! Every shim accepts a resolved [`OutputMode`] and a [`ColorConfig`]
 //! threaded from `dispatch`; the inner `run_*` functions receive these
@@ -15,8 +16,8 @@ use crate::cli::{CycleOutcome, OutputMode};
 use crate::identity::AuthorOverride;
 use crate::questions::QuestionPriority;
 use crate::ux::color::ColorConfig;
-use anyhow::{Context as _, Result};
-use std::path::PathBuf;
+use anyhow::Result;
+use std::path::Path;
 
 pub mod abort_cycle;
 pub mod ask;
@@ -25,37 +26,21 @@ pub mod diff;
 pub mod finish_cycle;
 pub mod inbox_ack;
 
-/// Resolve the project root from the process cwd.
-///
-/// At the CLI layer this is simply the process's current working
-/// directory — `umbod` is a cwd-rooted tool by design (R01 §"Folder
-/// protocol"). Tests bypass this resolver and call each command's
-/// `run_*` entry point with an explicit `project_root` so they can
-/// operate inside a `tempfile::tempdir()`.
-///
-/// # Errors
-///
-/// Returns [`anyhow::Error`] if [`std::env::current_dir`] fails (e.g.
-/// the cwd was deleted out from under the process).
-fn cwd_project_root() -> Result<PathBuf> {
-    std::env::current_dir().context("failed to read current working directory")
-}
-
 /// `umbod diff <topic> [--from N] [--to N]` shim — see [`diff::run_diff_to`].
 ///
 /// # Errors
 ///
 /// Propagates any error from [`diff::run_diff_to`].
 pub fn diff(
+    root: &Path,
     topic: &str,
     from: Option<u32>,
     to: Option<u32>,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let root = cwd_project_root()?;
     let mut stdout = std::io::stdout();
-    diff::run_diff_to(&root, topic, from, to, mode, color, &mut stdout)
+    diff::run_diff_to(root, topic, from, to, mode, color, &mut stdout)
 }
 
 /// `umbod begin-cycle <topic> [--resume] [--abort-prior] [--author]` shim
@@ -65,6 +50,7 @@ pub fn diff(
 ///
 /// Propagates any error from [`begin_cycle::run_begin_cycle_as`].
 pub fn begin_cycle(
+    root: &Path,
     topic: &str,
     resume: bool,
     abort_prior: bool,
@@ -72,8 +58,7 @@ pub fn begin_cycle(
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let root = cwd_project_root()?;
-    begin_cycle::run_begin_cycle_as(&root, topic, resume, abort_prior, author, mode, color)
+    begin_cycle::run_begin_cycle_as(root, topic, resume, abort_prior, author, mode, color)
 }
 
 /// `umbod finish-cycle <topic> --outcome ... --next-decision ... ...` shim
@@ -91,6 +76,7 @@ pub fn begin_cycle(
 /// Propagates any error from [`finish_cycle::run_and_print_as`].
 #[allow(clippy::too_many_arguments)] // CLI surface mirrors design-plan signature 1:1.
 pub fn finish_cycle(
+    root: &Path,
     topic: &str,
     outcome: CycleOutcome,
     next_decision: &str,
@@ -102,9 +88,8 @@ pub fn finish_cycle(
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let root = cwd_project_root()?;
     finish_cycle::run_and_print_as(
-        &root,
+        root,
         topic,
         outcome,
         next_decision,
@@ -123,9 +108,8 @@ pub fn finish_cycle(
 /// # Errors
 ///
 /// Propagates any error from [`abort_cycle::run_abort_cycle`].
-pub fn abort_cycle(topic: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
-    let root = cwd_project_root()?;
-    abort_cycle::run_and_print(&root, topic, mode, color)
+pub fn abort_cycle(root: &Path, topic: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
+    abort_cycle::run_and_print(root, topic, mode, color)
 }
 
 /// `umbod ask [-t topic] [-i id] [TEXT] [--revise|--withdraw] [--priority ...]`
@@ -142,6 +126,7 @@ pub fn abort_cycle(topic: &str, mode: OutputMode, color: &ColorConfig) -> Result
 /// Propagates any error from [`ask::run_ask`].
 #[allow(clippy::too_many_arguments)] // CLI surface mirrors design-plan signature 1:1.
 pub fn ask(
+    root: &Path,
     topic: Option<&str>,
     id: Option<&str>,
     text: Option<&str>,
@@ -151,7 +136,6 @@ pub fn ask(
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let root = cwd_project_root()?;
     let req = ask::AskRequest {
         topic,
         id,
@@ -160,7 +144,7 @@ pub fn ask(
         withdraw,
         priority,
     };
-    ask::run_ask(req, &root, mode, color)
+    ask::run_ask(req, root, mode, color)
 }
 
 /// `umbod inbox-ack <topic> --items i1,i2,... [--author]` shim — see
@@ -170,12 +154,12 @@ pub fn ask(
 ///
 /// Propagates any error from [`inbox_ack::run_inbox_ack_as`].
 pub fn inbox_ack(
+    root: &Path,
     topic: &str,
     items: &[String],
     author: Option<&AuthorOverride>,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let root = cwd_project_root()?;
-    inbox_ack::run_inbox_ack_as(topic, items, &root, author, mode, color)
+    inbox_ack::run_inbox_ack_as(topic, items, root, author, mode, color)
 }

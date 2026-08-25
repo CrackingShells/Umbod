@@ -26,8 +26,7 @@ use crate::cli::OutputMode;
 use crate::git_ops::assert_head_on_working_branch;
 use crate::ux::color::ColorConfig;
 use crate::ux::render::doc::{Block, Document, Field, Severity};
-use crate::ux::render::human::HumanRenderer;
-use crate::ux::render::llm::LlmRenderer;
+use crate::ux::render::emit_view;
 use crate::validate::{validate_project, ValidationReport, ViolationCode};
 
 // ---------------------------------------------------------------------------
@@ -196,26 +195,7 @@ pub fn run_repair_to_with_mode<W: std::io::Write>(
 
     if dry_run {
         let view = RepairView::from_plan(report, &plan, true);
-        match mode {
-            OutputMode::Json => {
-                writeln!(
-                    out,
-                    "{}",
-                    serde_json::to_string_pretty(&view)
-                        .unwrap_or_else(|_| "{}".to_owned()),
-                )?;
-            }
-            OutputMode::Human => {
-                let doc = view.to_document();
-                let rendered = HumanRenderer::new(color).render(&doc);
-                write!(out, "{rendered}")?;
-            }
-            OutputMode::Llm => {
-                let doc = view.to_document();
-                let rendered = LlmRenderer::new().render(&doc);
-                write!(out, "{rendered}")?;
-            }
-        }
+        emit_view(&view, || view.to_document(), mode, color, out)?;
         return Ok(());
     }
 
@@ -226,26 +206,7 @@ pub fn run_repair_to_with_mode<W: std::io::Write>(
         applied.push(a.clone());
     }
     let view = RepairView::from_plan(report, &applied, false);
-    match mode {
-        OutputMode::Json => {
-            writeln!(
-                out,
-                "{}",
-                serde_json::to_string_pretty(&view)
-                    .unwrap_or_else(|_| "{}".to_owned()),
-            )?;
-        }
-        OutputMode::Human => {
-            let doc = view.to_document();
-            let rendered = HumanRenderer::new(color).render(&doc);
-            write!(out, "{rendered}")?;
-        }
-        OutputMode::Llm => {
-            let doc = view.to_document();
-            let rendered = LlmRenderer::new().render(&doc);
-            write!(out, "{rendered}")?;
-        }
-    }
+    emit_view(&view, || view.to_document(), mode, color, out)?;
     Ok(())
 }
 
@@ -391,6 +352,8 @@ fn apply_repair(action: &RepairAction) -> Result<()> {
 mod tests {
     use super::*;
     use crate::ux::render::doc::RETIRED_GLYPHS;
+    use crate::ux::render::human::HumanRenderer;
+    use crate::ux::render::llm::LlmRenderer;
     use crate::validate::{ValidationReport, Violation};
     use std::path::PathBuf;
 

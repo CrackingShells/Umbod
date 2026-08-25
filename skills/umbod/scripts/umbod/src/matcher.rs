@@ -59,6 +59,34 @@ use regex::Regex;
 use crate::questions::format_q_id;
 use crate::topics::Topic;
 
+/// Topic-slug regex applied by [`validate_slug`].
+///
+/// Matches `^[a-z][a-z0-9_-]*$` — lowercase ASCII letters, digits, `_`,
+/// and `-`, with a leading letter. Mirrors the design plan §"Slug
+/// constraints" so branch names, worktree paths, and ref names share a
+/// single safe alphabet. Promoted from `commands::pi::init` (v0.8.x)
+/// so `config`'s project-name validation shares the exact same
+/// alphabet and error wording as topic slugs.
+pub(crate) const SLUG_PATTERN: &str = r"^[a-z][a-z0-9_-]*$";
+
+/// Validate `slug` against [`SLUG_PATTERN`].
+///
+/// # Errors
+///
+/// Returns [`anyhow::Error`] when `slug` does not match
+/// `^[a-z][a-z0-9_-]*$`.
+pub(crate) fn validate_slug(slug: &str) -> anyhow::Result<()> {
+    let re = Regex::new(SLUG_PATTERN)
+        .expect("SLUG_PATTERN is a compile-time constant; regex compile cannot fail");
+    if !re.is_match(slug) {
+        return Err(anyhow::anyhow!(
+            "invalid topic slug `{slug}`: must match {SLUG_PATTERN} \
+             (lowercase letter, then letters / digits / `_` / `-`)"
+        ));
+    }
+    Ok(())
+}
+
 /// True iff `pattern` contains a glob metacharacter (`*` or `?`).
 fn is_glob(pattern: &str) -> bool {
     pattern.contains('*') || pattern.contains('?')

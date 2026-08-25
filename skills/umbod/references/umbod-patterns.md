@@ -308,6 +308,16 @@ canonical detail see `../scripts/umbod/docs/cli.md`.
 | `umbod repair <slug>` | PI | Repair one topic's STATUS frontmatter. |
 | `umbod log <slug> [--cycle N]` | Shared | Render a cycle's WORKLOG/HANDOFF without filesystem nav. |
 | `umbod search-reports <query>` | Shared | Scan `__reports__/`. |
+| `umbod project [<name>] [--add/--remove/--rename/--reassign] [--confirm]` | PI | CRUD on the cross-project registry (`~/.config/umbod/projects.toml`) so `--project <name>` (see below) can find a project by name instead of a path. Dry-run by default; `--confirm` applies. |
+| `umbod discover <path> [--recursive] [--confirm]` | PI | Batch-scans `path` for candidate project roots (dirs with a `__threads__/`) and registers the non-colliding ones in one shot — the fast way to populate the registry `umbod project` manages. |
+
+Two global flags ride alongside every subcommand and are just as much a
+PI-side convenience: `--directory <path>` targets an explicit project
+root instead of the current directory, and `--project <name>` targets
+one by its registered name (overriding `--directory` when both are
+given). Neither is consulted by `umbod project`/`umbod discover`
+themselves — those two act on the registry, not a project root. See
+`../scripts/umbod/docs/cli.md` §2 and §9 for the full contract.
 
 The asymmetry is load-bearing: the PI steers the topic between cycles
 through these commands and through editing the four PI files (INTENT,

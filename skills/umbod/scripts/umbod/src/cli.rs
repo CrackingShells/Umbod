@@ -15,6 +15,8 @@
 //! `not yet implemented: <subcommand>` and exits 0. Business logic lands in
 //! later leaf tasks.
 
+use std::path::PathBuf;
+
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 
@@ -73,6 +75,14 @@ const UMBOD_VERSION: &str = env!("UMBOD_VERSION");
 ///   (back-compat alias for `--format json`).
 /// - `--format`: selects the output mode (`human` / `json` / `llm`);
 ///   defaults to `human`. `--json` wins when both are present.
+/// - `--directory`: root directory to operate on (default `.`).
+/// - `--project`: named project from the cross-project registry
+///   (`~/.config/umbod/projects.toml`); when given, it overrides
+///   `--directory`. Both flags are resolved once, in
+///   `main::dispatch`, via `main::resolve_project_root` — for every
+///   subcommand except `project` and `discover`, which act on the
+///   registry itself rather than a project root and never resolve
+///   either flag.
 #[derive(Debug, Parser)]
 #[command(
     name = "umbod",
@@ -103,6 +113,24 @@ pub struct Cli {
     /// takes precedence when both flags are present.
     #[arg(long, global = true, value_enum, default_value = "human")]
     pub format: OutputFormat,
+
+    /// Root directory to operate on (default: `.`).
+    ///
+    /// Overridden by `--project` when both are supplied. Resolved once
+    /// in `main::dispatch` via `main::resolve_project_root` for every
+    /// subcommand except `project` and `discover` (see [`Command::Project`]
+    /// / [`Command::Discover`]), which never consult this flag.
+    #[arg(long, global = true)]
+    pub directory: Option<PathBuf>,
+
+    /// Named project from the cross-project registry
+    /// (`~/.config/umbod/projects.toml`). Overrides `--directory` when
+    /// both are supplied. Resolved once in `main::dispatch` via
+    /// `main::resolve_project_root` for every subcommand except
+    /// `project` and `discover` (see [`Command::Project`] /
+    /// [`Command::Discover`]), which never consult this flag.
+    #[arg(long, global = true)]
+    pub project: Option<String>,
 
     #[command(subcommand)]
     pub command: Command,
@@ -701,6 +729,66 @@ pub enum Command {
         /// Override the commit author as "Name <email>" (default: git umbod.agent.*).
         #[arg(long)]
         author: Option<String>,
+    },
+
+    // ----- Projects (config/meta) -----
+    /// Manage the cross-project registry (`~/.config/umbod/projects.toml`).
+    ///
+    /// Exactly one mode applies per invocation: the default (list every
+    /// registered project when `NAME` is absent, or show one project's
+    /// detail when `NAME` is given), `--add PATH` (register `NAME` at
+    /// `PATH`), `--remove` (drop `NAME`), `--rename NEW` (rename `NAME`
+    /// to `NEW`), or `--reassign PATH` (repoint `NAME` at a new `PATH`).
+    /// `--confirm` acknowledges mutating modes that need it.
+    #[command(
+        next_help_heading = "Projects",
+        about = "[Shared] Manage the cross-project registry",
+        long_about = "Manage the cross-project registry (~/.config/umbod/projects.toml).\n\
+                      \n\
+                      Exactly one mode applies per invocation:\n  \
+                      - (default) list every registered project (NAME absent) or show one \
+                      project's detail (NAME given)\n  \
+                      - --add PATH       register NAME at PATH\n  \
+                      - --remove         drop NAME from the registry\n  \
+                      - --rename NEW     rename NAME to NEW\n  \
+                      - --reassign PATH  repoint NAME at a new PATH\n\
+                      \n\
+                      --confirm acknowledges mutating modes that need it."
+    )]
+    Project {
+        /// Project name. Omit to list every registered project.
+        name: Option<String>,
+        /// Register `name` at this path.
+        #[arg(long, group = "project_mode")]
+        add: Option<PathBuf>,
+        /// Remove `name` from the registry.
+        #[arg(long, group = "project_mode")]
+        remove: bool,
+        /// Rename `name` to this new name.
+        #[arg(long, group = "project_mode")]
+        rename: Option<String>,
+        /// Repoint `name` at this new path.
+        #[arg(long, group = "project_mode")]
+        reassign: Option<PathBuf>,
+        /// Acknowledgement gate for mutating modes that need it.
+        #[arg(long)]
+        confirm: bool,
+    },
+
+    /// Discover candidate umbod project roots under `PATH`.
+    #[command(
+        next_help_heading = "Projects",
+        about = "[Shared] Discover candidate project roots"
+    )]
+    Discover {
+        /// Root path to search under.
+        path: PathBuf,
+        /// Search subdirectories recursively.
+        #[arg(long)]
+        recursive: bool,
+        /// Acknowledgement gate for any mutating follow-up.
+        #[arg(long)]
+        confirm: bool,
     },
 }
 

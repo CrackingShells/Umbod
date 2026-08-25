@@ -8,7 +8,7 @@ branching/tag conventions see `../../../references/git-discipline.md`; for the o
 that drives `finish-cycle` see `../../../references/honesty-contract.md`; for the verifier
 sub-agent referenced under `finish-cycle` see `../../../references/verifier-mandate.md`.
 
-The surface is grouped into five audience buckets, visible in `umbod --help`
+The surface is grouped into six audience buckets, visible in `umbod --help`
 via clap `next_help_heading`:
 
 - **PI lifecycle** — topic creation, pause/resume, close/reopen, priority
@@ -19,11 +19,15 @@ via clap `next_help_heading`:
 - **LLM cycle** — `next` (selection, §5) → diff → begin-cycle →
   finish-cycle → abort-cycle
 - **LLM signaling** — ask, inbox-ack
+- **Projects** — `project` (cross-project registry CRUD) and `discover`
+  (batch-register scan results into that same registry); these two act on
+  `~/.config/umbod/projects.toml`, not on any single project's
+  `__threads__/`, so neither consults `--directory`/`--project` (§2, §9)
 
-**Shared** is a tag, not a sixth bucket. Several commands are intended to be
+**Shared** is a tag, not a seventh bucket. Several commands are intended to be
 useful from either side (`validate`, `log`, `search-reports`, `questions`,
-`status`, `show`); each is listed under its primary clap heading and
-marked `Shared` in the quick-reference table below.
+`status`, `show`, `project`, `discover`); each is listed under its primary
+clap heading and marked `Shared` in the quick-reference table below.
 
 ## PI working branch (`umbod.pi.branch`)
 
@@ -55,10 +59,11 @@ per-repo pattern for agent identity. The setting governs:
 - 7. LLM cycle (`diff`, `begin-cycle`, `finish-cycle`, `abort-cycle`) —
   preceded by `next` (§5), the selection step
 - 8. LLM signaling (`ask`, `inbox-ack`)
+- 9. Projects (`project`, `discover`)
 
 ## 1. Quick reference
 
-Twenty-four commands. The audience tag is the *primary* caller; commands
+Twenty-six commands. The audience tag is the *primary* caller; commands
 tagged Shared are intended to be useful to both.
 
 | Command | Audience | Purpose |
@@ -87,10 +92,12 @@ tagged Shared are intended to be useful to both.
 | `abort-cycle` | LLM | Discard a partially-written cycle dir before tagging. |
 | `ask` | LLM | Create, revise, or withdraw a `QUESTIONS.md` entry (auto-incremented Q-NNN on create). |
 | `inbox-ack` | LLM | Acknowledge consumed INBOX items; CLI clears them atomically. |
+| `project` | Shared | Manage the cross-project registry (`~/.config/umbod/projects.toml`): list, show, add, remove, rename, reassign. |
+| `discover` | Shared | Scan a directory for candidate project roots and batch-register them into the registry. |
 
 ## 2. Global flags
 
-The top-level `Cli` parser carries two global flags that apply to every
+The top-level `Cli` parser carries global flags that apply to every
 subcommand:
 
 - `--no-color` — disable ANSI color even when the terminal supports it.
@@ -99,6 +106,25 @@ subcommand:
 - `--json` — switch the read commands' formatted summaries to
   machine-readable JSON. Mutating commands also emit a JSON envelope when
   this is set, but the success/failure shape is the same regardless.
+- `--format <human|json|llm>` — select the output mode explicitly.
+  `--json` is a back-compat alias for `--format json` and wins when both
+  are given; `human` is the default.
+- `--directory <path>` — root directory to operate on. Defaults to `.`
+  (the current working directory) when omitted, matching every
+  pre-Project-API invocation byte-for-byte. A relative `path` is joined
+  onto the current working directory; an absolute `path` is used as-is.
+  Overridden by `--project` when both are given. Resolved exactly once
+  per invocation, for every subcommand **except** `umbod project` and
+  `umbod discover` (§9) — those two act on the cross-project registry
+  itself, under `~/.config/umbod`, not on a project root, and never
+  consult this flag at all.
+- `--project <name>` — operate on a project registered under `name` in
+  the cross-project registry (`~/.config/umbod/projects.toml`; see §9's
+  `umbod project`) instead of the current directory. Looks up `name`'s
+  registered path and uses it as the root; overrides `--directory` when
+  both are given. An unknown `name` errors, listing every currently
+  registered name (`E_NOTFOUND`, exit 4). Like `--directory`, this is
+  never consulted by `umbod project` / `umbod discover` (§9).
 - `--version` — print the binary version and exit (clap built-in,
   propagated to subcommands).
 - `--help` / `-h` — print the audience-grouped help.
@@ -1779,6 +1805,201 @@ argv slot.
 
 **See also**: `../../../references/folder-spec.md` §7 (INBOX two-phase ack model),
 `../../../references/cycle-protocol.md` §5 (decide step).
+
+---
+
+## 9. Projects
+
+Both commands here act on the **cross-project registry**
+(`~/.config/umbod/projects.toml`), never on a single project's
+`__threads__/`. Neither consults `--directory`/`--project` (§2) — they
+are how those two flags' `--project NAME` lookup gets populated in the
+first place. Resolution order for the registry's own location: 1.
+`$UMBOD_CONFIG_DIR` (test/CI escape hatch, taken verbatim), 2.
+`$XDG_CONFIG_HOME/umbod`, 3. `<home>/.config/umbod` — the XDG default,
+used even on macOS (deliberately **not** `~/Library/Application
+Support`). A missing `projects.toml` is not an error: both commands
+treat it as an empty registry.
+
+### `umbod project` — manage the cross-project registry
+
+**Audience**: Shared
+
+**Synopsis**: `umbod project [<name>] [--add <path> | --remove | --rename <new-name> | --reassign <path>] [--confirm]`
+
+**Behavior**: Exactly one mode applies per invocation:
+
+- (default, `NAME` absent) list every registered project — name and
+  registered path, sorted by name.
+- (default, `NAME` given, no mutating flag) show that one project's
+  registered path.
+- `--add <path>`: register `NAME` at `path`.
+- `--remove`: unregister `NAME`.
+- `--rename <new-name>`: rename `NAME` to `new-name`, leaving its
+  registered path unchanged.
+- `--reassign <path>`: repoint `NAME` at a new `path`, leaving its name
+  unchanged.
+
+Every mutating mode is **dry-run by default**: it computes the effect
+against a scratch copy of the loaded registry via the exact same code
+path the applied mutation uses, and prints what it *would* do (`would
+add` / `would remove` / `would rename` / `would reassign`, warn
+severity) without writing anything to disk. Passing `--confirm`
+persists that same effect (`added` / `removed` / `renamed` /
+`reassigned`, ok severity) via one atomic write. Because the preview and
+the confirmed apply share one code path, they always agree: either both
+succeed with the identical (already-absolutized) path, or both fail
+with the identical error.
+
+`NAME` (and `--rename`'s new name) must match the topic-slug alphabet
+(`^[a-z][a-z0-9_-]*$`) — checked before the registry is even loaded, so
+a malformed name always yields a clean `E_ARGUMENT`, never a registry
+error. A relative `--add`/`--reassign` `<path>` is absolutized against
+the current working directory at the time of the call (never
+canonicalized — the target need not exist yet, or ever again).
+
+**Flags**:
+- `--add <path>`: register `NAME` at `path`.
+- `--remove`: unregister `NAME`.
+- `--rename <new-name>`: rename `NAME` to `new-name`.
+- `--reassign <path>`: repoint `NAME` at `path`.
+- `--confirm`: acknowledgement gate — without it, every mutating mode
+  only previews its effect.
+
+**Exit codes**:
+- 0: list/show rendered, or preview/mutation applied.
+- 3 (`E_CONFLICT`): `--add`/`--rename` targeted a name that already
+  exists in the registry.
+- 4 (`E_NOTFOUND`): `--remove`/`--rename`/`--reassign` named a project
+  that is not registered, or bare `NAME` (show) is not registered.
+  The message lists every currently registered name.
+- 8 (`E_ARGUMENT`): a mutating flag was given without `NAME`, or
+  `NAME`/the new name failed the slug alphabet.
+
+**Examples**:
+
+    $ umbod project
+    umbod project
+    info: 0 registered project(s)
+    no registered projects
+
+    $ umbod project demo-project --add registered-projects/demo-project
+    umbod project
+    warn: would add `demo-project` → `registered-projects/demo-project`
+      name: demo-project
+      path: registered-projects/demo-project
+
+    $ umbod project demo-project --add registered-projects/demo-project --confirm
+    umbod project
+    ok: added `demo-project` → `registered-projects/demo-project`
+      name: demo-project
+      path: registered-projects/demo-project
+
+    $ umbod project
+    umbod project
+    info: 1 registered project(s)
+    name          path
+    demo-project  registered-projects/demo-project
+
+    $ umbod project demo-project
+    umbod project
+    info: project `demo-project`
+      name: demo-project
+      path: registered-projects/demo-project
+
+    $ umbod project demo-project --reassign registered-projects/demo-project-moved --confirm
+    umbod project
+    ok: reassigned `demo-project` → `registered-projects/demo-project-moved`
+      name: demo-project
+      path: registered-projects/demo-project-moved
+
+    $ umbod project demo-project --remove --confirm
+    umbod project
+    ok: removed `demo-project`
+      name: demo-project
+      path: registered-projects/demo-project-moved
+
+**See also**: `umbod discover` (batch-populates this same registry).
+
+### `umbod discover` — discover candidate project roots
+
+**Audience**: Shared
+
+**Synopsis**: `umbod discover <path> [--recursive] [--confirm]`
+
+**Behavior**: Scans `path` for candidate umbod project roots —
+directories containing a `__threads__/` subdirectory (the same cheap
+check `umbod init` establishes; deliberately not a full schema
+validation, so one malformed `STATUS.md` elsewhere in the scan can never
+abort it) — and previews registering each one into the cross-project
+registry `umbod project` (above) manages. Without `--recursive`, only
+`path` itself and its immediate child directories are examined; with
+`--recursive`, the whole subtree is walked, skipping dot-prefixed
+directories and never descending into a directory literally named
+`__threads__` (so a project's own topic dirs can never surface as a
+separate, spurious candidate).
+
+A candidate is skipped, with a reason, instead of queued for
+registration when: its auto-derived name (its directory's basename)
+fails the slug alphabet (checked first, since a bad name would make
+registration itself fail); that name is already registered; its
+absolute path is already registered under a different name; or an
+earlier candidate in the *same* scan already claimed that name (two
+discovered directories sharing a basename).
+
+Dry-run by default (prints the candidate table with each one's
+would-be action, none applied). `--confirm` registers every
+non-collision candidate in one batch and saves the registry once; a
+candidate that unexpectedly fails registration is demoted to a skip
+(with the error as its reason) rather than aborting the whole batch, so
+every sibling candidate is still processed.
+
+**Flags**:
+- `--recursive`: walk the whole subtree under `path`, not just its
+  immediate children.
+- `--confirm`: register every non-collision candidate (without it, only
+  previews).
+
+**Exit codes**:
+- 0: scan (and, with `--confirm`, registration) completed.
+- 15 (`E_INTERNAL`): `path` does not exist or is not a directory.
+  **Note**: this check currently raises a bare `anyhow` error rather
+  than a typed `UmbodError`, so it falls through to the generic
+  internal-error code instead of something more specific like
+  `E_ARGUMENT`/`E_NOTFOUND` — a real inconsistency, reported here rather
+  than silently patched (out of scope for a docs-only leaf); see the
+  `E_ARGUMENT`/`E_NOTFOUND` precedent every other path-shaped argument in
+  this document follows.
+
+**Examples**:
+
+    $ umbod discover scan-root
+    umbod discover (dry run — pass --confirm to register)
+    candidates
+    name                path                          action
+    demo-project-alpha  scan-root/demo-project-alpha  add (preview)
+
+    (1 to add, 0 skipped — dry run)
+
+    $ umbod discover scan-root --recursive
+    umbod discover (dry run — pass --confirm to register)
+    candidates
+    name                path                                action
+    demo-project-alpha  scan-root/demo-project-alpha        add (preview)
+    demo-project-beta   scan-root/nested/demo-project-beta  add (preview)
+
+    (2 to add, 0 skipped — dry run)
+
+    $ umbod discover scan-root --recursive --confirm
+    umbod discover
+    candidates
+    name                path                                action
+    demo-project-alpha  scan-root/demo-project-alpha        added
+    demo-project-beta   scan-root/nested/demo-project-beta  added
+
+    (2 added, 0 skipped)
+
+**See also**: `umbod project` (the registry this command populates).
 
 ---
 

@@ -413,6 +413,17 @@ Explicit non-overlap rules:
 This boundary keeps the thread directory bounded (one thread = O(cycles)
 small files) and keeps project content authoritative in one place.
 
+A project root, in this sense, is just "wherever `__threads__/` lives" —
+`umbod` otherwise defaults to the current directory. The PI can name a
+project root once via `umbod project <name> --add <path> --confirm`
+(registered in `~/.config/umbod/projects.toml`) and thereafter address
+it from anywhere with `--project <name>`, or point at a path directly
+with `--directory <path>` without registering it at all. `umbod
+discover <path> [--recursive]` batch-finds and registers every
+`__threads__/`-bearing directory under `path` in one pass. This is
+PI-side bookkeeping, orthogonal to the thread/roadmap/report boundary
+above — see `../scripts/umbod/docs/cli.md` §2 and §9.
+
 ## See also
 
 - `cycle-protocol.md` — next → read manifest → diff → begin-cycle →
