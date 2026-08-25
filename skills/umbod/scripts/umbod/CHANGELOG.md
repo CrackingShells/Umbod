@@ -3,6 +3,39 @@
 All notable changes to the `umbod` skill are documented here.
 Only commits that touch `skills/umbod/` (the crate source and skill docs) are included.
 
+## [0.9.0] - 2026-08-25
+
+### Bug Fixes
+
+- *(umbod-config)* Treat empty UMBOD_CONFIG_DIR/XDG_CONFIG_HOME as unset
+- *(umbod-project)* Make dry-run preview agree with --confirm on failure
+- *(umbod-discover)* Skip invalid-slug basenames instead of aborting the batch
+- *(umbod-discover)* Align scan semantics and require a real path
+- *(umbod-cli)* Skip root resolution for project/discover, absolutize --project
+- *(umbod-cli)* Isolate UMBOD_CONFIG_DIR in root-resolution skip test
+
+### Features
+
+- *(umbod-config)* Add toml/dirs deps and shared fs_util::write_atomic
+- *(umbod-config)* Add config dir resolution and projects.toml load/save
+- *(umbod-config)* Add ProjectRegistry CRUD with name validation
+- *(umbod-cli)* Add global --directory/--project args
+- *(umbod-cli)* Add project and discover command variants
+- *(umbod-cli)* Wire project/discover peer modules and dispatch stubs
+- *(umbod-project)* Add ProjectView and to_document rendering
+- *(umbod-project)* Implement project CRUD run with --confirm preview/apply
+- *(umbod-discover)* Scan for projects and model DiscoverView
+- *(umbod-discover)* Implement discover run with --confirm batch register
+- *(umbod-cli)* Add resolve_project_root from --project/--directory
+
+### Refactor
+
+- *(umbod-render)* Add emit_view view→mode→writer dispatch helper
+- *(umbod-render)* Route repair output through emit_view
+- *(umbod-render)* Route validate output through emit_view
+- *(umbod-config)* Promote SLUG_PATTERN/validate_slug to matcher
+- *(umbod-discover)* Add THREADS_DIR const and is_umbod_project predicate
+- *(umbod-cli)* Thread resolved project root through all commands
 ## [0.8.2] - 2026-08-24
 
 ### Refactor
