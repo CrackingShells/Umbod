@@ -52,6 +52,23 @@ fn registry_path(config_dir: &Path) -> std::path::PathBuf {
     config_dir.join("projects.toml")
 }
 
+/// Like [`run_umbod`], but also sets the child's working directory —
+/// needed only by the relative-path absolutization test below, where
+/// the resolved absolute path depends on `cwd` at the time `umbod`
+/// absolutizes a relative `--add`/`--reassign` path argument.
+fn run_umbod_with_cwd(cwd: &Path, config_dir: &Path, args: &[&str]) -> (i32, String, String) {
+    let output = Command::new(common::umbod_bin())
+        .args(args)
+        .current_dir(cwd)
+        .env("UMBOD_CONFIG_DIR", config_dir)
+        .output()
+        .expect("failed to spawn umbod binary; run `cargo build` first");
+    let code = output.status.code().unwrap_or(-1);
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    (code, stdout, stderr)
+}
+
 // ---------------------------------------------------------------------------
 // Step 3 — CRUD, --confirm preview/apply, name validation, JSON
 // ---------------------------------------------------------------------------
@@ -350,5 +367,215 @@ fn preview_and_applied_add_differ_only_in_verb_tense() {
         normalized_dry, normalized_applied,
         "preview and applied output must differ only in verb tense:\n\
          dry-run: {dry_stdout:?}\napplied: {applied_stdout:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Blocker fix — dry-run must agree with --confirm on precondition failure
+// ---------------------------------------------------------------------------
+//
+// Each test below drives the SAME failing mutation twice against a fresh
+// registry in the same starting state: once without `--confirm` (preview)
+// and once with it (apply). Before the fix, the preview leg built its
+// `ProjectView` straight from the CLI args without checking the registry,
+// so it reported success (exit 0, "would ...") for an op that `--confirm`
+// would then reject. The fix makes the preview run the identical
+// `ProjectRegistry` method (against a scratch clone) that apply uses, so
+// the two legs must now fail with byte-identical stderr and the same exit
+// code.
+
+#[test]
+fn dry_run_duplicate_add_fails_identically_to_confirmed() {
+    let config_dir = tempdir().unwrap();
+    let first_path = tempdir().unwrap();
+    let other_path = tempdir().unwrap();
+
+    let (code, _out, stderr) = run_umbod(
+        config_dir.path(),
+        &["project", "foo", "--add", first_path.path().to_str().unwrap(), "--confirm"],
+    );
+    assert_eq!(code, 0, "first add must succeed; stderr={stderr}");
+
+    let (dry_code, _out, dry_stderr) = run_umbod(
+        config_dir.path(),
+        &["project", "foo", "--add", other_path.path().to_str().unwrap()],
+    );
+    let (confirm_code, _out, confirm_stderr) = run_umbod(
+        config_dir.path(),
+        &["project", "foo", "--add", other_path.path().to_str().unwrap(), "--confirm"],
+    );
+
+    assert_ne!(
+        dry_code, 0,
+        "dry-run duplicate add must be rejected, not preview happily; stderr={dry_stderr}"
+    );
+    assert_eq!(
+        dry_code, confirm_code,
+        "dry-run and --confirm must exit identically for the same failing add"
+    );
+    assert_eq!(
+        dry_stderr, confirm_stderr,
+        "dry-run and --confirm must report the identical error for the same failing add"
+    );
+    assert!(dry_stderr.contains("already exists"), "unexpected error: {dry_stderr}");
+}
+
+#[test]
+fn dry_run_rename_onto_existing_name_fails_identically_to_confirmed() {
+    let config_dir = tempdir().unwrap();
+    let alpha_path = tempdir().unwrap();
+    let beta_path = tempdir().unwrap();
+
+    let (code, _out, stderr) = run_umbod(
+        config_dir.path(),
+        &["project", "alpha", "--add", alpha_path.path().to_str().unwrap(), "--confirm"],
+    );
+    assert_eq!(code, 0, "add alpha must succeed; stderr={stderr}");
+    let (code, _out, stderr) = run_umbod(
+        config_dir.path(),
+        &["project", "beta", "--add", beta_path.path().to_str().unwrap(), "--confirm"],
+    );
+    assert_eq!(code, 0, "add beta must succeed; stderr={stderr}");
+
+    let (dry_code, _out, dry_stderr) =
+        run_umbod(config_dir.path(), &["project", "alpha", "--rename", "beta"]);
+    let (confirm_code, _out, confirm_stderr) = run_umbod(
+        config_dir.path(),
+        &["project", "alpha", "--rename", "beta", "--confirm"],
+    );
+
+    assert_ne!(
+        dry_code, 0,
+        "dry-run rename onto an existing name must be rejected; stderr={dry_stderr}"
+    );
+    assert_eq!(
+        dry_code, confirm_code,
+        "dry-run and --confirm must exit identically for the same failing rename"
+    );
+    assert_eq!(
+        dry_stderr, confirm_stderr,
+        "dry-run and --confirm must report the identical error for the same failing rename"
+    );
+    assert!(dry_stderr.contains("already exists"), "unexpected error: {dry_stderr}");
+}
+
+#[test]
+fn dry_run_remove_of_missing_name_fails_identically_to_confirmed() {
+    let config_dir = tempdir().unwrap();
+
+    let (dry_code, _out, dry_stderr) =
+        run_umbod(config_dir.path(), &["project", "ghost", "--remove"]);
+    let (confirm_code, _out, confirm_stderr) =
+        run_umbod(config_dir.path(), &["project", "ghost", "--remove", "--confirm"]);
+
+    assert_ne!(
+        dry_code, 0,
+        "dry-run remove of a missing name must be rejected; stderr={dry_stderr}"
+    );
+    assert_eq!(
+        dry_code, confirm_code,
+        "dry-run and --confirm must exit identically for the same missing-name remove"
+    );
+    assert_eq!(
+        dry_stderr, confirm_stderr,
+        "dry-run and --confirm must report the identical error for the same missing-name remove"
+    );
+    assert!(dry_stderr.contains("no project named"), "unexpected error: {dry_stderr}");
+}
+
+#[test]
+fn dry_run_rename_of_missing_old_name_fails_identically_to_confirmed() {
+    let config_dir = tempdir().unwrap();
+
+    let (dry_code, _out, dry_stderr) =
+        run_umbod(config_dir.path(), &["project", "ghost", "--rename", "whatever"]);
+    let (confirm_code, _out, confirm_stderr) = run_umbod(
+        config_dir.path(),
+        &["project", "ghost", "--rename", "whatever", "--confirm"],
+    );
+
+    assert_ne!(
+        dry_code, 0,
+        "dry-run rename of a missing old name must be rejected; stderr={dry_stderr}"
+    );
+    assert_eq!(
+        dry_code, confirm_code,
+        "dry-run and --confirm must exit identically for the same missing-name rename"
+    );
+    assert_eq!(
+        dry_stderr, confirm_stderr,
+        "dry-run and --confirm must report the identical error for the same missing-name rename"
+    );
+    assert!(dry_stderr.contains("no project named"), "unexpected error: {dry_stderr}");
+}
+
+#[test]
+fn dry_run_reassign_of_missing_name_fails_identically_to_confirmed() {
+    let config_dir = tempdir().unwrap();
+    let new_path = tempdir().unwrap();
+
+    let (dry_code, _out, dry_stderr) = run_umbod(
+        config_dir.path(),
+        &["project", "ghost", "--reassign", new_path.path().to_str().unwrap()],
+    );
+    let (confirm_code, _out, confirm_stderr) = run_umbod(
+        config_dir.path(),
+        &["project", "ghost", "--reassign", new_path.path().to_str().unwrap(), "--confirm"],
+    );
+
+    assert_ne!(
+        dry_code, 0,
+        "dry-run reassign of a missing name must be rejected; stderr={dry_stderr}"
+    );
+    assert_eq!(
+        dry_code, confirm_code,
+        "dry-run and --confirm must exit identically for the same missing-name reassign"
+    );
+    assert_eq!(
+        dry_stderr, confirm_stderr,
+        "dry-run and --confirm must report the identical error for the same missing-name reassign"
+    );
+    assert!(dry_stderr.contains("no project named"), "unexpected error: {dry_stderr}");
+}
+
+// ---------------------------------------------------------------------------
+// Should-fix #1 — preview must show the absolutized path, not the raw arg
+// ---------------------------------------------------------------------------
+
+#[test]
+fn preview_of_relative_path_shows_absolutized_path_matching_confirmed() {
+    let config_dir = tempdir().unwrap();
+    let workdir = tempdir().unwrap();
+    let relative = "sub/proj";
+
+    let (code, dry_stdout, stderr) = run_umbod_with_cwd(
+        workdir.path(),
+        config_dir.path(),
+        &["project", "relproj", "--add", relative],
+    );
+    assert_eq!(code, 0, "dry-run add with relative path must succeed; stderr={stderr}");
+    assert!(
+        !dry_stdout.contains("`sub/proj`"),
+        "preview must show the absolutized path, not the raw relative arg verbatim; got: {dry_stdout}"
+    );
+
+    let (code, applied_stdout, stderr) = run_umbod_with_cwd(
+        workdir.path(),
+        config_dir.path(),
+        &["project", "relproj", "--add", relative, "--confirm"],
+    );
+    assert_eq!(code, 0, "confirmed add with relative path must succeed; stderr={stderr}");
+
+    // Same normalization as `preview_and_applied_add_differ_only_in_verb_tense`:
+    // once the verb/severity words are stripped, the remaining text --
+    // including the absolutized path -- must be byte-identical between the
+    // preview and the applied run. If the preview had echoed the raw
+    // relative arg instead of the absolutized path, this would fail.
+    let normalized_dry = dry_stdout.replace("would add", "<VERB>").replace("warn:", "<SEV>:");
+    let normalized_applied = applied_stdout.replace("added", "<VERB>").replace("ok:", "<SEV>:");
+    assert_eq!(
+        normalized_dry, normalized_applied,
+        "preview (relative path) and applied output must differ only in verb tense, \
+         with an identical absolutized path in both:\ndry-run: {dry_stdout:?}\napplied: {applied_stdout:?}"
     );
 }
