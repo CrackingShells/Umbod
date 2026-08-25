@@ -29,7 +29,7 @@ Operate umbod on any registered project by name or arbitrary path without `cd`, 
 graph TD
     config_registry[Config + Registry Foundation]:::done
     render_dispatch[Render-Dispatch Consolidation]:::done
-    surface[CLI Surface + Handlers]:::inprogress
+    surface[CLI Surface + Handlers]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -42,7 +42,7 @@ graph TD
 |:-----|:-----|:-------|
 | `config_registry.md` | 📄 Leaf Task | ✅ Done |
 | `render_dispatch.md` | 📄 Leaf Task | ✅ Done |
-| `surface/` | 📁 Directory | 🔄 In Progress |
+| `surface/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

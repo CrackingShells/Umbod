@@ -19,7 +19,7 @@ Add the CLI surface and handlers for the project API on top of the config-regist
 ```mermaid
 graph TD
     cli_surface[CLI Surface (cli.rs single owner)]:::done
-    handlers[Command Handlers]:::inprogress
+    handlers[Command Handlers]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -31,7 +31,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `cli_surface.md` | 📄 Leaf Task | ✅ Done |
-| `handlers/` | 📁 Directory | 🔄 In Progress |
+| `handlers/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

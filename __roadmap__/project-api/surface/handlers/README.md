@@ -20,7 +20,7 @@ graph TD
     root_resolution[Root Resolution (global args + threading)]:::done
     project_command[umbod project (registry CRUD)]:::done
     discover_command[umbod discover (filesystem scan)]:::done
-    integration[Integration (e2e + docs)]:::inprogress
+    integration[Integration (e2e + docs)]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -34,7 +34,7 @@ graph TD
 | `root_resolution.md` | 📄 Leaf Task | ✅ Done |
 | `project_command.md` | 📄 Leaf Task | ✅ Done |
 | `discover_command.md` | 📄 Leaf Task | ✅ Done |
-| `integration/` | 📁 Directory | 🔄 In Progress |
+| `integration/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
