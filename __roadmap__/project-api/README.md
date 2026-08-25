@@ -27,8 +27,8 @@ Operate umbod on any registered project by name or arbitrary path without `cd`, 
 ## Status
 ```mermaid
 graph TD
-    config_registry[Config + Registry Foundation]:::planned
-    render_dispatch[Render-Dispatch Consolidation]:::planned
+    config_registry[Config + Registry Foundation]:::inprogress
+    render_dispatch[Render-Dispatch Consolidation]:::inprogress
     surface[CLI Surface + Handlers]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -40,8 +40,8 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `config_registry.md` | 📄 Leaf Task | ⬜ Planned |
-| `render_dispatch.md` | 📄 Leaf Task | ⬜ Planned |
+| `config_registry.md` | 📄 Leaf Task | 🔄 In Progress |
+| `render_dispatch.md` | 📄 Leaf Task | 🔄 In Progress |
 | `surface/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
