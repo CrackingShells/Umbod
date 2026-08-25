@@ -16,6 +16,11 @@ pub mod state;
 #[path = "fs_util.rs"]
 pub mod fs_util;
 
+/// Cross-project registry (`~/.config/umbod/projects.toml`): config-dir
+/// resolution and typed load/save. See `src/config.rs`.
+#[path = "config.rs"]
+pub mod config;
+
 #[path = "topics.rs"]
 pub mod topics;
 

@@ -42,6 +42,13 @@ mod state;
 // broader call-site adoption.
 #[allow(dead_code)]
 mod fs_util;
+// Cross-project registry (`~/.config/umbod/projects.toml`). Exposed
+// via `lib.rs` and exercised by its own unit tests; the binary's
+// dispatch table does not yet route a `umbod project` subcommand to
+// it. `dead_code` suppression mirrors the other shared modules
+// pending that wiring (out of scope for this leaf).
+#[allow(dead_code)]
+mod config;
 // `topics` and `questions` are exercised via `lib.rs` and integration
 // tests, and directly by several command handlers (`ask`, `status`,
 // `next`, `inbox-ack`, and others). `dead_code` suppression is kept
