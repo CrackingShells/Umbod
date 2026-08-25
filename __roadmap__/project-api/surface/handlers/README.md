@@ -17,9 +17,9 @@ Implement the three project-API handlers on the compiling cli_surface skeleton, 
 ## Status
 ```mermaid
 graph TD
-    root_resolution[Root Resolution (global args + threading)]:::planned
-    project_command[umbod project (registry CRUD)]:::planned
-    discover_command[umbod discover (filesystem scan)]:::planned
+    root_resolution[Root Resolution (global args + threading)]:::inprogress
+    project_command[umbod project (registry CRUD)]:::inprogress
+    discover_command[umbod discover (filesystem scan)]:::inprogress
     integration[Integration (e2e + docs)]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -31,9 +31,9 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `root_resolution.md` | 📄 Leaf Task | ⬜ Planned |
-| `project_command.md` | 📄 Leaf Task | ⬜ Planned |
-| `discover_command.md` | 📄 Leaf Task | ⬜ Planned |
+| `root_resolution.md` | 📄 Leaf Task | 🔄 In Progress |
+| `project_command.md` | 📄 Leaf Task | 🔄 In Progress |
+| `discover_command.md` | 📄 Leaf Task | 🔄 In Progress |
 | `integration/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
