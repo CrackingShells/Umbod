@@ -225,10 +225,13 @@ fn project_and_discover_arms_never_run_root_resolution() {
     // "happening not to fail here": if `dispatch` still called
     // `resolve_project_root` unconditionally before the match (the
     // regression this test guards), either invocation would fail with
-    // `E_NOTFOUND` ("no project named ...") before the stub handler
-    // ever ran, since no `UMBOD_CONFIG_DIR` is set and the name is not
-    // registered anywhere.
+    // `E_NOTFOUND` ("no project named ...") before the handler ever ran,
+    // since `nonexistent` is not registered in the (empty) isolated
+    // registry. `UMBOD_CONFIG_DIR` is pointed at a throwaway tempdir so
+    // the `project ... --add --confirm` side effect writes there and can
+    // never touch the real `~/.config/umbod/projects.toml` on the host.
     let cwd = tempdir().unwrap();
+    let config_dir = tempdir().unwrap();
 
     let project_out = run_umbod(
         &[
@@ -241,7 +244,7 @@ fn project_and_discover_arms_never_run_root_resolution() {
             "--confirm",
         ],
         cwd.path(),
-        None,
+        Some(config_dir.path()),
     );
     assert!(
         project_out.status.success(),
@@ -255,7 +258,11 @@ fn project_and_discover_arms_never_run_root_resolution() {
         "`project` must never surface a registry-resolution error: {project_stderr}"
     );
 
-    let discover_out = run_umbod(&["--project", "nonexistent", "discover", "/tmp"], cwd.path(), None);
+    let discover_out = run_umbod(
+        &["--project", "nonexistent", "discover", "/tmp"],
+        cwd.path(),
+        Some(config_dir.path()),
+    );
     assert!(
         discover_out.status.success(),
         "umbod --project nonexistent discover ... must reach the (stub) `discover` handler \
