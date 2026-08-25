@@ -1225,6 +1225,131 @@ fn build_examples(bin: &Path) -> Result<BTreeMap<&'static str, Vec<String>>> {
     );
     out.insert("questions", b.records);
 
+    // --- project: list (empty) / --add preview / --add --confirm /
+    //     list (populated) / show / --reassign --confirm / --remove
+    //     --confirm --------------------------------------------------
+    // Every registered path is relative-then-absolutized (mirrors real
+    // usage: a caller types a short relative path, `ProjectRegistry::add`
+    // absolutizes it against the sandbox's own cwd at add-time), so the
+    // captured, rendered path always carries the sandbox root prefix
+    // normalization item 1 strips back to a project-relative form.
+    let proj_list_empty = sb.run_ok(&["project"]);
+    let mut b = Block::default();
+    b.stdout("project", &n(&sb, &proj_list_empty.stdout));
+    out.insert("project_list_empty", b.records);
+
+    sb.write_file("registered-projects/demo-project/.keep", "")?;
+    let proj_add_preview = sb.run_ok(&["project", "demo-project", "--add", "registered-projects/demo-project"]);
+    let mut b = Block::default();
+    b.stdout(
+        "project demo-project --add registered-projects/demo-project",
+        &n(&sb, &proj_add_preview.stdout),
+    );
+    out.insert("project_add_preview", b.records);
+
+    let proj_add_confirm = sb.run_ok(&[
+        "project",
+        "demo-project",
+        "--add",
+        "registered-projects/demo-project",
+        "--confirm",
+    ]);
+    let mut b = Block::default();
+    b.stdout(
+        "project demo-project --add registered-projects/demo-project --confirm",
+        &n(&sb, &proj_add_confirm.stdout),
+    );
+    out.insert("project_add_confirm", b.records);
+
+    let proj_list_populated = sb.run_ok(&["project"]);
+    let mut b = Block::default();
+    b.stdout("project", &n(&sb, &proj_list_populated.stdout));
+    out.insert("project_list_populated", b.records);
+
+    let proj_show = sb.run_ok(&["project", "demo-project"]);
+    let mut b = Block::default();
+    b.stdout("project demo-project", &n(&sb, &proj_show.stdout));
+    out.insert("project_show", b.records);
+
+    sb.write_file("registered-projects/demo-project-moved/.keep", "")?;
+    let proj_reassign = sb.run_ok(&[
+        "project",
+        "demo-project",
+        "--reassign",
+        "registered-projects/demo-project-moved",
+        "--confirm",
+    ]);
+    let mut b = Block::default();
+    b.stdout(
+        "project demo-project --reassign registered-projects/demo-project-moved --confirm",
+        &n(&sb, &proj_reassign.stdout),
+    );
+    out.insert("project_reassign", b.records);
+
+    let proj_remove = sb.run_ok(&["project", "demo-project", "--remove", "--confirm"]);
+    let mut b = Block::default();
+    b.stdout(
+        "project demo-project --remove --confirm",
+        &n(&sb, &proj_remove.stdout),
+    );
+    out.insert("project_remove", b.records);
+
+    // Fold the whole `project` walkthrough into ONE Examples block, in
+    // narrative order — mirrors how `ask`/`inbox-ack`/`answer` above
+    // fold their own multi-step walkthroughs into one ordered `Block`.
+    let project_records: Vec<String> = [
+        "project_list_empty",
+        "project_add_preview",
+        "project_add_confirm",
+        "project_list_populated",
+        "project_show",
+        "project_reassign",
+        "project_remove",
+    ]
+    .iter()
+    .flat_map(|k| out.remove(*k).expect("just inserted"))
+    .collect();
+    out.insert("project", project_records);
+
+    // --- discover: non-recursive (finds only the immediate-child
+    //     candidate) / --recursive (also finds the nested one) /
+    //     --recursive --confirm (registers both) ----------------------
+    // `scan-root` itself is deliberately NOT an umbod project (no
+    // `__threads__` directly under it) — only its descendants are — so
+    // the candidate table never has to carry the sandbox's own randomly-
+    // named tempdir root as a row (see this file's module docs on the
+    // config-dir tempdir for the same "never let a randomly-named tempdir
+    // leak into captured output" concern).
+    sb.write_file("scan-root/demo-project-alpha/__threads__/.keep", "")?;
+    sb.write_file("scan-root/nested/demo-project-beta/__threads__/.keep", "")?;
+
+    let disc_shallow = sb.run_ok(&["discover", "scan-root"]);
+    let mut b = Block::default();
+    b.stdout("discover scan-root", &n(&sb, &disc_shallow.stdout));
+    out.insert("discover_shallow", b.records);
+
+    let disc_recursive = sb.run_ok(&["discover", "scan-root", "--recursive"]);
+    let mut b = Block::default();
+    b.stdout(
+        "discover scan-root --recursive",
+        &n(&sb, &disc_recursive.stdout),
+    );
+    out.insert("discover_recursive", b.records);
+
+    let disc_confirm = sb.run_ok(&["discover", "scan-root", "--recursive", "--confirm"]);
+    let mut b = Block::default();
+    b.stdout(
+        "discover scan-root --recursive --confirm",
+        &n(&sb, &disc_confirm.stdout),
+    );
+    out.insert("discover_confirm", b.records);
+
+    let discover_records: Vec<String> = ["discover_shallow", "discover_recursive", "discover_confirm"]
+        .iter()
+        .flat_map(|k| out.remove(*k).expect("just inserted"))
+        .collect();
+    out.insert("discover", discover_records);
+
     Ok(out)
 }
 
