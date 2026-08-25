@@ -46,6 +46,15 @@
 #     invocation, so no assertion ever depends on the ANSI canon.
 #   - No network, no `dirtree-rdm` dependency: every fixture is a plain
 #     file the scenario writes itself.
+#   - UMBOD_CONFIG_DIR is pinned under the sandbox itself (set by
+#     `new_sandbox`, below), so no scenario can ever read from or write
+#     to the developer's real `~/.config/umbod/projects.toml`. `config::
+#     config_dir` takes `UMBOD_CONFIG_DIR` verbatim as the directory that
+#     directly holds `projects.toml` (no `/umbod` suffix appended), so
+#     this harness points it at `$SANDBOX_DIR/.config/umbod` — mirroring
+#     the real default shape (`~/.config/umbod`) one level down inside
+#     the sandbox, purely for readability when a failed run is left on
+#     disk for post-mortem.
 #
 # Hook note (read before adding any scenario step): `umbod init`
 # installs a `.git/hooks/pre-commit` that execs `umbod validate`.
@@ -177,6 +186,14 @@ cleanup() {
 # gpgsign=true) exercises: `umbod`'s own commits go through libgit2 and
 # never consult gpgsign at all, so once the sandbox exists, only this
 # one manual `git commit` needs the explicit override.
+#
+# Also pins `UMBOD_CONFIG_DIR` to `$SANDBOX_DIR/.config/umbod` —
+# alongside the GIT_CONFIG_GLOBAL/NO_COLOR isolation exported at the
+# top of this file — so a `project`/`discover` scenario's registry
+# reads and writes (`~/.config/umbod/projects.toml` un-isolated) can
+# never touch the developer's real config directory, and so each
+# sandbox gets its own private registry that cleans up with everything
+# else on a clean exit.
 new_sandbox() {
     SANDBOX_DIR="$(mktemp -d "${TMPDIR:-/tmp}/umbod-e2e.XXXXXX")"
     trap cleanup EXIT
@@ -188,6 +205,7 @@ new_sandbox() {
     git add README.md
     git commit --no-gpg-sign -q -m "seed"
     export SANDBOX_DIR
+    export UMBOD_CONFIG_DIR="$SANDBOX_DIR/.config/umbod"
     echo "sandbox: $SANDBOX_DIR"
 }
 
