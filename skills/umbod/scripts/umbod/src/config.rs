@@ -318,16 +318,48 @@ mod tests {
     use std::sync::Mutex;
 
     /// Serializes every test in this module that mutates process-global
-    /// environment variables (`UMBOD_CONFIG_DIR`, `XDG_CONFIG_HOME`).
-    /// `std::env::set_var` affects the whole process, and `cargo test`
-    /// runs tests in parallel threads by default, so without this guard
-    /// two tests picking different config-dir overrides could race and
-    /// read each other's value mid-test.
+    /// environment variables (`UMBOD_CONFIG_DIR`, `XDG_CONFIG_HOME`,
+    /// `HOME`). `std::env::set_var` affects the whole process, and
+    /// `cargo test` runs tests in parallel threads by default, so
+    /// without this guard two tests picking different config-dir
+    /// overrides could race and read each other's value mid-test.
     static ENV_GUARD: Mutex<()> = Mutex::new(());
+
+    /// Snapshots the current value of each name in `vars` on
+    /// construction and restores it (set back, or removed if it was
+    /// unset) on drop — including on an early return via `?` or a
+    /// panicking assertion. Every test that touches
+    /// `UMBOD_CONFIG_DIR` / `XDG_CONFIG_HOME` / `HOME` should hold one
+    /// of these (in addition to locking [`ENV_GUARD`]) so it cannot
+    /// leak its overrides into a sibling test.
+    struct EnvVarScope {
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    }
+
+    impl EnvVarScope {
+        fn new(vars: &[&'static str]) -> Self {
+            let saved = vars.iter().map(|&k| (k, std::env::var_os(k))).collect();
+            Self { saved }
+        }
+    }
+
+    impl Drop for EnvVarScope {
+        fn drop(&mut self) {
+            for (k, v) in &self.saved {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+
+    const CONFIG_ENV_VARS: [&str; 3] = ["UMBOD_CONFIG_DIR", "XDG_CONFIG_HOME", "HOME"];
 
     #[test]
     fn load_save_round_trip_is_identical() {
-        let _guard = ENV_GUARD.lock().unwrap();
+        let _lock = ENV_GUARD.lock().unwrap();
+        let _scope = EnvVarScope::new(&CONFIG_ENV_VARS);
         let dir = tempfile::tempdir().expect("tempdir");
         std::env::set_var("UMBOD_CONFIG_DIR", dir.path());
 
@@ -348,13 +380,35 @@ mod tests {
         registry.save().expect("save");
         let reloaded = ProjectRegistry::load().expect("load");
         assert_eq!(reloaded, registry, "round-tripped registry must read back identically");
+    }
 
-        std::env::remove_var("UMBOD_CONFIG_DIR");
+    #[test]
+    fn load_save_round_trip_is_byte_stable_across_repeated_saves() {
+        // Re-saving an unchanged registry must produce byte-identical
+        // TOML each time — no incidental non-determinism (e.g. from
+        // hash-map iteration order; `BTreeMap` rules that out, but this
+        // pins the behaviour so a future backing-collection swap would
+        // be caught here).
+        let _lock = ENV_GUARD.lock().unwrap();
+        let _scope = EnvVarScope::new(&CONFIG_ENV_VARS);
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("UMBOD_CONFIG_DIR", dir.path());
+
+        let mut registry = ProjectRegistry::default();
+        registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+        registry.add("beta", PathBuf::from("/abs/beta")).expect("add");
+
+        registry.save().expect("first save");
+        let first_bytes = std::fs::read(dir.path().join(REGISTRY_FILE_NAME)).expect("read first");
+        registry.save().expect("second save");
+        let second_bytes = std::fs::read(dir.path().join(REGISTRY_FILE_NAME)).expect("read second");
+        assert_eq!(first_bytes, second_bytes, "re-saving an unchanged registry must be byte-stable");
     }
 
     #[test]
     fn load_missing_file_yields_empty_registry_not_an_error() {
-        let _guard = ENV_GUARD.lock().unwrap();
+        let _lock = ENV_GUARD.lock().unwrap();
+        let _scope = EnvVarScope::new(&CONFIG_ENV_VARS);
         let dir = tempfile::tempdir().expect("tempdir");
         // Deliberately do NOT write `projects.toml` under this fresh
         // tempdir before loading.
@@ -362,8 +416,41 @@ mod tests {
 
         let registry = ProjectRegistry::load().expect("missing file must not be an error");
         assert_eq!(registry, ProjectRegistry::default());
+    }
 
+    // --- config_dir resolution precedence -----------------------------
+
+    #[test]
+    fn config_dir_override_wins_over_xdg_and_home() {
+        let _lock = ENV_GUARD.lock().unwrap();
+        let _scope = EnvVarScope::new(&CONFIG_ENV_VARS);
+        std::env::set_var("UMBOD_CONFIG_DIR", "/override/dir");
+        std::env::set_var("XDG_CONFIG_HOME", "/xdg/dir");
+        std::env::set_var("HOME", "/home/dir");
+
+        assert_eq!(config_dir().unwrap(), PathBuf::from("/override/dir"));
+    }
+
+    #[test]
+    fn config_dir_falls_back_to_xdg_when_no_override() {
+        let _lock = ENV_GUARD.lock().unwrap();
+        let _scope = EnvVarScope::new(&CONFIG_ENV_VARS);
         std::env::remove_var("UMBOD_CONFIG_DIR");
+        std::env::set_var("XDG_CONFIG_HOME", "/xdg/dir");
+        std::env::set_var("HOME", "/home/dir");
+
+        assert_eq!(config_dir().unwrap(), PathBuf::from("/xdg/dir/umbod"));
+    }
+
+    #[test]
+    fn config_dir_falls_back_to_home_dot_config_umbod_when_neither_override_nor_xdg_set() {
+        let _lock = ENV_GUARD.lock().unwrap();
+        let _scope = EnvVarScope::new(&CONFIG_ENV_VARS);
+        std::env::remove_var("UMBOD_CONFIG_DIR");
+        std::env::remove_var("XDG_CONFIG_HOME");
+        std::env::set_var("HOME", "/home/dir");
+
+        assert_eq!(config_dir().unwrap(), PathBuf::from("/home/dir/.config/umbod"));
     }
 
     // --- CRUD --------------------------------------------------------
