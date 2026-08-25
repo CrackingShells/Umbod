@@ -122,6 +122,14 @@ fn registry_path() -> Result<PathBuf> {
 /// Absolutize `path` against the current working directory when it is
 /// relative; return it unchanged when it is already absolute.
 ///
+/// Only meaningful at write time (`add`/`reassign`, below): "the cwd
+/// the caller happened to be in when they ran `umbod project add`" is
+/// at least a well-defined anchor there. It is deliberately NOT reused
+/// for a `--project` *lookup* — a relative path already stored in
+/// `projects.toml` has no such anchor (the whole point of `--project`
+/// is to be invoked from anywhere), so `main::resolve_project_root`
+/// anchors that case on [`config_dir`] instead; see its doc comment.
+///
 /// Deliberately NOT [`std::fs::canonicalize`]: canonicalizing would
 /// resolve symlinks and require the path to already exist on disk,
 /// neither of which is appropriate here — a registered project's path

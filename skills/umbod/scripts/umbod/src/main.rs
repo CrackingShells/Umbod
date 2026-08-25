@@ -218,9 +218,23 @@ fn resolve_ask_priority(hard: bool, priority: Option<AskPriorityArg>) -> Option<
 /// Resolution order:
 /// 1. `--project NAME` — look up `NAME` in the cross-project registry
 ///    (`~/.config/umbod/projects.toml`, via [`ProjectRegistry::load`])
-///    and use its registered path. An unknown name is an error listing
-///    every currently registered name (sorted — [`ProjectRegistry::list`]
-///    enumerates its backing `BTreeMap` in key order).
+///    and use its registered path. [`ProjectRegistry::add`] /
+///    [`ProjectRegistry::reassign`] always absolutize before writing,
+///    but nothing stops a hand-edited `projects.toml` from storing a
+///    relative path anyway; a relative stored path here is absolutized
+///    against [`crate::config::config_dir`] (the directory holding
+///    `projects.toml` itself) — deliberately NOT the invoking cwd,
+///    since `--project`'s entire purpose is to be invokable from
+///    anywhere and cwd-anchoring would make a relative entry resolve
+///    to a *different* root every time the caller happens to be
+///    somewhere else, defeating that location-independence rather than
+///    preserving it. `config_dir` is otherwise stable per machine/user
+///    (it depends only on `UMBOD_CONFIG_DIR`/`XDG_CONFIG_HOME`/`$HOME`,
+///    not on argv or cwd), so this is the one anchor available here
+///    that is actually independent of the invoking cwd. An unknown
+///    name is an error listing every currently registered name
+///    (sorted — [`ProjectRegistry::list`] enumerates its backing
+///    `BTreeMap` in key order).
 /// 2. `--directory PATH` (only consulted when `--project` is absent):
 ///    - absent, or given as exactly `.` — resolves to
 ///      [`std::env::current_dir`], byte-identical to `umbod`'s
@@ -232,16 +246,28 @@ fn resolve_ask_priority(hard: bool, priority: Option<AskPriorityArg>) -> Option<
 /// supplied, per the doc comments on [`Cli::project`] and
 /// [`Cli::directory`].
 ///
+/// Never called for `Command::Project`/`Command::Discover` — see the
+/// `root` binding in [`dispatch`].
+///
 /// # Errors
 ///
 /// Returns an error if the registry cannot be loaded, if `--project`
 /// names a project that is not registered (the message lists every
-/// known name), or if [`std::env::current_dir`] fails.
+/// known name), if [`crate::config::config_dir`] cannot be resolved
+/// (only reachable for a relative registered `--project` path), or if
+/// [`std::env::current_dir`] fails for `--directory`/the default.
 fn resolve_project_root(args: &Cli) -> Result<PathBuf> {
     if let Some(name) = &args.project {
         let registry = ProjectRegistry::load()?;
         return match registry.get(name) {
-            Some(entry) => Ok(entry.path.clone()),
+            Some(entry) => {
+                let path = entry.path.clone();
+                if path.is_absolute() {
+                    Ok(path)
+                } else {
+                    Ok(crate::config::config_dir()?.join(path))
+                }
+            }
             None => {
                 let known: Vec<String> = registry.list().map(|(n, _)| n.to_owned()).collect();
                 Err(UmbodError::from(ConfigError::NotFound {
@@ -266,88 +292,126 @@ fn resolve_project_root(args: &Cli) -> Result<PathBuf> {
     }
 }
 
+/// Unwrap a `dispatch`-local `root`, for the arms that require it.
+///
+/// [`dispatch`] leaves `root` as `None` for exactly the two arms that
+/// must never trigger [`resolve_project_root`] — `Command::Project`
+/// and `Command::Discover` — and `Some` for every other arm. This is
+/// only ever called from the latter, so the `None` case is a bug in
+/// that arm/resolution pairing, not a runtime condition a caller can
+/// hit by passing any CLI input.
+///
+/// # Panics
+///
+/// Panics if `root` is `None`.
+fn require_root(root: &Option<PathBuf>) -> &std::path::Path {
+    root.as_deref()
+        .expect("root must be resolved for every command except Project/Discover")
+}
+
 /// Dispatch a parsed [`Cli`] to its handler.
 ///
 /// Split out from [`main`] so tests can call it directly without
 /// spawning a child process.
 ///
-/// `OutputMode`, `ColorConfig`, and the resolved project root are all
-/// resolved exactly once here and threaded to every handler so no
-/// command arm re-derives them. Existing `--json`/`--no-color` paths
-/// continue to work because the resolved values flow through the same
-/// parameters; every PI/LLM/shared handler now receives `&root` as its
-/// first argument instead of resolving the cwd itself. The `Project`
-/// and `Discover` arms are the deliberate exception — they act on the
-/// cross-project registry under `~/.config/umbod`, not a project root,
-/// so they do not take `root`.
+/// `OutputMode` and `ColorConfig` are resolved exactly once here and
+/// threaded to every handler so no command arm re-derives them.
+/// Existing `--json`/`--no-color` paths continue to work because the
+/// resolved values flow through the same parameters.
+///
+/// The project root is resolved exactly once too, but NOT
+/// unconditionally: [`resolve_project_root`] is skipped entirely for
+/// `Command::Project` and `Command::Discover` (see the comment at the
+/// `root` binding below), because those two act on the cross-project
+/// registry under `~/.config/umbod` — not a project root — and take
+/// their own explicit paths. Running resolution for them anyway would
+/// make an unrelated `--project`/`--directory` problem (an unknown
+/// registry name, an unreadable cwd) fail a command that never needed
+/// either. Every other PI/LLM/shared handler receives the resolved
+/// root via [`require_root`] as its first argument instead of
+/// resolving the cwd itself.
 ///
 /// # Errors
 ///
 /// Returns the handler's error verbatim — including from
-/// [`resolve_project_root`] itself, e.g. an unknown `--project` name.
+/// [`resolve_project_root`] itself, e.g. an unknown `--project` name,
+/// for every arm except `Project`/`Discover` (which never call it).
 /// The top-level [`main`] formats it via [`format_error`] before
 /// exiting; tests can inspect the error chain directly.
 fn dispatch(args: Cli) -> Result<()> {
-    // Resolve output mode, color config, and the project root exactly
-    // once. Every PI/LLM/shared handler receives these three values; no
-    // arm may inspect `args.json` / `args.no_color` / `args.directory` /
-    // `args.project` after this point.
+    // Resolve output mode and color config exactly once. No arm may
+    // inspect `args.json` / `args.no_color` after this point.
     let mode: OutputMode = args.output_mode();
     let color: ColorConfig = detect(args.no_color);
-    let root = resolve_project_root(&args)?;
+
+    // Resolve the project root exactly once — except for `Project` and
+    // `Discover`, which must do NO resolution work at all (no registry
+    // load, no `current_dir` read): they act on the cross-project
+    // registry, not a project root, and take their own explicit paths.
+    // `root` stays `None` for those two arms; every other arm unwraps
+    // it via `require_root`.
+    let root = if matches!(args.command, Command::Project { .. } | Command::Discover { .. }) {
+        None
+    } else {
+        Some(resolve_project_root(&args)?)
+    };
 
     match args.command {
         // PI lifecycle
         Command::Init { topic_slug, author } => {
             let author = parse_author(author)?;
-            commands::pi::init(&root, &topic_slug, author.as_ref(), mode, &color)
+            commands::pi::init(require_root(&root), &topic_slug, author.as_ref(), mode, &color)
         }
         Command::Pause { topic, author } => {
             let author = parse_author(author)?;
-            commands::pi::pause(&root, &topic, author.as_ref(), mode, &color)
+            commands::pi::pause(require_root(&root), &topic, author.as_ref(), mode, &color)
         }
         Command::Resume { topic, author } => {
             let author = parse_author(author)?;
-            commands::pi::resume(&root, &topic, author.as_ref(), mode, &color)
+            commands::pi::resume(require_root(&root), &topic, author.as_ref(), mode, &color)
         }
         Command::Reopen { topic, confirm, author } => {
             let author = parse_author(author)?;
-            commands::pi::reopen(&root, &topic, confirm, author.as_ref(), mode, &color)
+            commands::pi::reopen(require_root(&root), &topic, confirm, author.as_ref(), mode, &color)
         }
         Command::Close { topic, author } => {
             let author = parse_author(author)?;
-            commands::pi::close(&root, &topic, author.as_ref(), mode, &color)
+            commands::pi::close(require_root(&root), &topic, author.as_ref(), mode, &color)
         }
         Command::Priority { topic, level, author } => {
             let author = parse_author(author)?;
-            commands::pi::priority(&root, &topic, level, author.as_ref(), mode, &color)
+            commands::pi::priority(require_root(&root), &topic, level, author.as_ref(), mode, &color)
         }
 
         // PI read (shared)
-        Command::Doctor => commands::doctor::run(&root, mode, &color),
+        Command::Doctor => commands::doctor::run(require_root(&root), mode, &color),
 
-        Command::Status { detailed } => commands::pi::status(&root, detailed, mode, &color),
-        Command::Show { topic } => commands::pi::show(&root, &topic, mode, &color),
-        Command::Next { explain } => commands::pi::next(&root, explain, mode, &color),
-        Command::Validate { fix, confirm } => commands::pi::validate(&root, fix, confirm, mode, &color),
-        Command::Repair { topic, confirm } => commands::pi::repair(&root, &topic, confirm, mode, &color),
-        Command::Log { topic, cycle } => commands::shared::log(&root, &topic, cycle, mode, &color),
+        Command::Status { detailed } => commands::pi::status(require_root(&root), detailed, mode, &color),
+        Command::Show { topic } => commands::pi::show(require_root(&root), &topic, mode, &color),
+        Command::Next { explain } => commands::pi::next(require_root(&root), explain, mode, &color),
+        Command::Validate { fix, confirm } => {
+            commands::pi::validate(require_root(&root), fix, confirm, mode, &color)
+        }
+        Command::Repair { topic, confirm } => {
+            commands::pi::repair(require_root(&root), &topic, confirm, mode, &color)
+        }
+        Command::Log { topic, cycle } => commands::shared::log(require_root(&root), &topic, cycle, mode, &color),
         Command::SearchReports {
             query,
             topic,
             report_type,
-        } => commands::pi::search_reports(&root, &query, topic.as_deref(), report_type, mode, &color),
+        } => commands::pi::search_reports(require_root(&root), &query, topic.as_deref(), report_type, mode, &color),
 
         // PI signaling
         Command::Ack { topic, author } => {
             let author = parse_author(author)?;
-            commands::pi::ack(&root, &topic, author.as_ref(), mode, &color)
+            commands::pi::ack(require_root(&root), &topic, author.as_ref(), mode, &color)
         }
         Command::Inbox {
             topic,
             append,
             re_cycle,
-        } => commands::pi::inbox(&root, &topic, &append, re_cycle, mode, &color),
+        } => commands::pi::inbox(require_root(&root), &topic, &append, re_cycle, mode, &color),
         Command::Questions {
             topic,
             id,
@@ -355,7 +419,7 @@ fn dispatch(args: Cli) -> Result<()> {
             show,
             full,
         } => commands::shared::questions(
-            &root,
+            require_root(&root),
             topic.as_deref(),
             id.as_deref(),
             &status,
@@ -373,7 +437,7 @@ fn dispatch(args: Cli) -> Result<()> {
             dismiss,
             clear,
         } => commands::pi::answer(
-            &root,
+            require_root(&root),
             &topic,
             &id,
             text.as_deref(),
@@ -386,7 +450,7 @@ fn dispatch(args: Cli) -> Result<()> {
         ),
 
         // LLM cycle
-        Command::Diff { topic, from, to } => commands::llm::diff(&root, &topic, from, to, mode, &color),
+        Command::Diff { topic, from, to } => commands::llm::diff(require_root(&root), &topic, from, to, mode, &color),
         Command::BeginCycle {
             topic,
             resume,
@@ -394,7 +458,15 @@ fn dispatch(args: Cli) -> Result<()> {
             author,
         } => {
             let author = parse_author(author)?;
-            commands::llm::begin_cycle(&root, &topic, resume, abort_prior, author.as_ref(), mode, &color)
+            commands::llm::begin_cycle(
+                require_root(&root),
+                &topic,
+                resume,
+                abort_prior,
+                author.as_ref(),
+                mode,
+                &color,
+            )
         }
         Command::FinishCycle {
             topic,
@@ -408,7 +480,7 @@ fn dispatch(args: Cli) -> Result<()> {
         } => {
             let author = parse_author(author)?;
             commands::llm::finish_cycle(
-                &root,
+                require_root(&root),
                 &topic,
                 outcome,
                 &next_decision,
@@ -421,7 +493,7 @@ fn dispatch(args: Cli) -> Result<()> {
                 &color,
             )
         }
-        Command::AbortCycle { topic } => commands::llm::abort_cycle(&root, &topic, mode, &color),
+        Command::AbortCycle { topic } => commands::llm::abort_cycle(require_root(&root), &topic, mode, &color),
 
         // LLM signaling
         Command::Ask {
@@ -435,7 +507,7 @@ fn dispatch(args: Cli) -> Result<()> {
         } => {
             let priority = resolve_ask_priority(hard, priority);
             commands::llm::ask(
-                &root,
+                require_root(&root),
                 topic.as_deref(),
                 id.as_deref(),
                 text.as_deref(),
@@ -448,12 +520,13 @@ fn dispatch(args: Cli) -> Result<()> {
         }
         Command::InboxAck { topic, items, author } => {
             let author = parse_author(author)?;
-            commands::llm::inbox_ack(&root, &topic, &items, author.as_ref(), mode, &color)
+            commands::llm::inbox_ack(require_root(&root), &topic, &items, author.as_ref(), mode, &color)
         }
 
         // Projects (config/meta) — act on the cross-project registry
         // under `~/.config/umbod`, not a project root; deliberately do
-        // NOT take `root`.
+        // NOT take `root` (which is `None` here — see the `root`
+        // binding above).
         Command::Project {
             name,
             add,
