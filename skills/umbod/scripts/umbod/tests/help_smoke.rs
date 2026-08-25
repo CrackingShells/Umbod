@@ -96,6 +96,9 @@ const SUBCOMMANDS: &[&str] = &[
     // LLM signaling
     "ask",
     "inbox-ack",
+    // Projects
+    "project",
+    "discover",
 ];
 
 /// Subcommands whose `docs/cli.md` examples mutate PI/topic state and so
@@ -108,6 +111,15 @@ const SUBCOMMANDS: &[&str] = &[
 /// lists are cross-checked in [`docs_cli_md_mutating_examples_have_gutter`]
 /// so a renamed verb fails loudly here instead of the lists silently
 /// drifting apart.
+///
+/// `project` and `discover` are deliberately absent even though both
+/// have `--confirm`-applied (mutating) examples in `docs/cli.md` §9:
+/// their handlers render through the `Document`/`Block::Callout` path
+/// (`info:` / `warn:` / `ok:` prefixes), never the older accent-gutter
+/// one-liner `pause`/`ack`/`finish-cycle`/etc. use, so none of their
+/// captured examples — dry-run or `--confirm` alike — open with `▏ `.
+/// Adding either here would make [`docs_cli_md_mutating_examples_have_gutter`]
+/// fail against the real, correctly-generated doc.
 const MUTATING: &[&str] = &[
     "init",
     "pause",
@@ -146,16 +158,18 @@ fn help_smoke_each_subcommand() {
 
 #[test]
 fn help_smoke_subcommand_count() {
-    // Hard fail-loud guard: 24 distinct subcommands. The binary exposes
-    // 24 (`answer` added this campaign); the list previously omitted
-    // `doctor`, so it under-counted at 23 and never smoke-tested
-    // `umbod doctor --help` — corrected here. This count is
-    // necessary-not-sufficient: it catches a dropped/duplicated clap
-    // variant, but a real mutation test (see `tests/cmd_answer.rs`) is
-    // what actually proves a verb works.
+    // Hard fail-loud guard: 26 distinct subcommands. The binary exposes
+    // 26 (`project`/`discover` added by the Project API campaign); the
+    // list previously omitted `doctor`, so it under-counted at 23 and
+    // never smoke-tested `umbod doctor --help` — corrected then, and
+    // again here for the same reason (it under-counted at 24, never
+    // smoke-testing `umbod project --help` / `umbod discover --help`).
+    // This count is necessary-not-sufficient: it catches a
+    // dropped/duplicated clap variant, but a real mutation test (see
+    // `tests/cmd_answer.rs`) is what actually proves a verb works.
     assert_eq!(
         SUBCOMMANDS.len(),
-        24,
+        26,
         "subcommand list drifted from the actual clap surface"
     );
 }
