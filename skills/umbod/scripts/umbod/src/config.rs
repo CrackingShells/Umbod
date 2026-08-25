@@ -329,18 +329,29 @@ impl ProjectRegistry {
     }
 }
 
+/// Serializes every test in this crate — not just this module's own —
+/// that mutates the process-global `UMBOD_CONFIG_DIR` / `XDG_CONFIG_HOME`
+/// / `HOME` environment variables. `std::env::set_var` affects the whole
+/// process, and `cargo test` runs a binary's tests across multiple
+/// threads by default, so any two tests picking different overrides
+/// without a *shared* guard could race and read each other's value
+/// mid-test.
+///
+/// `main::resolve_project_root_tests` (root_resolution's `--project`
+/// coverage) also mutates `UMBOD_CONFIG_DIR` — via
+/// [`ProjectRegistry::load`]/[`ProjectRegistry::save`], the same paths
+/// this module's own tests exercise — and both module's tests compile
+/// into the *same* `umbod` bin-target test binary (`main.rs` declares
+/// `mod config;`), so a second, independent `Mutex` there would not
+/// actually serialize against this one; they must lock the same
+/// instance. Exposed as `pub(crate)` for exactly that cross-module
+/// sharing.
+#[cfg(test)]
+pub(crate) static ENV_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    /// Serializes every test in this module that mutates process-global
-    /// environment variables (`UMBOD_CONFIG_DIR`, `XDG_CONFIG_HOME`,
-    /// `HOME`). `std::env::set_var` affects the whole process, and
-    /// `cargo test` runs tests in parallel threads by default, so
-    /// without this guard two tests picking different config-dir
-    /// overrides could race and read each other's value mid-test.
-    static ENV_GUARD: Mutex<()> = Mutex::new(());
 
     /// Snapshots the current value of each name in `vars` on
     /// construction and restores it (set back, or removed if it was

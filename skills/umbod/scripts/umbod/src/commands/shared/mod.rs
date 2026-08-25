@@ -8,7 +8,9 @@
 //! threaded from `dispatch`; the inner `run_*` functions receive those
 //! values directly.
 
-use anyhow::{Context as _, Result};
+use std::path::Path;
+
+use anyhow::Result;
 use serde_json::{json, Value};
 
 use crate::cli::{OutputMode, QuestionStatusArg, ShowArg};
@@ -21,16 +23,6 @@ use crate::ux::render::doc::Field;
 pub mod log;
 pub mod questions;
 pub mod questions_view;
-
-/// Resolve project root for shared subcommand dispatch — mirrors
-/// `commands::pi::cwd_project_root`.
-///
-/// # Errors
-///
-/// Returns [`anyhow::Error`] if [`std::env::current_dir`] fails.
-fn cwd_project_root() -> Result<std::path::PathBuf> {
-    std::env::current_dir().context("failed to read current working directory")
-}
 
 /// Map a [`QuestionsError`] to a [`UmbodError`] for the questions
 /// write-path handler.
@@ -138,9 +130,8 @@ pub fn mutation_summary_parts(outcome: &MutationOutcome) -> MutationSummaryParts
 /// # Errors
 ///
 /// Propagates any error from [`log::run_log`].
-pub fn log(topic: &str, cycle: Option<u32>, mode: OutputMode, color: &ColorConfig) -> Result<()> {
-    let root = cwd_project_root()?;
-    log::run_log(&root, topic, cycle, mode, color)
+pub fn log(root: &Path, topic: &str, cycle: Option<u32>, mode: OutputMode, color: &ColorConfig) -> Result<()> {
+    log::run_log(root, topic, cycle, mode, color)
 }
 
 /// `umbod questions [-t PATTERN] [-i PATTERN] [--status ...] [--show ...]
@@ -157,6 +148,7 @@ pub fn log(topic: &str, cycle: Option<u32>, mode: OutputMode, color: &ColorConfi
 ///
 /// Propagates any error from [`questions::run_questions`].
 pub fn questions(
+    root: &Path,
     topic: Option<&str>,
     id: Option<&str>,
     status: &[QuestionStatusArg],
@@ -165,7 +157,6 @@ pub fn questions(
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let root = cwd_project_root()?;
     let args = questions::QuestionsReadArgs {
         topic_pattern: topic.map(str::to_owned),
         id_pattern: id.map(str::to_owned),
@@ -173,7 +164,7 @@ pub fn questions(
         show: show.map(resolve_show_mode),
         full,
     };
-    questions::run_questions(&root, &args, mode, color)
+    questions::run_questions(root, &args, mode, color)
 }
 
 /// Translate the raw `--status` CLI values into the resolved

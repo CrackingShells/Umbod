@@ -118,8 +118,8 @@ pub struct DoctorReport {
 /// Returns [`UmbodError::Refused`] (exit `E_REFUSED`, code 7) when
 /// staleness is `Stale` or `Unknown`, signalling to `main.rs` that the
 /// process should exit non-zero.
-pub fn run(mode: OutputMode, color: &ColorConfig) -> Result<()> {
-    let report = build_report()?;
+pub fn run(project_root: &Path, mode: OutputMode, color: &ColorConfig) -> Result<()> {
+    let report = build_report(project_root)?;
     let output = render(&report, mode, color);
     print!("{output}");
     // Exit-code mapping: Ok/Warn → 0, Stale/Unknown → non-zero.
@@ -138,9 +138,9 @@ pub fn run(mode: OutputMode, color: &ColorConfig) -> Result<()> {
 ///
 /// Infallible in the current implementation — errors inside git calls
 /// are absorbed into the `Unknown` sentinel.
-pub fn build_report() -> Result<DoctorReport> {
+pub fn build_report(project_root: &Path) -> Result<DoctorReport> {
     let (staleness, staleness_message) = check_staleness();
-    let env = check_env();
+    let env = check_env(project_root);
     Ok(DoctorReport {
         staleness,
         staleness_message,
@@ -221,9 +221,12 @@ pub fn assess_staleness(built_sha: &str, built_dirty: &str, source_dir: &str) ->
 }
 
 /// Check 2: read git config and the current branch.
-fn check_env() -> EnvReport {
-    // Try to open the repository from the current working directory.
-    let repo = git2::Repository::discover(".").ok();
+fn check_env(project_root: &Path) -> EnvReport {
+    // Try to open the repository rooted at the resolved project root
+    // (mirrors every other git2 open site — `validate.rs`, `show.rs`,
+    // `status.rs` — which already take an explicit root instead of
+    // discovering from the process cwd).
+    let repo = git2::Repository::discover(project_root).ok();
 
     let pi_branch = repo
         .as_ref()

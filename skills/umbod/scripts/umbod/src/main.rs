@@ -237,10 +237,6 @@ fn resolve_ask_priority(hard: bool, priority: Option<AskPriorityArg>) -> Option<
 /// Returns an error if the registry cannot be loaded, if `--project`
 /// names a project that is not registered (the message lists every
 /// known name), or if [`std::env::current_dir`] fails.
-// Not yet called from `dispatch` — wired in by the next leaf step
-// (`root_resolution` step 2). Suppress dead_code until then, mirroring
-// the other not-yet-wired modules declared above.
-#[allow(dead_code)]
 fn resolve_project_root(args: &Cli) -> Result<PathBuf> {
     if let Some(name) = &args.project {
         let registry = ProjectRegistry::load()?;
@@ -275,75 +271,83 @@ fn resolve_project_root(args: &Cli) -> Result<PathBuf> {
 /// Split out from [`main`] so tests can call it directly without
 /// spawning a child process.
 ///
-/// `OutputMode` and `ColorConfig` are resolved exactly once here and
-/// threaded to every handler so no command arm re-derives them.
-/// Existing `--json`/`--no-color` paths continue to work because the
-/// resolved values flow through the same parameters.
+/// `OutputMode`, `ColorConfig`, and the resolved project root are all
+/// resolved exactly once here and threaded to every handler so no
+/// command arm re-derives them. Existing `--json`/`--no-color` paths
+/// continue to work because the resolved values flow through the same
+/// parameters; every PI/LLM/shared handler now receives `&root` as its
+/// first argument instead of resolving the cwd itself. The `Project`
+/// and `Discover` arms are the deliberate exception — they act on the
+/// cross-project registry under `~/.config/umbod`, not a project root,
+/// so they do not take `root`.
 ///
 /// # Errors
 ///
-/// Returns the handler's error verbatim. The top-level [`main`]
-/// formats it via [`format_error`] before exiting; tests can inspect
-/// the error chain directly.
+/// Returns the handler's error verbatim — including from
+/// [`resolve_project_root`] itself, e.g. an unknown `--project` name.
+/// The top-level [`main`] formats it via [`format_error`] before
+/// exiting; tests can inspect the error chain directly.
 fn dispatch(args: Cli) -> Result<()> {
-    // Resolve output mode + color config exactly once. Every handler
-    // receives these two values; no arm may inspect `args.json` or
-    // `args.no_color` after this point.
+    // Resolve output mode, color config, and the project root exactly
+    // once. Every PI/LLM/shared handler receives these three values; no
+    // arm may inspect `args.json` / `args.no_color` / `args.directory` /
+    // `args.project` after this point.
     let mode: OutputMode = args.output_mode();
     let color: ColorConfig = detect(args.no_color);
+    let root = resolve_project_root(&args)?;
 
     match args.command {
         // PI lifecycle
         Command::Init { topic_slug, author } => {
             let author = parse_author(author)?;
-            commands::pi::init(&topic_slug, author.as_ref(), mode, &color)
+            commands::pi::init(&root, &topic_slug, author.as_ref(), mode, &color)
         }
         Command::Pause { topic, author } => {
             let author = parse_author(author)?;
-            commands::pi::pause(&topic, author.as_ref(), mode, &color)
+            commands::pi::pause(&root, &topic, author.as_ref(), mode, &color)
         }
         Command::Resume { topic, author } => {
             let author = parse_author(author)?;
-            commands::pi::resume(&topic, author.as_ref(), mode, &color)
+            commands::pi::resume(&root, &topic, author.as_ref(), mode, &color)
         }
         Command::Reopen { topic, confirm, author } => {
             let author = parse_author(author)?;
-            commands::pi::reopen(&topic, confirm, author.as_ref(), mode, &color)
+            commands::pi::reopen(&root, &topic, confirm, author.as_ref(), mode, &color)
         }
         Command::Close { topic, author } => {
             let author = parse_author(author)?;
-            commands::pi::close(&topic, author.as_ref(), mode, &color)
+            commands::pi::close(&root, &topic, author.as_ref(), mode, &color)
         }
         Command::Priority { topic, level, author } => {
             let author = parse_author(author)?;
-            commands::pi::priority(&topic, level, author.as_ref(), mode, &color)
+            commands::pi::priority(&root, &topic, level, author.as_ref(), mode, &color)
         }
 
         // PI read (shared)
-        Command::Doctor => commands::doctor::run(mode, &color),
+        Command::Doctor => commands::doctor::run(&root, mode, &color),
 
-        Command::Status { detailed } => commands::pi::status(detailed, mode, &color),
-        Command::Show { topic } => commands::pi::show(&topic, mode, &color),
-        Command::Next { explain } => commands::pi::next(explain, mode, &color),
-        Command::Validate { fix, confirm } => commands::pi::validate(fix, confirm, mode, &color),
-        Command::Repair { topic, confirm } => commands::pi::repair(&topic, confirm, mode, &color),
-        Command::Log { topic, cycle } => commands::shared::log(&topic, cycle, mode, &color),
+        Command::Status { detailed } => commands::pi::status(&root, detailed, mode, &color),
+        Command::Show { topic } => commands::pi::show(&root, &topic, mode, &color),
+        Command::Next { explain } => commands::pi::next(&root, explain, mode, &color),
+        Command::Validate { fix, confirm } => commands::pi::validate(&root, fix, confirm, mode, &color),
+        Command::Repair { topic, confirm } => commands::pi::repair(&root, &topic, confirm, mode, &color),
+        Command::Log { topic, cycle } => commands::shared::log(&root, &topic, cycle, mode, &color),
         Command::SearchReports {
             query,
             topic,
             report_type,
-        } => commands::pi::search_reports(&query, topic.as_deref(), report_type, mode, &color),
+        } => commands::pi::search_reports(&root, &query, topic.as_deref(), report_type, mode, &color),
 
         // PI signaling
         Command::Ack { topic, author } => {
             let author = parse_author(author)?;
-            commands::pi::ack(&topic, author.as_ref(), mode, &color)
+            commands::pi::ack(&root, &topic, author.as_ref(), mode, &color)
         }
         Command::Inbox {
             topic,
             append,
             re_cycle,
-        } => commands::pi::inbox(&topic, &append, re_cycle, mode, &color),
+        } => commands::pi::inbox(&root, &topic, &append, re_cycle, mode, &color),
         Command::Questions {
             topic,
             id,
@@ -351,6 +355,7 @@ fn dispatch(args: Cli) -> Result<()> {
             show,
             full,
         } => commands::shared::questions(
+            &root,
             topic.as_deref(),
             id.as_deref(),
             &status,
@@ -368,6 +373,7 @@ fn dispatch(args: Cli) -> Result<()> {
             dismiss,
             clear,
         } => commands::pi::answer(
+            &root,
             &topic,
             &id,
             text.as_deref(),
@@ -380,7 +386,7 @@ fn dispatch(args: Cli) -> Result<()> {
         ),
 
         // LLM cycle
-        Command::Diff { topic, from, to } => commands::llm::diff(&topic, from, to, mode, &color),
+        Command::Diff { topic, from, to } => commands::llm::diff(&root, &topic, from, to, mode, &color),
         Command::BeginCycle {
             topic,
             resume,
@@ -388,7 +394,7 @@ fn dispatch(args: Cli) -> Result<()> {
             author,
         } => {
             let author = parse_author(author)?;
-            commands::llm::begin_cycle(&topic, resume, abort_prior, author.as_ref(), mode, &color)
+            commands::llm::begin_cycle(&root, &topic, resume, abort_prior, author.as_ref(), mode, &color)
         }
         Command::FinishCycle {
             topic,
@@ -402,6 +408,7 @@ fn dispatch(args: Cli) -> Result<()> {
         } => {
             let author = parse_author(author)?;
             commands::llm::finish_cycle(
+                &root,
                 &topic,
                 outcome,
                 &next_decision,
@@ -414,7 +421,7 @@ fn dispatch(args: Cli) -> Result<()> {
                 &color,
             )
         }
-        Command::AbortCycle { topic } => commands::llm::abort_cycle(&topic, mode, &color),
+        Command::AbortCycle { topic } => commands::llm::abort_cycle(&root, &topic, mode, &color),
 
         // LLM signaling
         Command::Ask {
@@ -428,6 +435,7 @@ fn dispatch(args: Cli) -> Result<()> {
         } => {
             let priority = resolve_ask_priority(hard, priority);
             commands::llm::ask(
+                &root,
                 topic.as_deref(),
                 id.as_deref(),
                 text.as_deref(),
@@ -440,10 +448,12 @@ fn dispatch(args: Cli) -> Result<()> {
         }
         Command::InboxAck { topic, items, author } => {
             let author = parse_author(author)?;
-            commands::llm::inbox_ack(&topic, &items, author.as_ref(), mode, &color)
+            commands::llm::inbox_ack(&root, &topic, &items, author.as_ref(), mode, &color)
         }
 
-        // Projects (config/meta)
+        // Projects (config/meta) — act on the cross-project registry
+        // under `~/.config/umbod`, not a project root; deliberately do
+        // NOT take `root`.
         Command::Project {
             name,
             add,
@@ -463,15 +473,17 @@ fn dispatch(args: Cli) -> Result<()> {
 #[cfg(test)]
 mod resolve_project_root_tests {
     use super::*;
-    use std::sync::Mutex;
 
     /// Serializes every test in this module that sets `UMBOD_CONFIG_DIR`
-    /// (consulted by [`ProjectRegistry::load`] via the `--project` path).
-    /// `std::env::set_var` is process-global and `cargo test` runs tests
-    /// in parallel threads by default, so two tests picking different
-    /// config-dir overrides could otherwise race — mirrors
-    /// `config::tests::ENV_GUARD`.
-    static ENV_GUARD: Mutex<()> = Mutex::new(());
+    /// (consulted by [`ProjectRegistry::load`] via the `--project`
+    /// path). This is [`crate::config::ENV_GUARD`] itself, not a second
+    /// independent `Mutex` — `main.rs` declares `mod config;`, so
+    /// `config::tests` and this module compile into the *same*
+    /// bin-target test binary and both mutate the same process-global
+    /// `UMBOD_CONFIG_DIR`; two separate mutexes would not serialize
+    /// against each other and the two test modules would race (observed
+    /// directly before this was switched to the shared guard).
+    use crate::config::ENV_GUARD;
 
     /// Snapshots `UMBOD_CONFIG_DIR` on construction and restores it (set
     /// back, or removed if it was unset) on drop, including on an early

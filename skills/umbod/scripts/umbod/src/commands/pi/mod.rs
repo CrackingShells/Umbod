@@ -1,10 +1,10 @@
 //! PI-facing handler entry points.
 //!
 //! The thin shims in this module are what `src/main.rs::dispatch` calls.
-//! Each shim resolves the project root from the current working
-//! directory (the design plan locks `umbod` to a non-interactive,
-//! cwd-rooted CLI) and delegates to a per-subcommand module that does
-//! the real work.
+//! Each shim receives the already-resolved project root (`--project` /
+//! `--directory` / cwd default — see `main::resolve_project_root`) from
+//! `dispatch` and delegates to a per-subcommand module that does the
+//! real work.
 //!
 //! Every shim accepts a resolved [`OutputMode`] and a [`ColorConfig`]
 //! threaded from `dispatch` and forwards them to the inner `run_*`
@@ -14,8 +14,8 @@
 use crate::cli::{OutputMode, PriorityLevel, ReportType};
 use crate::identity::AuthorOverride;
 use crate::ux::color::ColorConfig;
-use anyhow::{Context as _, Result};
-use std::path::PathBuf;
+use anyhow::Result;
+use std::path::Path;
 
 pub mod ack;
 pub mod answer;
@@ -34,35 +34,19 @@ mod state_change;
 pub mod status;
 pub mod validate;
 
-/// Resolve the project root for a `umbod` subcommand invocation.
-///
-/// At the CLI layer this is simply the process's current working
-/// directory — `umbod` is a cwd-rooted tool by design (R01 §"Folder
-/// protocol"). Tests bypass this resolver and call each command's
-/// `run_*` entry point with an explicit `project_root` so they can
-/// operate inside a `tempfile::tempdir()`.
-///
-/// # Errors
-///
-/// Returns [`anyhow::Error`] if [`std::env::current_dir`] fails (e.g.
-/// the cwd was deleted out from under the process).
-fn cwd_project_root() -> Result<PathBuf> {
-    std::env::current_dir().context("failed to read current working directory")
-}
-
 /// `umbod init <topic-slug>` shim — see [`init::run_init`].
 ///
 /// # Errors
 ///
 /// Propagates any error from [`init::run_init_as`].
 pub fn init(
+    root: &Path,
     topic_slug: &str,
     author: Option<&AuthorOverride>,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let root = cwd_project_root()?;
-    init::run_init_as(topic_slug, &root, author, mode, color)
+    init::run_init_as(topic_slug, root, author, mode, color)
 }
 
 /// `umbod pause <topic>` shim — see [`pause::run_pause`].
@@ -71,13 +55,13 @@ pub fn init(
 ///
 /// Propagates any error from [`pause::run_pause_as`].
 pub fn pause(
+    root: &Path,
     topic: &str,
     author: Option<&AuthorOverride>,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let root = cwd_project_root()?;
-    pause::run_pause_as(topic, &root, author, mode, color)
+    pause::run_pause_as(topic, root, author, mode, color)
 }
 
 /// `umbod resume <topic>` shim — see [`resume::run_resume`].
@@ -86,13 +70,13 @@ pub fn pause(
 ///
 /// Propagates any error from [`resume::run_resume_as`].
 pub fn resume(
+    root: &Path,
     topic: &str,
     author: Option<&AuthorOverride>,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let root = cwd_project_root()?;
-    resume::run_resume_as(topic, &root, author, mode, color)
+    resume::run_resume_as(topic, root, author, mode, color)
 }
 
 /// `umbod reopen <topic> --confirm` shim — see [`reopen::run_reopen`].
@@ -101,14 +85,14 @@ pub fn resume(
 ///
 /// Propagates any error from [`reopen::run_reopen_as`].
 pub fn reopen(
+    root: &Path,
     topic: &str,
     confirm: bool,
     author: Option<&AuthorOverride>,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let root = cwd_project_root()?;
-    reopen::run_reopen_as(topic, &root, confirm, author, mode, color)
+    reopen::run_reopen_as(topic, root, confirm, author, mode, color)
 }
 
 /// `umbod close <topic>` shim — see [`close::run_close`].
@@ -117,13 +101,13 @@ pub fn reopen(
 ///
 /// Propagates any error from [`close::run_close_as`].
 pub fn close(
+    root: &Path,
     topic: &str,
     author: Option<&AuthorOverride>,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let root = cwd_project_root()?;
-    close::run_close_as(topic, &root, author, mode, color)
+    close::run_close_as(topic, root, author, mode, color)
 }
 
 /// `umbod priority <topic> <level>` shim — see [`priority::run_priority`].
@@ -132,14 +116,14 @@ pub fn close(
 ///
 /// Propagates any error from [`priority::run_priority_as`].
 pub fn priority(
+    root: &Path,
     topic: &str,
     level: PriorityLevel,
     author: Option<&AuthorOverride>,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let root = cwd_project_root()?;
-    priority::run_priority_as(topic, &root, level, author, mode, color)
+    priority::run_priority_as(topic, root, level, author, mode, color)
 }
 
 /// `umbod status [--detailed]` shim — see [`status::run_status`].
@@ -147,9 +131,8 @@ pub fn priority(
 /// # Errors
 ///
 /// Propagates any error from [`status::run_status`].
-pub fn status(detailed: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> {
-    let root = cwd_project_root()?;
-    status::run_status(&root, detailed, mode, color)
+pub fn status(root: &Path, detailed: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> {
+    status::run_status(root, detailed, mode, color)
 }
 
 /// `umbod show <topic>` shim — see [`show::run_show`].
@@ -157,9 +140,8 @@ pub fn status(detailed: bool, mode: OutputMode, color: &ColorConfig) -> Result<(
 /// # Errors
 ///
 /// Propagates any error from [`show::run_show`].
-pub fn show(topic: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
-    let root = cwd_project_root()?;
-    show::run_show(&root, topic, mode, color)
+pub fn show(root: &Path, topic: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
+    show::run_show(root, topic, mode, color)
 }
 
 /// `umbod next [--explain]` shim — see [`next::run_next`].
@@ -167,9 +149,8 @@ pub fn show(topic: &str, mode: OutputMode, color: &ColorConfig) -> Result<()> {
 /// # Errors
 ///
 /// Propagates any error from [`next::run_next`].
-pub fn next(explain: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> {
-    let root = cwd_project_root()?;
-    next::run_next(&root, explain, mode, color)
+pub fn next(root: &Path, explain: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> {
+    next::run_next(root, explain, mode, color)
 }
 
 /// `umbod validate [--fix --confirm]` shim — see
@@ -181,12 +162,11 @@ pub fn next(explain: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> 
 /// # Errors
 ///
 /// Propagates any error from [`validate::run_validate_to_with_mode`].
-pub fn validate(fix: bool, confirm: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> {
+pub fn validate(root: &Path, fix: bool, confirm: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     use std::io::Write as _;
-    let root = cwd_project_root()?;
     let mut stdout = std::io::stdout();
     let exit_code =
-        validate::run_validate_to_with_mode(&root, fix, confirm, mode, color, &mut stdout)?;
+        validate::run_validate_to_with_mode(root, fix, confirm, mode, color, &mut stdout)?;
     if exit_code != 0 {
         let _ = stdout.flush();
         std::process::exit(exit_code);
@@ -200,10 +180,9 @@ pub fn validate(fix: bool, confirm: bool, mode: OutputMode, color: &ColorConfig)
 /// # Errors
 ///
 /// Propagates any error from [`repair::run_repair_to_with_mode`].
-pub fn repair(topic: &str, confirm: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> {
-    let root = cwd_project_root()?;
+pub fn repair(root: &Path, topic: &str, confirm: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     let mut stdout = std::io::stdout();
-    repair::run_repair_to_with_mode(&root, topic, confirm, mode, color, &mut stdout)
+    repair::run_repair_to_with_mode(root, topic, confirm, mode, color, &mut stdout)
 }
 
 /// `umbod ack <topic>` shim — see [`ack::run_ack`].
@@ -212,13 +191,13 @@ pub fn repair(topic: &str, confirm: bool, mode: OutputMode, color: &ColorConfig)
 ///
 /// Propagates any error from [`ack::run_ack_as`].
 pub fn ack(
+    root: &Path,
     topic: &str,
     author: Option<&AuthorOverride>,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let root = cwd_project_root()?;
-    ack::run_ack_as(topic, &root, author, mode, color)
+    ack::run_ack_as(topic, root, author, mode, color)
 }
 
 /// `umbod inbox <topic> --append "..." [--re-cycle N]` shim — see
@@ -228,14 +207,14 @@ pub fn ack(
 ///
 /// Propagates any error from [`inbox::run_inbox_append`].
 pub fn inbox(
+    root: &Path,
     topic: &str,
     append: &str,
     re_cycle: Option<u32>,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let root = cwd_project_root()?;
-    inbox::run_inbox_append(topic, append, re_cycle, &root, mode, color)
+    inbox::run_inbox_append(topic, append, re_cycle, root, mode, color)
 }
 
 /// `umbod answer -t PATTERN -i ID [TEXT] [--replace|--add|--dismiss|--clear]`
@@ -246,6 +225,7 @@ pub fn inbox(
 /// Propagates any error from [`answer::run_answer`].
 #[allow(clippy::too_many_arguments)]
 pub fn answer(
+    root: &Path,
     topic_pattern: &str,
     id: &str,
     text: Option<&str>,
@@ -256,7 +236,6 @@ pub fn answer(
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let root = cwd_project_root()?;
     answer::run_answer(
         topic_pattern,
         id,
@@ -265,7 +244,7 @@ pub fn answer(
         add,
         dismiss,
         clear,
-        &root,
+        root,
         mode,
         color,
     )
@@ -278,12 +257,12 @@ pub fn answer(
 ///
 /// Propagates any error from [`search_reports::run_search_reports`].
 pub fn search_reports(
+    root: &Path,
     query: &str,
     topic: Option<&str>,
     report_type: Option<ReportType>,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let root = cwd_project_root()?;
-    search_reports::run_search_reports(&root, query, topic, report_type, mode, color)
+    search_reports::run_search_reports(root, query, topic, report_type, mode, color)
 }
