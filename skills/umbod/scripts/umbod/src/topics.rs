@@ -26,6 +26,27 @@ use std::time::SystemTime;
 
 use crate::state::{self, Priority, StatusError, StatusFrontmatter};
 
+/// Directory name of the topics root under a project root:
+/// `<project_root>/__threads__/`.
+///
+/// Single source of truth for the literal — referenced by
+/// [`enumerate_topics`]'s root-presence gate and by
+/// [`is_umbod_project`]. New code must reference this const rather than
+/// repeating the bare string.
+pub const THREADS_DIR: &str = "__threads__";
+
+/// Cheap, non-strict predicate: does `dir` look like an umbod project root?
+///
+/// Checks only that `<dir>/__threads__/` exists as a directory. Deliberately
+/// does **not** delegate to [`enumerate_topics`], which is strict (any one
+/// topic with a malformed `STATUS.md` fails the whole call) and therefore
+/// unsuitable as a discovery-time gate — `umbod discover` must not choke on
+/// a project that merely has one bad topic.
+#[must_use]
+pub(crate) fn is_umbod_project(dir: &Path) -> bool {
+    dir.join(THREADS_DIR).is_dir()
+}
+
 // ---------------------------------------------------------------------------
 // Topic descriptor
 // ---------------------------------------------------------------------------
@@ -153,7 +174,7 @@ fn io_err(path: &Path, source: std::io::Error) -> TopicsError {
 ///   one bad topic fails the whole call. Callers that need partial
 ///   results should call [`crate::state::parse_status`] per directory.
 pub fn enumerate_topics(project_root: &Path) -> TopicsResult<Vec<Topic>> {
-    let threads_root = project_root.join("__threads__");
+    let threads_root = project_root.join(THREADS_DIR);
     if !threads_root.is_dir() {
         return Err(TopicsError::ThreadsRootMissing {
             project_root: project_root.display().to_string(),
@@ -465,4 +486,58 @@ pub(crate) fn rank_key(topic: &Topic, clock: &dyn CycleClock) -> (u8, u8, System
 #[must_use]
 pub fn select_next_topic(topics: Vec<Topic>, clock: &dyn CycleClock) -> Option<Topic> {
     crate::selection::select_ranked(topics, clock)
+}
+
+// ===========================================================================
+// Unit tests
+// ===========================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_umbod_project_true_when_threads_dir_present() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join(THREADS_DIR)).expect("mkdir __threads__");
+        assert!(is_umbod_project(dir.path()));
+    }
+
+    #[test]
+    fn is_umbod_project_false_when_threads_dir_absent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(!is_umbod_project(dir.path()));
+    }
+
+    #[test]
+    fn is_umbod_project_false_when_threads_is_a_file_not_a_dir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join(THREADS_DIR), b"not a directory").expect("write file");
+        assert!(
+            !is_umbod_project(dir.path()),
+            "a `__threads__` that is a plain file must not count as a project root"
+        );
+    }
+
+    /// Regression guard: [`is_umbod_project`] must stay the cheap
+    /// directory check, never delegating to the strict
+    /// [`enumerate_topics`] — a topic dir with a malformed `STATUS.md`
+    /// must still be discoverable as a project root.
+    #[test]
+    fn is_umbod_project_true_even_with_malformed_topic_status() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let threads = dir.path().join(THREADS_DIR);
+        std::fs::create_dir_all(threads.join("bad-topic")).expect("mkdir topic");
+        std::fs::write(threads.join("bad-topic").join("STATUS.md"), "not valid frontmatter")
+            .expect("write malformed STATUS.md");
+
+        assert!(
+            is_umbod_project(dir.path()),
+            "is_umbod_project must not choke on a malformed STATUS.md"
+        );
+        assert!(
+            enumerate_topics(dir.path()).is_err(),
+            "sanity: enumerate_topics IS strict and fails on the same fixture"
+        );
+    }
 }
