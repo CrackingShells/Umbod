@@ -1,13 +1,10 @@
-//! `umbod project` — cross-project registry management (STUB `run`).
+//! `umbod project` — cross-project registry management.
 //!
-//! Wires the CLI surface (`Command::Project`) through to a placeholder
-//! render so the crate compiles end-to-end. This step adds the typed
-//! presentation model ([`ProjectView`] / [`ProjectOp`]) that the real
-//! `run` implementation (reading/mutating
+//! Wires the CLI surface (`Command::Project`) through to
 //! [`crate::config::ProjectRegistry`] for the list, show, `--add`,
-//! `--remove`, `--rename`, and `--reassign` modes) will build and emit
-//! in a later step; `run` itself is still the "not yet implemented"
-//! stub.
+//! `--remove`, `--rename`, and `--reassign` modes. See the module docs
+//! on [`crate::config`] for the on-disk shape and load/save semantics
+//! this handler drives.
 
 use std::path::PathBuf;
 
@@ -15,7 +12,9 @@ use anyhow::Result;
 use serde::Serialize;
 
 use crate::cli::OutputMode;
+use crate::config::ProjectRegistry;
 use crate::ux::color::ColorConfig;
+use crate::ux::error::UmbodError;
 use crate::ux::render::doc::{Block, Document, Field, Severity};
 use crate::ux::render::emit_view;
 
@@ -206,19 +205,67 @@ impl ProjectView {
     }
 }
 
-/// Handle `umbod project`. Stub: renders a "not yet implemented"
-/// callout in every output mode and always exits 0.
+/// Validate a project name against the same alphabet
+/// [`crate::matcher::validate_slug`] enforces for topic slugs, but
+/// surface a **project-appropriate** error message mapped to
+/// [`UmbodError::InvalidArgument`] (exit code 8) instead of letting
+/// `validate_slug`'s topic-flavoured wording ("invalid topic slug")
+/// leak through to a `project` caller, or a bad name fall through to a
+/// generic internal error.
 ///
-/// Parameters mirror `Command::Project`'s fields one-to-one so the
-/// eventual implementation only needs to fill in the body:
-/// - `name`: optional positional — list (absent) or show (present).
-/// - `add` / `remove` / `rename` / `reassign`: mutually-exclusive
-///   mutating modes (enforced by clap's `project_mode` group).
-/// - `confirm`: acknowledgement gate for mutating modes.
+/// `validate_slug` is `pub(crate)` and shared with
+/// [`crate::config::ProjectRegistry::add`] / `rename` (which call it
+/// directly, for the on-disk invariant), so this wrapper is purely a
+/// UX shim at the command layer: it re-checks the same alphabet ahead
+/// of the registry call to get project-flavoured wording and the
+/// right [`UmbodError`] variant on the CLI's first pass, while the
+/// registry's own `validate_slug` call remains a defence-in-depth
+/// backstop (reachable only if this wrapper is ever bypassed).
 ///
 /// # Errors
 ///
-/// Currently infallible; returns whatever [`emit_view`] returns.
+/// Returns [`UmbodError::InvalidArgument`] wrapped in [`anyhow::Error`]
+/// when `name` fails [`crate::matcher::validate_slug`].
+fn validate_project_name(name: &str) -> Result<()> {
+    if let Err(e) = crate::matcher::validate_slug(name) {
+        return Err(UmbodError::InvalidArgument(format!(
+            "invalid project name `{name}`: must match ^[a-z][a-z0-9_-]*$ \
+             (lowercase letter, then letters / digits / `_` / `-`); {e}"
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+/// Handle `umbod project`.
+///
+/// Mode dispatch (clap's `project_mode` group guarantees at most one of
+/// `add` / `remove` / `rename` / `reassign` is set):
+/// - no mode + no `name` → [`ProjectOp::List`]
+/// - no mode + `name` → [`ProjectOp::Show`]
+/// - `add` → [`ProjectOp::Add`], `remove` → [`ProjectOp::Remove`],
+///   `rename` → [`ProjectOp::Rename`], `reassign` → [`ProjectOp::Reassign`]
+///
+/// For `Add` / `Rename`, the target name is validated first via
+/// [`validate_project_name`] so a malformed name is rejected with clear,
+/// project-flavoured wording before the registry is even loaded.
+///
+/// `confirm` gates every mutating op: without it, the registry is
+/// loaded but never mutated or saved — the preview [`ProjectView`] is
+/// built directly from the arguments (and, for `remove`, the entry's
+/// current path) without touching the on-disk file. With it, the
+/// mutation is applied to the loaded [`ProjectRegistry`] in memory and
+/// [`ProjectRegistry::save`] persists it atomically before the applied
+/// [`ProjectView`] is rendered.
+///
+/// # Errors
+///
+/// Returns an error if the registry cannot be loaded or saved, if a
+/// mutating op fails registry-side validation (duplicate name on
+/// `add`/`rename`'s new name, missing name on `remove` / `rename`'s
+/// old name / `reassign`), if `name` (`add`) or the new name (`rename`)
+/// fails [`validate_project_name`], if `name` (`show`) is not
+/// registered, or if rendering fails.
 pub fn run(
     name: Option<String>,
     add: Option<PathBuf>,
@@ -229,20 +276,159 @@ pub fn run(
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    // STUB: no mode-specific behaviour yet; the args are accepted so
-    // the CLI surface and dispatch wiring are exercised end-to-end.
-    let _ = (name, add, remove, rename, reassign, confirm);
+    let dry_run = !confirm;
+    let mut registry = ProjectRegistry::load()?;
 
-    let doc = || {
-        let mut doc = Document::new(Some("umbod project".to_owned()));
-        doc.push(Block::Callout {
-            severity: Severity::Info,
-            text: "not yet implemented: project".to_owned(),
-        });
-        doc
+    let view = if let Some(path) = add {
+        let target = name
+            .clone()
+            .ok_or_else(|| UmbodError::InvalidArgument("--add requires NAME".to_owned()))?;
+        validate_project_name(&target)?;
+        if dry_run {
+            ProjectView {
+                op: ProjectOp::Add,
+                dry_run: true,
+                name: Some(target),
+                new_name: None,
+                path: Some(path.display().to_string()),
+                entries: Vec::new(),
+            }
+        } else {
+            registry.add(&target, path)?;
+            registry.save()?;
+            let entry = registry.get(&target).expect("add just inserted this name");
+            ProjectView {
+                op: ProjectOp::Add,
+                dry_run: false,
+                name: Some(target),
+                new_name: None,
+                path: Some(entry.path.display().to_string()),
+                entries: Vec::new(),
+            }
+        }
+    } else if remove {
+        let target = name
+            .clone()
+            .ok_or_else(|| UmbodError::InvalidArgument("--remove requires NAME".to_owned()))?;
+        let former_path = registry.get(&target).map(|e| e.path.display().to_string());
+        if dry_run {
+            ProjectView {
+                op: ProjectOp::Remove,
+                dry_run: true,
+                name: Some(target),
+                new_name: None,
+                path: former_path,
+                entries: Vec::new(),
+            }
+        } else {
+            registry.remove(&target)?;
+            registry.save()?;
+            ProjectView {
+                op: ProjectOp::Remove,
+                dry_run: false,
+                name: Some(target),
+                new_name: None,
+                path: former_path,
+                entries: Vec::new(),
+            }
+        }
+    } else if let Some(new_name) = rename {
+        let old = name
+            .clone()
+            .ok_or_else(|| UmbodError::InvalidArgument("--rename requires NAME".to_owned()))?;
+        validate_project_name(&new_name)?;
+        if dry_run {
+            ProjectView {
+                op: ProjectOp::Rename,
+                dry_run: true,
+                name: Some(old),
+                new_name: Some(new_name),
+                path: None,
+                entries: Vec::new(),
+            }
+        } else {
+            registry.rename(&old, &new_name)?;
+            registry.save()?;
+            ProjectView {
+                op: ProjectOp::Rename,
+                dry_run: false,
+                name: Some(old),
+                new_name: Some(new_name),
+                path: None,
+                entries: Vec::new(),
+            }
+        }
+    } else if let Some(path) = reassign {
+        let target = name
+            .clone()
+            .ok_or_else(|| UmbodError::InvalidArgument("--reassign requires NAME".to_owned()))?;
+        if dry_run {
+            ProjectView {
+                op: ProjectOp::Reassign,
+                dry_run: true,
+                name: Some(target),
+                new_name: None,
+                path: Some(path.display().to_string()),
+                entries: Vec::new(),
+            }
+        } else {
+            registry.reassign(&target, path)?;
+            registry.save()?;
+            let entry = registry
+                .get(&target)
+                .expect("reassign just updated this name");
+            ProjectView {
+                op: ProjectOp::Reassign,
+                dry_run: false,
+                name: Some(target),
+                new_name: None,
+                path: Some(entry.path.display().to_string()),
+                entries: Vec::new(),
+            }
+        }
+    } else if let Some(target) = name {
+        // Show.
+        let entries = match registry.get(&target) {
+            Some(entry) => vec![ProjectEntryView {
+                name: target.clone(),
+                path: entry.path.display().to_string(),
+            }],
+            None => {
+                let known: Vec<String> = registry.list().map(|(n, _)| n.to_owned()).collect();
+                return Err(UmbodError::NotFound(format!(
+                    "no project named `{target}` (known projects: {known:?})"
+                ))
+                .into());
+            }
+        };
+        ProjectView {
+            op: ProjectOp::Show,
+            dry_run: true,
+            name: Some(target),
+            new_name: None,
+            path: None,
+            entries,
+        }
+    } else {
+        // List.
+        let entries: Vec<ProjectEntryView> = registry
+            .list()
+            .map(|(n, e)| ProjectEntryView {
+                name: n.to_owned(),
+                path: e.path.display().to_string(),
+            })
+            .collect();
+        ProjectView {
+            op: ProjectOp::List,
+            dry_run: true,
+            name: None,
+            new_name: None,
+            path: None,
+            entries,
+        }
     };
 
-    emit_view(&(), doc, mode, color, &mut std::io::stdout())
+    emit_view(&view, || view.to_document(), mode, color, &mut std::io::stdout())
 }
 
 // ===========================================================================
