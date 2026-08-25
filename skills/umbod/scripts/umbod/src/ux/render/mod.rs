@@ -13,9 +13,15 @@
 //!   [`doc::Document`] values consumed by interactive terminals.
 //! - [`llm`]: [`llm::LlmRenderer`] — terse, uncoloured, token-efficient
 //!   renderer for agent/LLM consumption.
+//! - [`dispatch`]: [`dispatch::emit_view`] — single view→mode→writer
+//!   dispatch helper used by every command handler that offers
+//!   `--format {human,json,llm}`.
 
+pub mod dispatch;
 pub mod doc;
 pub mod human;
 pub mod json;
 pub mod llm;
 pub mod markdown;
+
+pub(crate) use dispatch::emit_view;

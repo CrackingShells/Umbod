@@ -17,8 +17,7 @@ use serde::Serialize;
 use crate::cli::OutputMode;
 use crate::ux::color::ColorConfig;
 use crate::ux::render::doc::{Block, Document, Field, Severity};
-use crate::ux::render::human::HumanRenderer;
-use crate::ux::render::llm::LlmRenderer;
+use crate::ux::render::emit_view;
 use crate::validate::{fix_violations, validate_project, FixSummary, ValidationReport};
 
 // ---------------------------------------------------------------------------
@@ -434,26 +433,7 @@ pub fn run_validate_to_with_mode<W: std::io::Write>(
     if !fix {
         // Pure report; no fix path.
         let view = ValidateNoFixView::from_reports(&reports);
-        match mode {
-            OutputMode::Json => {
-                writeln!(
-                    out,
-                    "{}",
-                    serde_json::to_string_pretty(&view)
-                        .unwrap_or_else(|_| "{}".to_owned()),
-                )?;
-            }
-            OutputMode::Human => {
-                let doc = view.to_document();
-                let rendered = HumanRenderer::new(color).render(&doc);
-                write!(out, "{rendered}")?;
-            }
-            OutputMode::Llm => {
-                let doc = view.to_document();
-                let rendered = LlmRenderer::new().render(&doc);
-                write!(out, "{rendered}")?;
-            }
-        }
+        emit_view(&view, || view.to_document(), mode, color, out)?;
         let any_violations = reports.iter().any(|r| !r.is_clean());
         return Ok(if any_violations { 1 } else { 0 });
     }
@@ -463,26 +443,7 @@ pub fn run_validate_to_with_mode<W: std::io::Write>(
         .map_err(|e| anyhow!("fix planning failed: {e}"))?;
 
     let view = ValidateFixView::from_reports_and_summary(&reports, &summary);
-    match mode {
-        OutputMode::Json => {
-            writeln!(
-                out,
-                "{}",
-                serde_json::to_string_pretty(&view)
-                    .unwrap_or_else(|_| "{}".to_owned()),
-            )?;
-        }
-        OutputMode::Human => {
-            let doc = view.to_document();
-            let rendered = HumanRenderer::new(color).render(&doc);
-            write!(out, "{rendered}")?;
-        }
-        OutputMode::Llm => {
-            let doc = view.to_document();
-            let rendered = LlmRenderer::new().render(&doc);
-            write!(out, "{rendered}")?;
-        }
-    }
+    emit_view(&view, || view.to_document(), mode, color, out)?;
     Ok(0)
 }
 
@@ -494,6 +455,8 @@ pub fn run_validate_to_with_mode<W: std::io::Write>(
 mod tests {
     use super::*;
     use crate::ux::render::doc::RETIRED_GLYPHS;
+    use crate::ux::render::human::HumanRenderer;
+    use crate::ux::render::llm::LlmRenderer;
     use crate::validate::{FixApplied, FixSkipped, ValidationReport, Violation, ViolationCode};
     use std::path::PathBuf;
 
