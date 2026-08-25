@@ -227,10 +227,10 @@ impl ProjectView {
 /// Returns [`UmbodError::InvalidArgument`] wrapped in [`anyhow::Error`]
 /// when `name` fails [`crate::matcher::validate_slug`].
 fn validate_project_name(name: &str) -> Result<()> {
-    if let Err(e) = crate::matcher::validate_slug(name) {
+    if crate::matcher::validate_slug(name).is_err() {
         return Err(UmbodError::InvalidArgument(format!(
             "invalid project name `{name}`: must match ^[a-z][a-z0-9_-]*$ \
-             (lowercase letter, then letters / digits / `_` / `-`); {e}"
+             (lowercase letter, then letters / digits / `_` / `-`)"
         ))
         .into());
     }
@@ -266,6 +266,7 @@ fn validate_project_name(name: &str) -> Result<()> {
 /// old name / `reassign`), if `name` (`add`) or the new name (`rename`)
 /// fails [`validate_project_name`], if `name` (`show`) is not
 /// registered, or if rendering fails.
+#[allow(clippy::too_many_arguments)] // CLI surface mirrors `Command::Project`'s fields 1:1.
 pub fn run(
     name: Option<String>,
     add: Option<PathBuf>,
