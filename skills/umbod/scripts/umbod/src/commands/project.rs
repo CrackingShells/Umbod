@@ -246,26 +246,36 @@ fn validate_project_name(name: &str) -> Result<()> {
 /// - `add` → [`ProjectOp::Add`], `remove` → [`ProjectOp::Remove`],
 ///   `rename` → [`ProjectOp::Rename`], `reassign` → [`ProjectOp::Reassign`]
 ///
-/// For `Add` / `Rename`, the target name is validated first via
-/// [`validate_project_name`] so a malformed name is rejected with clear,
-/// project-flavoured wording before the registry is even loaded.
+/// Argument-shape checks (`NAME` required alongside a mutating flag)
+/// and [`validate_project_name`] (for `add`'s target / `rename`'s new
+/// name) run FIRST, before [`ProjectRegistry::load`] is even called —
+/// so a malformed invocation always yields the clean, project-flavoured
+/// `E_ARGUMENT` error, never shadowed by an unrelated registry-load
+/// failure (e.g. a corrupt on-disk `projects.toml` surfacing as a
+/// misleading `E_INTERNAL` TOML-parse error instead).
 ///
-/// `confirm` gates every mutating op: without it, the registry is
-/// loaded but never mutated or saved — the preview [`ProjectView`] is
-/// built directly from the arguments (and, for `remove`, the entry's
-/// current path) without touching the on-disk file. With it, the
-/// mutation is applied to the loaded [`ProjectRegistry`] in memory and
-/// [`ProjectRegistry::save`] persists it atomically before the applied
-/// [`ProjectView`] is rendered.
+/// `confirm` gates *persistence* only, never *validation*: every
+/// mutating op first computes its effect against a scratch
+/// [`Clone`] of the loaded registry, via the exact same
+/// [`ProjectRegistry`] method (`add` / `remove` / `rename` /
+/// `reassign`) the applied path uses. This means a dry-run preview and
+/// its eventual `--confirm` always agree: both succeed together (and
+/// the preview shows the same absolutized path the apply will store,
+/// read back off the scratch clone — never the raw, possibly-relative
+/// CLI arg), or both fail with the identical error and exit code. Only
+/// when `confirm` is set does the scratch clone replace `registry` and
+/// get persisted via [`ProjectRegistry::save`].
 ///
 /// # Errors
 ///
-/// Returns an error if the registry cannot be loaded or saved, if a
-/// mutating op fails registry-side validation (duplicate name on
-/// `add`/`rename`'s new name, missing name on `remove` / `rename`'s
-/// old name / `reassign`), if `name` (`add`) or the new name (`rename`)
-/// fails [`validate_project_name`], if `name` (`show`) is not
-/// registered, or if rendering fails.
+/// Returns an error if `NAME` is missing alongside a mutating flag, if
+/// `name` (`add`) or the new name (`rename`) fails
+/// [`validate_project_name`], if the registry cannot be loaded or
+/// saved, if a mutating op fails registry-side validation (duplicate
+/// name on `add` / `rename`'s new name, missing name on `remove` /
+/// `rename`'s old name / `reassign` — surfaced identically whether
+/// previewed or applied), if `name` (`show`) is not registered, or if
+/// rendering fails.
 #[allow(clippy::too_many_arguments)] // CLI surface mirrors `Command::Project`'s fields 1:1.
 pub fn run(
     name: Option<String>,
@@ -278,26 +288,54 @@ pub fn run(
     color: &ColorConfig,
 ) -> Result<()> {
     let dry_run = !confirm;
+
+    // Pure CLI-argument-shape and name-charset validation — deliberately
+    // BEFORE `ProjectRegistry::load()` (see the doc comment above).
+    if add.is_some() && name.is_none() {
+        return Err(UmbodError::InvalidArgument("--add requires NAME".to_owned()).into());
+    }
+    if remove && name.is_none() {
+        return Err(UmbodError::InvalidArgument("--remove requires NAME".to_owned()).into());
+    }
+    if rename.is_some() && name.is_none() {
+        return Err(UmbodError::InvalidArgument("--rename requires NAME".to_owned()).into());
+    }
+    if reassign.is_some() && name.is_none() {
+        return Err(UmbodError::InvalidArgument("--reassign requires NAME".to_owned()).into());
+    }
+    if add.is_some() {
+        validate_project_name(name.as_deref().expect("checked above: --add requires NAME"))?;
+    }
+    if let Some(new_name) = rename.as_deref() {
+        validate_project_name(new_name)?;
+    }
+
     let mut registry = ProjectRegistry::load()?;
 
     let view = if let Some(path) = add {
-        let target = name
-            .clone()
-            .ok_or_else(|| UmbodError::InvalidArgument("--add requires NAME".to_owned()))?;
-        validate_project_name(&target)?;
+        let target = name.clone().expect("checked above: --add requires NAME");
+        // Scratch clone: run the SAME `ProjectRegistry::add` the apply
+        // path uses, so a preview and its `--confirm` always agree
+        // (see the doc comment above) and the previewed path is
+        // already absolutized.
+        let mut scratch = registry.clone();
+        scratch.add(&target, path)?;
+        let entry = scratch
+            .get(&target)
+            .expect("add just inserted this name into the scratch clone")
+            .clone();
         if dry_run {
             ProjectView {
                 op: ProjectOp::Add,
                 dry_run: true,
                 name: Some(target),
                 new_name: None,
-                path: Some(path.display().to_string()),
+                path: Some(entry.path.display().to_string()),
                 entries: Vec::new(),
             }
         } else {
-            registry.add(&target, path)?;
+            registry = scratch;
             registry.save()?;
-            let entry = registry.get(&target).expect("add just inserted this name");
             ProjectView {
                 op: ProjectOp::Add,
                 dry_run: false,
@@ -308,10 +346,10 @@ pub fn run(
             }
         }
     } else if remove {
-        let target = name
-            .clone()
-            .ok_or_else(|| UmbodError::InvalidArgument("--remove requires NAME".to_owned()))?;
-        let former_path = registry.get(&target).map(|e| e.path.display().to_string());
+        let target = name.clone().expect("checked above: --remove requires NAME");
+        let mut scratch = registry.clone();
+        let former_path = scratch.get(&target).map(|e| e.path.display().to_string());
+        scratch.remove(&target)?;
         if dry_run {
             ProjectView {
                 op: ProjectOp::Remove,
@@ -322,7 +360,7 @@ pub fn run(
                 entries: Vec::new(),
             }
         } else {
-            registry.remove(&target)?;
+            registry = scratch;
             registry.save()?;
             ProjectView {
                 op: ProjectOp::Remove,
@@ -334,10 +372,9 @@ pub fn run(
             }
         }
     } else if let Some(new_name) = rename {
-        let old = name
-            .clone()
-            .ok_or_else(|| UmbodError::InvalidArgument("--rename requires NAME".to_owned()))?;
-        validate_project_name(&new_name)?;
+        let old = name.clone().expect("checked above: --rename requires NAME");
+        let mut scratch = registry.clone();
+        scratch.rename(&old, &new_name)?;
         if dry_run {
             ProjectView {
                 op: ProjectOp::Rename,
@@ -348,7 +385,7 @@ pub fn run(
                 entries: Vec::new(),
             }
         } else {
-            registry.rename(&old, &new_name)?;
+            registry = scratch;
             registry.save()?;
             ProjectView {
                 op: ProjectOp::Rename,
@@ -360,24 +397,25 @@ pub fn run(
             }
         }
     } else if let Some(path) = reassign {
-        let target = name
-            .clone()
-            .ok_or_else(|| UmbodError::InvalidArgument("--reassign requires NAME".to_owned()))?;
+        let target = name.clone().expect("checked above: --reassign requires NAME");
+        let mut scratch = registry.clone();
+        scratch.reassign(&target, path)?;
+        let entry = scratch
+            .get(&target)
+            .expect("reassign just updated this name in the scratch clone")
+            .clone();
         if dry_run {
             ProjectView {
                 op: ProjectOp::Reassign,
                 dry_run: true,
                 name: Some(target),
                 new_name: None,
-                path: Some(path.display().to_string()),
+                path: Some(entry.path.display().to_string()),
                 entries: Vec::new(),
             }
         } else {
-            registry.reassign(&target, path)?;
+            registry = scratch;
             registry.save()?;
-            let entry = registry
-                .get(&target)
-                .expect("reassign just updated this name");
             ProjectView {
                 op: ProjectOp::Reassign,
                 dry_run: false,
