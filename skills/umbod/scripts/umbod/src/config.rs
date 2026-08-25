@@ -1,0 +1,650 @@
+//! Cross-project registry: `~/.config/umbod/projects.toml`.
+//!
+//! `umbod` is normally invoked from inside one project's checkout, where
+//! every path is relative to that project's own `__threads__/`. The
+//! Project API leaf adds a second, orthogonal notion: a small
+//! *registry* of named projects (each just a name → filesystem path)
+//! stored once per machine, so a caller can refer to a project by name
+//! instead of an absolute path. This module owns that registry's
+//! on-disk location, its TOML shape, and load/save.
+//!
+//! ## Location
+//!
+//! [`config_dir`] resolves the registry's parent directory, honouring
+//! XDG (never the macOS-native `~/Library/Application Support`, which
+//! is deliberately NOT used here — see the leaf spec):
+//!
+//! 1. `$UMBOD_CONFIG_DIR`, taken verbatim (test/CI escape hatch).
+//! 2. `$XDG_CONFIG_HOME/umbod`.
+//! 3. `<home>/.config/umbod`.
+//!
+//! ## Shape
+//!
+//! The registry round-trips as:
+//!
+//! ```toml
+//! [projects.my-project]
+//! path = "/abs/or/relative/path"
+//! ```
+//!
+//! A missing `projects.toml` is not an error — [`ProjectRegistry::load`]
+//! returns an empty registry so the very first `umbod project add` on a
+//! fresh machine works with no separate "init config" step.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use anyhow::{Context as _, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::ux::error::UmbodError;
+
+/// The registry file's name under [`config_dir`].
+const REGISTRY_FILE_NAME: &str = "projects.toml";
+
+/// One registered project: currently just its filesystem path.
+///
+/// Kept as a struct (rather than a bare `PathBuf`) so the TOML shape is
+/// `[projects.<name>]` + `path = ...` — a table per project — leaving
+/// room for future per-project fields without breaking the on-disk
+/// format.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ProjectEntry {
+    /// Filesystem path to the project's root (the directory containing
+    /// `__threads__/`).
+    pub(crate) path: PathBuf,
+}
+
+/// The cross-project registry: project name → [`ProjectEntry`].
+///
+/// Serializes as a single top-level `projects` table so the on-disk
+/// shape is `[projects.<name>]` per entry (see the module docs).
+/// Backed by a [`BTreeMap`] so [`ProjectRegistry::list`] (added in a
+/// later step) and the serialized TOML both enumerate names in a
+/// stable, sorted order.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ProjectRegistry {
+    #[serde(default)]
+    projects: BTreeMap<String, ProjectEntry>,
+}
+
+/// Resolve the directory that holds `projects.toml`.
+///
+/// Resolution order (first hit wins):
+/// 1. `$UMBOD_CONFIG_DIR`, taken verbatim — a test/CI escape hatch that
+///    bypasses XDG and `$HOME` entirely.
+/// 2. `$XDG_CONFIG_HOME/umbod`.
+/// 3. `dirs::home_dir()/.config/umbod` — the XDG default, used even on
+///    macOS. `umbod` deliberately does NOT use the macOS-native
+///    `~/Library/Application Support` directory `dirs::config_dir()`
+///    would resolve to there.
+///
+/// An override that is *set but empty* (e.g. `export XDG_CONFIG_HOME=` in
+/// a broken profile, or an empty container `ENV`) is treated as **unset**
+/// and falls through to the next tier — never as a meaningful empty path.
+/// Taking `""` verbatim would resolve the registry to a bare relative
+/// path under the current directory and silently write it there,
+/// mis-rooting every later `--project` lookup with no diagnostic.
+///
+/// # Errors
+///
+/// Returns an error only when none of the above resolve — i.e. neither
+/// override env var is set to a non-empty value AND [`dirs::home_dir`]
+/// cannot determine the current user's home directory.
+pub(crate) fn config_dir() -> Result<PathBuf> {
+    if let Some(dir) = non_empty_env("UMBOD_CONFIG_DIR") {
+        return Ok(PathBuf::from(dir));
+    }
+    if let Some(xdg) = non_empty_env("XDG_CONFIG_HOME") {
+        return Ok(PathBuf::from(xdg).join("umbod"));
+    }
+    let home = dirs::home_dir()
+        .context("could not resolve the current user's home directory (and neither \
+                  `UMBOD_CONFIG_DIR` nor `XDG_CONFIG_HOME` is set)")?;
+    Ok(home.join(".config").join("umbod"))
+}
+
+/// Read an environment variable, treating a set-but-empty value as absent.
+///
+/// `std::env::var` returns `Ok("")` for a variable that is set to the
+/// empty string; for the config-dir precedence chain an empty value must
+/// behave exactly like "unset" so resolution falls through to the next
+/// tier instead of yielding a bogus relative path.
+fn non_empty_env(key: &str) -> Option<String> {
+    std::env::var(key).ok().filter(|v| !v.is_empty())
+}
+
+/// Full path to the registry file: `<config_dir>/projects.toml`.
+fn registry_path() -> Result<PathBuf> {
+    Ok(config_dir()?.join(REGISTRY_FILE_NAME))
+}
+
+/// Absolutize `path` against the current working directory when it is
+/// relative; return it unchanged when it is already absolute.
+///
+/// Deliberately NOT [`std::fs::canonicalize`]: canonicalizing would
+/// resolve symlinks and require the path to already exist on disk,
+/// neither of which is appropriate here — a registered project's path
+/// may point at a location that does not exist yet (or ever again, if
+/// the project is later moved), and the registry should still store
+/// exactly what the caller meant, just made absolute.
+///
+/// # Errors
+///
+/// Returns an error only if `path` is relative and the current working
+/// directory cannot be resolved.
+fn absolutize_if_relative(path: PathBuf) -> Result<PathBuf> {
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        let cwd = std::env::current_dir()
+            .context("failed to resolve current working directory to absolutize a relative project path")?;
+        Ok(cwd.join(path))
+    }
+}
+
+/// Typed failure modes for [`ProjectRegistry`]'s CRUD operations.
+///
+/// Module-local error carrying the detail needed for a good message
+/// (e.g. the full sorted list of known project names on a
+/// missing-name mutation); mirrors [`crate::matcher::TopicMatchError`]
+/// in shape. Converts into [`UmbodError`] via [`From`] below so any
+/// future `umbod project` command handler gets a stable error code
+/// for free.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum ConfigError {
+    /// `add` or `rename` targeted a name that is already registered.
+    #[error("project `{0}` already exists; pick a different name or `umbod project reassign` it")]
+    AlreadyExists(String),
+    /// `remove` / `rename` / `reassign` named a project that is not in
+    /// the registry. `known` lists every currently registered name, in
+    /// sorted order, so the caller can see what IS available.
+    #[error("no project named `{name}` (known projects: {known:?})")]
+    NotFound {
+        /// The name the caller passed that was not found.
+        name: String,
+        /// Every currently registered project name, sorted.
+        known: Vec<String>,
+    },
+}
+
+impl From<ConfigError> for UmbodError {
+    fn from(err: ConfigError) -> Self {
+        match err {
+            ConfigError::AlreadyExists(_) => UmbodError::Conflict(err.to_string()),
+            ConfigError::NotFound { .. } => UmbodError::NotFound(err.to_string()),
+        }
+    }
+}
+
+impl ProjectRegistry {
+    /// Load the registry from `<config_dir>/projects.toml`.
+    ///
+    /// A missing file is NOT an error: it loads as an empty registry,
+    /// so the first `umbod project add` on a fresh machine needs no
+    /// separate initialization step.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if [`config_dir`] cannot be resolved, if the
+    /// file exists but cannot be read (permissions, not-a-file, …), or
+    /// if its contents do not parse as valid `ProjectRegistry` TOML.
+    pub(crate) fn load() -> Result<Self> {
+        let path = registry_path()?;
+        match std::fs::read_to_string(&path) {
+            Ok(contents) => toml::from_str(&contents)
+                .with_context(|| format!("failed to parse `{}` as TOML", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e).with_context(|| format!("failed to read `{}`", path.display())),
+        }
+    }
+
+    /// Serialize and atomically write the registry to
+    /// `<config_dir>/projects.toml`, creating the config directory if
+    /// it does not already exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if [`config_dir`] cannot be resolved, if the
+    /// directory cannot be created, if serialization fails (not
+    /// expected for this closed shape), or if the atomic write (via
+    /// [`crate::fs_util::write_atomic`]) fails.
+    pub(crate) fn save(&self) -> Result<()> {
+        let dir = config_dir()?;
+        std::fs::create_dir_all(&dir)
+            .with_context(|| format!("failed to create config directory `{}`", dir.display()))?;
+        let path = dir.join(REGISTRY_FILE_NAME);
+        let serialized = toml::to_string_pretty(self)
+            .context("failed to serialize project registry to TOML")?;
+        crate::fs_util::write_atomic(&path, serialized.as_bytes())
+            .with_context(|| format!("failed to write `{}`", path.display()))?;
+        Ok(())
+    }
+
+    /// Register a new project. `name` must pass
+    /// [`crate::matcher::validate_slug`] (the same alphabet topic slugs
+    /// use); `path` is absolutized (never canonicalized — see
+    /// [`absolutize_if_relative`]) when it is relative.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError::AlreadyExists`] (via [`UmbodError`]) if
+    /// `name` is already registered, the slug-validation error if
+    /// `name` fails [`crate::matcher::validate_slug`], or an error if
+    /// `path` is relative and the current directory cannot be
+    /// resolved.
+    pub(crate) fn add(&mut self, name: &str, path: PathBuf) -> Result<()> {
+        crate::matcher::validate_slug(name)?;
+        if self.projects.contains_key(name) {
+            return Err(UmbodError::from(ConfigError::AlreadyExists(name.to_owned())).into());
+        }
+        let path = absolutize_if_relative(path)?;
+        self.projects.insert(name.to_owned(), ProjectEntry { path });
+        Ok(())
+    }
+
+    /// Unregister `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError::NotFound`] (via [`UmbodError`]) if `name`
+    /// is not registered.
+    pub(crate) fn remove(&mut self, name: &str) -> Result<()> {
+        self.require_known(name)?;
+        self.projects.remove(name);
+        Ok(())
+    }
+
+    /// Rename a registered project from `old` to `new`, preserving its
+    /// path unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError::NotFound`] if `old` is not registered,
+    /// the slug-validation error if `new` fails
+    /// [`crate::matcher::validate_slug`], or
+    /// [`ConfigError::AlreadyExists`] if `new` is already registered
+    /// (both surfaced via [`UmbodError`]).
+    pub(crate) fn rename(&mut self, old: &str, new: &str) -> Result<()> {
+        self.require_known(old)?;
+        crate::matcher::validate_slug(new)?;
+        if self.projects.contains_key(new) {
+            return Err(UmbodError::from(ConfigError::AlreadyExists(new.to_owned())).into());
+        }
+        // `require_known` above guarantees `old` is present.
+        let entry = self
+            .projects
+            .remove(old)
+            .expect("require_known just confirmed `old` is present");
+        self.projects.insert(new.to_owned(), entry);
+        Ok(())
+    }
+
+    /// Change the registered path for `name`, leaving the name itself
+    /// unchanged. `path` is absolutized (never canonicalized) when
+    /// relative, exactly like [`ProjectRegistry::add`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError::NotFound`] (via [`UmbodError`]) if `name`
+    /// is not registered, or an error if `path` is relative and the
+    /// current directory cannot be resolved.
+    pub(crate) fn reassign(&mut self, name: &str, path: PathBuf) -> Result<()> {
+        self.require_known(name)?;
+        let path = absolutize_if_relative(path)?;
+        // `require_known` above guarantees `name` is present.
+        self.projects
+            .get_mut(name)
+            .expect("require_known just confirmed `name` is present")
+            .path = path;
+        Ok(())
+    }
+
+    /// Look up a registered project by name.
+    #[must_use]
+    pub(crate) fn get(&self, name: &str) -> Option<&ProjectEntry> {
+        self.projects.get(name)
+    }
+
+    /// Enumerate every registered project, in sorted name order (the
+    /// backing [`BTreeMap`]'s natural iteration order).
+    pub(crate) fn list(&self) -> impl Iterator<Item = (&str, &ProjectEntry)> {
+        self.projects.iter().map(|(name, entry)| (name.as_str(), entry))
+    }
+
+    /// Refuse (via [`ConfigError::NotFound`]) unless `name` is
+    /// currently registered. Shared guard for the three mutations
+    /// (`remove`, `rename`'s `old`, `reassign`) that require an
+    /// existing name.
+    fn require_known(&self, name: &str) -> Result<()> {
+        if self.projects.contains_key(name) {
+            return Ok(());
+        }
+        let known: Vec<String> = self.projects.keys().cloned().collect();
+        Err(UmbodError::from(ConfigError::NotFound {
+            name: name.to_owned(),
+            known,
+        })
+        .into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// Serializes every test in this module that mutates process-global
+    /// environment variables (`UMBOD_CONFIG_DIR`, `XDG_CONFIG_HOME`,
+    /// `HOME`). `std::env::set_var` affects the whole process, and
+    /// `cargo test` runs tests in parallel threads by default, so
+    /// without this guard two tests picking different config-dir
+    /// overrides could race and read each other's value mid-test.
+    static ENV_GUARD: Mutex<()> = Mutex::new(());
+
+    /// Snapshots the current value of each name in `vars` on
+    /// construction and restores it (set back, or removed if it was
+    /// unset) on drop — including on an early return via `?` or a
+    /// panicking assertion. Every test that touches
+    /// `UMBOD_CONFIG_DIR` / `XDG_CONFIG_HOME` / `HOME` should hold one
+    /// of these (in addition to locking [`ENV_GUARD`]) so it cannot
+    /// leak its overrides into a sibling test.
+    struct EnvVarScope {
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    }
+
+    impl EnvVarScope {
+        fn new(vars: &[&'static str]) -> Self {
+            let saved = vars.iter().map(|&k| (k, std::env::var_os(k))).collect();
+            Self { saved }
+        }
+    }
+
+    impl Drop for EnvVarScope {
+        fn drop(&mut self) {
+            for (k, v) in &self.saved {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+
+    const CONFIG_ENV_VARS: [&str; 3] = ["UMBOD_CONFIG_DIR", "XDG_CONFIG_HOME", "HOME"];
+
+    #[test]
+    fn load_save_round_trip_is_identical() {
+        let _lock = ENV_GUARD.lock().unwrap();
+        let _scope = EnvVarScope::new(&CONFIG_ENV_VARS);
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("UMBOD_CONFIG_DIR", dir.path());
+
+        let mut registry = ProjectRegistry::default();
+        registry.projects.insert(
+            "alpha".to_owned(),
+            ProjectEntry {
+                path: PathBuf::from("/tmp/alpha-project"),
+            },
+        );
+        registry.projects.insert(
+            "beta".to_owned(),
+            ProjectEntry {
+                path: PathBuf::from("/tmp/beta-project"),
+            },
+        );
+
+        registry.save().expect("save");
+        let reloaded = ProjectRegistry::load().expect("load");
+        assert_eq!(reloaded, registry, "round-tripped registry must read back identically");
+    }
+
+    #[test]
+    fn load_save_round_trip_is_byte_stable_across_repeated_saves() {
+        // Re-saving an unchanged registry must produce byte-identical
+        // TOML each time — no incidental non-determinism (e.g. from
+        // hash-map iteration order; `BTreeMap` rules that out, but this
+        // pins the behaviour so a future backing-collection swap would
+        // be caught here).
+        let _lock = ENV_GUARD.lock().unwrap();
+        let _scope = EnvVarScope::new(&CONFIG_ENV_VARS);
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("UMBOD_CONFIG_DIR", dir.path());
+
+        let mut registry = ProjectRegistry::default();
+        registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+        registry.add("beta", PathBuf::from("/abs/beta")).expect("add");
+
+        registry.save().expect("first save");
+        let first_bytes = std::fs::read(dir.path().join(REGISTRY_FILE_NAME)).expect("read first");
+        registry.save().expect("second save");
+        let second_bytes = std::fs::read(dir.path().join(REGISTRY_FILE_NAME)).expect("read second");
+        assert_eq!(first_bytes, second_bytes, "re-saving an unchanged registry must be byte-stable");
+    }
+
+    #[test]
+    fn load_missing_file_yields_empty_registry_not_an_error() {
+        let _lock = ENV_GUARD.lock().unwrap();
+        let _scope = EnvVarScope::new(&CONFIG_ENV_VARS);
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Deliberately do NOT write `projects.toml` under this fresh
+        // tempdir before loading.
+        std::env::set_var("UMBOD_CONFIG_DIR", dir.path());
+
+        let registry = ProjectRegistry::load().expect("missing file must not be an error");
+        assert_eq!(registry, ProjectRegistry::default());
+    }
+
+    // --- config_dir resolution precedence -----------------------------
+
+    #[test]
+    fn config_dir_override_wins_over_xdg_and_home() {
+        let _lock = ENV_GUARD.lock().unwrap();
+        let _scope = EnvVarScope::new(&CONFIG_ENV_VARS);
+        std::env::set_var("UMBOD_CONFIG_DIR", "/override/dir");
+        std::env::set_var("XDG_CONFIG_HOME", "/xdg/dir");
+        std::env::set_var("HOME", "/home/dir");
+
+        assert_eq!(config_dir().unwrap(), PathBuf::from("/override/dir"));
+    }
+
+    #[test]
+    fn config_dir_falls_back_to_xdg_when_no_override() {
+        let _lock = ENV_GUARD.lock().unwrap();
+        let _scope = EnvVarScope::new(&CONFIG_ENV_VARS);
+        std::env::remove_var("UMBOD_CONFIG_DIR");
+        std::env::set_var("XDG_CONFIG_HOME", "/xdg/dir");
+        std::env::set_var("HOME", "/home/dir");
+
+        assert_eq!(config_dir().unwrap(), PathBuf::from("/xdg/dir/umbod"));
+    }
+
+    #[test]
+    fn config_dir_falls_back_to_home_dot_config_umbod_when_neither_override_nor_xdg_set() {
+        let _lock = ENV_GUARD.lock().unwrap();
+        let _scope = EnvVarScope::new(&CONFIG_ENV_VARS);
+        std::env::remove_var("UMBOD_CONFIG_DIR");
+        std::env::remove_var("XDG_CONFIG_HOME");
+        std::env::set_var("HOME", "/home/dir");
+
+        assert_eq!(config_dir().unwrap(), PathBuf::from("/home/dir/.config/umbod"));
+    }
+
+    #[test]
+    fn config_dir_treats_empty_override_as_unset_and_falls_through() {
+        // A set-but-empty `UMBOD_CONFIG_DIR` must NOT resolve to a bare
+        // relative path (which would silently write the registry into the
+        // current directory and mis-root every later `--project` lookup);
+        // it must behave like "unset" and fall through to XDG.
+        let _lock = ENV_GUARD.lock().unwrap();
+        let _scope = EnvVarScope::new(&CONFIG_ENV_VARS);
+        std::env::set_var("UMBOD_CONFIG_DIR", "");
+        std::env::set_var("XDG_CONFIG_HOME", "/xdg/dir");
+        std::env::set_var("HOME", "/home/dir");
+
+        assert_eq!(config_dir().unwrap(), PathBuf::from("/xdg/dir/umbod"));
+    }
+
+    #[test]
+    fn config_dir_treats_empty_xdg_as_unset_and_falls_through_to_home() {
+        // Same hazard on the XDG tier: an empty `XDG_CONFIG_HOME` must not
+        // yield the bare relative path `umbod`, but fall through to HOME.
+        let _lock = ENV_GUARD.lock().unwrap();
+        let _scope = EnvVarScope::new(&CONFIG_ENV_VARS);
+        std::env::remove_var("UMBOD_CONFIG_DIR");
+        std::env::set_var("XDG_CONFIG_HOME", "");
+        std::env::set_var("HOME", "/home/dir");
+
+        assert_eq!(config_dir().unwrap(), PathBuf::from("/home/dir/.config/umbod"));
+    }
+
+    // --- CRUD --------------------------------------------------------
+
+    mod crud {
+        use super::*;
+
+        #[test]
+        fn add_then_get_round_trips_the_entry() {
+            let mut registry = ProjectRegistry::default();
+            registry
+                .add("alpha", PathBuf::from("/abs/alpha"))
+                .expect("add");
+            let entry = registry.get("alpha").expect("just-added entry must be present");
+            assert_eq!(entry.path, PathBuf::from("/abs/alpha"));
+        }
+
+        #[test]
+        fn add_rejects_duplicate_name() {
+            let mut registry = ProjectRegistry::default();
+            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("first add");
+            let err = registry
+                .add("alpha", PathBuf::from("/abs/other"))
+                .expect_err("duplicate add must error");
+            assert!(
+                err.to_string().contains("already exists"),
+                "unexpected message: {err}"
+            );
+            // The original entry must be untouched by the rejected add.
+            assert_eq!(registry.get("alpha").unwrap().path, PathBuf::from("/abs/alpha"));
+        }
+
+        #[test]
+        fn add_rejects_name_failing_slug_validation() {
+            let mut registry = ProjectRegistry::default();
+            let err = registry
+                .add("Not-A-Slug", PathBuf::from("/abs/x"))
+                .expect_err("uppercase name must fail validate_slug");
+            assert!(err.to_string().contains("invalid topic slug"), "unexpected message: {err}");
+        }
+
+        #[test]
+        fn remove_deletes_the_entry() {
+            let mut registry = ProjectRegistry::default();
+            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+            registry.remove("alpha").expect("remove");
+            assert!(registry.get("alpha").is_none());
+        }
+
+        #[test]
+        fn remove_rejects_missing_name_and_lists_known_names() {
+            let mut registry = ProjectRegistry::default();
+            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+            registry.add("beta", PathBuf::from("/abs/beta")).expect("add");
+            let err = registry.remove("gamma").expect_err("missing name must error");
+            let msg = err.to_string();
+            assert!(msg.contains("alpha") && msg.contains("beta"), "unexpected message: {msg}");
+        }
+
+        #[test]
+        fn rename_preserves_path() {
+            let mut registry = ProjectRegistry::default();
+            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+            registry.rename("alpha", "alpha-renamed").expect("rename");
+            assert!(registry.get("alpha").is_none(), "old name must be gone");
+            assert_eq!(
+                registry.get("alpha-renamed").expect("new name must be present").path,
+                PathBuf::from("/abs/alpha"),
+                "rename must preserve the path unchanged"
+            );
+        }
+
+        #[test]
+        fn rename_rejects_missing_old_name_and_lists_known_names() {
+            let mut registry = ProjectRegistry::default();
+            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+            let err = registry
+                .rename("does-not-exist", "whatever")
+                .expect_err("missing old name must error");
+            assert!(err.to_string().contains("alpha"), "unexpected message: {err}");
+        }
+
+        #[test]
+        fn rename_rejects_invalid_new_slug() {
+            let mut registry = ProjectRegistry::default();
+            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+            let err = registry
+                .rename("alpha", "Not Valid")
+                .expect_err("invalid new slug must error");
+            assert!(err.to_string().contains("invalid topic slug"), "unexpected message: {err}");
+            // The original entry must survive the rejected rename.
+            assert!(registry.get("alpha").is_some());
+        }
+
+        #[test]
+        fn reassign_changes_only_the_path() {
+            let mut registry = ProjectRegistry::default();
+            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+            registry
+                .reassign("alpha", PathBuf::from("/abs/alpha-moved"))
+                .expect("reassign");
+            assert_eq!(
+                registry.get("alpha").expect("name unchanged").path,
+                PathBuf::from("/abs/alpha-moved")
+            );
+            assert_eq!(registry.list().count(), 1, "reassign must not add or remove entries");
+        }
+
+        #[test]
+        fn reassign_rejects_missing_name_and_lists_known_names() {
+            let mut registry = ProjectRegistry::default();
+            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+            let err = registry
+                .reassign("gamma", PathBuf::from("/abs/gamma"))
+                .expect_err("missing name must error");
+            assert!(err.to_string().contains("alpha"), "unexpected message: {err}");
+        }
+
+        #[test]
+        fn relative_path_is_absolutized_against_cwd_without_canonicalizing() {
+            let mut registry = ProjectRegistry::default();
+            registry
+                .add("alpha", PathBuf::from("relative/does-not-exist"))
+                .expect("add with relative path");
+            let cwd = std::env::current_dir().expect("cwd");
+            assert_eq!(
+                registry.get("alpha").unwrap().path,
+                cwd.join("relative/does-not-exist"),
+                "relative path must be joined onto cwd, not canonicalized"
+            );
+        }
+
+        #[test]
+        fn absolute_path_passes_through_unchanged() {
+            let mut registry = ProjectRegistry::default();
+            registry
+                .add("alpha", PathBuf::from("/already/absolute"))
+                .expect("add with absolute path");
+            assert_eq!(registry.get("alpha").unwrap().path, PathBuf::from("/already/absolute"));
+        }
+
+        #[test]
+        fn list_enumerates_in_sorted_name_order() {
+            let mut registry = ProjectRegistry::default();
+            registry.add("zebra", PathBuf::from("/abs/zebra")).expect("add");
+            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+            registry.add("mango", PathBuf::from("/abs/mango")).expect("add");
+            let names: Vec<&str> = registry.list().map(|(name, _)| name).collect();
+            assert_eq!(names, vec!["alpha", "mango", "zebra"]);
+        }
+    }
+}
