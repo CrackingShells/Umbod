@@ -286,13 +286,18 @@ pub(crate) fn scan_candidates(
 // Entry point
 // ---------------------------------------------------------------------------
 
-/// Handle `umbod discover`. STUB: the scanning primitives above
-/// ([`scan_candidates`], [`DiscoverView`]) are wired up; `run` itself —
-/// the `--confirm` batch-register path — lands in the next leaf step.
+/// Handle `umbod discover`.
+///
+/// `confirm == false` (the default) previews the scan without touching
+/// the registry. `confirm == true` registers every non-collision
+/// candidate and saves the registry once (atomic write, via
+/// [`ProjectRegistry::save`]).
 ///
 /// # Errors
 ///
-/// Currently infallible; returns whatever [`emit_view`] returns.
+/// Returns an error if the registry cannot be loaded or saved, if a
+/// discovered path cannot be absolutized for collision comparison, or
+/// if writing the rendered output fails.
 pub fn run(
     path: PathBuf,
     recursive: bool,
@@ -300,20 +305,26 @@ pub fn run(
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    // STUB: no discovery walk wired up yet; the args are accepted so
-    // the CLI surface and dispatch wiring are exercised end-to-end.
-    let _ = (path, recursive, confirm);
+    let dry_run = !confirm;
 
-    let doc = || {
-        let mut doc = Document::new(Some("umbod discover".to_owned()));
-        doc.push(Block::Callout {
-            severity: Severity::Info,
-            text: "not yet implemented: discover".to_owned(),
-        });
-        doc
-    };
+    let mut registry = ProjectRegistry::load().context("failed to load project registry")?;
+    let candidates = scan_candidates(&path, recursive, &registry)
+        .with_context(|| format!("failed to scan `{}` for umbod project roots", path.display()))?;
 
-    emit_view(&(), doc, mode, color, &mut std::io::stdout())
+    if confirm {
+        for candidate in &candidates {
+            if matches!(candidate.action, CandidateAction::Add) {
+                registry
+                    .add(&candidate.name, candidate.path.clone())
+                    .with_context(|| format!("failed to register `{}`", candidate.name))?;
+            }
+        }
+        registry.save().context("failed to save project registry")?;
+    }
+
+    let view = DiscoverView { candidates, dry_run };
+
+    emit_view(&view, || view.to_document(), mode, color, &mut std::io::stdout())
 }
 
 // ===========================================================================

@@ -1,0 +1,307 @@
+//! Integration tests for `umbod discover` — spawns the real binary
+//! against a fixture directory tree and a scoped registry config dir.
+//!
+//! Every spawn sets `UMBOD_CONFIG_DIR` on the CHILD process only (via
+//! `Command::env`, never `std::env::set_var` on this test process) so
+//! parallel `cargo test` runs never contend over a shared registry
+//! file — each test gets its own private `projects.toml` location.
+//!
+//! ## Fixture tree
+//!
+//! ```text
+//! <workspace>/
+//!   proj-alpha/__threads__/          -- valid project, non-recursive hit
+//!   plain-dir/                       -- no __threads__, excluded
+//!   collide/__threads__/             -- valid project, but name collides
+//!                                        with a pre-seeded registry entry
+//!   nested/proj-beta/__threads__/    -- valid project, recursive-only hit
+//! ```
+//!
+//! The registry config dir is pre-seeded with a `projects.toml` naming
+//! `collide` at an unrelated path, written directly (not via `umbod
+//! project --add`, which is still a stub leaf on this integration
+//! branch as of this test's authoring).
+
+mod common;
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use serde_json::Value;
+use tempfile::tempdir;
+
+/// Spawn `umbod <args>` with `UMBOD_CONFIG_DIR` set to `config_dir` on
+/// the child process only, and capture `(exit_code, stdout, stderr)`.
+fn run_umbod(config_dir: &Path, args: &[&str]) -> (i32, String, String) {
+    let output = Command::new(common::umbod_bin())
+        .args(args)
+        .env("UMBOD_CONFIG_DIR", config_dir)
+        .output()
+        .expect("failed to spawn umbod binary; run `cargo build` first");
+    let code = output.status.code().unwrap_or(-1);
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    (code, stdout, stderr)
+}
+
+/// Build the fixture tree described in the module doc under a fresh
+/// tempdir; returns its root path.
+fn build_fixture_tree() -> tempfile::TempDir {
+    let workspace = tempdir().expect("workspace tempdir");
+    let root = workspace.path();
+
+    fs::create_dir_all(root.join("proj-alpha/__threads__")).expect("mkdir proj-alpha");
+    fs::create_dir_all(root.join("plain-dir")).expect("mkdir plain-dir");
+    fs::create_dir_all(root.join("collide/__threads__")).expect("mkdir collide");
+    fs::create_dir_all(root.join("nested/proj-beta/__threads__")).expect("mkdir nested/proj-beta");
+
+    workspace
+}
+
+/// Build a config dir pre-seeded with a `projects.toml` that registers
+/// `collide` at an unrelated path (never inside the fixture tree, so it
+/// never itself becomes a scan hit).
+fn build_seeded_config_dir() -> tempfile::TempDir {
+    let config_dir = tempdir().expect("config dir tempdir");
+    let toml = "[projects.collide]\npath = \"/elsewhere/not-in-fixture\"\n";
+    fs::write(config_dir.path().join("projects.toml"), toml).expect("seed projects.toml");
+    config_dir
+}
+
+fn registry_bytes(config_dir: &Path) -> Vec<u8> {
+    fs::read(config_dir.join("projects.toml")).expect("read projects.toml")
+}
+
+// ---------------------------------------------------------------------------
+// Non-recursive vs --recursive candidate sets
+// ---------------------------------------------------------------------------
+
+#[test]
+fn non_recursive_finds_only_top_level_project_not_nested() {
+    let workspace = build_fixture_tree();
+    let config_dir = build_seeded_config_dir();
+
+    let (code, stdout, stderr) = run_umbod(
+        config_dir.path(),
+        &["--json", "discover", workspace.path().to_str().unwrap()],
+    );
+    assert_eq!(code, 0, "discover should exit 0; stderr={stderr}");
+
+    let parsed: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let names: Vec<&str> = parsed["candidates"]
+        .as_array()
+        .expect("candidates array")
+        .iter()
+        .map(|c| c["name"].as_str().expect("name"))
+        .collect();
+
+    assert!(names.contains(&"proj-alpha"), "must find top-level proj-alpha: {names:?}");
+    assert!(
+        !names.contains(&"proj-beta"),
+        "non-recursive must NOT find nested proj-beta: {names:?}"
+    );
+}
+
+#[test]
+fn recursive_finds_nested_project() {
+    let workspace = build_fixture_tree();
+    let config_dir = build_seeded_config_dir();
+
+    let (code, stdout, stderr) = run_umbod(
+        config_dir.path(),
+        &[
+            "--json",
+            "discover",
+            workspace.path().to_str().unwrap(),
+            "--recursive",
+        ],
+    );
+    assert_eq!(code, 0, "discover --recursive should exit 0; stderr={stderr}");
+
+    let parsed: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let names: Vec<&str> = parsed["candidates"]
+        .as_array()
+        .expect("candidates array")
+        .iter()
+        .map(|c| c["name"].as_str().expect("name"))
+        .collect();
+
+    assert!(names.contains(&"proj-alpha"), "recursive must still find proj-alpha: {names:?}");
+    assert!(names.contains(&"proj-beta"), "recursive must find nested proj-beta: {names:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Plain dir excluded; collision skipped with a warning
+// ---------------------------------------------------------------------------
+
+#[test]
+fn plain_directory_without_threads_dir_is_excluded() {
+    let workspace = build_fixture_tree();
+    let config_dir = build_seeded_config_dir();
+
+    let (code, stdout, stderr) = run_umbod(
+        config_dir.path(),
+        &["--json", "discover", workspace.path().to_str().unwrap()],
+    );
+    assert_eq!(code, 0, "discover should exit 0; stderr={stderr}");
+
+    let parsed: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let names: Vec<&str> = parsed["candidates"]
+        .as_array()
+        .expect("candidates array")
+        .iter()
+        .map(|c| c["name"].as_str().expect("name"))
+        .collect();
+
+    assert!(
+        !names.contains(&"plain-dir"),
+        "plain-dir (no __threads__) must never be a candidate: {names:?}"
+    );
+}
+
+#[test]
+fn name_collision_with_registry_is_skipped_with_warning() {
+    let workspace = build_fixture_tree();
+    let config_dir = build_seeded_config_dir();
+
+    let (code, stdout, stderr) = run_umbod(
+        config_dir.path(),
+        &["--json", "discover", workspace.path().to_str().unwrap()],
+    );
+    assert_eq!(code, 0, "discover should exit 0; stderr={stderr}");
+
+    let parsed: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let candidates = parsed["candidates"].as_array().expect("candidates array");
+    let collide = candidates
+        .iter()
+        .find(|c| c["name"].as_str() == Some("collide"))
+        .expect("`collide` must still appear as a candidate (found on disk), just skipped");
+
+    assert_eq!(
+        collide["action"]["kind"].as_str(),
+        Some("skip_collision"),
+        "collide must be skipped for a name collision: {collide:?}"
+    );
+    assert!(
+        collide["action"]["reason"]
+            .as_str()
+            .expect("reason string")
+            .contains("already registered"),
+        "skip reason must explain the collision: {collide:?}"
+    );
+
+    // Human-format render must carry the warning text too (never a glyph).
+    let (code_h, stdout_h, stderr_h) = run_umbod(
+        config_dir.path(),
+        &["discover", workspace.path().to_str().unwrap()],
+    );
+    assert_eq!(code_h, 0, "human discover should exit 0; stderr={stderr_h}");
+    assert!(
+        stdout_h.contains("skip:") && stdout_h.contains("already registered"),
+        "human output must surface the skip reason: {stdout_h}"
+    );
+    for glyph in ["\u{2713}", "\u{2717}", "\u{26a0}", "\u{23f8}", "\u{1f512}"] {
+        assert!(
+            !stdout_h.contains(glyph),
+            "human output must not contain retired glyph {glyph:?}: {stdout_h}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// --confirm gates actual registration; dry run never touches the file
+// ---------------------------------------------------------------------------
+
+#[test]
+fn dry_run_leaves_registry_file_unchanged() {
+    let workspace = build_fixture_tree();
+    let config_dir = build_seeded_config_dir();
+    let before = registry_bytes(config_dir.path());
+
+    let (code, _stdout, stderr) = run_umbod(
+        config_dir.path(),
+        &["discover", workspace.path().to_str().unwrap()],
+    );
+    assert_eq!(code, 0, "dry-run discover should exit 0; stderr={stderr}");
+
+    let after = registry_bytes(config_dir.path());
+    assert_eq!(before, after, "dry run (no --confirm) must not touch projects.toml");
+}
+
+#[test]
+fn confirm_registers_non_collision_candidates_only() {
+    let workspace = build_fixture_tree();
+    let config_dir = build_seeded_config_dir();
+
+    let (code, stdout, stderr) = run_umbod(
+        config_dir.path(),
+        &[
+            "--json",
+            "discover",
+            workspace.path().to_str().unwrap(),
+            "--confirm",
+        ],
+    );
+    assert_eq!(code, 0, "discover --confirm should exit 0; stderr={stderr}");
+
+    let parsed: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    assert_eq!(parsed["dry_run"].as_bool(), Some(false), "--confirm must set dry_run=false");
+
+    let saved = fs::read_to_string(config_dir.path().join("projects.toml")).expect("read projects.toml");
+
+    assert!(
+        saved.contains("proj-alpha"),
+        "proj-alpha must be registered after --confirm: {saved:?}"
+    );
+    // `collide`'s ORIGINAL seeded path must survive untouched — the
+    // scan-discovered `collide/__threads__` dir must never overwrite it.
+    assert!(
+        saved.contains("/elsewhere/not-in-fixture"),
+        "pre-existing `collide` registration must be left untouched: {saved:?}"
+    );
+    // proj-beta is nested and this run was non-recursive, so it must
+    // never appear in the registry either.
+    assert!(
+        !saved.contains("proj-beta"),
+        "non-recursive --confirm must not register the nested proj-beta: {saved:?}"
+    );
+}
+
+#[test]
+fn confirm_with_recursive_registers_nested_project_too() {
+    let workspace = build_fixture_tree();
+    let config_dir = build_seeded_config_dir();
+
+    let (code, _stdout, stderr) = run_umbod(
+        config_dir.path(),
+        &[
+            "discover",
+            workspace.path().to_str().unwrap(),
+            "--recursive",
+            "--confirm",
+        ],
+    );
+    assert_eq!(code, 0, "discover --recursive --confirm should exit 0; stderr={stderr}");
+
+    let saved = fs::read_to_string(config_dir.path().join("projects.toml")).expect("read projects.toml");
+    assert!(saved.contains("proj-alpha"), "proj-alpha must be registered: {saved:?}");
+    assert!(saved.contains("proj-beta"), "recursive --confirm must register nested proj-beta: {saved:?}");
+}
+
+/// Regression guard: running `--confirm` twice in a row must not error
+/// on the second run — the first run's registrations turn the
+/// previously-Add candidates into (harmless) same-name collisions with
+/// themselves, not a crash.
+#[test]
+fn confirm_is_idempotent_on_a_second_run() {
+    let workspace = build_fixture_tree();
+    let config_dir = build_seeded_config_dir();
+    let path = workspace.path().to_str().unwrap();
+
+    let (code1, _out1, err1) = run_umbod(config_dir.path(), &["discover", path, "--confirm"]);
+    assert_eq!(code1, 0, "first --confirm run should exit 0; stderr={err1}");
+
+    let (code2, _out2, err2) = run_umbod(config_dir.path(), &["discover", path, "--confirm"]);
+    assert_eq!(code2, 0, "second --confirm run should also exit 0 (idempotent); stderr={err2}");
+}
