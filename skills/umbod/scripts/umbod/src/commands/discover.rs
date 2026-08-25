@@ -1,25 +1,294 @@
-//! `umbod discover` — project-root discovery under a directory (STUB).
+//! `umbod discover` — project-root discovery under a directory.
 //!
-//! Wires the CLI surface (`Command::Discover`) through to a placeholder
-//! render so the crate compiles end-to-end. The real implementation —
-//! walking `path` (recursively when `--recursive` is set) for
-//! candidate umbod project roots and, behind `--confirm`, registering
-//! them — lands in a later leaf.
+//! Walks `path` for candidate umbod project roots — directories that
+//! look like `<dir>/__threads__/` exists (the cheap
+//! [`crate::topics::is_umbod_project`] predicate, deliberately NOT the
+//! strict [`crate::topics::enumerate_topics`], which would fail the
+//! whole scan on one malformed `STATUS.md`) — and, behind `--confirm`,
+//! registers every non-collision candidate into the cross-project
+//! registry ([`crate::config::ProjectRegistry`]) in one batch.
+//!
+//! Without `--recursive`, only `path` itself and its immediate children
+//! are examined. With `--recursive`, the whole subtree under `path` is
+//! walked via `walkdir`.
+//!
+//! A candidate collides — and is skipped with a reason instead of
+//! queued for registration — when its auto-derived name (its
+//! directory's basename) is already a registered project name, when
+//! its absolute path is already registered under a different name, or
+//! when an earlier candidate in the SAME scan already claimed that
+//! name (two discovered directories sharing a basename).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
+use serde::Serialize;
+use walkdir::WalkDir;
 
 use crate::cli::OutputMode;
+use crate::config::ProjectRegistry;
+use crate::topics::is_umbod_project;
 use crate::ux::color::ColorConfig;
-use crate::ux::render::doc::{Block, Document, Severity};
+use crate::ux::render::doc::{Block, Document, Field, Severity};
 use crate::ux::render::emit_view;
 
-/// Handle `umbod discover`. Stub: renders a "not yet implemented"
-/// callout in every output mode and always exits 0.
+// ---------------------------------------------------------------------------
+// View model
+// ---------------------------------------------------------------------------
+
+/// What `umbod discover` will do (or did) with one candidate directory.
+// EXHAUSTIVE: a candidate is either queued to register or skipped for a
+// named reason; a third outcome would be a deliberate UX addition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CandidateAction {
+    /// Not currently registered under this name or path — queued for
+    /// registration under `--confirm`, previewed (not saved) otherwise.
+    Add,
+    /// Already registered (by name or by path), or shadowed by an
+    /// earlier same-named candidate in this scan. `reason` is a
+    /// human-readable explanation surfaced verbatim by every renderer.
+    SkipCollision {
+        /// Why this candidate was skipped.
+        reason: String,
+    },
+}
+
+/// One discovered candidate project root.
+#[derive(Debug, Clone, Serialize)]
+pub struct DiscoverCandidateView {
+    /// Auto-derived project name — the candidate directory's basename.
+    pub name: String,
+    /// The candidate directory's path, exactly as discovered (relative
+    /// when `path` was relative and non-recursive walked a relative
+    /// child; [`ProjectRegistry::add`] absolutizes it on actual
+    /// registration).
+    pub path: PathBuf,
+    /// What discover will do with this candidate.
+    pub action: CandidateAction,
+}
+
+/// Complete typed view of a `umbod discover` result.
 ///
-/// Parameters mirror `Command::Discover`'s fields one-to-one so the
-/// eventual implementation only needs to fill in the body.
+/// Single source of truth for all three output modes: `--json`
+/// serialises it directly; `--format human` / `--format llm` both
+/// derive from [`DiscoverView::to_document`].
+#[derive(Debug, Clone, Serialize)]
+pub struct DiscoverView {
+    /// Every candidate found, in deterministic (path-sorted) order.
+    pub candidates: Vec<DiscoverCandidateView>,
+    /// `true` when nothing was written to the registry — either
+    /// `--confirm` was absent, or there were zero non-collision
+    /// candidates to add.
+    pub dry_run: bool,
+}
+
+impl DiscoverView {
+    /// Derive the presentation [`Document`] consumed by the human and
+    /// LLM renderers. The JSON shape (this struct, serialised directly)
+    /// is never altered here.
+    #[must_use]
+    pub fn to_document(&self) -> Document {
+        let title = if self.dry_run {
+            "umbod discover (dry run — pass --confirm to register)".to_owned()
+        } else {
+            "umbod discover".to_owned()
+        };
+        let mut doc = Document::new(Some(title));
+
+        if self.candidates.is_empty() {
+            doc.push(Block::Empty(
+                "(no candidate project roots found)".to_owned(),
+            ));
+            return doc;
+        }
+
+        let rows: Vec<Vec<Field>> = self
+            .candidates
+            .iter()
+            .map(|c| {
+                let action_field = match &c.action {
+                    CandidateAction::Add if self.dry_run => Field::Outcome("add (preview)".to_owned()),
+                    CandidateAction::Add => Field::Outcome("added".to_owned()),
+                    CandidateAction::SkipCollision { reason } => Field::Severity {
+                        text: format!("skip: {reason}"),
+                        severity: Severity::Warn,
+                    },
+                };
+                vec![
+                    Field::Id(c.name.clone()),
+                    Field::Path(c.path.clone()),
+                    action_field,
+                ]
+            })
+            .collect();
+
+        doc.push(Block::Section {
+            title: "candidates".to_owned(),
+            blocks: vec![Block::Table {
+                headers: vec!["name".to_owned(), "path".to_owned(), "action".to_owned()],
+                rows,
+                max_col_width: None,
+            }],
+            accent: None,
+        });
+
+        let added = self
+            .candidates
+            .iter()
+            .filter(|c| matches!(c.action, CandidateAction::Add))
+            .count();
+        let skipped = self.candidates.len() - added;
+        let summary = if self.dry_run {
+            format!("({added} to add, {skipped} skipped — dry run)")
+        } else {
+            format!("({added} added, {skipped} skipped)")
+        };
+        doc.push(Block::Paragraph(summary));
+
+        doc
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scanning
+// ---------------------------------------------------------------------------
+
+/// Enumerate directories to examine under `path`.
+///
+/// Non-recursive: `path` itself plus its immediate child directories.
+/// Recursive: every directory in the subtree rooted at `path`
+/// (`walkdir`, hidden directories below the root excluded — mirrors
+/// [`crate::topics::enumerate_topics`]'s own dotfile skip).
+///
+/// Output order is deterministic (path-sorted) so the candidate list —
+/// and therefore the same-scan collision tiebreak in
+/// [`build_candidates`] — never depends on filesystem iteration order.
+fn candidate_dirs(path: &Path, recursive: bool) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+
+    if recursive {
+        let walker = WalkDir::new(path).into_iter().filter_entry(|entry| {
+            // Never prune the root itself; below the root, skip
+            // dot-prefixed directories (`.git`, `.DS_Store`-shaped
+            // scratch dirs) — the same hidden-dir convention
+            // `enumerate_topics` applies at depth 1.
+            entry.depth() == 0
+                || entry
+                    .file_name()
+                    .to_str()
+                    .is_none_or(|s| !s.starts_with('.'))
+        });
+        for entry in walker.filter_map(std::result::Result::ok) {
+            if entry.file_type().is_dir() {
+                dirs.push(entry.into_path());
+            }
+        }
+    } else {
+        dirs.push(path.to_path_buf());
+        if let Ok(entries) = std::fs::read_dir(path) {
+            for entry in entries.filter_map(std::result::Result::ok) {
+                if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                    dirs.push(entry.path());
+                }
+            }
+        }
+    }
+
+    dirs.sort();
+    dirs
+}
+
+/// Absolutize `dir` against the current working directory when it is
+/// relative, for path-collision comparison against the registry (which
+/// always stores absolutized paths). Never canonicalized — mirrors
+/// [`crate::config`]'s own `absolutize_if_relative` policy so a
+/// discovered path that does not (yet) exist under its canonical form
+/// still compares correctly.
+fn absolutize_for_comparison(dir: &Path) -> Result<PathBuf> {
+    if dir.is_absolute() {
+        Ok(dir.to_path_buf())
+    } else {
+        let cwd = std::env::current_dir()
+            .context("failed to resolve current working directory to compare discovered paths")?;
+        Ok(cwd.join(dir))
+    }
+}
+
+/// Derive the auto-name for a candidate directory: its basename, or the
+/// full display path when a basename cannot be extracted (e.g. `path`
+/// is `.` or `/`).
+fn derive_name(dir: &Path) -> String {
+    dir.file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_owned)
+        .unwrap_or_else(|| dir.display().to_string())
+}
+
+/// Scan `path` for umbod project roots and classify each one against
+/// `registry`.
+///
+/// # Errors
+///
+/// Returns an error if a relative candidate path cannot be absolutized
+/// for collision comparison (current working directory unresolvable).
+pub(crate) fn scan_candidates(
+    path: &Path,
+    recursive: bool,
+    registry: &ProjectRegistry,
+) -> Result<Vec<DiscoverCandidateView>> {
+    let mut claimed_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out = Vec::new();
+
+    for dir in candidate_dirs(path, recursive) {
+        if !is_umbod_project(&dir) {
+            continue;
+        }
+
+        let name = derive_name(&dir);
+        let abs_path = absolutize_for_comparison(&dir)?;
+
+        let action = if let Some(existing) = registry.get(&name) {
+            CandidateAction::SkipCollision {
+                reason: format!(
+                    "name `{name}` already registered (-> {})",
+                    existing.path.display()
+                ),
+            }
+        } else if let Some(existing_name) = registry
+            .list()
+            .find(|(_, entry)| entry.path == abs_path)
+            .map(|(n, _)| n.to_owned())
+        {
+            CandidateAction::SkipCollision {
+                reason: format!("path already registered as `{existing_name}`"),
+            }
+        } else if claimed_names.contains(&name) {
+            CandidateAction::SkipCollision {
+                reason: format!("name `{name}` already claimed by another candidate in this scan"),
+            }
+        } else {
+            claimed_names.insert(name.clone());
+            CandidateAction::Add
+        };
+
+        out.push(DiscoverCandidateView {
+            name,
+            path: dir,
+            action,
+        });
+    }
+
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
+
+/// Handle `umbod discover`. STUB: the scanning primitives above
+/// ([`scan_candidates`], [`DiscoverView`]) are wired up; `run` itself —
+/// the `--confirm` batch-register path — lands in the next leaf step.
 ///
 /// # Errors
 ///
@@ -31,8 +300,8 @@ pub fn run(
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    // STUB: no discovery walk yet; the args are accepted so the CLI
-    // surface and dispatch wiring are exercised end-to-end.
+    // STUB: no discovery walk wired up yet; the args are accepted so
+    // the CLI surface and dispatch wiring are exercised end-to-end.
     let _ = (path, recursive, confirm);
 
     let doc = || {
@@ -45,4 +314,203 @@ pub fn run(
     };
 
     emit_view(&(), doc, mode, color, &mut std::io::stdout())
+}
+
+// ===========================================================================
+// Unit tests
+// ===========================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ux::color::ColorConfig;
+    use crate::ux::render::doc::RETIRED_GLYPHS;
+    use crate::ux::render::human::HumanRenderer;
+
+    fn add_view(name: &str, path: &str) -> DiscoverCandidateView {
+        DiscoverCandidateView {
+            name: name.to_owned(),
+            path: PathBuf::from(path),
+            action: CandidateAction::Add,
+        }
+    }
+
+    fn skip_view(name: &str, path: &str, reason: &str) -> DiscoverCandidateView {
+        DiscoverCandidateView {
+            name: name.to_owned(),
+            path: PathBuf::from(path),
+            action: CandidateAction::SkipCollision {
+                reason: reason.to_owned(),
+            },
+        }
+    }
+
+    #[test]
+    fn to_document_empty_candidates_yields_empty_block() {
+        let view = DiscoverView {
+            candidates: vec![],
+            dry_run: true,
+        };
+        let doc = view.to_document();
+        assert!(doc.blocks.iter().any(|b| matches!(b, Block::Empty(_))));
+    }
+
+    #[test]
+    fn to_document_has_table_with_one_row_per_candidate() {
+        let view = DiscoverView {
+            candidates: vec![add_view("alpha", "/root/alpha"), skip_view("beta", "/root/beta", "already registered")],
+            dry_run: true,
+        };
+        let doc = view.to_document();
+        let table = doc.blocks.iter().find_map(|b| match b {
+            Block::Section { blocks, .. } => blocks.iter().find_map(|inner| match inner {
+                Block::Table { rows, .. } => Some(rows.clone()),
+                _ => None,
+            }),
+            _ => None,
+        });
+        let rows = table.expect("expected a Table block nested in a Section");
+        assert_eq!(rows.len(), 2, "one row per candidate");
+    }
+
+    #[test]
+    fn to_document_skip_reason_uses_severity_warn_not_glyph() {
+        let view = DiscoverView {
+            candidates: vec![skip_view("beta", "/root/beta", "name already registered")],
+            dry_run: true,
+        };
+        let doc = view.to_document();
+        let found = doc.blocks.iter().any(|b| match b {
+            Block::Section { blocks, .. } => blocks.iter().any(|inner| match inner {
+                Block::Table { rows, .. } => rows.iter().any(|row| {
+                    row.iter().any(|f| {
+                        matches!(
+                            f,
+                            Field::Severity {
+                                severity: Severity::Warn,
+                                text,
+                            } if text.contains("name already registered")
+                        )
+                    })
+                }),
+                _ => false,
+            }),
+            _ => false,
+        });
+        assert!(found, "skip reason must render as Field::Severity(Warn), not a glyph");
+
+        let rendered = HumanRenderer::new(&ColorConfig::disabled()).render(&doc);
+        for &g in RETIRED_GLYPHS {
+            assert!(!rendered.contains(g), "retired glyph `{g}` must not appear: {rendered}");
+        }
+    }
+
+    #[test]
+    fn to_document_dry_run_title_mentions_confirm() {
+        let view = DiscoverView {
+            candidates: vec![add_view("alpha", "/root/alpha")],
+            dry_run: true,
+        };
+        let doc = view.to_document();
+        assert!(doc.title.as_deref().unwrap_or("").contains("--confirm"));
+    }
+
+    #[test]
+    fn to_document_summary_counts_added_and_skipped() {
+        let view = DiscoverView {
+            candidates: vec![
+                add_view("alpha", "/root/alpha"),
+                skip_view("beta", "/root/beta", "x"),
+                skip_view("gamma", "/root/gamma", "y"),
+            ],
+            dry_run: false,
+        };
+        let doc = view.to_document();
+        let has_summary = doc
+            .blocks
+            .iter()
+            .any(|b| matches!(b, Block::Paragraph(p) if p.contains('1') && p.contains('2')));
+        assert!(has_summary, "summary must count 1 added and 2 skipped: {:?}", doc.blocks);
+    }
+
+    #[test]
+    fn derive_name_uses_basename() {
+        assert_eq!(derive_name(Path::new("/some/root/my-project")), "my-project");
+    }
+
+    #[test]
+    fn candidate_dirs_non_recursive_includes_self_and_immediate_children_only() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("child-a")).unwrap();
+        std::fs::create_dir_all(root.join("child-b/grandchild")).unwrap();
+
+        let dirs = candidate_dirs(root, false);
+        assert!(dirs.contains(&root.to_path_buf()), "must include the root itself");
+        assert!(dirs.contains(&root.join("child-a")));
+        assert!(dirs.contains(&root.join("child-b")));
+        assert!(
+            !dirs.iter().any(|d| d.ends_with("grandchild")),
+            "non-recursive must not descend past immediate children: {dirs:?}"
+        );
+    }
+
+    #[test]
+    fn candidate_dirs_recursive_includes_grandchildren() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("child-a/grandchild")).unwrap();
+
+        let dirs = candidate_dirs(root, true);
+        assert!(
+            dirs.iter().any(|d| d.ends_with("grandchild")),
+            "recursive must reach grandchildren: {dirs:?}"
+        );
+    }
+
+    #[test]
+    fn candidate_dirs_recursive_skips_hidden_directories() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join(".git/inner")).unwrap();
+
+        let dirs = candidate_dirs(root, true);
+        assert!(
+            !dirs.iter().any(|d| d.to_string_lossy().contains(".git")),
+            "recursive walk must skip dot-prefixed directories: {dirs:?}"
+        );
+    }
+
+    #[test]
+    fn scan_candidates_finds_umbod_project_and_skips_plain_dir() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("proj-a/__threads__")).unwrap();
+        std::fs::create_dir_all(root.join("plain-dir")).unwrap();
+
+        let registry = ProjectRegistry::default();
+        let candidates = scan_candidates(root, false, &registry).expect("scan");
+
+        let found_proj_a = candidates.iter().any(|c| c.name == "proj-a");
+        let found_plain = candidates.iter().any(|c| c.name == "plain-dir");
+        assert!(found_proj_a, "proj-a must be a candidate: {candidates:?}");
+        assert!(!found_plain, "plain-dir must be excluded (no __threads__): {candidates:?}");
+    }
+
+    #[test]
+    fn scan_candidates_skips_name_collision_with_registry() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("proj-a/__threads__")).unwrap();
+
+        let mut registry = ProjectRegistry::default();
+        registry.add("proj-a", PathBuf::from("/elsewhere")).expect("seed registry");
+
+        let candidates = scan_candidates(root, false, &registry).expect("scan");
+        let candidate = candidates.iter().find(|c| c.name == "proj-a").expect("candidate present");
+        assert!(
+            matches!(candidate.action, CandidateAction::SkipCollision { .. }),
+            "name collision must be skipped: {candidate:?}"
+        );
+    }
 }
