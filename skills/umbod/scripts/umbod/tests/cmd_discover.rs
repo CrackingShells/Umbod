@@ -397,3 +397,54 @@ fn confirm_registers_valid_siblings_despite_invalid_basename_present() {
         "the invalid basename must never reach the registry: {saved:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// SHOULD-FIX #5: a bad path is a clear error; an empty dir is not
+// ---------------------------------------------------------------------------
+
+#[test]
+fn nonexistent_path_is_a_clear_nonzero_error() {
+    let config_dir = tempdir().expect("config dir");
+    let missing = "/definitely/does/not/exist/on/this/machine";
+
+    let (code, _stdout, stderr) = run_umbod(config_dir.path(), &["discover", missing]);
+    assert_ne!(code, 0, "a nonexistent path must not silently exit 0");
+    assert!(
+        stderr.contains("does not exist") || stderr.contains("not a directory"),
+        "stderr must explain the bad path: {stderr}"
+    );
+}
+
+#[test]
+fn file_path_is_a_clear_nonzero_error() {
+    let config_dir = tempdir().expect("config dir");
+    let workspace = tempdir().expect("workspace");
+    let file_path = workspace.path().join("just-a-file.txt");
+    fs::write(&file_path, b"not a directory").expect("write file");
+
+    let (code, _stdout, stderr) = run_umbod(config_dir.path(), &["discover", file_path.to_str().unwrap()]);
+    assert_ne!(code, 0, "a file path (not a directory) must not silently exit 0");
+    assert!(
+        stderr.contains("not a directory"),
+        "stderr must explain the path is not a directory: {stderr}"
+    );
+}
+
+#[test]
+fn empty_directory_is_not_an_error_and_yields_zero_candidates() {
+    let config_dir = tempdir().expect("config dir");
+    let empty_workspace = tempdir().expect("empty workspace");
+
+    let (code, stdout, stderr) = run_umbod(
+        config_dir.path(),
+        &["--json", "discover", empty_workspace.path().to_str().unwrap()],
+    );
+    assert_eq!(code, 0, "an empty but real directory must exit 0, not error; stderr={stderr}");
+
+    let parsed: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    assert_eq!(
+        parsed["candidates"].as_array().map(Vec::len),
+        Some(0),
+        "empty dir must yield zero candidates: {parsed:?}"
+    );
+}

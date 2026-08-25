@@ -33,7 +33,7 @@ use walkdir::WalkDir;
 use crate::cli::OutputMode;
 use crate::config::ProjectRegistry;
 use crate::matcher::{validate_slug, SLUG_PATTERN};
-use crate::topics::is_umbod_project;
+use crate::topics::{is_umbod_project, THREADS_DIR};
 use crate::ux::color::ColorConfig;
 use crate::ux::render::doc::{Block, Document, Field, Severity};
 use crate::ux::render::emit_view;
@@ -177,38 +177,59 @@ impl DiscoverView {
 ///
 /// Non-recursive: `path` itself plus its immediate child directories.
 /// Recursive: every directory in the subtree rooted at `path`
-/// (`walkdir`, hidden directories below the root excluded — mirrors
-/// [`crate::topics::enumerate_topics`]'s own dotfile skip).
+/// (`walkdir`).
+///
+/// Both modes agree on the same pruning rules below the root so the two
+/// candidate sets never disagree over the same tree:
+/// - dot-prefixed directories (`.git`, `.DS_Store`-shaped scratch dirs)
+///   are excluded — the same hidden-dir convention
+///   [`crate::topics::enumerate_topics`] applies at depth 1;
+/// - (recursive only) a directory literally named [`THREADS_DIR`] is
+///   never descended into, so anything nested inside one project's own
+///   `__threads__/` (e.g. a stray backup/clone at
+///   `parent/__threads__/some-topic/__threads__`) can never surface as
+///   a SEPARATE candidate. This does NOT exclude a legitimately
+///   independent nested project living OUTSIDE any `__threads__` —
+///   e.g. `parent/child/__threads__` where `child` is a sibling
+///   directory of `parent`'s own topics, not a descendant of
+///   `parent/__threads__` — `parent` and `child` are both still
+///   discovered and registered.
 ///
 /// Output order is deterministic (path-sorted) so the candidate list —
 /// and therefore the same-scan collision tiebreak in
-/// [`build_candidates`] — never depends on filesystem iteration order.
+/// [`scan_candidates`] — never depends on filesystem iteration order.
 fn candidate_dirs(path: &Path, recursive: bool) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
 
     if recursive {
         let walker = WalkDir::new(path).into_iter().filter_entry(|entry| {
-            // Never prune the root itself; below the root, skip
-            // dot-prefixed directories (`.git`, `.DS_Store`-shaped
-            // scratch dirs) — the same hidden-dir convention
-            // `enumerate_topics` applies at depth 1.
+            // Never prune the root itself. Below the root: skip
+            // dot-prefixed directories, and skip (without descending
+            // into) any directory literally named `__threads__` — see
+            // the docs above for why.
             entry.depth() == 0
-                || entry
-                    .file_name()
-                    .to_str()
-                    .is_none_or(|s| !s.starts_with('.'))
+                || entry.file_name().to_str().is_none_or(|s| {
+                    !s.starts_with('.') && s != THREADS_DIR
+                })
         });
         for entry in walker.filter_map(std::result::Result::ok) {
             if entry.file_type().is_dir() {
-                dirs.push(entry.into_path());
+                dirs.push(strip_leading_dot_slash(entry.into_path()));
             }
         }
     } else {
         dirs.push(path.to_path_buf());
         if let Ok(entries) = std::fs::read_dir(path) {
             for entry in entries.filter_map(std::result::Result::ok) {
+                let is_hidden = entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|s| s.starts_with('.'));
+                if is_hidden {
+                    continue;
+                }
                 if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
-                    dirs.push(entry.path());
+                    dirs.push(strip_leading_dot_slash(entry.path()));
                 }
             }
         }
@@ -216,6 +237,20 @@ fn candidate_dirs(path: &Path, recursive: bool) -> Vec<PathBuf> {
 
     dirs.sort();
     dirs
+}
+
+/// Strip a single cosmetic leading `./` component that `Path::join`
+/// introduces when the scan root is passed as a literal `.` (e.g.
+/// `umbod discover .`) — e.g. `./child` becomes `child`. Purely lexical
+/// (a plain string-prefix check, never [`std::fs::canonicalize`]): it
+/// changes nothing about which location the path resolves to, only how
+/// it displays and serialises. The root entry itself (which is never
+/// joined) is left untouched either way.
+fn strip_leading_dot_slash(p: PathBuf) -> PathBuf {
+    match p.to_str().and_then(|s| s.strip_prefix("./")) {
+        Some(stripped) => PathBuf::from(stripped),
+        None => p,
+    }
 }
 
 /// Absolutize `dir` against the current working directory when it is
@@ -249,13 +284,23 @@ fn derive_name(dir: &Path) -> String {
 ///
 /// # Errors
 ///
-/// Returns an error if a relative candidate path cannot be absolutized
+/// Returns an error if `path` does not exist or is not a directory (a
+/// typo'd or missing path must be a clear failure, not a silent empty
+/// result — an EMPTY but real directory still succeeds with zero
+/// candidates), or if a relative candidate path cannot be absolutized
 /// for collision comparison (current working directory unresolvable).
 pub(crate) fn scan_candidates(
     path: &Path,
     recursive: bool,
     registry: &ProjectRegistry,
 ) -> Result<Vec<DiscoverCandidateView>> {
+    if !path.is_dir() {
+        return Err(anyhow::anyhow!(
+            "`{}` does not exist or is not a directory",
+            path.display()
+        ));
+    }
+
     let mut claimed_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut out = Vec::new();
 
@@ -337,9 +382,10 @@ pub(crate) fn scan_candidates(
 ///
 /// # Errors
 ///
-/// Returns an error if the registry cannot be loaded or saved, if a
-/// discovered path cannot be absolutized for collision comparison, or
-/// if writing the rendered output fails.
+/// Returns an error if `path` does not exist or is not a directory, if
+/// the registry cannot be loaded or saved, if a discovered path cannot
+/// be absolutized for collision comparison, or if writing the rendered
+/// output fails.
 pub fn run(
     path: PathBuf,
     recursive: bool,
@@ -539,6 +585,94 @@ mod tests {
         );
     }
 
+    /// SHOULD-FIX #2 regression guard: the non-recursive mode must agree
+    /// with the recursive mode on hidden-directory exclusion over the
+    /// same tree — previously non-recursive used a bare `read_dir` with
+    /// no dot-filter at all.
+    #[test]
+    fn candidate_dirs_non_recursive_skips_hidden_directories() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join(".hidden-dir")).unwrap();
+        std::fs::create_dir_all(root.join("visible-dir")).unwrap();
+
+        let dirs = candidate_dirs(root, false);
+        assert!(
+            !dirs.iter().any(|d| d.ends_with(".hidden-dir")),
+            "non-recursive must also skip dot-prefixed immediate children: {dirs:?}"
+        );
+        assert!(dirs.iter().any(|d| d.ends_with("visible-dir")));
+    }
+
+    /// SHOULD-FIX #3 regression guard: the recursive walk must not
+    /// descend into a directory literally named `__threads__`, so
+    /// anything nested inside one project's own topics tree (e.g. a
+    /// stray backup/clone) can never surface as a separate candidate.
+    #[test]
+    fn candidate_dirs_recursive_does_not_descend_into_threads_dir() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        // A project at `root/parent` whose own `__threads__/some-topic`
+        // itself contains a `__threads__` dir (the "sneaky nested
+        // clone" shape from the leaf report).
+        std::fs::create_dir_all(root.join("parent/__threads__/some-topic/__threads__")).unwrap();
+
+        let dirs = candidate_dirs(root, true);
+        assert!(
+            dirs.contains(&root.join("parent")),
+            "the project root itself must still be visited: {dirs:?}"
+        );
+        assert!(
+            !dirs.iter().any(|d| d.ends_with("some-topic")),
+            "must never descend past a `__threads__` boundary: {dirs:?}"
+        );
+        assert!(
+            !dirs
+                .iter()
+                .any(|d| d.to_string_lossy().contains("some-topic/__threads__")),
+            "the nested clone at some-topic/__threads__ must never be walked: {dirs:?}"
+        );
+    }
+
+    /// A legitimately independent nested project living OUTSIDE any
+    /// `__threads__` (a sibling directory, not a descendant of the
+    /// parent's own `__threads__/`) must still be discovered — the
+    /// `__threads__`-boundary prune must not be over-broad.
+    #[test]
+    fn scan_candidates_recursive_still_finds_independent_nested_project_outside_threads_dir() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("parent/__threads__")).unwrap();
+        std::fs::create_dir_all(root.join("parent/child/__threads__")).unwrap();
+
+        let registry = ProjectRegistry::default();
+        let candidates = scan_candidates(root, true, &registry).expect("scan");
+
+        assert!(
+            candidates.iter().any(|c| c.name == "parent"),
+            "parent must still be discovered: {candidates:?}"
+        );
+        assert!(
+            candidates.iter().any(|c| c.name == "child"),
+            "an independent nested project outside __threads__ must still be discovered: {candidates:?}"
+        );
+    }
+
+    #[test]
+    fn strip_leading_dot_slash_removes_cosmetic_dot_prefix() {
+        assert_eq!(
+            strip_leading_dot_slash(PathBuf::from("./child")),
+            PathBuf::from("child")
+        );
+        // A bare "." (no trailing slash) is left untouched — it is the
+        // scan root itself, never a joined child path.
+        assert_eq!(strip_leading_dot_slash(PathBuf::from(".")), PathBuf::from("."));
+        assert_eq!(
+            strip_leading_dot_slash(PathBuf::from("/abs/path")),
+            PathBuf::from("/abs/path")
+        );
+    }
+
     #[test]
     fn scan_candidates_finds_umbod_project_and_skips_plain_dir() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -610,5 +744,49 @@ mod tests {
             matches!(valid.action, CandidateAction::Add),
             "the valid sibling must still be queued to Add: {valid:?}"
         );
+    }
+
+    /// SHOULD-FIX #5 regression guard: a nonexistent path must be a
+    /// clear error, not a silent empty result.
+    #[test]
+    fn scan_candidates_errors_on_nonexistent_path() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let missing = tmp.path().join("does-not-exist");
+
+        let registry = ProjectRegistry::default();
+        let err = scan_candidates(&missing, false, &registry).expect_err("missing path must error");
+        assert!(
+            err.to_string().contains("does not exist"),
+            "error must explain the path is missing: {err}"
+        );
+    }
+
+    /// SHOULD-FIX #5 regression guard: a path that exists but is a
+    /// plain file (not a directory) must also be a clear error.
+    #[test]
+    fn scan_candidates_errors_on_file_path() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let file_path = tmp.path().join("just-a-file.txt");
+        std::fs::write(&file_path, b"not a directory").unwrap();
+
+        let registry = ProjectRegistry::default();
+        let err = scan_candidates(&file_path, false, &registry).expect_err("file path must error");
+        assert!(
+            err.to_string().contains("not a directory"),
+            "error must explain the path is not a directory: {err}"
+        );
+    }
+
+    /// SHOULD-FIX #5 regression guard: an EMPTY but real directory is
+    /// NOT an error — it is indistinguishable from "found nothing"
+    /// only in that both yield zero candidates, but neither should
+    /// raise an error path.
+    #[test]
+    fn scan_candidates_succeeds_on_empty_directory_with_zero_candidates() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+
+        let registry = ProjectRegistry::default();
+        let candidates = scan_candidates(tmp.path(), false, &registry).expect("empty dir must not error");
+        assert!(candidates.is_empty(), "empty dir must yield zero candidates: {candidates:?}");
     }
 }
