@@ -74,6 +74,21 @@ skills/umbod/scripts/umbod && cargo build --release && export
 PATH=$PWD/target/release:$PATH`. The user must have a Rust toolchain
 available; if `cargo` is missing, escalate before doing anything else.
 
+## Multi-project usage — usually not your concern
+
+Every `umbod` invocation defaults to the current directory as the
+project root, exactly as before. Two global flags let a caller target a
+*different* project without `cd`-ing there first: `--directory <path>`
+(an explicit path) or `--project <name>` (a name looked up in the
+cross-project registry, `~/.config/umbod/projects.toml`; `--project`
+wins if both are given). Registering, renaming, or discovering projects
+(`umbod project`, `umbod discover`) is a **PI-side, between-cycles**
+concern — like the rest of `references/umbod-patterns.md` §7's
+awareness map, the agent recognizes these commands but never runs them.
+Within a single cycle you are already inside the right project's
+checkout, so neither flag is something you reach for. Full reference:
+`scripts/umbod/docs/cli.md` §2 and §9.
+
 ## Identity bootstrap — declare who you are
 
 Your cycle commits (`begin-cycle`, `finish-cycle`, `inbox-ack`, and the
