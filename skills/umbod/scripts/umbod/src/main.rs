@@ -101,12 +101,14 @@ mod commits;
 mod identity;
 
 use std::io::Write as _;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use clap::Parser;
 
 use crate::cli::{AskPriorityArg, Cli, Command, OutputMode};
+use crate::config::{ConfigError, ProjectRegistry};
 use crate::questions::QuestionPriority;
 use crate::ux::color::{detect, detect_stderr, paint_accent_glyph, ColorConfig, Tier};
 use crate::ux::error::UmbodError;
@@ -208,6 +210,63 @@ fn resolve_ask_priority(hard: bool, priority: Option<AskPriorityArg>) -> Option<
             AskPriorityArg::Hard => QuestionPriority::Hard,
             AskPriorityArg::Soft => QuestionPriority::Soft,
         })
+    }
+}
+
+/// Resolve the effective project root from `--project` / `--directory`.
+///
+/// Resolution order:
+/// 1. `--project NAME` — look up `NAME` in the cross-project registry
+///    (`~/.config/umbod/projects.toml`, via [`ProjectRegistry::load`])
+///    and use its registered path. An unknown name is an error listing
+///    every currently registered name (sorted — [`ProjectRegistry::list`]
+///    enumerates its backing `BTreeMap` in key order).
+/// 2. `--directory PATH` (only consulted when `--project` is absent):
+///    - absent, or given as exactly `.` — resolves to
+///      [`std::env::current_dir`], byte-identical to `umbod`'s
+///      pre-Project-API behaviour.
+///    - a relative `PATH` — joined onto [`std::env::current_dir`].
+///    - an absolute `PATH` — used as-is.
+///
+/// `--project` takes precedence over `--directory` when both are
+/// supplied, per the doc comments on [`Cli::project`] and
+/// [`Cli::directory`].
+///
+/// # Errors
+///
+/// Returns an error if the registry cannot be loaded, if `--project`
+/// names a project that is not registered (the message lists every
+/// known name), or if [`std::env::current_dir`] fails.
+// Not yet called from `dispatch` — wired in by the next leaf step
+// (`root_resolution` step 2). Suppress dead_code until then, mirroring
+// the other not-yet-wired modules declared above.
+#[allow(dead_code)]
+fn resolve_project_root(args: &Cli) -> Result<PathBuf> {
+    if let Some(name) = &args.project {
+        let registry = ProjectRegistry::load()?;
+        return match registry.get(name) {
+            Some(entry) => Ok(entry.path.clone()),
+            None => {
+                let known: Vec<String> = registry.list().map(|(n, _)| n.to_owned()).collect();
+                Err(UmbodError::from(ConfigError::NotFound {
+                    name: name.clone(),
+                    known,
+                })
+                .into())
+            }
+        };
+    }
+
+    match &args.directory {
+        None => std::env::current_dir().context("failed to read current working directory"),
+        Some(dir) if dir.as_os_str() == std::ffi::OsStr::new(".") => {
+            std::env::current_dir().context("failed to read current working directory")
+        }
+        Some(dir) if dir.is_absolute() => Ok(dir.clone()),
+        Some(dir) => {
+            let cwd = std::env::current_dir().context("failed to read current working directory")?;
+            Ok(cwd.join(dir))
+        }
     }
 }
 
@@ -398,5 +457,140 @@ fn dispatch(args: Cli) -> Result<()> {
             recursive,
             confirm,
         } => commands::discover::run(path, recursive, confirm, mode, &color),
+    }
+}
+
+#[cfg(test)]
+mod resolve_project_root_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// Serializes every test in this module that sets `UMBOD_CONFIG_DIR`
+    /// (consulted by [`ProjectRegistry::load`] via the `--project` path).
+    /// `std::env::set_var` is process-global and `cargo test` runs tests
+    /// in parallel threads by default, so two tests picking different
+    /// config-dir overrides could otherwise race — mirrors
+    /// `config::tests::ENV_GUARD`.
+    static ENV_GUARD: Mutex<()> = Mutex::new(());
+
+    /// Snapshots `UMBOD_CONFIG_DIR` on construction and restores it (set
+    /// back, or removed if it was unset) on drop, including on an early
+    /// return via `?` or a panicking assertion — mirrors
+    /// `config::tests::EnvVarScope`, scoped to just this one var since
+    /// only the `--project` branch of [`resolve_project_root`] ever
+    /// reads it.
+    struct ConfigDirScope {
+        saved: Option<std::ffi::OsString>,
+    }
+
+    impl ConfigDirScope {
+        /// Always sets `UMBOD_CONFIG_DIR` to `dir` (never leaves it
+        /// untouched) so every test in this module runs against an
+        /// isolated tempdir instead of a real `~/.config/umbod`.
+        fn set(dir: &std::path::Path) -> Self {
+            let saved = std::env::var_os("UMBOD_CONFIG_DIR");
+            std::env::set_var("UMBOD_CONFIG_DIR", dir);
+            Self { saved }
+        }
+    }
+
+    impl Drop for ConfigDirScope {
+        fn drop(&mut self) {
+            match &self.saved {
+                Some(val) => std::env::set_var("UMBOD_CONFIG_DIR", val),
+                None => std::env::remove_var("UMBOD_CONFIG_DIR"),
+            }
+        }
+    }
+
+    /// Build a minimal [`Cli`] fixture with the given `directory` /
+    /// `project` override and every other field at its default. The
+    /// subcommand is arbitrary (`Command::Doctor`, which carries no
+    /// fields) since [`resolve_project_root`] never inspects `command`.
+    fn cli_with(directory: Option<PathBuf>, project: Option<String>) -> Cli {
+        Cli {
+            no_color: false,
+            json: false,
+            format: crate::cli::OutputFormat::Human,
+            directory,
+            project,
+            command: Command::Doctor,
+        }
+    }
+
+    #[test]
+    fn defaults_to_current_dir_when_neither_flag_given() {
+        let args = cli_with(None, None);
+        let resolved = resolve_project_root(&args).expect("resolve");
+        let expected = std::env::current_dir().expect("cwd");
+        assert_eq!(resolved, expected);
+    }
+
+    #[test]
+    fn directory_dot_resolves_to_current_dir() {
+        let args = cli_with(Some(PathBuf::from(".")), None);
+        let resolved = resolve_project_root(&args).expect("resolve");
+        let expected = std::env::current_dir().expect("cwd");
+        assert_eq!(resolved, expected);
+    }
+
+    #[test]
+    fn relative_directory_is_joined_onto_current_dir() {
+        let args = cli_with(Some(PathBuf::from("some/sub/dir")), None);
+        let resolved = resolve_project_root(&args).expect("resolve");
+        let expected = std::env::current_dir().expect("cwd").join("some/sub/dir");
+        assert_eq!(resolved, expected);
+    }
+
+    #[test]
+    fn absolute_directory_is_used_as_is() {
+        let abs = PathBuf::from("/abs/does/not/need/to/exist");
+        let args = cli_with(Some(abs.clone()), None);
+        let resolved = resolve_project_root(&args).expect("resolve");
+        assert_eq!(resolved, abs);
+    }
+
+    #[test]
+    fn project_overrides_directory_when_both_are_given() {
+        let _lock = ENV_GUARD.lock().unwrap();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _scope = ConfigDirScope::set(dir.path());
+
+        let mut registry = ProjectRegistry::load().expect("load empty registry");
+        registry
+            .add("alpha", PathBuf::from("/abs/alpha-project"))
+            .expect("add");
+        registry.save().expect("save");
+
+        let args = cli_with(
+            Some(PathBuf::from("/should/be/ignored")),
+            Some("alpha".to_owned()),
+        );
+        let resolved = resolve_project_root(&args).expect("resolve");
+        assert_eq!(
+            resolved,
+            PathBuf::from("/abs/alpha-project"),
+            "--project must win over a simultaneously-passed --directory"
+        );
+    }
+
+    #[test]
+    fn unknown_project_name_errors_listing_known_names() {
+        let _lock = ENV_GUARD.lock().unwrap();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _scope = ConfigDirScope::set(dir.path());
+
+        let mut registry = ProjectRegistry::load().expect("load empty registry");
+        registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+        registry.add("beta", PathBuf::from("/abs/beta")).expect("add");
+        registry.save().expect("save");
+
+        let args = cli_with(None, Some("does-not-exist".to_owned()));
+        let err = resolve_project_root(&args).expect_err("unknown project must error");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("alpha") && msg.contains("beta"),
+            "error must list every known project name; got: {msg}"
+        );
     }
 }
