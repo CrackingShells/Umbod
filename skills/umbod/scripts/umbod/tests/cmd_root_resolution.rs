@@ -211,6 +211,127 @@ fn project_flag_roots_there_and_overrides_a_simultaneous_directory_flag() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// Project / Discover must skip root resolution entirely
+// ---------------------------------------------------------------------------
+
+#[test]
+fn project_and_discover_arms_never_run_root_resolution() {
+    // `project` and `discover` act on the cross-project registry
+    // itself, not a project root, and must never trigger
+    // `resolve_project_root` — not even to fail. Pairing each
+    // subcommand with a deliberately UNREGISTERED `--project` name
+    // proves resolution is genuinely skipped rather than merely
+    // "happening not to fail here": if `dispatch` still called
+    // `resolve_project_root` unconditionally before the match (the
+    // regression this test guards), either invocation would fail with
+    // `E_NOTFOUND` ("no project named ...") before the stub handler
+    // ever ran, since no `UMBOD_CONFIG_DIR` is set and the name is not
+    // registered anywhere.
+    let cwd = tempdir().unwrap();
+
+    let project_out = run_umbod(
+        &[
+            "--project",
+            "nonexistent",
+            "project",
+            "some-name",
+            "--add",
+            "/tmp/some-path",
+            "--confirm",
+        ],
+        cwd.path(),
+        None,
+    );
+    assert!(
+        project_out.status.success(),
+        "umbod --project nonexistent project ... must reach the (stub) `project` handler \
+         instead of failing root resolution: {}",
+        stderr_of(&project_out)
+    );
+    let project_stderr = stderr_of(&project_out);
+    assert!(
+        !project_stderr.contains("E_NOTFOUND") && !project_stderr.contains("no project named"),
+        "`project` must never surface a registry-resolution error: {project_stderr}"
+    );
+
+    let discover_out = run_umbod(&["--project", "nonexistent", "discover", "/tmp"], cwd.path(), None);
+    assert!(
+        discover_out.status.success(),
+        "umbod --project nonexistent discover ... must reach the (stub) `discover` handler \
+         instead of failing root resolution: {}",
+        stderr_of(&discover_out)
+    );
+    let discover_stderr = stderr_of(&discover_out);
+    assert!(
+        !discover_stderr.contains("E_NOTFOUND")
+            && !discover_stderr.contains("no project named")
+            && !discover_stderr.contains("failed to read current working directory"),
+        "`discover` must never surface a root-resolution error: {discover_stderr}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// --project must absolutize a relative registered path
+// ---------------------------------------------------------------------------
+
+#[test]
+fn project_flag_absolutizes_a_relative_registered_path_regardless_of_cwd() {
+    if !common::git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    // The registry stores a RELATIVE path (as a hand-edited
+    // `projects.toml` could) for a project actually located under
+    // `config_dir` itself — the one anchor `resolve_project_root` uses
+    // for a relative `--project` entry (see its doc comment: anchoring
+    // on the invoking cwd instead would make a relative entry resolve
+    // to a *different* root every time the caller happens to be
+    // somewhere else, defeating `--project`'s location-independence
+    // rather than preserving it). `--project` must resolve to the same
+    // absolute location no matter which of two different, unrelated
+    // directories the caller happens to be sitting in when they invoke
+    // it.
+    let config_dir = tempdir().unwrap();
+    let relative = "some/relative/path/to/project";
+    let full_target = config_dir.path().join(relative);
+    fs::create_dir_all(&full_target).unwrap();
+    common::init_repo_with_main_commit(&full_target);
+    seed_registry(config_dir.path(), &[("alpha", Path::new(relative))]);
+
+    // First cwd.
+    let cwd_a = tempdir().unwrap();
+    let out_a = run_umbod(
+        &["--project", "alpha", "init", "topic-from-a"],
+        cwd_a.path(),
+        Some(config_dir.path()),
+    );
+    // Second, unrelated cwd.
+    let cwd_b = tempdir().unwrap();
+    let out_b = run_umbod(
+        &["--project", "alpha", "init", "topic-from-b"],
+        cwd_b.path(),
+        Some(config_dir.path()),
+    );
+
+    assert!(
+        out_a.status.success(),
+        "umbod --project alpha (cwd A) init failed: {}",
+        stderr_of(&out_a)
+    );
+    assert!(
+        out_b.status.success(),
+        "umbod --project alpha (cwd B) init failed: {}",
+        stderr_of(&out_b)
+    );
+
+    // Both invocations must have resolved to the SAME absolute
+    // location: `full_target` (joined onto `config_dir`, not onto
+    // either `cwd_a`/`cwd_b`), regardless of which cwd invoked them.
+    assert_topic_scaffolded(&full_target, "topic-from-a");
+    assert_topic_scaffolded(&full_target, "topic-from-b");
+}
+
 #[test]
 fn unknown_project_name_fails_listing_known_names() {
     let config_dir = tempdir().unwrap();
