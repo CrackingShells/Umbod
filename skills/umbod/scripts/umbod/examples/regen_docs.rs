@@ -45,6 +45,22 @@
 //!   [`Sandbox::run`] sets `NO_COLOR=1` in the child's environment AND
 //!   prepends `--no-color` to every `umbod` invocation, exactly like
 //!   lib.sh's `_run_umbod_raw`.
+//! - **`UMBOD_CONFIG_DIR` pinned to a second, disposable tempdir.** The
+//!   Project API's `umbod project`/`umbod discover` sections (and,
+//!   transitively, every OTHER captured command, since `main::dispatch`
+//!   loads the registry to resolve `--project` even when a given
+//!   invocation never passes it) read/write
+//!   `<UMBOD_CONFIG_DIR>/projects.toml` via
+//!   [`crate::config::config_dir`]'s first resolution tier. Leaving that
+//!   var unset would fall through to the invoking machine's real
+//!   `~/.config/umbod` — reading and mutating a real user's project
+//!   registry from a docs-generation run, and making `--check`
+//!   non-hermetic (its outcome would depend on that machine's registry
+//!   contents). [`Sandbox::run`] sets it alongside `NO_COLOR`, pointing
+//!   at a `TempDir` kept alive for the sandbox's lifetime and never
+//!   shared with the git sandbox `dir` itself (so it can never appear as
+//!   a spurious `__threads__`-less candidate directory in a `discover`
+//!   capture).
 //! - **No network, no `dirtree-rdm` dependency.** Every fixture
 //!   (`README.md`, the `__reports__/…` artifact, the corrupted
 //!   `STATUS.md` used for the `validate`/`repair` example) is a file
@@ -340,7 +356,18 @@ struct Sandbox {
     /// Kept alive for the sandbox's lifetime; dropping it removes the
     /// tempdir. Never read directly — `dir` is the path to use.
     _tmp: TempDir,
+    /// Kept alive for the sandbox's lifetime, exactly like `_tmp` above;
+    /// dropping it removes the config tempdir. Never read directly —
+    /// `config_dir` is the path to use. Deliberately a SEPARATE `TempDir`
+    /// from `_tmp`/`dir` (not a subdirectory of the git sandbox), so
+    /// `UMBOD_CONFIG_DIR`'s contents can never be walked as a candidate
+    /// directory by a `discover` capture against `dir`.
+    _config_tmp: TempDir,
     dir: PathBuf,
+    /// `UMBOD_CONFIG_DIR` for every `umbod` invocation in this session —
+    /// see [`Sandbox::run`] and the module header's determinism-contract
+    /// bullet on config isolation.
+    config_dir: PathBuf,
     bin: PathBuf,
     /// Every absolute-path prefix that must be normalized away (the
     /// sandbox root as given by `TempDir`, and its canonicalized form —
@@ -352,6 +379,8 @@ impl Sandbox {
     fn new(bin: PathBuf) -> Result<Self> {
         let tmp = TempDir::new().context("creating sandbox tempdir")?;
         let dir = tmp.path().to_path_buf();
+        let config_tmp = TempDir::new().context("creating sandbox config tempdir")?;
+        let config_dir = config_tmp.path().to_path_buf();
 
         let mut opts = RepositoryInitOptions::new();
         opts.initial_head("refs/heads/main");
@@ -389,20 +418,24 @@ impl Sandbox {
 
         Ok(Self {
             _tmp: tmp,
+            _config_tmp: config_tmp,
             dir,
+            config_dir,
             bin,
             root_prefixes,
         })
     }
 
-    /// Run `umbod <args>` with `--no-color` prepended and `NO_COLOR=1`
-    /// set, from the sandbox directory. Never panics on a nonzero exit —
-    /// callers decide what a given exit code means (mirrors lib.sh's
-    /// `_run_umbod_raw`).
+    /// Run `umbod <args>` with `--no-color` prepended, `NO_COLOR=1` set,
+    /// and `UMBOD_CONFIG_DIR` pinned to this session's disposable config
+    /// tempdir, from the sandbox directory. Never panics on a nonzero
+    /// exit — callers decide what a given exit code means (mirrors
+    /// lib.sh's `_run_umbod_raw`).
     fn run(&self, args: &[&str]) -> Captured {
         let mut cmd = Command::new(&self.bin);
         cmd.current_dir(&self.dir);
         cmd.env("NO_COLOR", "1");
+        cmd.env("UMBOD_CONFIG_DIR", &self.config_dir);
         cmd.arg("--no-color");
         cmd.args(args);
         let output = cmd.output().expect("spawn umbod binary");
