@@ -101,12 +101,14 @@ mod commits;
 mod identity;
 
 use std::io::Write as _;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use clap::Parser;
 
 use crate::cli::{AskPriorityArg, Cli, Command, OutputMode};
+use crate::config::{ConfigError, ProjectRegistry};
 use crate::questions::QuestionPriority;
 use crate::ux::color::{detect, detect_stderr, paint_accent_glyph, ColorConfig, Tier};
 use crate::ux::error::UmbodError;
@@ -211,6 +213,102 @@ fn resolve_ask_priority(hard: bool, priority: Option<AskPriorityArg>) -> Option<
     }
 }
 
+/// Resolve the effective project root from `--project` / `--directory`.
+///
+/// Resolution order:
+/// 1. `--project NAME` — look up `NAME` in the cross-project registry
+///    (`~/.config/umbod/projects.toml`, via [`ProjectRegistry::load`])
+///    and use its registered path. [`ProjectRegistry::add`] /
+///    [`ProjectRegistry::reassign`] always absolutize before writing,
+///    but nothing stops a hand-edited `projects.toml` from storing a
+///    relative path anyway; a relative stored path here is absolutized
+///    against [`crate::config::config_dir`] (the directory holding
+///    `projects.toml` itself) — deliberately NOT the invoking cwd,
+///    since `--project`'s entire purpose is to be invokable from
+///    anywhere and cwd-anchoring would make a relative entry resolve
+///    to a *different* root every time the caller happens to be
+///    somewhere else, defeating that location-independence rather than
+///    preserving it. `config_dir` is otherwise stable per machine/user
+///    (it depends only on `UMBOD_CONFIG_DIR`/`XDG_CONFIG_HOME`/`$HOME`,
+///    not on argv or cwd), so this is the one anchor available here
+///    that is actually independent of the invoking cwd. An unknown
+///    name is an error listing every currently registered name
+///    (sorted — [`ProjectRegistry::list`] enumerates its backing
+///    `BTreeMap` in key order).
+/// 2. `--directory PATH` (only consulted when `--project` is absent):
+///    - absent, or given as exactly `.` — resolves to
+///      [`std::env::current_dir`], byte-identical to `umbod`'s
+///      pre-Project-API behaviour.
+///    - a relative `PATH` — joined onto [`std::env::current_dir`].
+///    - an absolute `PATH` — used as-is.
+///
+/// `--project` takes precedence over `--directory` when both are
+/// supplied, per the doc comments on [`Cli::project`] and
+/// [`Cli::directory`].
+///
+/// Never called for `Command::Project`/`Command::Discover` — see the
+/// `root` binding in [`dispatch`].
+///
+/// # Errors
+///
+/// Returns an error if the registry cannot be loaded, if `--project`
+/// names a project that is not registered (the message lists every
+/// known name), if [`crate::config::config_dir`] cannot be resolved
+/// (only reachable for a relative registered `--project` path), or if
+/// [`std::env::current_dir`] fails for `--directory`/the default.
+fn resolve_project_root(args: &Cli) -> Result<PathBuf> {
+    if let Some(name) = &args.project {
+        let registry = ProjectRegistry::load()?;
+        return match registry.get(name) {
+            Some(entry) => {
+                let path = entry.path.clone();
+                if path.is_absolute() {
+                    Ok(path)
+                } else {
+                    Ok(crate::config::config_dir()?.join(path))
+                }
+            }
+            None => {
+                let known: Vec<String> = registry.list().map(|(n, _)| n.to_owned()).collect();
+                Err(UmbodError::from(ConfigError::NotFound {
+                    name: name.clone(),
+                    known,
+                })
+                .into())
+            }
+        };
+    }
+
+    match &args.directory {
+        None => std::env::current_dir().context("failed to read current working directory"),
+        Some(dir) if dir.as_os_str() == std::ffi::OsStr::new(".") => {
+            std::env::current_dir().context("failed to read current working directory")
+        }
+        Some(dir) if dir.is_absolute() => Ok(dir.clone()),
+        Some(dir) => {
+            let cwd = std::env::current_dir().context("failed to read current working directory")?;
+            Ok(cwd.join(dir))
+        }
+    }
+}
+
+/// Unwrap a `dispatch`-local `root`, for the arms that require it.
+///
+/// [`dispatch`] leaves `root` as `None` for exactly the two arms that
+/// must never trigger [`resolve_project_root`] — `Command::Project`
+/// and `Command::Discover` — and `Some` for every other arm. This is
+/// only ever called from the latter, so the `None` case is a bug in
+/// that arm/resolution pairing, not a runtime condition a caller can
+/// hit by passing any CLI input.
+///
+/// # Panics
+///
+/// Panics if `root` is `None`.
+fn require_root(root: &Option<PathBuf>) -> &std::path::Path {
+    root.as_deref()
+        .expect("root must be resolved for every command except Project/Discover")
+}
+
 /// Dispatch a parsed [`Cli`] to its handler.
 ///
 /// Split out from [`main`] so tests can call it directly without
@@ -221,70 +319,99 @@ fn resolve_ask_priority(hard: bool, priority: Option<AskPriorityArg>) -> Option<
 /// Existing `--json`/`--no-color` paths continue to work because the
 /// resolved values flow through the same parameters.
 ///
+/// The project root is resolved exactly once too, but NOT
+/// unconditionally: [`resolve_project_root`] is skipped entirely for
+/// `Command::Project` and `Command::Discover` (see the comment at the
+/// `root` binding below), because those two act on the cross-project
+/// registry under `~/.config/umbod` — not a project root — and take
+/// their own explicit paths. Running resolution for them anyway would
+/// make an unrelated `--project`/`--directory` problem (an unknown
+/// registry name, an unreadable cwd) fail a command that never needed
+/// either. Every other PI/LLM/shared handler receives the resolved
+/// root via [`require_root`] as its first argument instead of
+/// resolving the cwd itself.
+///
 /// # Errors
 ///
-/// Returns the handler's error verbatim. The top-level [`main`]
-/// formats it via [`format_error`] before exiting; tests can inspect
-/// the error chain directly.
+/// Returns the handler's error verbatim — including from
+/// [`resolve_project_root`] itself, e.g. an unknown `--project` name,
+/// for every arm except `Project`/`Discover` (which never call it).
+/// The top-level [`main`] formats it via [`format_error`] before
+/// exiting; tests can inspect the error chain directly.
 fn dispatch(args: Cli) -> Result<()> {
-    // Resolve output mode + color config exactly once. Every handler
-    // receives these two values; no arm may inspect `args.json` or
-    // `args.no_color` after this point.
+    // Resolve output mode and color config exactly once. No arm may
+    // inspect `args.json` / `args.no_color` after this point.
     let mode: OutputMode = args.output_mode();
     let color: ColorConfig = detect(args.no_color);
+
+    // Resolve the project root exactly once — except for `Project` and
+    // `Discover`, which must do NO resolution work at all (no registry
+    // load, no `current_dir` read): they act on the cross-project
+    // registry, not a project root, and take their own explicit paths.
+    // `root` stays `None` for those two arms; every other arm unwraps
+    // it via `require_root`.
+    let root = if matches!(args.command, Command::Project { .. } | Command::Discover { .. }) {
+        None
+    } else {
+        Some(resolve_project_root(&args)?)
+    };
 
     match args.command {
         // PI lifecycle
         Command::Init { topic_slug, author } => {
             let author = parse_author(author)?;
-            commands::pi::init(&topic_slug, author.as_ref(), mode, &color)
+            commands::pi::init(require_root(&root), &topic_slug, author.as_ref(), mode, &color)
         }
         Command::Pause { topic, author } => {
             let author = parse_author(author)?;
-            commands::pi::pause(&topic, author.as_ref(), mode, &color)
+            commands::pi::pause(require_root(&root), &topic, author.as_ref(), mode, &color)
         }
         Command::Resume { topic, author } => {
             let author = parse_author(author)?;
-            commands::pi::resume(&topic, author.as_ref(), mode, &color)
+            commands::pi::resume(require_root(&root), &topic, author.as_ref(), mode, &color)
         }
         Command::Reopen { topic, confirm, author } => {
             let author = parse_author(author)?;
-            commands::pi::reopen(&topic, confirm, author.as_ref(), mode, &color)
+            commands::pi::reopen(require_root(&root), &topic, confirm, author.as_ref(), mode, &color)
         }
         Command::Close { topic, author } => {
             let author = parse_author(author)?;
-            commands::pi::close(&topic, author.as_ref(), mode, &color)
+            commands::pi::close(require_root(&root), &topic, author.as_ref(), mode, &color)
         }
         Command::Priority { topic, level, author } => {
             let author = parse_author(author)?;
-            commands::pi::priority(&topic, level, author.as_ref(), mode, &color)
+            commands::pi::priority(require_root(&root), &topic, level, author.as_ref(), mode, &color)
         }
 
         // PI read (shared)
-        Command::Doctor => commands::doctor::run(mode, &color),
+        Command::Doctor => commands::doctor::run(require_root(&root), mode, &color),
 
-        Command::Status { detailed } => commands::pi::status(detailed, mode, &color),
-        Command::Show { topic } => commands::pi::show(&topic, mode, &color),
-        Command::Next { explain } => commands::pi::next(explain, mode, &color),
-        Command::Validate { fix, confirm } => commands::pi::validate(fix, confirm, mode, &color),
-        Command::Repair { topic, confirm } => commands::pi::repair(&topic, confirm, mode, &color),
-        Command::Log { topic, cycle } => commands::shared::log(&topic, cycle, mode, &color),
+        Command::Status { detailed } => commands::pi::status(require_root(&root), detailed, mode, &color),
+        Command::Show { topic } => commands::pi::show(require_root(&root), &topic, mode, &color),
+        Command::Next { explain } => commands::pi::next(require_root(&root), explain, mode, &color),
+        Command::Validate { fix, confirm } => {
+            commands::pi::validate(require_root(&root), fix, confirm, mode, &color)
+        }
+        Command::Repair { topic, confirm } => {
+            commands::pi::repair(require_root(&root), &topic, confirm, mode, &color)
+        }
+        Command::Log { topic, cycle } => commands::shared::log(require_root(&root), &topic, cycle, mode, &color),
         Command::SearchReports {
             query,
             topic,
             report_type,
-        } => commands::pi::search_reports(&query, topic.as_deref(), report_type, mode, &color),
+        } => commands::pi::search_reports(require_root(&root), &query, topic.as_deref(), report_type, mode, &color),
 
         // PI signaling
         Command::Ack { topic, author } => {
             let author = parse_author(author)?;
-            commands::pi::ack(&topic, author.as_ref(), mode, &color)
+            commands::pi::ack(require_root(&root), &topic, author.as_ref(), mode, &color)
         }
         Command::Inbox {
             topic,
             append,
             re_cycle,
-        } => commands::pi::inbox(&topic, &append, re_cycle, mode, &color),
+        } => commands::pi::inbox(require_root(&root), &topic, &append, re_cycle, mode, &color),
         Command::Questions {
             topic,
             id,
@@ -292,6 +419,7 @@ fn dispatch(args: Cli) -> Result<()> {
             show,
             full,
         } => commands::shared::questions(
+            require_root(&root),
             topic.as_deref(),
             id.as_deref(),
             &status,
@@ -309,6 +437,7 @@ fn dispatch(args: Cli) -> Result<()> {
             dismiss,
             clear,
         } => commands::pi::answer(
+            require_root(&root),
             &topic,
             &id,
             text.as_deref(),
@@ -321,7 +450,7 @@ fn dispatch(args: Cli) -> Result<()> {
         ),
 
         // LLM cycle
-        Command::Diff { topic, from, to } => commands::llm::diff(&topic, from, to, mode, &color),
+        Command::Diff { topic, from, to } => commands::llm::diff(require_root(&root), &topic, from, to, mode, &color),
         Command::BeginCycle {
             topic,
             resume,
@@ -329,7 +458,15 @@ fn dispatch(args: Cli) -> Result<()> {
             author,
         } => {
             let author = parse_author(author)?;
-            commands::llm::begin_cycle(&topic, resume, abort_prior, author.as_ref(), mode, &color)
+            commands::llm::begin_cycle(
+                require_root(&root),
+                &topic,
+                resume,
+                abort_prior,
+                author.as_ref(),
+                mode,
+                &color,
+            )
         }
         Command::FinishCycle {
             topic,
@@ -343,6 +480,7 @@ fn dispatch(args: Cli) -> Result<()> {
         } => {
             let author = parse_author(author)?;
             commands::llm::finish_cycle(
+                require_root(&root),
                 &topic,
                 outcome,
                 &next_decision,
@@ -355,7 +493,7 @@ fn dispatch(args: Cli) -> Result<()> {
                 &color,
             )
         }
-        Command::AbortCycle { topic } => commands::llm::abort_cycle(&topic, mode, &color),
+        Command::AbortCycle { topic } => commands::llm::abort_cycle(require_root(&root), &topic, mode, &color),
 
         // LLM signaling
         Command::Ask {
@@ -369,6 +507,7 @@ fn dispatch(args: Cli) -> Result<()> {
         } => {
             let priority = resolve_ask_priority(hard, priority);
             commands::llm::ask(
+                require_root(&root),
                 topic.as_deref(),
                 id.as_deref(),
                 text.as_deref(),
@@ -381,10 +520,13 @@ fn dispatch(args: Cli) -> Result<()> {
         }
         Command::InboxAck { topic, items, author } => {
             let author = parse_author(author)?;
-            commands::llm::inbox_ack(&topic, &items, author.as_ref(), mode, &color)
+            commands::llm::inbox_ack(require_root(&root), &topic, &items, author.as_ref(), mode, &color)
         }
 
-        // Projects (config/meta)
+        // Projects (config/meta) — act on the cross-project registry
+        // under `~/.config/umbod`, not a project root; deliberately do
+        // NOT take `root` (which is `None` here — see the `root`
+        // binding above).
         Command::Project {
             name,
             add,
@@ -398,5 +540,142 @@ fn dispatch(args: Cli) -> Result<()> {
             recursive,
             confirm,
         } => commands::discover::run(path, recursive, confirm, mode, &color),
+    }
+}
+
+#[cfg(test)]
+mod resolve_project_root_tests {
+    use super::*;
+
+    /// Serializes every test in this module that sets `UMBOD_CONFIG_DIR`
+    /// (consulted by [`ProjectRegistry::load`] via the `--project`
+    /// path). This is [`crate::config::ENV_GUARD`] itself, not a second
+    /// independent `Mutex` — `main.rs` declares `mod config;`, so
+    /// `config::tests` and this module compile into the *same*
+    /// bin-target test binary and both mutate the same process-global
+    /// `UMBOD_CONFIG_DIR`; two separate mutexes would not serialize
+    /// against each other and the two test modules would race (observed
+    /// directly before this was switched to the shared guard).
+    use crate::config::ENV_GUARD;
+
+    /// Snapshots `UMBOD_CONFIG_DIR` on construction and restores it (set
+    /// back, or removed if it was unset) on drop, including on an early
+    /// return via `?` or a panicking assertion — mirrors
+    /// `config::tests::EnvVarScope`, scoped to just this one var since
+    /// only the `--project` branch of [`resolve_project_root`] ever
+    /// reads it.
+    struct ConfigDirScope {
+        saved: Option<std::ffi::OsString>,
+    }
+
+    impl ConfigDirScope {
+        /// Always sets `UMBOD_CONFIG_DIR` to `dir` (never leaves it
+        /// untouched) so every test in this module runs against an
+        /// isolated tempdir instead of a real `~/.config/umbod`.
+        fn set(dir: &std::path::Path) -> Self {
+            let saved = std::env::var_os("UMBOD_CONFIG_DIR");
+            std::env::set_var("UMBOD_CONFIG_DIR", dir);
+            Self { saved }
+        }
+    }
+
+    impl Drop for ConfigDirScope {
+        fn drop(&mut self) {
+            match &self.saved {
+                Some(val) => std::env::set_var("UMBOD_CONFIG_DIR", val),
+                None => std::env::remove_var("UMBOD_CONFIG_DIR"),
+            }
+        }
+    }
+
+    /// Build a minimal [`Cli`] fixture with the given `directory` /
+    /// `project` override and every other field at its default. The
+    /// subcommand is arbitrary (`Command::Doctor`, which carries no
+    /// fields) since [`resolve_project_root`] never inspects `command`.
+    fn cli_with(directory: Option<PathBuf>, project: Option<String>) -> Cli {
+        Cli {
+            no_color: false,
+            json: false,
+            format: crate::cli::OutputFormat::Human,
+            directory,
+            project,
+            command: Command::Doctor,
+        }
+    }
+
+    #[test]
+    fn defaults_to_current_dir_when_neither_flag_given() {
+        let args = cli_with(None, None);
+        let resolved = resolve_project_root(&args).expect("resolve");
+        let expected = std::env::current_dir().expect("cwd");
+        assert_eq!(resolved, expected);
+    }
+
+    #[test]
+    fn directory_dot_resolves_to_current_dir() {
+        let args = cli_with(Some(PathBuf::from(".")), None);
+        let resolved = resolve_project_root(&args).expect("resolve");
+        let expected = std::env::current_dir().expect("cwd");
+        assert_eq!(resolved, expected);
+    }
+
+    #[test]
+    fn relative_directory_is_joined_onto_current_dir() {
+        let args = cli_with(Some(PathBuf::from("some/sub/dir")), None);
+        let resolved = resolve_project_root(&args).expect("resolve");
+        let expected = std::env::current_dir().expect("cwd").join("some/sub/dir");
+        assert_eq!(resolved, expected);
+    }
+
+    #[test]
+    fn absolute_directory_is_used_as_is() {
+        let abs = PathBuf::from("/abs/does/not/need/to/exist");
+        let args = cli_with(Some(abs.clone()), None);
+        let resolved = resolve_project_root(&args).expect("resolve");
+        assert_eq!(resolved, abs);
+    }
+
+    #[test]
+    fn project_overrides_directory_when_both_are_given() {
+        let _lock = ENV_GUARD.lock().unwrap();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _scope = ConfigDirScope::set(dir.path());
+
+        let mut registry = ProjectRegistry::load().expect("load empty registry");
+        registry
+            .add("alpha", PathBuf::from("/abs/alpha-project"))
+            .expect("add");
+        registry.save().expect("save");
+
+        let args = cli_with(
+            Some(PathBuf::from("/should/be/ignored")),
+            Some("alpha".to_owned()),
+        );
+        let resolved = resolve_project_root(&args).expect("resolve");
+        assert_eq!(
+            resolved,
+            PathBuf::from("/abs/alpha-project"),
+            "--project must win over a simultaneously-passed --directory"
+        );
+    }
+
+    #[test]
+    fn unknown_project_name_errors_listing_known_names() {
+        let _lock = ENV_GUARD.lock().unwrap();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _scope = ConfigDirScope::set(dir.path());
+
+        let mut registry = ProjectRegistry::load().expect("load empty registry");
+        registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+        registry.add("beta", PathBuf::from("/abs/beta")).expect("add");
+        registry.save().expect("save");
+
+        let args = cli_with(None, Some("does-not-exist".to_owned()));
+        let err = resolve_project_root(&args).expect_err("unknown project must error");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("alpha") && msg.contains("beta"),
+            "error must list every known project name; got: {msg}"
+        );
     }
 }

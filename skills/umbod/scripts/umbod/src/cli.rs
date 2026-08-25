@@ -78,9 +78,11 @@ const UMBOD_VERSION: &str = env!("UMBOD_VERSION");
 /// - `--directory`: root directory to operate on (default `.`).
 /// - `--project`: named project from the cross-project registry
 ///   (`~/.config/umbod/projects.toml`); when given, it overrides
-///   `--directory`. Neither flag is resolved yet — a later leaf
-///   (root_resolution) consumes them; they are accepted here purely as
-///   CLI surface.
+///   `--directory`. Both flags are resolved once, in
+///   `main::dispatch`, via `main::resolve_project_root` — for every
+///   subcommand except `project` and `discover`, which act on the
+///   registry itself rather than a project root and never resolve
+///   either flag.
 #[derive(Debug, Parser)]
 #[command(
     name = "umbod",
@@ -114,16 +116,19 @@ pub struct Cli {
 
     /// Root directory to operate on (default: `.`).
     ///
-    /// Overridden by `--project` when both are supplied. Not yet
-    /// resolved by this leaf — consumed by a later `root_resolution`
-    /// leaf.
+    /// Overridden by `--project` when both are supplied. Resolved once
+    /// in `main::dispatch` via `main::resolve_project_root` for every
+    /// subcommand except `project` and `discover` (see [`Command::Project`]
+    /// / [`Command::Discover`]), which never consult this flag.
     #[arg(long, global = true)]
     pub directory: Option<PathBuf>,
 
     /// Named project from the cross-project registry
     /// (`~/.config/umbod/projects.toml`). Overrides `--directory` when
-    /// both are supplied. Not yet resolved by this leaf — consumed by
-    /// a later `root_resolution` leaf.
+    /// both are supplied. Resolved once in `main::dispatch` via
+    /// `main::resolve_project_root` for every subcommand except
+    /// `project` and `discover` (see [`Command::Project`] /
+    /// [`Command::Discover`]), which never consult this flag.
     #[arg(long, global = true)]
     pub project: Option<String>,
 
