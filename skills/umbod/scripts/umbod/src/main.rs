@@ -36,6 +36,12 @@ mod gitignore;
 // FSM into the command handlers.
 #[allow(dead_code)]
 mod state;
+// Shared atomic-write primitive extracted from `state::write_status`'s
+// temp-file + rename recipe. Consumed by `config` (this leaf);
+// `dead_code` suppression mirrors the other shared modules pending
+// broader call-site adoption.
+#[allow(dead_code)]
+mod fs_util;
 // `topics` and `questions` are exercised via `lib.rs` and integration
 // tests, and directly by several command handlers (`ask`, `status`,
 // `next`, `inbox-ack`, and others). `dead_code` suppression is kept

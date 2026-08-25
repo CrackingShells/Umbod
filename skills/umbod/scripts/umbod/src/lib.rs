@@ -10,6 +10,12 @@
 #[path = "state.rs"]
 pub mod state;
 
+/// Shared atomic-write primitive extracted from
+/// [`state::write_status`]'s temp-file + rename recipe. See
+/// `src/fs_util.rs`.
+#[path = "fs_util.rs"]
+pub mod fs_util;
+
 #[path = "topics.rs"]
 pub mod topics;
 
