@@ -16,8 +16,8 @@ Cover the project API end-to-end (bash e2e + Rust integration) and regenerate al
 ## Status
 ```mermaid
 graph TD
-    e2e_suite[e2e + integration tests]:::planned
-    docs_regen[Docs regen + skill prose]:::planned
+    e2e_suite[e2e + integration tests]:::inprogress
+    docs_regen[Docs regen + skill prose]:::inprogress
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -28,8 +28,8 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `e2e_suite.md` | 📄 Leaf Task | ⬜ Planned |
-| `docs_regen.md` | 📄 Leaf Task | ⬜ Planned |
+| `e2e_suite.md` | 📄 Leaf Task | 🔄 In Progress |
+| `docs_regen.md` | 📄 Leaf Task | 🔄 In Progress |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

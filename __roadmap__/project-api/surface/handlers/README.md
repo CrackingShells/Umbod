@@ -17,10 +17,10 @@ Implement the three project-API handlers on the compiling cli_surface skeleton, 
 ## Status
 ```mermaid
 graph TD
-    root_resolution[Root Resolution (global args + threading)]:::inprogress
-    project_command[umbod project (registry CRUD)]:::inprogress
-    discover_command[umbod discover (filesystem scan)]:::inprogress
-    integration[Integration (e2e + docs)]:::planned
+    root_resolution[Root Resolution (global args + threading)]:::done
+    project_command[umbod project (registry CRUD)]:::done
+    discover_command[umbod discover (filesystem scan)]:::done
+    integration[Integration (e2e + docs)]:::inprogress
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -31,10 +31,10 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `root_resolution.md` | 📄 Leaf Task | 🔄 In Progress |
-| `project_command.md` | 📄 Leaf Task | 🔄 In Progress |
-| `discover_command.md` | 📄 Leaf Task | 🔄 In Progress |
-| `integration/` | 📁 Directory | ⬜ Planned |
+| `root_resolution.md` | 📄 Leaf Task | ✅ Done |
+| `project_command.md` | 📄 Leaf Task | ✅ Done |
+| `discover_command.md` | 📄 Leaf Task | ✅ Done |
+| `integration/` | 📁 Directory | 🔄 In Progress |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
