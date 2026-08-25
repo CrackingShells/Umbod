@@ -79,22 +79,39 @@ pub(crate) struct ProjectRegistry {
 ///    `~/Library/Application Support` directory `dirs::config_dir()`
 ///    would resolve to there.
 ///
+/// An override that is *set but empty* (e.g. `export XDG_CONFIG_HOME=` in
+/// a broken profile, or an empty container `ENV`) is treated as **unset**
+/// and falls through to the next tier — never as a meaningful empty path.
+/// Taking `""` verbatim would resolve the registry to a bare relative
+/// path under the current directory and silently write it there,
+/// mis-rooting every later `--project` lookup with no diagnostic.
+///
 /// # Errors
 ///
 /// Returns an error only when none of the above resolve — i.e. neither
-/// override env var is set AND [`dirs::home_dir`] cannot determine the
-/// current user's home directory.
+/// override env var is set to a non-empty value AND [`dirs::home_dir`]
+/// cannot determine the current user's home directory.
 pub(crate) fn config_dir() -> Result<PathBuf> {
-    if let Ok(dir) = std::env::var("UMBOD_CONFIG_DIR") {
+    if let Some(dir) = non_empty_env("UMBOD_CONFIG_DIR") {
         return Ok(PathBuf::from(dir));
     }
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+    if let Some(xdg) = non_empty_env("XDG_CONFIG_HOME") {
         return Ok(PathBuf::from(xdg).join("umbod"));
     }
     let home = dirs::home_dir()
         .context("could not resolve the current user's home directory (and neither \
                   `UMBOD_CONFIG_DIR` nor `XDG_CONFIG_HOME` is set)")?;
     Ok(home.join(".config").join("umbod"))
+}
+
+/// Read an environment variable, treating a set-but-empty value as absent.
+///
+/// `std::env::var` returns `Ok("")` for a variable that is set to the
+/// empty string; for the config-dir precedence chain an empty value must
+/// behave exactly like "unset" so resolution falls through to the next
+/// tier instead of yielding a bogus relative path.
+fn non_empty_env(key: &str) -> Option<String> {
+    std::env::var(key).ok().filter(|v| !v.is_empty())
 }
 
 /// Full path to the registry file: `<config_dir>/projects.toml`.
@@ -448,6 +465,34 @@ mod tests {
         let _scope = EnvVarScope::new(&CONFIG_ENV_VARS);
         std::env::remove_var("UMBOD_CONFIG_DIR");
         std::env::remove_var("XDG_CONFIG_HOME");
+        std::env::set_var("HOME", "/home/dir");
+
+        assert_eq!(config_dir().unwrap(), PathBuf::from("/home/dir/.config/umbod"));
+    }
+
+    #[test]
+    fn config_dir_treats_empty_override_as_unset_and_falls_through() {
+        // A set-but-empty `UMBOD_CONFIG_DIR` must NOT resolve to a bare
+        // relative path (which would silently write the registry into the
+        // current directory and mis-root every later `--project` lookup);
+        // it must behave like "unset" and fall through to XDG.
+        let _lock = ENV_GUARD.lock().unwrap();
+        let _scope = EnvVarScope::new(&CONFIG_ENV_VARS);
+        std::env::set_var("UMBOD_CONFIG_DIR", "");
+        std::env::set_var("XDG_CONFIG_HOME", "/xdg/dir");
+        std::env::set_var("HOME", "/home/dir");
+
+        assert_eq!(config_dir().unwrap(), PathBuf::from("/xdg/dir/umbod"));
+    }
+
+    #[test]
+    fn config_dir_treats_empty_xdg_as_unset_and_falls_through_to_home() {
+        // Same hazard on the XDG tier: an empty `XDG_CONFIG_HOME` must not
+        // yield the bare relative path `umbod`, but fall through to HOME.
+        let _lock = ENV_GUARD.lock().unwrap();
+        let _scope = EnvVarScope::new(&CONFIG_ENV_VARS);
+        std::env::remove_var("UMBOD_CONFIG_DIR");
+        std::env::set_var("XDG_CONFIG_HOME", "");
         std::env::set_var("HOME", "/home/dir");
 
         assert_eq!(config_dir().unwrap(), PathBuf::from("/home/dir/.config/umbod"));
