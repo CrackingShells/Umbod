@@ -37,6 +37,8 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::ux::error::UmbodError;
+
 /// The registry file's name under [`config_dir`].
 const REGISTRY_FILE_NAME: &str = "projects.toml";
 
@@ -100,6 +102,64 @@ fn registry_path() -> Result<PathBuf> {
     Ok(config_dir()?.join(REGISTRY_FILE_NAME))
 }
 
+/// Absolutize `path` against the current working directory when it is
+/// relative; return it unchanged when it is already absolute.
+///
+/// Deliberately NOT [`std::fs::canonicalize`]: canonicalizing would
+/// resolve symlinks and require the path to already exist on disk,
+/// neither of which is appropriate here — a registered project's path
+/// may point at a location that does not exist yet (or ever again, if
+/// the project is later moved), and the registry should still store
+/// exactly what the caller meant, just made absolute.
+///
+/// # Errors
+///
+/// Returns an error only if `path` is relative and the current working
+/// directory cannot be resolved.
+fn absolutize_if_relative(path: PathBuf) -> Result<PathBuf> {
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        let cwd = std::env::current_dir()
+            .context("failed to resolve current working directory to absolutize a relative project path")?;
+        Ok(cwd.join(path))
+    }
+}
+
+/// Typed failure modes for [`ProjectRegistry`]'s CRUD operations.
+///
+/// Module-local error carrying the detail needed for a good message
+/// (e.g. the full sorted list of known project names on a
+/// missing-name mutation); mirrors [`crate::matcher::TopicMatchError`]
+/// in shape. Converts into [`UmbodError`] via [`From`] below so any
+/// future `umbod project` command handler gets a stable error code
+/// for free.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum ConfigError {
+    /// `add` or `rename` targeted a name that is already registered.
+    #[error("project `{0}` already exists; pick a different name or `umbod project reassign` it")]
+    AlreadyExists(String),
+    /// `remove` / `rename` / `reassign` named a project that is not in
+    /// the registry. `known` lists every currently registered name, in
+    /// sorted order, so the caller can see what IS available.
+    #[error("no project named `{name}` (known projects: {known:?})")]
+    NotFound {
+        /// The name the caller passed that was not found.
+        name: String,
+        /// Every currently registered project name, sorted.
+        known: Vec<String>,
+    },
+}
+
+impl From<ConfigError> for UmbodError {
+    fn from(err: ConfigError) -> Self {
+        match err {
+            ConfigError::AlreadyExists(_) => UmbodError::Conflict(err.to_string()),
+            ConfigError::NotFound { .. } => UmbodError::NotFound(err.to_string()),
+        }
+    }
+}
+
 impl ProjectRegistry {
     /// Load the registry from `<config_dir>/projects.toml`.
     ///
@@ -142,6 +202,113 @@ impl ProjectRegistry {
         crate::fs_util::write_atomic(&path, serialized.as_bytes())
             .with_context(|| format!("failed to write `{}`", path.display()))?;
         Ok(())
+    }
+
+    /// Register a new project. `name` must pass
+    /// [`crate::matcher::validate_slug`] (the same alphabet topic slugs
+    /// use); `path` is absolutized (never canonicalized — see
+    /// [`absolutize_if_relative`]) when it is relative.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError::AlreadyExists`] (via [`UmbodError`]) if
+    /// `name` is already registered, the slug-validation error if
+    /// `name` fails [`crate::matcher::validate_slug`], or an error if
+    /// `path` is relative and the current directory cannot be
+    /// resolved.
+    pub(crate) fn add(&mut self, name: &str, path: PathBuf) -> Result<()> {
+        crate::matcher::validate_slug(name)?;
+        if self.projects.contains_key(name) {
+            return Err(UmbodError::from(ConfigError::AlreadyExists(name.to_owned())).into());
+        }
+        let path = absolutize_if_relative(path)?;
+        self.projects.insert(name.to_owned(), ProjectEntry { path });
+        Ok(())
+    }
+
+    /// Unregister `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError::NotFound`] (via [`UmbodError`]) if `name`
+    /// is not registered.
+    pub(crate) fn remove(&mut self, name: &str) -> Result<()> {
+        self.require_known(name)?;
+        self.projects.remove(name);
+        Ok(())
+    }
+
+    /// Rename a registered project from `old` to `new`, preserving its
+    /// path unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError::NotFound`] if `old` is not registered,
+    /// the slug-validation error if `new` fails
+    /// [`crate::matcher::validate_slug`], or
+    /// [`ConfigError::AlreadyExists`] if `new` is already registered
+    /// (both surfaced via [`UmbodError`]).
+    pub(crate) fn rename(&mut self, old: &str, new: &str) -> Result<()> {
+        self.require_known(old)?;
+        crate::matcher::validate_slug(new)?;
+        if self.projects.contains_key(new) {
+            return Err(UmbodError::from(ConfigError::AlreadyExists(new.to_owned())).into());
+        }
+        // `require_known` above guarantees `old` is present.
+        let entry = self
+            .projects
+            .remove(old)
+            .expect("require_known just confirmed `old` is present");
+        self.projects.insert(new.to_owned(), entry);
+        Ok(())
+    }
+
+    /// Change the registered path for `name`, leaving the name itself
+    /// unchanged. `path` is absolutized (never canonicalized) when
+    /// relative, exactly like [`ProjectRegistry::add`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError::NotFound`] (via [`UmbodError`]) if `name`
+    /// is not registered, or an error if `path` is relative and the
+    /// current directory cannot be resolved.
+    pub(crate) fn reassign(&mut self, name: &str, path: PathBuf) -> Result<()> {
+        self.require_known(name)?;
+        let path = absolutize_if_relative(path)?;
+        // `require_known` above guarantees `name` is present.
+        self.projects
+            .get_mut(name)
+            .expect("require_known just confirmed `name` is present")
+            .path = path;
+        Ok(())
+    }
+
+    /// Look up a registered project by name.
+    #[must_use]
+    pub(crate) fn get(&self, name: &str) -> Option<&ProjectEntry> {
+        self.projects.get(name)
+    }
+
+    /// Enumerate every registered project, in sorted name order (the
+    /// backing [`BTreeMap`]'s natural iteration order).
+    pub(crate) fn list(&self) -> impl Iterator<Item = (&str, &ProjectEntry)> {
+        self.projects.iter().map(|(name, entry)| (name.as_str(), entry))
+    }
+
+    /// Refuse (via [`ConfigError::NotFound`]) unless `name` is
+    /// currently registered. Shared guard for the three mutations
+    /// (`remove`, `rename`'s `old`, `reassign`) that require an
+    /// existing name.
+    fn require_known(&self, name: &str) -> Result<()> {
+        if self.projects.contains_key(name) {
+            return Ok(());
+        }
+        let known: Vec<String> = self.projects.keys().cloned().collect();
+        Err(UmbodError::from(ConfigError::NotFound {
+            name: name.to_owned(),
+            known,
+        })
+        .into())
     }
 }
 
@@ -197,5 +364,155 @@ mod tests {
         assert_eq!(registry, ProjectRegistry::default());
 
         std::env::remove_var("UMBOD_CONFIG_DIR");
+    }
+
+    // --- CRUD --------------------------------------------------------
+
+    mod crud {
+        use super::*;
+
+        #[test]
+        fn add_then_get_round_trips_the_entry() {
+            let mut registry = ProjectRegistry::default();
+            registry
+                .add("alpha", PathBuf::from("/abs/alpha"))
+                .expect("add");
+            let entry = registry.get("alpha").expect("just-added entry must be present");
+            assert_eq!(entry.path, PathBuf::from("/abs/alpha"));
+        }
+
+        #[test]
+        fn add_rejects_duplicate_name() {
+            let mut registry = ProjectRegistry::default();
+            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("first add");
+            let err = registry
+                .add("alpha", PathBuf::from("/abs/other"))
+                .expect_err("duplicate add must error");
+            assert!(
+                err.to_string().contains("already exists"),
+                "unexpected message: {err}"
+            );
+            // The original entry must be untouched by the rejected add.
+            assert_eq!(registry.get("alpha").unwrap().path, PathBuf::from("/abs/alpha"));
+        }
+
+        #[test]
+        fn add_rejects_name_failing_slug_validation() {
+            let mut registry = ProjectRegistry::default();
+            let err = registry
+                .add("Not-A-Slug", PathBuf::from("/abs/x"))
+                .expect_err("uppercase name must fail validate_slug");
+            assert!(err.to_string().contains("invalid topic slug"), "unexpected message: {err}");
+        }
+
+        #[test]
+        fn remove_deletes_the_entry() {
+            let mut registry = ProjectRegistry::default();
+            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+            registry.remove("alpha").expect("remove");
+            assert!(registry.get("alpha").is_none());
+        }
+
+        #[test]
+        fn remove_rejects_missing_name_and_lists_known_names() {
+            let mut registry = ProjectRegistry::default();
+            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+            registry.add("beta", PathBuf::from("/abs/beta")).expect("add");
+            let err = registry.remove("gamma").expect_err("missing name must error");
+            let msg = err.to_string();
+            assert!(msg.contains("alpha") && msg.contains("beta"), "unexpected message: {msg}");
+        }
+
+        #[test]
+        fn rename_preserves_path() {
+            let mut registry = ProjectRegistry::default();
+            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+            registry.rename("alpha", "alpha-renamed").expect("rename");
+            assert!(registry.get("alpha").is_none(), "old name must be gone");
+            assert_eq!(
+                registry.get("alpha-renamed").expect("new name must be present").path,
+                PathBuf::from("/abs/alpha"),
+                "rename must preserve the path unchanged"
+            );
+        }
+
+        #[test]
+        fn rename_rejects_missing_old_name_and_lists_known_names() {
+            let mut registry = ProjectRegistry::default();
+            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+            let err = registry
+                .rename("does-not-exist", "whatever")
+                .expect_err("missing old name must error");
+            assert!(err.to_string().contains("alpha"), "unexpected message: {err}");
+        }
+
+        #[test]
+        fn rename_rejects_invalid_new_slug() {
+            let mut registry = ProjectRegistry::default();
+            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+            let err = registry
+                .rename("alpha", "Not Valid")
+                .expect_err("invalid new slug must error");
+            assert!(err.to_string().contains("invalid topic slug"), "unexpected message: {err}");
+            // The original entry must survive the rejected rename.
+            assert!(registry.get("alpha").is_some());
+        }
+
+        #[test]
+        fn reassign_changes_only_the_path() {
+            let mut registry = ProjectRegistry::default();
+            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+            registry
+                .reassign("alpha", PathBuf::from("/abs/alpha-moved"))
+                .expect("reassign");
+            assert_eq!(
+                registry.get("alpha").expect("name unchanged").path,
+                PathBuf::from("/abs/alpha-moved")
+            );
+            assert_eq!(registry.list().count(), 1, "reassign must not add or remove entries");
+        }
+
+        #[test]
+        fn reassign_rejects_missing_name_and_lists_known_names() {
+            let mut registry = ProjectRegistry::default();
+            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+            let err = registry
+                .reassign("gamma", PathBuf::from("/abs/gamma"))
+                .expect_err("missing name must error");
+            assert!(err.to_string().contains("alpha"), "unexpected message: {err}");
+        }
+
+        #[test]
+        fn relative_path_is_absolutized_against_cwd_without_canonicalizing() {
+            let mut registry = ProjectRegistry::default();
+            registry
+                .add("alpha", PathBuf::from("relative/does-not-exist"))
+                .expect("add with relative path");
+            let cwd = std::env::current_dir().expect("cwd");
+            assert_eq!(
+                registry.get("alpha").unwrap().path,
+                cwd.join("relative/does-not-exist"),
+                "relative path must be joined onto cwd, not canonicalized"
+            );
+        }
+
+        #[test]
+        fn absolute_path_passes_through_unchanged() {
+            let mut registry = ProjectRegistry::default();
+            registry
+                .add("alpha", PathBuf::from("/already/absolute"))
+                .expect("add with absolute path");
+            assert_eq!(registry.get("alpha").unwrap().path, PathBuf::from("/already/absolute"));
+        }
+
+        #[test]
+        fn list_enumerates_in_sorted_name_order() {
+            let mut registry = ProjectRegistry::default();
+            registry.add("zebra", PathBuf::from("/abs/zebra")).expect("add");
+            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+            registry.add("mango", PathBuf::from("/abs/mango")).expect("add");
+            let names: Vec<&str> = registry.list().map(|(name, _)| name).collect();
+            assert_eq!(names, vec!["alpha", "mango", "zebra"]);
+        }
     }
 }
