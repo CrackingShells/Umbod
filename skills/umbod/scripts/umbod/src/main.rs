@@ -383,5 +383,20 @@ fn dispatch(args: Cli) -> Result<()> {
             let author = parse_author(author)?;
             commands::llm::inbox_ack(&topic, &items, author.as_ref(), mode, &color)
         }
+
+        // Projects (config/meta)
+        Command::Project {
+            name,
+            add,
+            remove,
+            rename,
+            reassign,
+            confirm,
+        } => commands::project::run(name, add, remove, rename, reassign, confirm, mode, &color),
+        Command::Discover {
+            path,
+            recursive,
+            confirm,
+        } => commands::discover::run(path, recursive, confirm, mode, &color),
     }
 }
