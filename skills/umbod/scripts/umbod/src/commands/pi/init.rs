@@ -64,14 +64,6 @@ use crate::ux::json::{render_summary, SummaryArgs};
 /// `counter`, `cycle.lock`).
 const GITIGNORE_UMBOD_ENTRIES: &[&str] = &[".umbod/"];
 
-/// Topic-slug regex applied by [`run_init`].
-///
-/// Matches `^[a-z][a-z0-9_-]*$` — lowercase ASCII letters, digits, `_`,
-/// and `-`, with a leading letter. Mirrors the design plan §"Slug
-/// constraints" so branch names, worktree paths, and ref names share a
-/// single safe alphabet.
-const SLUG_PATTERN: &str = r"^[a-z][a-z0-9_-]*$";
-
 /// The four PI-owned mailbox files scaffolded under
 /// `__threads__/<slug>/`. Order matches the canonical
 /// STATUS / INTENT / INBOX / QUESTIONS reading order used everywhere
@@ -105,7 +97,7 @@ pub fn run_init(slug: &str, project_root: &Path, mode: OutputMode, color: &Color
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] for:
-/// - slug failing [`SLUG_PATTERN`];
+/// - slug failing [`crate::matcher::SLUG_PATTERN`];
 /// - topic-directory collision under `__threads__/`;
 /// - opening the project repository (no `.git/`, corrupt repo);
 /// - [`UmbodError::Refused`](crate::ux::error::UmbodError::Refused) when HEAD is not on the
@@ -132,7 +124,7 @@ pub fn run_init_as(
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    validate_slug(slug)?;
+    crate::matcher::validate_slug(slug)?;
 
     let topic_dir = project_root.join("__threads__").join(slug);
     if topic_dir.exists() {
@@ -233,24 +225,6 @@ pub fn run_init_as(
             details_cap: None,
         }),
     );
-    Ok(())
-}
-
-/// Validate `slug` against the umbod slug regex.
-///
-/// # Errors
-///
-/// Returns [`anyhow::Error`] when `slug` does not match
-/// `^[a-z][a-z0-9_-]*$`.
-fn validate_slug(slug: &str) -> Result<()> {
-    let re = regex::Regex::new(SLUG_PATTERN)
-        .expect("SLUG_PATTERN is a compile-time constant; regex compile cannot fail");
-    if !re.is_match(slug) {
-        return Err(anyhow!(
-            "invalid topic slug `{slug}`: must match {SLUG_PATTERN} \
-             (lowercase letter, then letters / digits / `_` / `-`)"
-        ));
-    }
     Ok(())
 }
 
