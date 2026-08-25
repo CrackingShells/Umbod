@@ -15,6 +15,8 @@
 //! `not yet implemented: <subcommand>` and exits 0. Business logic lands in
 //! later leaf tasks.
 
+use std::path::PathBuf;
+
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 
@@ -73,6 +75,12 @@ const UMBOD_VERSION: &str = env!("UMBOD_VERSION");
 ///   (back-compat alias for `--format json`).
 /// - `--format`: selects the output mode (`human` / `json` / `llm`);
 ///   defaults to `human`. `--json` wins when both are present.
+/// - `--directory`: root directory to operate on (default `.`).
+/// - `--project`: named project from the cross-project registry
+///   (`~/.config/umbod/projects.toml`); when given, it overrides
+///   `--directory`. Neither flag is resolved yet — a later leaf
+///   (root_resolution) consumes them; they are accepted here purely as
+///   CLI surface.
 #[derive(Debug, Parser)]
 #[command(
     name = "umbod",
@@ -103,6 +111,21 @@ pub struct Cli {
     /// takes precedence when both flags are present.
     #[arg(long, global = true, value_enum, default_value = "human")]
     pub format: OutputFormat,
+
+    /// Root directory to operate on (default: `.`).
+    ///
+    /// Overridden by `--project` when both are supplied. Not yet
+    /// resolved by this leaf — consumed by a later `root_resolution`
+    /// leaf.
+    #[arg(long, global = true)]
+    pub directory: Option<PathBuf>,
+
+    /// Named project from the cross-project registry
+    /// (`~/.config/umbod/projects.toml`). Overrides `--directory` when
+    /// both are supplied. Not yet resolved by this leaf — consumed by
+    /// a later `root_resolution` leaf.
+    #[arg(long, global = true)]
+    pub project: Option<String>,
 
     #[command(subcommand)]
     pub command: Command,
