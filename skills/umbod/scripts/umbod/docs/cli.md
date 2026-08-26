@@ -129,6 +129,23 @@ subcommand:
   propagated to subcommands).
 - `--help` / `-h` — print the audience-grouped help.
 
+Once `--directory`/`--project` resolve to a root, that root is validated
+fail-fast in two separate stages, for every subcommand **except** `umbod
+init`, `umbod doctor`, `umbod project`, and `umbod discover`:
+
+1. The resolved root must exist as a directory. This check applies to
+   `init` and `doctor` too (a fresh project's *parent* directory must
+   already be real, even though its `__threads__/` does not exist yet) —
+   a missing or non-directory root fails with `E_NOTFOUND` (exit 4).
+2. The resolved root must already be a genuine umbod project — i.e.
+   contain a `__threads__/` subdirectory — or the command fails with
+   `E_ARGUMENT` (exit 8), naming the path and suggesting `umbod init`
+   there first. `init` and `doctor` are exempt from this second check
+   only: `init` is the command that creates `__threads__/` in a fresh
+   project, and `doctor`'s own contract never depended on it existing.
+   `umbod project` and `umbod discover` never resolve a root at all (see
+   the `--directory` bullet above) and so never reach either check.
+
 > **`--force-hook` is not a global CLI flag.** It is a library-API
 > parameter on the in-process handlers (used to override the pre-commit
 > hook check during tests and bootstrap). The current binary does not
@@ -1862,9 +1879,16 @@ with the identical error.
 `NAME` (and `--rename`'s new name) must match the topic-slug alphabet
 (`^[a-z][a-z0-9_-]*$`) — checked before the registry is even loaded, so
 a malformed name always yields a clean `E_ARGUMENT`, never a registry
-error. A relative `--add`/`--reassign` `<path>` is absolutized against
-the current working directory at the time of the call (never
-canonicalized — the target need not exist yet, or ever again).
+error. A relative `--add`/`--reassign` `<path>` is absolutized (never
+canonicalized) against the current working directory at the time of the
+call, then validated in two tiers before it is ever written to the
+registry: (a) it must already exist as a directory, or the command
+fails with `E_NOTFOUND`; (b) it must already look like a genuine,
+already-`init`-ed umbod project — i.e. contain a `__threads__/`
+subdirectory — or the command fails with `E_ARGUMENT`, naming the path
+and suggesting `umbod init` there first. This means a project path can
+no longer be pre-registered before `umbod init` has run in it at least
+once; register (or reassign to) a path only after initializing it.
 
 **Flags**:
 - `--add <path>`: register `NAME` at `path`.
@@ -1879,10 +1903,13 @@ canonicalized — the target need not exist yet, or ever again).
 - 3 (`E_CONFLICT`): `--add`/`--rename` targeted a name that already
   exists in the registry.
 - 4 (`E_NOTFOUND`): `--remove`/`--rename`/`--reassign` named a project
-  that is not registered, or bare `NAME` (show) is not registered.
-  The message lists every currently registered name.
-- 8 (`E_ARGUMENT`): a mutating flag was given without `NAME`, or
-  `NAME`/the new name failed the slug alphabet.
+  that is not registered, or bare `NAME` (show) is not registered
+  (message lists every currently registered name); or `--add`/
+  `--reassign`'s `path` does not exist or is not a directory.
+- 8 (`E_ARGUMENT`): a mutating flag was given without `NAME`,
+  `NAME`/the new name failed the slug alphabet, or `--add`/
+  `--reassign`'s `path` exists but is not yet a genuine umbod project
+  (no `__threads__/` — run `umbod init` there first).
 
 **Examples**:
 
@@ -1970,14 +1997,7 @@ every sibling candidate is still processed.
 
 **Exit codes**:
 - 0: scan (and, with `--confirm`, registration) completed.
-- 15 (`E_INTERNAL`): `path` does not exist or is not a directory.
-  **Note**: this check currently raises a bare `anyhow` error rather
-  than a typed `UmbodError`, so it falls through to the generic
-  internal-error code instead of something more specific like
-  `E_ARGUMENT`/`E_NOTFOUND` — a real inconsistency, reported here rather
-  than silently patched (out of scope for a docs-only leaf); see the
-  `E_ARGUMENT`/`E_NOTFOUND` precedent every other path-shaped argument in
-  this document follows.
+- 4 (`E_NOTFOUND`): `path` does not exist or is not a directory.
 
 **Examples**:
 
