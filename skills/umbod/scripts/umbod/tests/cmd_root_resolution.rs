@@ -339,6 +339,149 @@ fn project_flag_absolutizes_a_relative_registered_path_regardless_of_cwd() {
     assert_topic_scaffolded(&full_target, "topic-from-b");
 }
 
+// ---------------------------------------------------------------------------
+// Resolved root must exist (fail-fast existence check)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn nonexistent_directory_fails_fast_with_exit_4() {
+    // `resolve_project_root` now requires the resolved root to exist as
+    // a directory (paths::require_existing_dir), for EVERY command —
+    // this is the existence check, distinct from the separate
+    // `__threads__/`-required check tested elsewhere. An ordinary
+    // command (`status`) run against a `--directory` that names a path
+    // which was never created must fail with `E_NOTFOUND` / exit 4,
+    // not silently proceed or fail later with some other error.
+    let cwd = tempdir().unwrap();
+    let missing = cwd.path().join("does-not-exist-anywhere");
+
+    let out = run_umbod(
+        &["--directory", missing.to_str().unwrap(), "status"],
+        cwd.path(),
+        None,
+    );
+    assert!(
+        !out.status.success(),
+        "status against a nonexistent --directory must fail"
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "must exit 4 (E_NOTFOUND) for a nonexistent --directory; stderr: {}",
+        stderr_of(&out)
+    );
+    let stderr = stderr_of(&out);
+    assert!(
+        stderr.contains("E_NOTFOUND"),
+        "stderr must surface E_NOTFOUND; got: {stderr}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// __threads__/-required gate at dispatch, carved out for
+// init/doctor/project/discover
+// ---------------------------------------------------------------------------
+
+#[test]
+fn init_and_doctor_still_run_against_a_fresh_threads_less_directory() {
+    // `init` and `doctor` are the two commands explicitly carved out of
+    // the new `__threads__/`-required dispatch gate (in addition to
+    // `project`/`discover`, which never resolve a root at all — see
+    // `project_and_discover_arms_never_run_root_resolution`). Neither
+    // must be blocked by a resolved root that has no `__threads__/` yet
+    // — `init` is the very command that creates it, and `doctor`'s
+    // contract never depended on it.
+    if !common::git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let fresh = tempdir().unwrap();
+    common::init_repo_with_main_commit(fresh.path());
+    assert!(
+        !fresh.path().join("__threads__").exists(),
+        "fixture must start without __threads__/"
+    );
+
+    let doctor_out = run_umbod(&["doctor"], fresh.path(), None);
+    assert!(
+        doctor_out.status.success(),
+        "umbod doctor must still succeed against a __threads__-less root: {}",
+        stderr_of(&doctor_out)
+    );
+
+    let init_out = run_umbod(&["init", "my-topic"], fresh.path(), None);
+    assert!(
+        init_out.status.success(),
+        "umbod init must still succeed against a __threads__-less root: {}",
+        stderr_of(&init_out)
+    );
+    assert_topic_scaffolded(fresh.path(), "my-topic");
+}
+
+#[test]
+fn ordinary_command_rejects_existing_threads_less_directory_with_exit_8() {
+    // Distinct from `nonexistent_directory_fails_fast_with_exit_4`
+    // above: this directory DOES exist (satisfies the existence check
+    // added in Step 1), but has no `__threads__/`, so it must fail the
+    // second, separate gate — with a different exit code (8, not 4).
+    let existing = tempdir().unwrap();
+    assert!(existing.path().is_dir());
+
+    let out = run_umbod(
+        &["--directory", existing.path().to_str().unwrap(), "status"],
+        existing.path(),
+        None,
+    );
+    assert!(
+        !out.status.success(),
+        "status against an existing-but-__threads__-less --directory must fail"
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(8),
+        "must exit 8 (E_ARGUMENT), distinct from Step 1's exit 4; stderr: {}",
+        stderr_of(&out)
+    );
+    let stderr = stderr_of(&out);
+    assert!(
+        stderr.contains("E_ARGUMENT"),
+        "stderr must surface E_ARGUMENT; got: {stderr}"
+    );
+    assert!(
+        stderr.contains("__threads__"),
+        "stderr must mention __threads__/ so the caller knows why; got: {stderr}"
+    );
+}
+
+#[test]
+fn project_flag_to_a_threads_less_registered_path_is_also_rejected_with_exit_8() {
+    let config_dir = tempdir().unwrap();
+    let registered_root = tempdir().unwrap();
+    assert!(registered_root.path().is_dir());
+    seed_registry(config_dir.path(), &[("alpha", registered_root.path())]);
+
+    let out = run_umbod(
+        &["--project", "alpha", "status"],
+        std::env::temp_dir().as_path(),
+        Some(config_dir.path()),
+    );
+    assert!(
+        !out.status.success(),
+        "status against a registered --project path with no __threads__/ must fail"
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(8),
+        "must exit 8 (E_ARGUMENT); stderr: {}",
+        stderr_of(&out)
+    );
+    let stderr = stderr_of(&out);
+    assert!(
+        stderr.contains("E_ARGUMENT"),
+        "stderr must surface E_ARGUMENT; got: {stderr}"
+    );
+}
+
 #[test]
 fn unknown_project_name_fails_listing_known_names() {
     let config_dir = tempdir().unwrap();
