@@ -3,7 +3,7 @@
 //! [`HumanRenderer`] is the single authority for human-readable terminal
 //! output. Every command that emits human output builds one [`Document`]
 //! and passes it here; this renderer applies the umbod output canon
-//! (`__canons__/umbod-output-ux/00-tokens_v0.md` + `00-guidelines_v0.md`)
+//! (`__canons__/wkas-output-ux/00-tokens_v0.md` + `00-guidelines_v0.md`)
 //! without re-deriving any styling decision at the call site.
 //!
 //! ## Canon compliance
