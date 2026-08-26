@@ -3,6 +3,20 @@
 All notable changes to the `umbod` skill are documented here.
 Only commits that touch `skills/umbod/` (the crate source and skill docs) are included.
 
+## [0.9.1] - 2026-08-26
+
+### Bug Fixes
+
+- *(ux)* Correct stale canon path in human.rs doc comment
+- *(pi)* Return E_REFUSED instead of E_INTERNAL on lifecycle refusal paths
+- *(discover)* Return typed E_NOTFOUND for a missing/non-directory root
+- *(main)* Fail fast when --directory/--project resolves to a missing path
+- *(main)* Require a genuine umbod project for every command except init/doctor/project/discover
+- *(config)* Validate project add/reassign paths before storing
+
+### Refactor
+
+- *(paths)* Add shared absolutize/require_existing_dir helper
 ## [0.9.0] - 2026-08-25
 
 ### Bug Fixes
