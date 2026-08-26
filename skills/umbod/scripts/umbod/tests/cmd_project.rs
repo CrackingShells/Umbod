@@ -24,7 +24,23 @@ mod common;
 use std::path::Path;
 use std::process::Command;
 
-use tempfile::tempdir;
+use tempfile::{tempdir, TempDir};
+
+/// Create a fresh tempdir that looks like a real umbod project root —
+/// i.e. it has a `__threads__/` subdirectory — so `ProjectRegistry::add`
+/// / `::reassign`'s `topics::is_umbod_project` gate accepts it.
+///
+/// Every `--add`/`--reassign` happy-path test in this file needs a path
+/// that passes both tiers of validation (exists as a directory, AND
+/// looks like an umbod project); a bare `tempdir()` only satisfies the
+/// first. Kept local to this file rather than added to `tests/common/`
+/// per the leaf spec — it is specific to `umbod project`'s own
+/// validation rules, not a general-purpose fixture.
+fn umbod_project_dir() -> TempDir {
+    let dir = tempdir().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join("__threads__")).expect("mkdir __threads__");
+    dir
+}
 
 /// Spawn `umbod <args>` with `UMBOD_CONFIG_DIR` set to `config_dir` on
 /// the child's environment, and no other environment inheritance
@@ -76,7 +92,7 @@ fn run_umbod_with_cwd(cwd: &Path, config_dir: &Path, args: &[&str]) -> (i32, Str
 #[test]
 fn add_dry_run_previews_without_writing() {
     let config_dir = tempdir().unwrap();
-    let project_path = tempdir().unwrap();
+    let project_path = umbod_project_dir();
 
     let (code, stdout, stderr) = run_umbod(
         config_dir.path(),
@@ -97,7 +113,7 @@ fn add_dry_run_previews_without_writing() {
 #[test]
 fn add_confirm_persists_and_show_reflects_it() {
     let config_dir = tempdir().unwrap();
-    let project_path = tempdir().unwrap();
+    let project_path = umbod_project_dir();
     let project_path_str = project_path.path().to_str().unwrap();
 
     let (code, stdout, stderr) = run_umbod(
@@ -135,8 +151,8 @@ fn add_confirm_persists_and_show_reflects_it() {
 #[test]
 fn list_with_no_name_enumerates_every_registered_project() {
     let config_dir = tempdir().unwrap();
-    let alpha_path = tempdir().unwrap();
-    let beta_path = tempdir().unwrap();
+    let alpha_path = umbod_project_dir();
+    let beta_path = umbod_project_dir();
 
     let (code, _out, stderr) = run_umbod(
         config_dir.path(),
@@ -158,8 +174,8 @@ fn list_with_no_name_enumerates_every_registered_project() {
 #[test]
 fn rename_reassign_remove_round_trip() {
     let config_dir = tempdir().unwrap();
-    let project_path = tempdir().unwrap();
-    let moved_path = tempdir().unwrap();
+    let project_path = umbod_project_dir();
+    let moved_path = umbod_project_dir();
 
     let (code, _out, stderr) = run_umbod(
         config_dir.path(),
@@ -216,8 +232,8 @@ fn rename_reassign_remove_round_trip() {
 #[test]
 fn duplicate_add_is_rejected() {
     let config_dir = tempdir().unwrap();
-    let project_path = tempdir().unwrap();
-    let other_path = tempdir().unwrap();
+    let project_path = umbod_project_dir();
+    let other_path = umbod_project_dir();
 
     let (code, _out, stderr) = run_umbod(
         config_dir.path(),
@@ -270,7 +286,7 @@ fn mutation_on_missing_name_is_rejected() {
 #[test]
 fn invalid_project_name_reports_project_wording_not_topic_slug() {
     let config_dir = tempdir().unwrap();
-    let project_path = tempdir().unwrap();
+    let project_path = umbod_project_dir();
 
     let (code, _out, stderr) = run_umbod(
         config_dir.path(),
@@ -304,7 +320,7 @@ fn invalid_project_name_reports_project_wording_not_topic_slug() {
 #[test]
 fn json_mode_round_trips_the_view() {
     let config_dir = tempdir().unwrap();
-    let project_path = tempdir().unwrap();
+    let project_path = umbod_project_dir();
     let project_path_str = project_path.path().to_str().unwrap();
 
     let (code, _out, stderr) = run_umbod(
@@ -336,7 +352,7 @@ fn json_mode_round_trips_the_view() {
 #[test]
 fn preview_and_applied_add_differ_only_in_verb_tense() {
     let config_dir = tempdir().unwrap();
-    let project_path = tempdir().unwrap();
+    let project_path = umbod_project_dir();
 
     let (code, dry_stdout, stderr) = run_umbod(
         config_dir.path(),
@@ -387,8 +403,8 @@ fn preview_and_applied_add_differ_only_in_verb_tense() {
 #[test]
 fn dry_run_duplicate_add_fails_identically_to_confirmed() {
     let config_dir = tempdir().unwrap();
-    let first_path = tempdir().unwrap();
-    let other_path = tempdir().unwrap();
+    let first_path = umbod_project_dir();
+    let other_path = umbod_project_dir();
 
     let (code, _out, stderr) = run_umbod(
         config_dir.path(),
@@ -423,8 +439,8 @@ fn dry_run_duplicate_add_fails_identically_to_confirmed() {
 #[test]
 fn dry_run_rename_onto_existing_name_fails_identically_to_confirmed() {
     let config_dir = tempdir().unwrap();
-    let alpha_path = tempdir().unwrap();
-    let beta_path = tempdir().unwrap();
+    let alpha_path = umbod_project_dir();
+    let beta_path = umbod_project_dir();
 
     let (code, _out, stderr) = run_umbod(
         config_dir.path(),
@@ -547,6 +563,11 @@ fn preview_of_relative_path_shows_absolutized_path_matching_confirmed() {
     let config_dir = tempdir().unwrap();
     let workdir = tempdir().unwrap();
     let relative = "sub/proj";
+    // `require_existing_dir` + `is_umbod_project` must both pass on the
+    // *resolved* (absolutized) path, so the relative target itself needs
+    // to exist as a real umbod project rooted at `workdir`.
+    std::fs::create_dir_all(workdir.path().join(relative).join("__threads__"))
+        .expect("mkdir sub/proj/__threads__");
 
     let (code, dry_stdout, stderr) = run_umbod_with_cwd(
         workdir.path(),
@@ -577,5 +598,105 @@ fn preview_of_relative_path_shows_absolutized_path_matching_confirmed() {
         normalized_dry, normalized_applied,
         "preview (relative path) and applied output must differ only in verb tense, \
          with an identical absolutized path in both:\ndry-run: {dry_stdout:?}\napplied: {applied_stdout:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Path-validation rejection — `--add`/`--reassign` must not silently
+// accept a nonexistent or non-umbod-project path.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn add_rejects_path_that_does_not_exist() {
+    let config_dir = tempdir().unwrap();
+    let parent = tempdir().unwrap();
+    let missing = parent.path().join("does-not-exist-here");
+
+    let (code, _out, stderr) = run_umbod(
+        config_dir.path(),
+        &["project", "foo", "--add", missing.to_str().unwrap(), "--confirm"],
+    );
+    assert_eq!(code, 4, "nonexistent path must be rejected with exit 4 (E_NOTFOUND); stderr={stderr}");
+    assert!(
+        stderr.contains("E_NOTFOUND"),
+        "nonexistent path must map to E_NOTFOUND; got: {stderr}"
+    );
+    assert!(
+        !registry_path(config_dir.path()).exists(),
+        "a rejected path must never reach the registry file"
+    );
+}
+
+#[test]
+fn reassign_rejects_path_that_does_not_exist() {
+    let config_dir = tempdir().unwrap();
+    let project_path = umbod_project_dir();
+    let parent = tempdir().unwrap();
+    let missing = parent.path().join("does-not-exist-here");
+
+    let (code, _out, stderr) = run_umbod(
+        config_dir.path(),
+        &["project", "foo", "--add", project_path.path().to_str().unwrap(), "--confirm"],
+    );
+    assert_eq!(code, 0, "add must succeed; stderr={stderr}");
+
+    let (code, _out, stderr) = run_umbod(
+        config_dir.path(),
+        &["project", "foo", "--reassign", missing.to_str().unwrap(), "--confirm"],
+    );
+    assert_eq!(code, 4, "nonexistent path must be rejected with exit 4 (E_NOTFOUND); stderr={stderr}");
+    assert!(
+        stderr.contains("E_NOTFOUND"),
+        "nonexistent path must map to E_NOTFOUND; got: {stderr}"
+    );
+}
+
+#[test]
+fn add_rejects_real_directory_that_is_not_an_umbod_project() {
+    let config_dir = tempdir().unwrap();
+    // A real, existing directory -- but with no `__threads__/` inside.
+    let bare_dir = tempdir().unwrap();
+
+    let (code, _out, stderr) = run_umbod(
+        config_dir.path(),
+        &["project", "foo", "--add", bare_dir.path().to_str().unwrap(), "--confirm"],
+    );
+    assert_eq!(
+        code, 8,
+        "a real directory lacking __threads__/ must be rejected with exit 8 (E_ARGUMENT); stderr={stderr}"
+    );
+    assert!(
+        stderr.contains("E_ARGUMENT"),
+        "not-an-umbod-project path must map to E_ARGUMENT; got: {stderr}"
+    );
+    assert!(
+        !registry_path(config_dir.path()).exists(),
+        "a rejected path must never reach the registry file"
+    );
+}
+
+#[test]
+fn reassign_rejects_real_directory_that_is_not_an_umbod_project() {
+    let config_dir = tempdir().unwrap();
+    let project_path = umbod_project_dir();
+    let bare_dir = tempdir().unwrap();
+
+    let (code, _out, stderr) = run_umbod(
+        config_dir.path(),
+        &["project", "foo", "--add", project_path.path().to_str().unwrap(), "--confirm"],
+    );
+    assert_eq!(code, 0, "add must succeed; stderr={stderr}");
+
+    let (code, _out, stderr) = run_umbod(
+        config_dir.path(),
+        &["project", "foo", "--reassign", bare_dir.path().to_str().unwrap(), "--confirm"],
+    );
+    assert_eq!(
+        code, 8,
+        "a real directory lacking __threads__/ must be rejected with exit 8 (E_ARGUMENT); stderr={stderr}"
+    );
+    assert!(
+        stderr.contains("E_ARGUMENT"),
+        "not-an-umbod-project path must map to E_ARGUMENT; got: {stderr}"
     );
 }

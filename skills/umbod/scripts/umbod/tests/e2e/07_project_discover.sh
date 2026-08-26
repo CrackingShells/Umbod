@@ -42,6 +42,14 @@ new_sandbox
 # `--no-gpg-sign` reasoning: a disposable fixture repo, never real
 # tracked history) without re-entering new_sandbox itself (which would
 # reset $SANDBOX_DIR and its trap).
+#
+# Also creates an empty `__threads__/` so the repo passes
+# `ProjectRegistry::add`/`::reassign`'s validation (the path must look
+# like an umbod project, not just exist) — this fixture is deliberately
+# "already `umbod init`-able" rather than "already has a topic",
+# leaving the SEAM test below free to prove `umbod init` (run via
+# `--project` from an unrelated cwd) still scaffolds the actual TOPIC
+# directory under the registered root.
 make_git_repo() {
     local dir="$1"
     mkdir -p "$dir"
@@ -50,6 +58,7 @@ make_git_repo() {
         git init -q -b main
         git config user.name "umbod-e2e"
         git config user.email "umbod-e2e@invalid.local"
+        mkdir -p __threads__
         echo "# seed" > README.md
         git add README.md
         git commit --no-gpg-sign -q -m "seed"

@@ -715,15 +715,19 @@ mod resolve_project_root_tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let _scope = ConfigDirScope::set(dir.path());
 
-        // The registered `alpha` path must exist now that
-        // `resolve_project_root` requires the resolved root to exist —
-        // the decoy `--directory` path deliberately stays nonexistent
-        // ("/should/be/ignored") since it must never be resolved/checked
+        // The registered `alpha` path must both exist (resolve_project_root's
+        // requirement) and look like a genuine umbod project (ProjectRegistry::add's
+        // requirement) — a fictional `/abs/alpha-project` or a bare tempdir with no
+        // `__threads__/` would now fail at `.add(...)` before this test even reaches
+        // `resolve_project_root`. The decoy `--directory` path deliberately stays
+        // nonexistent ("/should/be/ignored") since it must never be resolved/checked
         // at all when `--project` wins.
-        let alpha_root = tempfile::tempdir().expect("tempdir");
+        let alpha_project = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(alpha_project.path().join("__threads__")).unwrap();
+
         let mut registry = ProjectRegistry::load().expect("load empty registry");
         registry
-            .add("alpha", alpha_root.path().to_path_buf())
+            .add("alpha", alpha_project.path().to_path_buf())
             .expect("add");
         registry.save().expect("save");
 
@@ -734,7 +738,7 @@ mod resolve_project_root_tests {
         let resolved = resolve_project_root(&args).expect("resolve");
         assert_eq!(
             resolved,
-            alpha_root.path(),
+            alpha_project.path(),
             "--project must win over a simultaneously-passed --directory"
         );
     }
@@ -745,9 +749,14 @@ mod resolve_project_root_tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let _scope = ConfigDirScope::set(dir.path());
 
+        let alpha_project = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(alpha_project.path().join("__threads__")).unwrap();
+        let beta_project = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(beta_project.path().join("__threads__")).unwrap();
+
         let mut registry = ProjectRegistry::load().expect("load empty registry");
-        registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
-        registry.add("beta", PathBuf::from("/abs/beta")).expect("add");
+        registry.add("alpha", alpha_project.path().to_path_buf()).expect("add");
+        registry.add("beta", beta_project.path().to_path_buf()).expect("add");
         registry.save().expect("save");
 
         let args = cli_with(None, Some("does-not-exist".to_owned()));
