@@ -15,7 +15,7 @@ Make `docs/cli.md` and its generator truthful to the fixed behavior, with no sta
 ## Status
 ```mermaid
 graph TD
-    regen_docs_and_close_gaps[Regen Docs And Close Gaps]:::planned
+    regen_docs_and_close_gaps[Regen Docs And Close Gaps]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -26,7 +26,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `regen_docs_and_close_gaps.md` | 📄 Leaf Task | ⬜ Planned |
+| `regen_docs_and_close_gaps.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
@@ -35,3 +35,4 @@ graph TD
 ## Progress
 | Node | Branch | Commits | Notes |
 |:-----|:-------|:--------|:------|
+| `regen_docs_and_close_gaps.md` | task/regen-docs-and-close-gaps | 4 | Merged `f9d1705`. Verified — verifier found 2 docs-only gaps (pause/resume/reopen missing E_INTERNAL caveat, global-flags self-contradiction), both fixed in a 4th commit and re-verified. Also found a second real bug (generator's project fixtures needed __threads__/) and correctly spawned a follow-up task for an out-of-scope defect (topic-not-found still E_INTERNAL for close/pause/resume/reopen). |

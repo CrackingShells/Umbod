@@ -16,7 +16,7 @@ Make every path-shaped input (`project --add`/`--reassign`, `--directory`/`--pro
 ```mermaid
 graph TD
     add_shared_path_validation_helper[Add Shared Path Validation Helper]:::done
-    enforcement_and_docs[Enforcement And Docs]:::inprogress
+    enforcement_and_docs[Enforcement And Docs]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -28,7 +28,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `add_shared_path_validation_helper.md` | 📄 Leaf Task | ✅ Done |
-| `enforcement_and_docs/` | 📁 Directory | 🔄 In Progress |
+| `enforcement_and_docs/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

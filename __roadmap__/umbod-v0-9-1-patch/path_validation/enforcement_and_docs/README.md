@@ -18,7 +18,7 @@ graph TD
     enforce_project_add_reassign_validation[Enforce Project Add/Reassign Validation]:::done
     retype_discover_root_check[Retype Discover Root Check]:::done
     fail_fast_root_resolution[Fail-Fast Root Resolution]:::done
-    docs_and_release_prep[Docs And Release Prep]:::inprogress
+    docs_and_release_prep[Docs And Release Prep]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -32,7 +32,7 @@ graph TD
 | `enforce_project_add_reassign_validation.md` | 📄 Leaf Task | ✅ Done |
 | `retype_discover_root_check.md` | 📄 Leaf Task | ✅ Done |
 | `fail_fast_root_resolution.md` | 📄 Leaf Task | ✅ Done |
-| `docs_and_release_prep/` | 📁 Directory | 🔄 In Progress |
+| `docs_and_release_prep/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

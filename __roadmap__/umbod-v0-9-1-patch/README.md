@@ -30,7 +30,7 @@ Ship v0.9.1: correct `E_REFUSED` exit codes for all four PI lifecycle refusal pa
 ```mermaid
 graph TD
     misc_fixes[Independent Mechanical Fixes]:::done
-    path_validation[Project Path Validation]:::inprogress
+    path_validation[Project Path Validation]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -42,7 +42,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `misc_fixes/` | 📁 Directory | ✅ Done |
-| `path_validation/` | 📁 Directory | 🔄 In Progress |
+| `path_validation/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
