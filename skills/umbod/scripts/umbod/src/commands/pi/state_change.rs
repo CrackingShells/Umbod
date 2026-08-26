@@ -25,6 +25,7 @@ use crate::commits::{format_message, CommitType};
 use crate::identity::AuthorOverride;
 use crate::state::{can_transition, parse_status, write_status, TopicState, Trigger};
 use crate::ux::color::ColorConfig;
+use crate::ux::error::UmbodError;
 use crate::ux::json::{from_to_value, render_summary, SummaryArgs};
 use crate::ux::render::doc::Field;
 
@@ -60,9 +61,9 @@ pub fn apply_state_change(
 
     let from = status.state;
     let to = can_transition(from, trigger).map_err(|e| {
-        anyhow!(
+        UmbodError::Refused(format!(
             "refusing to apply `{trigger:?}` to topic `{slug}` (state {from}): {e}"
-        )
+        ))
     })?;
     status.state = to;
     write_status(&status_path, &status, &body)

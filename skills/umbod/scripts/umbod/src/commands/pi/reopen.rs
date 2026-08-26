@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use anyhow::{anyhow, Context as _, Result};
+use anyhow::{Context as _, Result};
 use git2::Repository;
 
 use crate::cli::OutputMode;
@@ -16,6 +16,7 @@ use crate::git_ops::assert_head_on_working_branch;
 use crate::identity::AuthorOverride;
 use crate::state::Trigger;
 use crate::ux::color::ColorConfig;
+use crate::ux::error::UmbodError;
 
 /// Run the `umbod reopen <topic> --confirm` command with no author
 /// override.
@@ -59,7 +60,7 @@ pub fn run_reopen_as(
         .with_context(|| format!("failed to open git repo at `{}`", worktree_root.display()))?;
     assert_head_on_working_branch(&repo)?;
     if !confirm {
-        return Err(anyhow!("umbod reopen requires --confirm"));
+        return Err(UmbodError::Refused("umbod reopen requires --confirm".to_owned()).into());
     }
     let (from, to) = apply_state_change(worktree_root, topic, Trigger::UmbodReopen, author)?;
     print_state_change_summary("reopen", topic, from, to, mode, color);

@@ -19,6 +19,7 @@ use umbod::commands::pi::reopen::run_reopen;
 use umbod::commands::pi::resume::run_resume;
 use umbod::state::{parse_status, TopicState};
 use umbod::ux::color::ColorConfig;
+use umbod::ux::error::UmbodError;
 
 const TOPIC: &str = "demo";
 
@@ -27,6 +28,22 @@ fn read_state(worktree: &Path, slug: &str) -> TopicState {
     let status_path = worktree.join("__threads__").join(slug).join("STATUS.md");
     let (fm, _body) = parse_status(&status_path).expect("parse STATUS");
     fm.state
+}
+
+/// Downcast an `anyhow::Error` chain to `UmbodError::Refused`, asserting
+/// the exit code is `E_REFUSED` (7) and panicking with the full error
+/// text if the chain doesn't carry a `UmbodError` at all.
+fn expect_refused(err: &anyhow::Error) -> &UmbodError {
+    let refused = err
+        .chain()
+        .find_map(|e| e.downcast_ref::<UmbodError>())
+        .unwrap_or_else(|| panic!("expected UmbodError in chain, got: {err}"));
+    assert!(
+        matches!(refused, UmbodError::Refused(_)),
+        "expected UmbodError::Refused, got variant: {refused:?}"
+    );
+    assert_eq!(refused.exit_code(), 7);
+    refused
 }
 
 // ---------------------------------------------------------------------------
@@ -60,6 +77,7 @@ fn cmd_state_transitions_pause_refuses_when_closed() {
         s.contains("UmbodPause") && s.contains("closed"),
         "expected illegal-transition error, got: {s}"
     );
+    expect_refused(&err);
 }
 
 // ---------------------------------------------------------------------------
@@ -104,6 +122,7 @@ fn cmd_state_transitions_resume_refuses_active() {
         err.to_string().contains("UmbodResume"),
         "got: {err}"
     );
+    expect_refused(&err);
 }
 
 // ---------------------------------------------------------------------------
@@ -146,6 +165,7 @@ fn cmd_state_transitions_close_refuses_already_closed() {
         err.to_string().contains("UmbodClose"),
         "got: {err}"
     );
+    expect_refused(&err);
 }
 
 // ---------------------------------------------------------------------------
@@ -176,6 +196,7 @@ fn cmd_state_transitions_reopen_without_confirm_refuses() {
         err.to_string().contains("--confirm"),
         "expected --confirm hint, got: {err}"
     );
+    expect_refused(&err);
 
     // State must still be Closed — no commit, no flip.
     assert_eq!(read_state(&wt, TOPIC), TopicState::Closed);
@@ -191,6 +212,7 @@ fn cmd_state_transitions_reopen_refuses_when_active() {
         err.to_string().contains("UmbodReopen"),
         "got: {err}"
     );
+    expect_refused(&err);
 }
 
 // ---------------------------------------------------------------------------
