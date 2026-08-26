@@ -257,47 +257,62 @@ fn resolve_ask_priority(hard: bool, priority: Option<AskPriorityArg>) -> Option<
 /// Never called for `Command::Project`/`Command::Discover` — see the
 /// `root` binding in [`dispatch`].
 ///
+/// Once a candidate root is resolved (from any of the three sources
+/// above), it must actually exist as a directory: the resolved path is
+/// passed through [`crate::paths::require_existing_dir`], and any
+/// failure there (missing path, or a path that is not a directory) is
+/// mapped to [`UmbodError::NotFound`] (`E_NOTFOUND`, exit 4). This check
+/// applies unconditionally — including for `Command::Init` and
+/// `Command::Doctor` — because by the time either of those runs, the
+/// repository root itself must already exist; only the `__threads__/`
+/// subdirectory may still be missing, and that is a separate, narrower
+/// check applied at the dispatch point (see [`dispatch`]), not here.
+///
 /// # Errors
 ///
 /// Returns an error if the registry cannot be loaded, if `--project`
 /// names a project that is not registered (the message lists every
 /// known name), if [`crate::config::config_dir`] cannot be resolved
-/// (only reachable for a relative registered `--project` path), or if
-/// [`std::env::current_dir`] fails for `--directory`/the default.
+/// (only reachable for a relative registered `--project` path), if
+/// [`std::env::current_dir`] fails for `--directory`/the default, or if
+/// the resolved root does not exist or is not a directory
+/// ([`UmbodError::NotFound`]).
 fn resolve_project_root(args: &Cli) -> Result<PathBuf> {
-    if let Some(name) = &args.project {
+    let resolved: PathBuf = if let Some(name) = &args.project {
         let registry = ProjectRegistry::load()?;
-        return match registry.get(name) {
+        match registry.get(name) {
             Some(entry) => {
                 let path = entry.path.clone();
                 if path.is_absolute() {
-                    Ok(path)
+                    path
                 } else {
-                    Ok(crate::config::config_dir()?.join(path))
+                    crate::config::config_dir()?.join(path)
                 }
             }
             None => {
                 let known: Vec<String> = registry.list().map(|(n, _)| n.to_owned()).collect();
-                Err(UmbodError::from(ConfigError::NotFound {
+                return Err(UmbodError::from(ConfigError::NotFound {
                     name: name.clone(),
                     known,
                 })
-                .into())
+                .into());
             }
-        };
-    }
+        }
+    } else {
+        match &args.directory {
+            None => std::env::current_dir().context("failed to read current working directory")?,
+            Some(dir) if dir.as_os_str() == std::ffi::OsStr::new(".") => {
+                std::env::current_dir().context("failed to read current working directory")?
+            }
+            Some(dir) if dir.is_absolute() => dir.clone(),
+            Some(dir) => {
+                let cwd = std::env::current_dir().context("failed to read current working directory")?;
+                cwd.join(dir)
+            }
+        }
+    };
 
-    match &args.directory {
-        None => std::env::current_dir().context("failed to read current working directory"),
-        Some(dir) if dir.as_os_str() == std::ffi::OsStr::new(".") => {
-            std::env::current_dir().context("failed to read current working directory")
-        }
-        Some(dir) if dir.is_absolute() => Ok(dir.clone()),
-        Some(dir) => {
-            let cwd = std::env::current_dir().context("failed to read current working directory")?;
-            Ok(cwd.join(dir))
-        }
-    }
+    crate::paths::require_existing_dir(&resolved).map_err(|e| UmbodError::NotFound(e.to_string()).into())
 }
 
 /// Unwrap a `dispatch`-local `root`, for the arms that require it.
@@ -629,15 +644,23 @@ mod resolve_project_root_tests {
 
     #[test]
     fn relative_directory_is_joined_onto_current_dir() {
-        let args = cli_with(Some(PathBuf::from("some/sub/dir")), None);
+        // `resolve_project_root` now requires the resolved root to
+        // actually exist (see its doc comment), so this must name a
+        // relative path that is genuinely a directory under the test
+        // process's cwd — `src` is guaranteed to exist there since
+        // `cargo test`'s cwd is this crate's own root.
+        let args = cli_with(Some(PathBuf::from("src")), None);
         let resolved = resolve_project_root(&args).expect("resolve");
-        let expected = std::env::current_dir().expect("cwd").join("some/sub/dir");
+        let expected = std::env::current_dir().expect("cwd").join("src");
         assert_eq!(resolved, expected);
     }
 
     #[test]
     fn absolute_directory_is_used_as_is() {
-        let abs = PathBuf::from("/abs/does/not/need/to/exist");
+        // Must be a real, existing directory now that
+        // `resolve_project_root` requires the resolved root to exist.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let abs = dir.path().to_path_buf();
         let args = cli_with(Some(abs.clone()), None);
         let resolved = resolve_project_root(&args).expect("resolve");
         assert_eq!(resolved, abs);
@@ -649,9 +672,15 @@ mod resolve_project_root_tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let _scope = ConfigDirScope::set(dir.path());
 
+        // The registered `alpha` path must exist now that
+        // `resolve_project_root` requires the resolved root to exist —
+        // the decoy `--directory` path deliberately stays nonexistent
+        // ("/should/be/ignored") since it must never be resolved/checked
+        // at all when `--project` wins.
+        let alpha_root = tempfile::tempdir().expect("tempdir");
         let mut registry = ProjectRegistry::load().expect("load empty registry");
         registry
-            .add("alpha", PathBuf::from("/abs/alpha-project"))
+            .add("alpha", alpha_root.path().to_path_buf())
             .expect("add");
         registry.save().expect("save");
 
@@ -662,7 +691,7 @@ mod resolve_project_root_tests {
         let resolved = resolve_project_root(&args).expect("resolve");
         assert_eq!(
             resolved,
-            PathBuf::from("/abs/alpha-project"),
+            alpha_root.path(),
             "--project must win over a simultaneously-passed --directory"
         );
     }

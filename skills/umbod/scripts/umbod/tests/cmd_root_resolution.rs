@@ -339,6 +339,44 @@ fn project_flag_absolutizes_a_relative_registered_path_regardless_of_cwd() {
     assert_topic_scaffolded(&full_target, "topic-from-b");
 }
 
+// ---------------------------------------------------------------------------
+// Resolved root must exist (fail-fast existence check)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn nonexistent_directory_fails_fast_with_exit_4() {
+    // `resolve_project_root` now requires the resolved root to exist as
+    // a directory (paths::require_existing_dir), for EVERY command —
+    // this is the existence check, distinct from the separate
+    // `__threads__/`-required check tested elsewhere. An ordinary
+    // command (`status`) run against a `--directory` that names a path
+    // which was never created must fail with `E_NOTFOUND` / exit 4,
+    // not silently proceed or fail later with some other error.
+    let cwd = tempdir().unwrap();
+    let missing = cwd.path().join("does-not-exist-anywhere");
+
+    let out = run_umbod(
+        &["--directory", missing.to_str().unwrap(), "status"],
+        cwd.path(),
+        None,
+    );
+    assert!(
+        !out.status.success(),
+        "status against a nonexistent --directory must fail"
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "must exit 4 (E_NOTFOUND) for a nonexistent --directory; stderr: {}",
+        stderr_of(&out)
+    );
+    let stderr = stderr_of(&out);
+    assert!(
+        stderr.contains("E_NOTFOUND"),
+        "stderr must surface E_NOTFOUND; got: {stderr}"
+    );
+}
+
 #[test]
 fn unknown_project_name_fails_listing_known_names() {
     let config_dir = tempdir().unwrap();
