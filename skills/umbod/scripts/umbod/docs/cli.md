@@ -129,22 +129,25 @@ subcommand:
   propagated to subcommands).
 - `--help` / `-h` — print the audience-grouped help.
 
-Once `--directory`/`--project` resolve to a root, that root is validated
-fail-fast in two separate stages, for every subcommand **except** `umbod
-init`, `umbod doctor`, `umbod project`, and `umbod discover`:
+`--directory`/`--project` resolution is skipped entirely for `umbod
+project` and `umbod discover` — those two act on the cross-project
+registry, not a project root, and so never reach either check below (see
+the `--directory` bullet above). Every other subcommand, `umbod init`
+and `umbod doctor` included, resolves a root and validates it fail-fast
+in two separate stages — but the two stages carve out `init`/`doctor`
+differently, so neither is exempt from both:
 
-1. The resolved root must exist as a directory. This check applies to
-   `init` and `doctor` too (a fresh project's *parent* directory must
-   already be real, even though its `__threads__/` does not exist yet) —
-   a missing or non-directory root fails with `E_NOTFOUND` (exit 4).
+1. The resolved root must exist as a directory. **No exemptions**: this
+   applies to `init` and `doctor` too (a fresh project's *parent*
+   directory must already be real, even though its `__threads__/` does
+   not exist yet) — a missing or non-directory root fails with
+   `E_NOTFOUND` (exit 4).
 2. The resolved root must already be a genuine umbod project — i.e.
    contain a `__threads__/` subdirectory — or the command fails with
    `E_ARGUMENT` (exit 8), naming the path and suggesting `umbod init`
    there first. `init` and `doctor` are exempt from this second check
    only: `init` is the command that creates `__threads__/` in a fresh
    project, and `doctor`'s own contract never depended on it existing.
-   `umbod project` and `umbod discover` never resolve a root at all (see
-   the `--directory` bullet above) and so never reach either check.
 
 > **`--force-hook` is not a global CLI flag.** It is a library-API
 > parameter on the in-process handlers (used to override the pre-commit
@@ -334,7 +337,9 @@ the substrate. Must run on the PI working branch (default `main`; see
 
 **Exit codes**:
 - 0: paused.
-- 4 (`E_NOTFOUND`): topic not found.
+- 4 (`E_NOTFOUND`): topic not found. **Note**: this currently surfaces as
+  `E_INTERNAL` (15) instead — see the same-named Note under `umbod
+  close` below, which documents the shared defect.
 - 7 (`E_REFUSED`): topic is `closed` (use `umbod reopen --confirm` first), or invoked off the PI working branch.
 
 **Examples**:
@@ -361,7 +366,9 @@ worktree is refused.
 
 **Exit codes**:
 - 0: resumed.
-- 4 (`E_NOTFOUND`): topic not found.
+- 4 (`E_NOTFOUND`): topic not found. **Note**: this currently surfaces as
+  `E_INTERNAL` (15) instead — see the same-named Note under `umbod
+  close` below, which documents the shared defect.
 - 7 (`E_REFUSED`): topic is not in `paused` or `stalled` (would be a no-op), or invoked off the PI working branch.
 
 **Examples**:
@@ -391,7 +398,9 @@ working branch (default `main`; see `umbod.pi.branch`); invoking from a
 
 **Exit codes**:
 - 0: reopened.
-- 4 (`E_NOTFOUND`): topic not found.
+- 4 (`E_NOTFOUND`): topic not found. **Note**: this currently surfaces as
+  `E_INTERNAL` (15) instead — see the same-named Note under `umbod
+  close` below, which documents the shared defect.
 - 7 (`E_REFUSED`): `--confirm` missing, topic is not `closed`, or invoked off the PI working branch.
 
 **Examples**:
