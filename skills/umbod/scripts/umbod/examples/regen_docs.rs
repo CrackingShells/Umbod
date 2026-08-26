@@ -715,19 +715,16 @@ fn build_examples(bin: &Path) -> Result<BTreeMap<&'static str, Vec<String>>> {
     sb.settle();
     let close = sb.run_ok(&["close", "crp-structure-function"]);
     sb.settle();
-    // Success-only, deliberately: `reopen` without `--confirm` really
-    // does refuse, but via a bare `anyhow!` in
-    // `src/commands/pi/reopen.rs`, which maps to `E_INTERNAL` (exit 15)
-    // instead of the `**Exit codes**` table's documented `7
-    // (E_REFUSED)` two paragraphs above — a real defect (reported
-    // separately, out of scope for this generator to fix). Showcasing
-    // that real-but-wrong capture here would make the doc contradict
-    // its own Exit-codes table. `close`'s section already has the
-    // established local precedent for this situation: name the gap in
-    // a prose Note, not by example. So this section stays success-only,
-    // same as the original hand-written doc.
     let reopen_ok = sb.run_ok(&["reopen", "crp-structure-function", "--confirm"]);
     sb.settle();
+    // `reopen` without `--confirm` now refuses via
+    // `UmbodError::Refused` (`src/commands/pi/reopen.rs`), correctly
+    // mapping to `E_REFUSED` (exit 7) — the `--confirm` gate runs
+    // before the FSM check, so this refuses regardless of the topic's
+    // current state and needs no state setup of its own. No commit is
+    // produced on this path, so no `sb.settle()` follows, same as the
+    // `answer` ambiguous-pattern refusal below.
+    let reopen_refused = sb.run_expect_exit(&["reopen", "crp-structure-function"], 7);
 
     let mut b = Block::default();
     b.stdout("ack crp-structure-function", &n(&sb, &ack1.stdout));
@@ -753,6 +750,10 @@ fn build_examples(bin: &Path) -> Result<BTreeMap<&'static str, Vec<String>>> {
     b.stdout(
         "reopen crp-structure-function --confirm",
         &n(&sb, &reopen_ok.stdout),
+    );
+    b.stderr(
+        "reopen crp-structure-function",
+        &n(&sb, reopen_refused.stderr.trim_end()),
     );
     out.insert("reopen", b.records);
 
@@ -1238,7 +1239,12 @@ fn build_examples(bin: &Path) -> Result<BTreeMap<&'static str, Vec<String>>> {
     b.stdout("project", &n(&sb, &proj_list_empty.stdout));
     out.insert("project_list_empty", b.records);
 
-    sb.write_file("registered-projects/demo-project/.keep", "")?;
+    // `project --add`/`--reassign` now require the target to already
+    // look like a genuine umbod project (a `__threads__/` directory
+    // under it) — see `crate::config::ProjectRegistry::add`/`reassign`
+    // — so the fixture directory needs one, mirroring `discover`'s own
+    // `scan-root/.../__threads__/.keep` fixtures below.
+    sb.write_file("registered-projects/demo-project/__threads__/.keep", "")?;
     let proj_add_preview = sb.run_ok(&["project", "demo-project", "--add", "registered-projects/demo-project"]);
     let mut b = Block::default();
     b.stdout(
@@ -1271,7 +1277,7 @@ fn build_examples(bin: &Path) -> Result<BTreeMap<&'static str, Vec<String>>> {
     b.stdout("project demo-project", &n(&sb, &proj_show.stdout));
     out.insert("project_show", b.records);
 
-    sb.write_file("registered-projects/demo-project-moved/.keep", "")?;
+    sb.write_file("registered-projects/demo-project-moved/__threads__/.keep", "")?;
     let proj_reassign = sb.run_ok(&[
         "project",
         "demo-project",

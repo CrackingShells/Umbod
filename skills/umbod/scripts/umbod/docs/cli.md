@@ -382,6 +382,9 @@ working branch (default `main`; see `umbod.pi.branch`); invoking from a
     $ umbod reopen crp-structure-function --confirm
     ▏ reopened topic crp-structure-function: closed → active
 
+    $ umbod reopen crp-structure-function
+    ▏ error[E_REFUSED]: umbod reopen requires --confirm
+
 **See also**: `../../../references/folder-spec.md` §4, `../../../references/git-discipline.md` §2.
 
 ### `umbod close` — mark a topic done
@@ -407,10 +410,15 @@ refused.
 - 4 (`E_NOTFOUND`): topic not found.
 - 7 (`E_REFUSED`): invoked off the PI working branch.
 
-Note: the `E_NOTFOUND` mapping above, and an already-closed topic, currently
-surface as `E_INTERNAL` (15) instead. That is an error-mapping defect in the
-handler, not the intended contract — the codes listed here are what the
-command should return.
+Note: the `E_NOTFOUND` mapping above — a topic slug with no `STATUS.md`
+under it — currently surfaces as `E_INTERNAL` (15) instead. That is an
+error-mapping defect shared by `close`/`pause`/`resume`/`reopen` alike
+(all four load `STATUS.md` through the same `apply_state_change` helper,
+and a missing file surfaces as an untyped I/O error before the FSM is
+even consulted), not the intended contract — the codes listed here are
+what the command should return. (An already-closed topic — the
+FSM-illegal-transition case — is unaffected by this defect: it correctly
+returns `E_REFUSED`, exit 7.)
 
 **Examples**:
 
