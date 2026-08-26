@@ -15,8 +15,8 @@ Land both fixes with tightened test coverage for the exit-code contract.
 ## Status
 ```mermaid
 graph TD
-    fix_canon_path_typo[Fix Canon Path Typo]:::planned
-    fix_refusal_exit_codes[Fix Refusal Exit Codes]:::planned
+    fix_canon_path_typo[Fix Canon Path Typo]:::done
+    fix_refusal_exit_codes[Fix Refusal Exit Codes]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -27,8 +27,8 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `fix_canon_path_typo.md` | 📄 Leaf Task | ⬜ Planned |
-| `fix_refusal_exit_codes.md` | 📄 Leaf Task | ⬜ Planned |
+| `fix_canon_path_typo.md` | 📄 Leaf Task | ✅ Done |
+| `fix_refusal_exit_codes.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
@@ -37,3 +37,5 @@ graph TD
 ## Progress
 | Node | Branch | Commits | Notes |
 |:-----|:-------|:--------|:------|
+| `fix_canon_path_typo.md` | task/fix-canon-path-typo | 1 | Merged `e90cfdc`. Mechanical, no verifier needed. |
+| `fix_refusal_exit_codes.md` | task/fix-refusal-exit-codes | 2 | Merged `6aa5313`. Verified — holds up under attack, no functional defect. |

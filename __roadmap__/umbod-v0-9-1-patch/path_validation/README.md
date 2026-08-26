@@ -15,7 +15,7 @@ Make every path-shaped input (`project --add`/`--reassign`, `--directory`/`--pro
 ## Status
 ```mermaid
 graph TD
-    add_shared_path_validation_helper[Add Shared Path Validation Helper]:::planned
+    add_shared_path_validation_helper[Add Shared Path Validation Helper]:::done
     enforcement_and_docs[Enforcement And Docs]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -27,7 +27,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `add_shared_path_validation_helper.md` | 📄 Leaf Task | ⬜ Planned |
+| `add_shared_path_validation_helper.md` | 📄 Leaf Task | ✅ Done |
 | `enforcement_and_docs/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
@@ -37,3 +37,4 @@ graph TD
 ## Progress
 | Node | Branch | Commits | Notes |
 |:-----|:-------|:--------|:------|
+| `add_shared_path_validation_helper.md` | task/add-shared-path-validation-helper | 1 | Merged `c2b03c5`. Verified — accepted as-is (anyhow::Result + downcast_ref deviation reviewed and sound). |
