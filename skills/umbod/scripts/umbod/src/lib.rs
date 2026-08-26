@@ -10,6 +10,12 @@
 #[path = "state.rs"]
 pub mod state;
 
+/// Shared path-validation helpers (`absolutize`, `require_existing_dir`)
+/// consumed by `crate::config` and `crate::commands::discover`'s
+/// cwd-join logic. See `src/paths.rs`.
+#[path = "paths.rs"]
+pub mod paths;
+
 /// Shared atomic-write primitive extracted from
 /// [`state::write_status`]'s temp-file + rename recipe. See
 /// `src/fs_util.rs`.
