@@ -23,7 +23,7 @@ use git2::Repository;
 use crate::cli::OutputMode;
 use crate::commits::{format_message, CommitType};
 use crate::identity::AuthorOverride;
-use crate::state::{can_transition, parse_status, write_status, TopicState, Trigger};
+use crate::state::{can_transition, parse_status, write_status, StatusError, TopicState, Trigger};
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{from_to_value, render_summary, SummaryArgs};
@@ -56,8 +56,19 @@ pub fn apply_state_change(
 ) -> Result<(TopicState, TopicState)> {
     let topic_root = worktree_root.join("__threads__").join(slug);
     let status_path = topic_root.join("STATUS.md");
-    let (mut status, body) = parse_status(&status_path)
-        .with_context(|| format!("failed to read STATUS for topic `{slug}`"))?;
+    let (mut status, body) = parse_status(&status_path).map_err(|e| -> anyhow::Error {
+        // A missing STATUS.md means the topic slug itself doesn't exist —
+        // that's E_NOTFOUND, not an internal failure. Any other StatusError
+        // (permission-denied I/O, malformed frontmatter, bad YAML) stays a
+        // generic internal error: the topic exists but something else is
+        // wrong, which isn't this helper's contract to diagnose.
+        if let StatusError::Io { source, .. } = &e {
+            if source.kind() == std::io::ErrorKind::NotFound {
+                return UmbodError::NotFound(format!("topic `{slug}` not found (no STATUS.md at `{}`)", status_path.display())).into();
+            }
+        }
+        anyhow::Error::new(e).context(format!("failed to read STATUS for topic `{slug}`"))
+    })?;
 
     let from = status.state;
     let to = can_transition(from, trigger).map_err(|e| {

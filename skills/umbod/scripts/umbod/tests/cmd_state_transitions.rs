@@ -22,6 +22,7 @@ use umbod::ux::color::ColorConfig;
 use umbod::ux::error::UmbodError;
 
 const TOPIC: &str = "demo";
+const MISSING_TOPIC: &str = "nonexistent-topic";
 
 /// Read the current state from STATUS.md.
 fn read_state(worktree: &Path, slug: &str) -> TopicState {
@@ -44,6 +45,22 @@ fn expect_refused(err: &anyhow::Error) -> &UmbodError {
     );
     assert_eq!(refused.exit_code(), 7);
     refused
+}
+
+/// Downcast an `anyhow::Error` chain to `UmbodError::NotFound`, asserting
+/// the exit code is `E_NOTFOUND` (4) and panicking with the full error
+/// text if the chain doesn't carry a `UmbodError` at all.
+fn expect_not_found(err: &anyhow::Error) -> &UmbodError {
+    let not_found = err
+        .chain()
+        .find_map(|e| e.downcast_ref::<UmbodError>())
+        .unwrap_or_else(|| panic!("expected UmbodError in chain, got: {err}"));
+    assert!(
+        matches!(not_found, UmbodError::NotFound(_)),
+        "expected UmbodError::NotFound, got variant: {not_found:?}"
+    );
+    assert_eq!(not_found.exit_code(), 4);
+    not_found
 }
 
 // ---------------------------------------------------------------------------
@@ -78,6 +95,14 @@ fn cmd_state_transitions_pause_refuses_when_closed() {
         "expected illegal-transition error, got: {s}"
     );
     expect_refused(&err);
+}
+
+#[test]
+fn cmd_state_transitions_pause_missing_topic_is_not_found() {
+    let Some((_dir, wt)) = common::arrange_topic(TOPIC) else { return };
+
+    let err = run_pause(MISSING_TOPIC, &wt, OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
+    expect_not_found(&err);
 }
 
 // ---------------------------------------------------------------------------
@@ -125,6 +150,14 @@ fn cmd_state_transitions_resume_refuses_active() {
     expect_refused(&err);
 }
 
+#[test]
+fn cmd_state_transitions_resume_missing_topic_is_not_found() {
+    let Some((_dir, wt)) = common::arrange_topic(TOPIC) else { return };
+
+    let err = run_resume(MISSING_TOPIC, &wt, OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
+    expect_not_found(&err);
+}
+
 // ---------------------------------------------------------------------------
 // close
 // ---------------------------------------------------------------------------
@@ -166,6 +199,14 @@ fn cmd_state_transitions_close_refuses_already_closed() {
         "got: {err}"
     );
     expect_refused(&err);
+}
+
+#[test]
+fn cmd_state_transitions_close_missing_topic_is_not_found() {
+    let Some((_dir, wt)) = common::arrange_topic(TOPIC) else { return };
+
+    let err = run_close(MISSING_TOPIC, &wt, OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
+    expect_not_found(&err);
 }
 
 // ---------------------------------------------------------------------------
@@ -213,6 +254,14 @@ fn cmd_state_transitions_reopen_refuses_when_active() {
         "got: {err}"
     );
     expect_refused(&err);
+}
+
+#[test]
+fn cmd_state_transitions_reopen_missing_topic_is_not_found() {
+    let Some((_dir, wt)) = common::arrange_topic(TOPIC) else { return };
+
+    let err = run_reopen(MISSING_TOPIC, &wt, true, OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
+    expect_not_found(&err);
 }
 
 // ---------------------------------------------------------------------------
