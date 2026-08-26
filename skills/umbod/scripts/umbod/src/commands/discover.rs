@@ -33,8 +33,10 @@ use walkdir::WalkDir;
 use crate::cli::OutputMode;
 use crate::config::ProjectRegistry;
 use crate::matcher::{validate_slug, SLUG_PATTERN};
+use crate::paths;
 use crate::topics::{is_umbod_project, THREADS_DIR};
 use crate::ux::color::ColorConfig;
+use crate::ux::error::UmbodError;
 use crate::ux::render::doc::{Block, Document, Field, Severity};
 use crate::ux::render::emit_view;
 
@@ -255,18 +257,13 @@ fn strip_leading_dot_slash(p: PathBuf) -> PathBuf {
 
 /// Absolutize `dir` against the current working directory when it is
 /// relative, for path-collision comparison against the registry (which
-/// always stores absolutized paths). Never canonicalized — mirrors
-/// [`crate::config`]'s own `absolutize_if_relative` policy so a
-/// discovered path that does not (yet) exist under its canonical form
-/// still compares correctly.
+/// always stores absolutized paths). Never canonicalized — delegates to
+/// [`paths::absolutize`], the shared cwd-join policy that supersedes
+/// this function's own former duplicate implementation, so a discovered
+/// path that does not (yet) exist under its canonical form still
+/// compares correctly.
 fn absolutize_for_comparison(dir: &Path) -> Result<PathBuf> {
-    if dir.is_absolute() {
-        Ok(dir.to_path_buf())
-    } else {
-        let cwd = std::env::current_dir()
-            .context("failed to resolve current working directory to compare discovered paths")?;
-        Ok(cwd.join(dir))
-    }
+    paths::absolutize(dir)
 }
 
 /// Derive the auto-name for a candidate directory: its basename, or the
@@ -294,12 +291,7 @@ pub(crate) fn scan_candidates(
     recursive: bool,
     registry: &ProjectRegistry,
 ) -> Result<Vec<DiscoverCandidateView>> {
-    if !path.is_dir() {
-        return Err(anyhow::anyhow!(
-            "`{}` does not exist or is not a directory",
-            path.display()
-        ));
-    }
+    paths::require_existing_dir(path).map_err(|e| UmbodError::NotFound(e.to_string()))?;
 
     let mut claimed_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut out = Vec::new();
@@ -695,8 +687,19 @@ mod tests {
         let root = tmp.path();
         std::fs::create_dir_all(root.join("proj-a/__threads__")).unwrap();
 
+        // Registered under a DIFFERENT real path from `root/proj-a` — the
+        // collision this test exercises is purely about the *name*
+        // `proj-a` already being registered, regardless of where it
+        // points. `ProjectRegistry::add` now requires the seeded path to
+        // exist and look like an umbod project, so this can no longer be
+        // a fictional `/elsewhere`.
+        let elsewhere = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(elsewhere.path().join("__threads__")).unwrap();
+
         let mut registry = ProjectRegistry::default();
-        registry.add("proj-a", PathBuf::from("/elsewhere")).expect("seed registry");
+        registry
+            .add("proj-a", elsewhere.path().to_path_buf())
+            .expect("seed registry");
 
         let candidates = scan_candidates(root, false, &registry).expect("scan");
         let candidate = candidates.iter().find(|c| c.name == "proj-a").expect("candidate present");

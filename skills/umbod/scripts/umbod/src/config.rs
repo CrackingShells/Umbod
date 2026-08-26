@@ -119,37 +119,23 @@ fn registry_path() -> Result<PathBuf> {
     Ok(config_dir()?.join(REGISTRY_FILE_NAME))
 }
 
-/// Absolutize `path` against the current working directory when it is
-/// relative; return it unchanged when it is already absolute.
-///
-/// Only meaningful at write time (`add`/`reassign`, below): "the cwd
-/// the caller happened to be in when they ran `umbod project add`" is
-/// at least a well-defined anchor there. It is deliberately NOT reused
-/// for a `--project` *lookup* — a relative path already stored in
-/// `projects.toml` has no such anchor (the whole point of `--project`
-/// is to be invoked from anywhere), so `main::resolve_project_root`
-/// anchors that case on [`config_dir`] instead; see its doc comment.
-///
-/// Deliberately NOT [`std::fs::canonicalize`]: canonicalizing would
-/// resolve symlinks and require the path to already exist on disk,
-/// neither of which is appropriate here — a registered project's path
-/// may point at a location that does not exist yet (or ever again, if
-/// the project is later moved), and the registry should still store
-/// exactly what the caller meant, just made absolute.
-///
-/// # Errors
-///
-/// Returns an error only if `path` is relative and the current working
-/// directory cannot be resolved.
-fn absolutize_if_relative(path: PathBuf) -> Result<PathBuf> {
-    if path.is_absolute() {
-        Ok(path)
-    } else {
-        let cwd = std::env::current_dir()
-            .context("failed to resolve current working directory to absolutize a relative project path")?;
-        Ok(cwd.join(path))
-    }
-}
+// `add`/`reassign` (below) each validate their caller-supplied path in
+// two tiers before storing it:
+//
+// 1. `crate::paths::require_existing_dir` — absolutizes (never
+//    canonicalizes; a registered project's path is stored exactly as
+//    the caller meant, just made absolute) and requires the result to
+//    exist as a directory. A failure here maps to
+//    `UmbodError::NotFound`.
+// 2. `crate::topics::is_umbod_project` — the resolved directory must
+//    contain a `__threads__/` subdirectory. A failure here maps to
+//    `UmbodError::InvalidArgument`, since the path DID resolve to a
+//    real directory — it's just not a project umbod recognizes.
+//
+// This replaces the former `absolutize_if_relative` helper, which
+// absolutized a relative path with no existence or project check at
+// all — a nonexistent or bogus path was silently accepted and
+// persisted to the registry.
 
 /// Typed failure modes for [`ProjectRegistry`]'s CRUD operations.
 ///
@@ -231,22 +217,34 @@ impl ProjectRegistry {
 
     /// Register a new project. `name` must pass
     /// [`crate::matcher::validate_slug`] (the same alphabet topic slugs
-    /// use); `path` is absolutized (never canonicalized — see
-    /// [`absolutize_if_relative`]) when it is relative.
+    /// use); `path` is absolutized (never canonicalized) when it is
+    /// relative, must exist as a directory, and must look like an
+    /// umbod project — see the two-tier validation note above this
+    /// `impl` block.
     ///
     /// # Errors
     ///
     /// Returns [`ConfigError::AlreadyExists`] (via [`UmbodError`]) if
     /// `name` is already registered, the slug-validation error if
-    /// `name` fails [`crate::matcher::validate_slug`], or an error if
-    /// `path` is relative and the current directory cannot be
-    /// resolved.
+    /// `name` fails [`crate::matcher::validate_slug`],
+    /// [`UmbodError::NotFound`] if `path` does not resolve to an
+    /// existing directory, or [`UmbodError::InvalidArgument`] if it
+    /// resolves to a real directory that is not an umbod project (no
+    /// `__threads__/`).
     pub(crate) fn add(&mut self, name: &str, path: PathBuf) -> Result<()> {
         crate::matcher::validate_slug(name)?;
         if self.projects.contains_key(name) {
             return Err(UmbodError::from(ConfigError::AlreadyExists(name.to_owned())).into());
         }
-        let path = absolutize_if_relative(path)?;
+        let path = crate::paths::require_existing_dir(&path)
+            .map_err(|e| UmbodError::NotFound(e.to_string()))?;
+        if !crate::topics::is_umbod_project(&path) {
+            return Err(UmbodError::InvalidArgument(format!(
+                "`{}` is not an umbod project (no __threads__/ found); run `umbod init` there first",
+                path.display()
+            ))
+            .into());
+        }
         self.projects.insert(name.to_owned(), ProjectEntry { path });
         Ok(())
     }
@@ -289,17 +287,28 @@ impl ProjectRegistry {
     }
 
     /// Change the registered path for `name`, leaving the name itself
-    /// unchanged. `path` is absolutized (never canonicalized) when
-    /// relative, exactly like [`ProjectRegistry::add`].
+    /// unchanged. `path` is absolutized (never canonicalized), must
+    /// exist as a directory, and must look like an umbod project,
+    /// exactly like [`ProjectRegistry::add`].
     ///
     /// # Errors
     ///
     /// Returns [`ConfigError::NotFound`] (via [`UmbodError`]) if `name`
-    /// is not registered, or an error if `path` is relative and the
-    /// current directory cannot be resolved.
+    /// is not registered, [`UmbodError::NotFound`] if `path` does not
+    /// resolve to an existing directory, or
+    /// [`UmbodError::InvalidArgument`] if it resolves to a real
+    /// directory that is not an umbod project (no `__threads__/`).
     pub(crate) fn reassign(&mut self, name: &str, path: PathBuf) -> Result<()> {
         self.require_known(name)?;
-        let path = absolutize_if_relative(path)?;
+        let path = crate::paths::require_existing_dir(&path)
+            .map_err(|e| UmbodError::NotFound(e.to_string()))?;
+        if !crate::topics::is_umbod_project(&path) {
+            return Err(UmbodError::InvalidArgument(format!(
+                "`{}` is not an umbod project (no __threads__/ found); run `umbod init` there first",
+                path.display()
+            ))
+            .into());
+        }
         // `require_known` above guarantees `name` is present.
         self.projects
             .get_mut(name)
@@ -430,9 +439,16 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         std::env::set_var("UMBOD_CONFIG_DIR", dir.path());
 
+        let alpha_dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(alpha_dir.path().join(crate::topics::THREADS_DIR))
+            .expect("mkdir __threads__");
+        let beta_dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(beta_dir.path().join(crate::topics::THREADS_DIR))
+            .expect("mkdir __threads__");
+
         let mut registry = ProjectRegistry::default();
-        registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
-        registry.add("beta", PathBuf::from("/abs/beta")).expect("add");
+        registry.add("alpha", alpha_dir.path().to_path_buf()).expect("add");
+        registry.add("beta", beta_dir.path().to_path_buf()).expect("add");
 
         registry.save().expect("first save");
         let first_bytes = std::fs::read(dir.path().join(REGISTRY_FILE_NAME)).expect("read first");
@@ -522,33 +538,53 @@ mod tests {
     mod crud {
         use super::*;
 
+        /// Create a fresh tempdir that passes both tiers of
+        /// `ProjectRegistry::add`/`::reassign`'s path validation: it
+        /// exists as a real directory, and it looks like an umbod
+        /// project (a `__threads__/` subdirectory) per
+        /// `crate::topics::is_umbod_project`. Every CRUD test below
+        /// that calls `add`/`reassign` on a path meant to succeed needs
+        /// one of these instead of a fictional string like `/abs/alpha`.
+        fn project_dir() -> tempfile::TempDir {
+            let dir = tempfile::tempdir().expect("tempdir");
+            std::fs::create_dir_all(dir.path().join(crate::topics::THREADS_DIR))
+                .expect("mkdir __threads__");
+            dir
+        }
+
         #[test]
         fn add_then_get_round_trips_the_entry() {
             let mut registry = ProjectRegistry::default();
+            let dir = project_dir();
             registry
-                .add("alpha", PathBuf::from("/abs/alpha"))
+                .add("alpha", dir.path().to_path_buf())
                 .expect("add");
             let entry = registry.get("alpha").expect("just-added entry must be present");
-            assert_eq!(entry.path, PathBuf::from("/abs/alpha"));
+            assert_eq!(entry.path, dir.path());
         }
 
         #[test]
         fn add_rejects_duplicate_name() {
             let mut registry = ProjectRegistry::default();
-            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("first add");
+            let first = project_dir();
+            let other = project_dir();
+            registry.add("alpha", first.path().to_path_buf()).expect("first add");
             let err = registry
-                .add("alpha", PathBuf::from("/abs/other"))
+                .add("alpha", other.path().to_path_buf())
                 .expect_err("duplicate add must error");
             assert!(
                 err.to_string().contains("already exists"),
                 "unexpected message: {err}"
             );
             // The original entry must be untouched by the rejected add.
-            assert_eq!(registry.get("alpha").unwrap().path, PathBuf::from("/abs/alpha"));
+            assert_eq!(registry.get("alpha").unwrap().path, first.path());
         }
 
         #[test]
         fn add_rejects_name_failing_slug_validation() {
+            // `validate_slug` runs before any path validation, so the
+            // bogus `/abs/x` path here never actually gets checked —
+            // this test exercises name validation only.
             let mut registry = ProjectRegistry::default();
             let err = registry
                 .add("Not-A-Slug", PathBuf::from("/abs/x"))
@@ -557,9 +593,37 @@ mod tests {
         }
 
         #[test]
+        fn add_rejects_path_that_does_not_exist() {
+            let mut registry = ProjectRegistry::default();
+            let parent = tempfile::tempdir().expect("tempdir");
+            let missing = parent.path().join("does-not-exist-here");
+            let err = registry
+                .add("alpha", missing)
+                .expect_err("nonexistent path must error");
+            assert!(
+                matches!(err.downcast_ref::<UmbodError>(), Some(UmbodError::NotFound(_))),
+                "expected UmbodError::NotFound, got: {err}"
+            );
+        }
+
+        #[test]
+        fn add_rejects_real_directory_without_threads_dir() {
+            let mut registry = ProjectRegistry::default();
+            let bare = tempfile::tempdir().expect("tempdir");
+            let err = registry
+                .add("alpha", bare.path().to_path_buf())
+                .expect_err("a directory with no __threads__/ must error");
+            assert!(
+                matches!(err.downcast_ref::<UmbodError>(), Some(UmbodError::InvalidArgument(_))),
+                "expected UmbodError::InvalidArgument, got: {err}"
+            );
+        }
+
+        #[test]
         fn remove_deletes_the_entry() {
             let mut registry = ProjectRegistry::default();
-            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+            let dir = project_dir();
+            registry.add("alpha", dir.path().to_path_buf()).expect("add");
             registry.remove("alpha").expect("remove");
             assert!(registry.get("alpha").is_none());
         }
@@ -567,8 +631,10 @@ mod tests {
         #[test]
         fn remove_rejects_missing_name_and_lists_known_names() {
             let mut registry = ProjectRegistry::default();
-            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
-            registry.add("beta", PathBuf::from("/abs/beta")).expect("add");
+            let alpha = project_dir();
+            let beta = project_dir();
+            registry.add("alpha", alpha.path().to_path_buf()).expect("add");
+            registry.add("beta", beta.path().to_path_buf()).expect("add");
             let err = registry.remove("gamma").expect_err("missing name must error");
             let msg = err.to_string();
             assert!(msg.contains("alpha") && msg.contains("beta"), "unexpected message: {msg}");
@@ -577,12 +643,13 @@ mod tests {
         #[test]
         fn rename_preserves_path() {
             let mut registry = ProjectRegistry::default();
-            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+            let dir = project_dir();
+            registry.add("alpha", dir.path().to_path_buf()).expect("add");
             registry.rename("alpha", "alpha-renamed").expect("rename");
             assert!(registry.get("alpha").is_none(), "old name must be gone");
             assert_eq!(
                 registry.get("alpha-renamed").expect("new name must be present").path,
-                PathBuf::from("/abs/alpha"),
+                dir.path(),
                 "rename must preserve the path unchanged"
             );
         }
@@ -590,7 +657,8 @@ mod tests {
         #[test]
         fn rename_rejects_missing_old_name_and_lists_known_names() {
             let mut registry = ProjectRegistry::default();
-            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+            let dir = project_dir();
+            registry.add("alpha", dir.path().to_path_buf()).expect("add");
             let err = registry
                 .rename("does-not-exist", "whatever")
                 .expect_err("missing old name must error");
@@ -600,7 +668,8 @@ mod tests {
         #[test]
         fn rename_rejects_invalid_new_slug() {
             let mut registry = ProjectRegistry::default();
-            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+            let dir = project_dir();
+            registry.add("alpha", dir.path().to_path_buf()).expect("add");
             let err = registry
                 .rename("alpha", "Not Valid")
                 .expect_err("invalid new slug must error");
@@ -612,21 +681,28 @@ mod tests {
         #[test]
         fn reassign_changes_only_the_path() {
             let mut registry = ProjectRegistry::default();
-            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+            let dir = project_dir();
+            let moved = project_dir();
+            registry.add("alpha", dir.path().to_path_buf()).expect("add");
             registry
-                .reassign("alpha", PathBuf::from("/abs/alpha-moved"))
+                .reassign("alpha", moved.path().to_path_buf())
                 .expect("reassign");
             assert_eq!(
                 registry.get("alpha").expect("name unchanged").path,
-                PathBuf::from("/abs/alpha-moved")
+                moved.path()
             );
             assert_eq!(registry.list().count(), 1, "reassign must not add or remove entries");
         }
 
         #[test]
         fn reassign_rejects_missing_name_and_lists_known_names() {
+            // `require_known` runs before any path validation in
+            // `reassign`, so the bogus `/abs/gamma` path here never
+            // actually gets checked — this test exercises name lookup
+            // only.
             let mut registry = ProjectRegistry::default();
-            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
+            let dir = project_dir();
+            registry.add("alpha", dir.path().to_path_buf()).expect("add");
             let err = registry
                 .reassign("gamma", PathBuf::from("/abs/gamma"))
                 .expect_err("missing name must error");
@@ -634,15 +710,74 @@ mod tests {
         }
 
         #[test]
+        fn reassign_rejects_path_that_does_not_exist() {
+            let mut registry = ProjectRegistry::default();
+            let dir = project_dir();
+            registry.add("alpha", dir.path().to_path_buf()).expect("add");
+            let parent = tempfile::tempdir().expect("tempdir");
+            let missing = parent.path().join("does-not-exist-here");
+            let err = registry
+                .reassign("alpha", missing)
+                .expect_err("nonexistent path must error");
+            assert!(
+                matches!(err.downcast_ref::<UmbodError>(), Some(UmbodError::NotFound(_))),
+                "expected UmbodError::NotFound, got: {err}"
+            );
+        }
+
+        #[test]
+        fn reassign_rejects_real_directory_without_threads_dir() {
+            let mut registry = ProjectRegistry::default();
+            let dir = project_dir();
+            registry.add("alpha", dir.path().to_path_buf()).expect("add");
+            let bare = tempfile::tempdir().expect("tempdir");
+            let err = registry
+                .reassign("alpha", bare.path().to_path_buf())
+                .expect_err("a directory with no __threads__/ must error");
+            assert!(
+                matches!(err.downcast_ref::<UmbodError>(), Some(UmbodError::InvalidArgument(_))),
+                "expected UmbodError::InvalidArgument, got: {err}"
+            );
+        }
+
+        #[test]
         fn relative_path_is_absolutized_against_cwd_without_canonicalizing() {
+            // `require_existing_dir` (now wired into `add`) needs a path
+            // that really exists, so — unlike the pre-validation version
+            // of this test — this creates one relative to the actual
+            // process cwd (`tempfile::tempdir()` always resolves its
+            // base to an absolute path internally, so it cannot produce
+            // a relative `TempDir::path()`) and tears it down afterward
+            // even on an early panic.
+            struct Cleanup(PathBuf);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    let _ = std::fs::remove_dir_all(&self.0);
+                }
+            }
+
+            let cwd = std::env::current_dir().expect("cwd");
+            let unique = format!(
+                ".umbod-test-relpath-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .expect("system time")
+                    .as_nanos()
+            );
+            let relative = PathBuf::from(&unique);
+            let absolute = cwd.join(&relative);
+            std::fs::create_dir_all(absolute.join(crate::topics::THREADS_DIR))
+                .expect("mkdir __threads__");
+            let _cleanup = Cleanup(absolute);
+
             let mut registry = ProjectRegistry::default();
             registry
-                .add("alpha", PathBuf::from("relative/does-not-exist"))
+                .add("alpha", relative.clone())
                 .expect("add with relative path");
-            let cwd = std::env::current_dir().expect("cwd");
             assert_eq!(
                 registry.get("alpha").unwrap().path,
-                cwd.join("relative/does-not-exist"),
+                cwd.join(&relative),
                 "relative path must be joined onto cwd, not canonicalized"
             );
         }
@@ -650,18 +785,22 @@ mod tests {
         #[test]
         fn absolute_path_passes_through_unchanged() {
             let mut registry = ProjectRegistry::default();
+            let dir = project_dir();
             registry
-                .add("alpha", PathBuf::from("/already/absolute"))
+                .add("alpha", dir.path().to_path_buf())
                 .expect("add with absolute path");
-            assert_eq!(registry.get("alpha").unwrap().path, PathBuf::from("/already/absolute"));
+            assert_eq!(registry.get("alpha").unwrap().path, dir.path());
         }
 
         #[test]
         fn list_enumerates_in_sorted_name_order() {
             let mut registry = ProjectRegistry::default();
-            registry.add("zebra", PathBuf::from("/abs/zebra")).expect("add");
-            registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
-            registry.add("mango", PathBuf::from("/abs/mango")).expect("add");
+            let zebra = project_dir();
+            let alpha = project_dir();
+            let mango = project_dir();
+            registry.add("zebra", zebra.path().to_path_buf()).expect("add");
+            registry.add("alpha", alpha.path().to_path_buf()).expect("add");
+            registry.add("mango", mango.path().to_path_buf()).expect("add");
             let names: Vec<&str> = registry.list().map(|(name, _)| name).collect();
             assert_eq!(names, vec!["alpha", "mango", "zebra"]);
         }

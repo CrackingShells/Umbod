@@ -129,6 +129,26 @@ subcommand:
   propagated to subcommands).
 - `--help` / `-h` — print the audience-grouped help.
 
+`--directory`/`--project` resolution is skipped entirely for `umbod
+project` and `umbod discover` — those two act on the cross-project
+registry, not a project root, and so never reach either check below (see
+the `--directory` bullet above). Every other subcommand, `umbod init`
+and `umbod doctor` included, resolves a root and validates it fail-fast
+in two separate stages — but the two stages carve out `init`/`doctor`
+differently, so neither is exempt from both:
+
+1. The resolved root must exist as a directory. **No exemptions**: this
+   applies to `init` and `doctor` too (a fresh project's *parent*
+   directory must already be real, even though its `__threads__/` does
+   not exist yet) — a missing or non-directory root fails with
+   `E_NOTFOUND` (exit 4).
+2. The resolved root must already be a genuine umbod project — i.e.
+   contain a `__threads__/` subdirectory — or the command fails with
+   `E_ARGUMENT` (exit 8), naming the path and suggesting `umbod init`
+   there first. `init` and `doctor` are exempt from this second check
+   only: `init` is the command that creates `__threads__/` in a fresh
+   project, and `doctor`'s own contract never depended on it existing.
+
 > **`--force-hook` is not a global CLI flag.** It is a library-API
 > parameter on the in-process handlers (used to override the pre-commit
 > hook check during tests and bootstrap). The current binary does not
@@ -317,7 +337,9 @@ the substrate. Must run on the PI working branch (default `main`; see
 
 **Exit codes**:
 - 0: paused.
-- 4 (`E_NOTFOUND`): topic not found.
+- 4 (`E_NOTFOUND`): topic not found. **Note**: this currently surfaces as
+  `E_INTERNAL` (15) instead — see the same-named Note under `umbod
+  close` below, which documents the shared defect.
 - 7 (`E_REFUSED`): topic is `closed` (use `umbod reopen --confirm` first), or invoked off the PI working branch.
 
 **Examples**:
@@ -344,7 +366,9 @@ worktree is refused.
 
 **Exit codes**:
 - 0: resumed.
-- 4 (`E_NOTFOUND`): topic not found.
+- 4 (`E_NOTFOUND`): topic not found. **Note**: this currently surfaces as
+  `E_INTERNAL` (15) instead — see the same-named Note under `umbod
+  close` below, which documents the shared defect.
 - 7 (`E_REFUSED`): topic is not in `paused` or `stalled` (would be a no-op), or invoked off the PI working branch.
 
 **Examples**:
@@ -374,13 +398,18 @@ working branch (default `main`; see `umbod.pi.branch`); invoking from a
 
 **Exit codes**:
 - 0: reopened.
-- 4 (`E_NOTFOUND`): topic not found.
+- 4 (`E_NOTFOUND`): topic not found. **Note**: this currently surfaces as
+  `E_INTERNAL` (15) instead — see the same-named Note under `umbod
+  close` below, which documents the shared defect.
 - 7 (`E_REFUSED`): `--confirm` missing, topic is not `closed`, or invoked off the PI working branch.
 
 **Examples**:
 
     $ umbod reopen crp-structure-function --confirm
     ▏ reopened topic crp-structure-function: closed → active
+
+    $ umbod reopen crp-structure-function
+    ▏ error[E_REFUSED]: umbod reopen requires --confirm
 
 **See also**: `../../../references/folder-spec.md` §4, `../../../references/git-discipline.md` §2.
 
@@ -407,10 +436,15 @@ refused.
 - 4 (`E_NOTFOUND`): topic not found.
 - 7 (`E_REFUSED`): invoked off the PI working branch.
 
-Note: the `E_NOTFOUND` mapping above, and an already-closed topic, currently
-surface as `E_INTERNAL` (15) instead. That is an error-mapping defect in the
-handler, not the intended contract — the codes listed here are what the
-command should return.
+Note: the `E_NOTFOUND` mapping above — a topic slug with no `STATUS.md`
+under it — currently surfaces as `E_INTERNAL` (15) instead. That is an
+error-mapping defect shared by `close`/`pause`/`resume`/`reopen` alike
+(all four load `STATUS.md` through the same `apply_state_change` helper,
+and a missing file surfaces as an untyped I/O error before the FSM is
+even consulted), not the intended contract — the codes listed here are
+what the command should return. (An already-closed topic — the
+FSM-illegal-transition case — is unaffected by this defect: it correctly
+returns `E_REFUSED`, exit 7.)
 
 **Examples**:
 
@@ -1854,9 +1888,16 @@ with the identical error.
 `NAME` (and `--rename`'s new name) must match the topic-slug alphabet
 (`^[a-z][a-z0-9_-]*$`) — checked before the registry is even loaded, so
 a malformed name always yields a clean `E_ARGUMENT`, never a registry
-error. A relative `--add`/`--reassign` `<path>` is absolutized against
-the current working directory at the time of the call (never
-canonicalized — the target need not exist yet, or ever again).
+error. A relative `--add`/`--reassign` `<path>` is absolutized (never
+canonicalized) against the current working directory at the time of the
+call, then validated in two tiers before it is ever written to the
+registry: (a) it must already exist as a directory, or the command
+fails with `E_NOTFOUND`; (b) it must already look like a genuine,
+already-`init`-ed umbod project — i.e. contain a `__threads__/`
+subdirectory — or the command fails with `E_ARGUMENT`, naming the path
+and suggesting `umbod init` there first. This means a project path can
+no longer be pre-registered before `umbod init` has run in it at least
+once; register (or reassign to) a path only after initializing it.
 
 **Flags**:
 - `--add <path>`: register `NAME` at `path`.
@@ -1871,10 +1912,13 @@ canonicalized — the target need not exist yet, or ever again).
 - 3 (`E_CONFLICT`): `--add`/`--rename` targeted a name that already
   exists in the registry.
 - 4 (`E_NOTFOUND`): `--remove`/`--rename`/`--reassign` named a project
-  that is not registered, or bare `NAME` (show) is not registered.
-  The message lists every currently registered name.
-- 8 (`E_ARGUMENT`): a mutating flag was given without `NAME`, or
-  `NAME`/the new name failed the slug alphabet.
+  that is not registered, or bare `NAME` (show) is not registered
+  (message lists every currently registered name); or `--add`/
+  `--reassign`'s `path` does not exist or is not a directory.
+- 8 (`E_ARGUMENT`): a mutating flag was given without `NAME`,
+  `NAME`/the new name failed the slug alphabet, or `--add`/
+  `--reassign`'s `path` exists but is not yet a genuine umbod project
+  (no `__threads__/` — run `umbod init` there first).
 
 **Examples**:
 
@@ -1962,14 +2006,7 @@ every sibling candidate is still processed.
 
 **Exit codes**:
 - 0: scan (and, with `--confirm`, registration) completed.
-- 15 (`E_INTERNAL`): `path` does not exist or is not a directory.
-  **Note**: this check currently raises a bare `anyhow` error rather
-  than a typed `UmbodError`, so it falls through to the generic
-  internal-error code instead of something more specific like
-  `E_ARGUMENT`/`E_NOTFOUND` — a real inconsistency, reported here rather
-  than silently patched (out of scope for a docs-only leaf); see the
-  `E_ARGUMENT`/`E_NOTFOUND` precedent every other path-shaped argument in
-  this document follows.
+- 4 (`E_NOTFOUND`): `path` does not exist or is not a directory.
 
 **Examples**:
 
