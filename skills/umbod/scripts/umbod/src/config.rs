@@ -119,37 +119,23 @@ fn registry_path() -> Result<PathBuf> {
     Ok(config_dir()?.join(REGISTRY_FILE_NAME))
 }
 
-/// Absolutize `path` against the current working directory when it is
-/// relative; return it unchanged when it is already absolute.
-///
-/// Only meaningful at write time (`add`/`reassign`, below): "the cwd
-/// the caller happened to be in when they ran `umbod project add`" is
-/// at least a well-defined anchor there. It is deliberately NOT reused
-/// for a `--project` *lookup* — a relative path already stored in
-/// `projects.toml` has no such anchor (the whole point of `--project`
-/// is to be invoked from anywhere), so `main::resolve_project_root`
-/// anchors that case on [`config_dir`] instead; see its doc comment.
-///
-/// Deliberately NOT [`std::fs::canonicalize`]: canonicalizing would
-/// resolve symlinks and require the path to already exist on disk,
-/// neither of which is appropriate here — a registered project's path
-/// may point at a location that does not exist yet (or ever again, if
-/// the project is later moved), and the registry should still store
-/// exactly what the caller meant, just made absolute.
-///
-/// # Errors
-///
-/// Returns an error only if `path` is relative and the current working
-/// directory cannot be resolved.
-fn absolutize_if_relative(path: PathBuf) -> Result<PathBuf> {
-    if path.is_absolute() {
-        Ok(path)
-    } else {
-        let cwd = std::env::current_dir()
-            .context("failed to resolve current working directory to absolutize a relative project path")?;
-        Ok(cwd.join(path))
-    }
-}
+// `add`/`reassign` (below) each validate their caller-supplied path in
+// two tiers before storing it:
+//
+// 1. `crate::paths::require_existing_dir` — absolutizes (never
+//    canonicalizes; a registered project's path is stored exactly as
+//    the caller meant, just made absolute) and requires the result to
+//    exist as a directory. A failure here maps to
+//    `UmbodError::NotFound`.
+// 2. `crate::topics::is_umbod_project` — the resolved directory must
+//    contain a `__threads__/` subdirectory. A failure here maps to
+//    `UmbodError::InvalidArgument`, since the path DID resolve to a
+//    real directory — it's just not a project umbod recognizes.
+//
+// This replaces the former `absolutize_if_relative` helper, which
+// absolutized a relative path with no existence or project check at
+// all — a nonexistent or bogus path was silently accepted and
+// persisted to the registry.
 
 /// Typed failure modes for [`ProjectRegistry`]'s CRUD operations.
 ///
@@ -231,22 +217,34 @@ impl ProjectRegistry {
 
     /// Register a new project. `name` must pass
     /// [`crate::matcher::validate_slug`] (the same alphabet topic slugs
-    /// use); `path` is absolutized (never canonicalized — see
-    /// [`absolutize_if_relative`]) when it is relative.
+    /// use); `path` is absolutized (never canonicalized) when it is
+    /// relative, must exist as a directory, and must look like an
+    /// umbod project — see the two-tier validation note above this
+    /// `impl` block.
     ///
     /// # Errors
     ///
     /// Returns [`ConfigError::AlreadyExists`] (via [`UmbodError`]) if
     /// `name` is already registered, the slug-validation error if
-    /// `name` fails [`crate::matcher::validate_slug`], or an error if
-    /// `path` is relative and the current directory cannot be
-    /// resolved.
+    /// `name` fails [`crate::matcher::validate_slug`],
+    /// [`UmbodError::NotFound`] if `path` does not resolve to an
+    /// existing directory, or [`UmbodError::InvalidArgument`] if it
+    /// resolves to a real directory that is not an umbod project (no
+    /// `__threads__/`).
     pub(crate) fn add(&mut self, name: &str, path: PathBuf) -> Result<()> {
         crate::matcher::validate_slug(name)?;
         if self.projects.contains_key(name) {
             return Err(UmbodError::from(ConfigError::AlreadyExists(name.to_owned())).into());
         }
-        let path = absolutize_if_relative(path)?;
+        let path = crate::paths::require_existing_dir(&path)
+            .map_err(|e| UmbodError::NotFound(e.to_string()))?;
+        if !crate::topics::is_umbod_project(&path) {
+            return Err(UmbodError::InvalidArgument(format!(
+                "`{}` is not an umbod project (no __threads__/ found); run `umbod init` there first",
+                path.display()
+            ))
+            .into());
+        }
         self.projects.insert(name.to_owned(), ProjectEntry { path });
         Ok(())
     }
@@ -289,17 +287,28 @@ impl ProjectRegistry {
     }
 
     /// Change the registered path for `name`, leaving the name itself
-    /// unchanged. `path` is absolutized (never canonicalized) when
-    /// relative, exactly like [`ProjectRegistry::add`].
+    /// unchanged. `path` is absolutized (never canonicalized), must
+    /// exist as a directory, and must look like an umbod project,
+    /// exactly like [`ProjectRegistry::add`].
     ///
     /// # Errors
     ///
     /// Returns [`ConfigError::NotFound`] (via [`UmbodError`]) if `name`
-    /// is not registered, or an error if `path` is relative and the
-    /// current directory cannot be resolved.
+    /// is not registered, [`UmbodError::NotFound`] if `path` does not
+    /// resolve to an existing directory, or
+    /// [`UmbodError::InvalidArgument`] if it resolves to a real
+    /// directory that is not an umbod project (no `__threads__/`).
     pub(crate) fn reassign(&mut self, name: &str, path: PathBuf) -> Result<()> {
         self.require_known(name)?;
-        let path = absolutize_if_relative(path)?;
+        let path = crate::paths::require_existing_dir(&path)
+            .map_err(|e| UmbodError::NotFound(e.to_string()))?;
+        if !crate::topics::is_umbod_project(&path) {
+            return Err(UmbodError::InvalidArgument(format!(
+                "`{}` is not an umbod project (no __threads__/ found); run `umbod init` there first",
+                path.display()
+            ))
+            .into());
+        }
         // `require_known` above guarantees `name` is present.
         self.projects
             .get_mut(name)
@@ -430,9 +439,16 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         std::env::set_var("UMBOD_CONFIG_DIR", dir.path());
 
+        let alpha_dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(alpha_dir.path().join(crate::topics::THREADS_DIR))
+            .expect("mkdir __threads__");
+        let beta_dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(beta_dir.path().join(crate::topics::THREADS_DIR))
+            .expect("mkdir __threads__");
+
         let mut registry = ProjectRegistry::default();
-        registry.add("alpha", PathBuf::from("/abs/alpha")).expect("add");
-        registry.add("beta", PathBuf::from("/abs/beta")).expect("add");
+        registry.add("alpha", alpha_dir.path().to_path_buf()).expect("add");
+        registry.add("beta", beta_dir.path().to_path_buf()).expect("add");
 
         registry.save().expect("first save");
         let first_bytes = std::fs::read(dir.path().join(REGISTRY_FILE_NAME)).expect("read first");
