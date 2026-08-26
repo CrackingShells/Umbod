@@ -337,9 +337,7 @@ the substrate. Must run on the PI working branch (default `main`; see
 
 **Exit codes**:
 - 0: paused.
-- 4 (`E_NOTFOUND`): topic not found. **Note**: this currently surfaces as
-  `E_INTERNAL` (15) instead — see the same-named Note under `umbod
-  close` below, which documents the shared defect.
+- 4 (`E_NOTFOUND`): topic not found.
 - 7 (`E_REFUSED`): topic is `closed` (use `umbod reopen --confirm` first), or invoked off the PI working branch.
 
 **Examples**:
@@ -366,9 +364,7 @@ worktree is refused.
 
 **Exit codes**:
 - 0: resumed.
-- 4 (`E_NOTFOUND`): topic not found. **Note**: this currently surfaces as
-  `E_INTERNAL` (15) instead — see the same-named Note under `umbod
-  close` below, which documents the shared defect.
+- 4 (`E_NOTFOUND`): topic not found.
 - 7 (`E_REFUSED`): topic is not in `paused` or `stalled` (would be a no-op), or invoked off the PI working branch.
 
 **Examples**:
@@ -398,9 +394,7 @@ working branch (default `main`; see `umbod.pi.branch`); invoking from a
 
 **Exit codes**:
 - 0: reopened.
-- 4 (`E_NOTFOUND`): topic not found. **Note**: this currently surfaces as
-  `E_INTERNAL` (15) instead — see the same-named Note under `umbod
-  close` below, which documents the shared defect.
+- 4 (`E_NOTFOUND`): topic not found.
 - 7 (`E_REFUSED`): `--confirm` missing, topic is not `closed`, or invoked off the PI working branch.
 
 **Examples**:
@@ -435,16 +429,6 @@ refused.
 - 0: topic closed.
 - 4 (`E_NOTFOUND`): topic not found.
 - 7 (`E_REFUSED`): invoked off the PI working branch.
-
-Note: the `E_NOTFOUND` mapping above — a topic slug with no `STATUS.md`
-under it — currently surfaces as `E_INTERNAL` (15) instead. That is an
-error-mapping defect shared by `close`/`pause`/`resume`/`reopen` alike
-(all four load `STATUS.md` through the same `apply_state_change` helper,
-and a missing file surfaces as an untyped I/O error before the FSM is
-even consulted), not the intended contract — the codes listed here are
-what the command should return. (An already-closed topic — the
-FSM-illegal-transition case — is unaffected by this defect: it correctly
-returns `E_REFUSED`, exit 7.)
 
 **Examples**:
 
