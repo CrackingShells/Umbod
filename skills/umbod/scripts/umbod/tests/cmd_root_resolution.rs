@@ -232,6 +232,14 @@ fn project_and_discover_arms_never_run_root_resolution() {
     // never touch the real `~/.config/umbod/projects.toml` on the host.
     let cwd = tempdir().unwrap();
     let config_dir = tempdir().unwrap();
+    // `--add` now requires an existing, real umbod project directory
+    // (a `__threads__/` subdirectory) — a fictional `/tmp/some-path`
+    // would fail that validation and confound this test's own
+    // assertion that `project` never surfaces an `E_NOTFOUND` from
+    // root resolution, since a path-validation `E_NOTFOUND` would look
+    // identical here.
+    let add_target = tempdir().unwrap();
+    fs::create_dir_all(add_target.path().join("__threads__")).unwrap();
 
     let project_out = run_umbod(
         &[
@@ -240,7 +248,7 @@ fn project_and_discover_arms_never_run_root_resolution() {
             "project",
             "some-name",
             "--add",
-            "/tmp/some-path",
+            add_target.path().to_str().unwrap(),
             "--confirm",
         ],
         cwd.path(),

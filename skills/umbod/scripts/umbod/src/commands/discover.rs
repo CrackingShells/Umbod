@@ -687,8 +687,19 @@ mod tests {
         let root = tmp.path();
         std::fs::create_dir_all(root.join("proj-a/__threads__")).unwrap();
 
+        // Registered under a DIFFERENT real path from `root/proj-a` — the
+        // collision this test exercises is purely about the *name*
+        // `proj-a` already being registered, regardless of where it
+        // points. `ProjectRegistry::add` now requires the seeded path to
+        // exist and look like an umbod project, so this can no longer be
+        // a fictional `/elsewhere`.
+        let elsewhere = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(elsewhere.path().join("__threads__")).unwrap();
+
         let mut registry = ProjectRegistry::default();
-        registry.add("proj-a", PathBuf::from("/elsewhere")).expect("seed registry");
+        registry
+            .add("proj-a", elsewhere.path().to_path_buf())
+            .expect("seed registry");
 
         let candidates = scan_candidates(root, false, &registry).expect("scan");
         let candidate = candidates.iter().find(|c| c.name == "proj-a").expect("candidate present");
