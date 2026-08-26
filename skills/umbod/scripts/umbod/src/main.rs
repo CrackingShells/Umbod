@@ -36,6 +36,14 @@ mod gitignore;
 // FSM into the command handlers.
 #[allow(dead_code)]
 mod state;
+// Shared path-validation helpers (`absolutize`, `require_existing_dir`).
+// Exposed via `lib.rs`, exercised by its own unit tests, and slated to
+// replace the near-duplicate cwd-join logic in `config` and
+// `commands::discover` in later leaves. `dead_code` suppression mirrors
+// the other shared modules pending that call-site migration (out of
+// scope for this leaf).
+#[allow(dead_code)]
+mod paths;
 // Shared atomic-write primitive extracted from `state::write_status`'s
 // temp-file + rename recipe. Consumed by `config` (this leaf);
 // `dead_code` suppression mirrors the other shared modules pending
