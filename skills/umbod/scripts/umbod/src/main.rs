@@ -354,13 +354,35 @@ fn require_root(root: &Option<PathBuf>) -> &std::path::Path {
 /// root via [`require_root`] as its first argument instead of
 /// resolving the cwd itself.
 ///
+/// Once a root is resolved, a second, separate check runs: the root
+/// must look like a genuine umbod project, i.e. contain a
+/// `__threads__/` directory ([`topics::is_umbod_project`]). This is
+/// carved out for FOUR arms, not just the two above:
+/// - `Command::Project` / `Command::Discover` — never resolve a root at
+///   all (see above), so this check cannot run for them either.
+/// - `Command::Init` — this is the command that *creates* `__threads__/`
+///   in a fresh project; requiring it to already exist would make
+///   `umbod init` unable to ever succeed on a brand-new root.
+/// - `Command::Doctor` — its own contract never depended on
+///   `__threads__/` existing (see its module doc), so gating it here
+///   would wrongly block a diagnostic command meant to run against a
+///   not-yet-initialized root.
+///
+/// Every other command still requires a resolved root (via
+/// [`require_root`]) AND a genuine `__threads__/` under it.
+///
 /// # Errors
 ///
 /// Returns the handler's error verbatim — including from
-/// [`resolve_project_root`] itself, e.g. an unknown `--project` name,
-/// for every arm except `Project`/`Discover` (which never call it).
-/// The top-level [`main`] formats it via [`format_error`] before
-/// exiting; tests can inspect the error chain directly.
+/// [`resolve_project_root`] itself, e.g. an unknown `--project` name or
+/// a resolved root that does not exist, for every arm except
+/// `Project`/`Discover` (which never call it) — and, for every arm
+/// except `Init`/`Doctor`/`Project`/`Discover`, an
+/// [`UmbodError::InvalidArgument`] (`E_ARGUMENT`, exit 8) when the
+/// resolved root exists but is not a genuine umbod project (no
+/// `__threads__/`). The top-level [`main`] formats it via
+/// [`format_error`] before exiting; tests can inspect the error chain
+/// directly.
 fn dispatch(args: Cli) -> Result<()> {
     // Resolve output mode and color config exactly once. No arm may
     // inspect `args.json` / `args.no_color` after this point.
@@ -378,6 +400,27 @@ fn dispatch(args: Cli) -> Result<()> {
     } else {
         Some(resolve_project_root(&args)?)
     };
+
+    // Second, separate check: the resolved root must be a genuine
+    // umbod project (a `__threads__/` directory under it) — but NOT
+    // for `Init` (which creates `__threads__/`), `Doctor` (whose
+    // contract never depended on it), or `Project`/`Discover` (which
+    // never resolved a root above). Every other arm is rejected here,
+    // before its handler ever runs, when the root exists but is not
+    // yet an umbod project.
+    if let Some(root) = &root {
+        let skip_threads_check = matches!(
+            args.command,
+            Command::Init { .. } | Command::Doctor | Command::Project { .. } | Command::Discover { .. }
+        );
+        if !skip_threads_check && !topics::is_umbod_project(root) {
+            return Err(UmbodError::InvalidArgument(format!(
+                "`{}` is not an umbod project (no __threads__/ found)",
+                root.display()
+            ))
+            .into());
+        }
+    }
 
     match args.command {
         // PI lifecycle
