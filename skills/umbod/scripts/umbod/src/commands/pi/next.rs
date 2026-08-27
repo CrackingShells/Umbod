@@ -20,7 +20,7 @@
 use std::path::Path;
 use std::time::SystemTime;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use serde::Serialize;
 
 use crate::cli::OutputMode;
@@ -29,6 +29,7 @@ use crate::selection::topic_eligibility;
 use crate::state::{Priority, TopicState};
 use crate::topics::{enumerate_topics, select_next_topic, CycleClock, Topic};
 use crate::ux::color::ColorConfig;
+use crate::ux::error::UmbodError;
 use crate::ux::render::doc::{Block, Document, Field};
 use crate::ux::render::human::HumanRenderer;
 use crate::ux::render::llm::LlmRenderer;
@@ -211,8 +212,16 @@ pub fn run_next_to<W: std::io::Write>(
     color: &ColorConfig,
     out: &mut W,
 ) -> Result<()> {
-    let topics = enumerate_topics(project_root)
-        .with_context(|| format!("failed to enumerate topics under `{}`", project_root.display()))?;
+    // EXPLICIT: `.map_err(UmbodError::from)` — a bare `?` here would
+    // resolve anyhow's blanket `From<E> for anyhow::Error` and silently
+    // preserve the untyped E_INTERNAL/15 fallback. `next` names no
+    // topic slug of its own (it selects, not looks up), so the only
+    // typed outcome here is whatever `From<TopicsError>` already
+    // distinguishes: a missing `__threads__/` maps to NotFound, a
+    // permission failure mid-walk maps to IoError. No separate
+    // topic-not-found branch is added — there is no named topic to
+    // miss.
+    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
 
     let traces: Vec<CandidateTrace> = topics.iter().map(build_trace).collect();
 

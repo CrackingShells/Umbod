@@ -14,7 +14,7 @@ use std::fs;
 use std::path::Path;
 use std::time::SystemTime;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use git2::Repository;
 use serde::Serialize;
 
@@ -24,6 +24,7 @@ use crate::questions::count_open;
 use crate::state::{read_stall_counter, Priority, ReviewCadence, StatusFrontmatter, TopicState};
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
+use crate::ux::error::UmbodError;
 use crate::ux::render::doc::{Block, Document, Field, Severity};
 use crate::ux::render::human::HumanRenderer;
 use crate::ux::render::llm::LlmRenderer;
@@ -338,12 +339,13 @@ fn run_status_to_writer<W: std::io::Write>(
 ///
 /// See [`run_status`].
 fn build_status_view(project_root: &Path, detailed: bool) -> Result<StatusView> {
-    let topics = enumerate_topics(project_root).with_context(|| {
-        format!(
-            "failed to enumerate topics under `{}`",
-            project_root.display()
-        )
-    })?;
+    // EXPLICIT: `.map_err(UmbodError::from)` — a bare `?` here would
+    // resolve anyhow's blanket `From<E> for anyhow::Error` and silently
+    // preserve the untyped E_INTERNAL/15 fallback for a missing
+    // `__threads__/` (E_NOTFOUND/4) or a permission failure mid-walk
+    // (E_IO/6). This is the mapping that closes the silent
+    // `umbod status` I/O gap this leaf exists for.
+    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
 
     let now = SystemTime::now();
     let mut rows: Vec<StatusRowView> = Vec::with_capacity(topics.len());
