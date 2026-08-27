@@ -470,9 +470,8 @@ refused.
 - 0: priority updated.
 - 4 (`E_NOTFOUND`): topic not found.
 - 7 (`E_REFUSED`): invoked off the PI working branch.
-- 2: `<LEVEL>` not one of `high`/`normal`/`low`. This is a **clap usage error**,
-  not `E_SCHEMA` — clap rejects the value before any handler runs, exiting through
-  its own path rather than the `UmbodError` taxonomy. See §3 on the shared 2.
+- 2 (argument parser): `<LEVEL>` not one of `high`/`normal`/`low`. Rejected before
+  any handler runs, so this is not `E_SCHEMA` despite sharing the exit code — see §3.
 
 **Examples**:
 
@@ -1592,8 +1591,9 @@ retry. The cycle tag pointer is never re-stamped.
   is unauthored — still byte-identical to the `begin-cycle` template, or
   empty/whitespace-only. Author the cycle's narrative in place before
   re-running.
-- 2: unknown `--outcome` value or malformed flag set. This is a **clap usage
-  error**, not `E_SCHEMA` — clap rejects it before any handler runs. See §3.
+- 2 (argument parser): unknown `--outcome` value or malformed flag set. Rejected
+  before any handler runs, so this is not `E_SCHEMA` despite sharing the exit code —
+  see §3.
 
 **Examples**:
 
