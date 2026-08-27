@@ -39,7 +39,7 @@ use crate::cli::OutputMode;
 use crate::commands::shared::{map_questions_error, mutation_summary_parts};
 use crate::cycles::latest_cycle;
 use crate::git_ops::topic_slug_from_head;
-use crate::matcher::{canonicalize_q_id, resolve_topic_pattern, TopicMatchError};
+use crate::matcher::{canonicalize_q_id, resolve_topic_pattern};
 use crate::questions::{
     append_question, apply_mutation, parse_questions, DismissActor, Mutation, MutationContext,
     MutationOutcome, QuestionPriority,
@@ -123,7 +123,8 @@ pub struct AskMutationOutput {
 /// - topic enumeration fails (e.g. `__threads__/` missing or a sibling
 ///   `STATUS.md` is malformed);
 /// - `req.topic` does not resolve to exactly one topic
-///   ([`TopicMatchError::NoMatch`] / [`TopicMatchError::Ambiguous`]);
+///   ([`crate::matcher::TopicMatchError::NoMatch`] /
+///   [`crate::matcher::TopicMatchError::Ambiguous`]);
 /// - `req.topic` is `None` and HEAD is not on a `topic/<slug>` branch
 ///   (or the repo cannot be opened at all);
 /// - reading `cycles/` to resolve [`latest_cycle`] fails (other than
@@ -140,12 +141,7 @@ pub fn run_ask(
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let topics = enumerate_topics(project_root).with_context(|| {
-        format!(
-            "failed to enumerate topics under `{}`",
-            project_root.display()
-        )
-    })?;
+    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
     let topic = resolve_topic(&topics, req.topic, project_root)?;
 
     if req.revise || req.withdraw {
@@ -171,7 +167,7 @@ fn resolve_topic<'a>(
 ) -> Result<&'a Topic> {
     match topic_arg {
         Some(pattern) => {
-            resolve_topic_pattern(topics, pattern).map_err(|e| map_topic_match_error(e).into())
+            resolve_topic_pattern(topics, pattern).map_err(|e| UmbodError::from(e).into())
         }
         None => {
             let inferred = Repository::open(project_root)
@@ -191,19 +187,6 @@ fn resolve_topic<'a>(
                 .into()
             })
         }
-    }
-}
-
-/// Map a [`TopicMatchError`] to a [`UmbodError`] for `umbod ask`'s `-t`
-/// pattern resolution path.
-fn map_topic_match_error(err: TopicMatchError) -> UmbodError {
-    match err {
-        TopicMatchError::NoMatch(pattern) => {
-            UmbodError::NotFound(format!("no topic matches `{pattern}`"))
-        }
-        TopicMatchError::Ambiguous { pattern, candidates } => UmbodError::InvalidArgument(format!(
-            "`{pattern}` matches {candidates:?} — ambiguous, use an exact slug"
-        )),
     }
 }
 

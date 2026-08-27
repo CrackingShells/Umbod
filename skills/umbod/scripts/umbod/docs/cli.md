@@ -1704,9 +1704,9 @@ a HEAD that is not on a `topic/*` branch is a hard error (`E_ARGUMENT`)
 demanding `-t` explicitly; it never silently falls back to some other
 topic. When `-t` is given, it resolves as a pattern (exact slug, glob,
 or substring) via the same matcher `umbod answer` uses — a match on
-more than one topic is refused (`E_ARGUMENT`, not `E_REFUSED` — a
-difference from `umbod answer`'s ambiguous-pattern refusal, which is
-`E_REFUSED`) listing every candidate.
+more than one topic is refused (`E_REFUSED`, exit 7 — the same
+refusal `umbod answer`'s ambiguous-pattern case returns) listing
+every candidate.
 
 **Backward compatibility**: a `QUESTIONS.md` authored before the
 priority field existed is parsed as all-hard, so the original blocking
@@ -1744,12 +1744,13 @@ only the quoted question text).
   question id absent from `QUESTIONS.md`; or HEAD is inferred to a
   `topic/<slug>` branch whose `<slug>` no longer exists under
   `__threads__/`.
-- 7 (`E_REFUSED`): `--revise`/`--withdraw` target is not currently
-  `open` (message names the current status); or `--revise` on an open
-  question with neither `TEXT` nor `--priority` given ("requested no
-  change" — the not-open check takes priority when both would apply).
-- 8 (`E_ARGUMENT`): `-t` pattern is ambiguous (every candidate listed);
-  or `-t` omitted and HEAD is not on a `topic/<slug>` branch.
+- 7 (`E_REFUSED`): `-t` pattern is ambiguous (every candidate listed);
+  or `--revise`/`--withdraw` target is not currently `open` (message
+  names the current status); or `--revise` on an open question with
+  neither `TEXT` nor `--priority` given ("requested no change" — the
+  not-open check takes priority when both would apply).
+- 8 (`E_ARGUMENT`): `-t` omitted and HEAD is not on a `topic/<slug>`
+  branch.
 - 2 (argument parser): `-i` without `--revise`/`--withdraw`; `--hard`
   or `--priority` combined with `--withdraw`; both `--revise` and
   `--withdraw` set; or `TEXT` missing in create mode — clap rejects all

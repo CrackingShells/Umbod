@@ -268,8 +268,39 @@ fn cmd_ask_unknown_topic_errors() {
         &ColorConfig::disabled(),
     )
     .expect_err("unknown topic must error");
+    common::expect_not_found(&err);
     let msg = err.to_string();
     assert!(msg.contains("ghost"), "expected slug in error, got: {msg}");
+}
+
+#[test]
+fn cmd_ask_ambiguous_topic_pattern_refused() {
+    // A `-t` pattern matching more than one topic must refuse as
+    // `UmbodError::Refused`/exit 7 — the same policy `umbod answer`
+    // already applies (see `cmd_answer.rs`'s
+    // `cmd_answer_ambiguous_topic_pattern_lists_every_candidate`). Before
+    // the `TopicMatchError::Ambiguous` unification, `ask.rs`'s private
+    // `map_topic_match_error` mapped this to `InvalidArgument`/exit 8
+    // instead, diverging from `answer` for no principled reason.
+    let dir = tempdir().unwrap();
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
+    make_topic(
+        dir.path(),
+        "alphabeta",
+        &common::default_status("alphabeta", TopicState::Active),
+    );
+
+    let err = run_ask(
+        create_req(Some("alph"), "won't land", None),
+        dir.path(),
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .expect_err("a pattern matching two topics must refuse as ambiguous");
+    common::expect_refused(&err);
+    let msg = err.to_string();
+    assert!(msg.contains("alpha"), "candidate `alpha` missing from message: {msg}");
+    assert!(msg.contains("alphabeta"), "candidate `alphabeta` missing from message: {msg}");
 }
 
 #[test]

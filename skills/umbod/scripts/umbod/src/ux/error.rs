@@ -192,6 +192,27 @@ impl From<crate::validate::ValidateError> for UmbodError {
     }
 }
 
+impl From<crate::matcher::TopicMatchError> for UmbodError {
+    fn from(err: crate::matcher::TopicMatchError) -> Self {
+        use crate::matcher::TopicMatchError;
+        // EXHAUSTIVE: every TopicMatchError variant is mapped below. Both
+        // arms use `err.to_string()` rather than hand-formatting: the
+        // type's own `Display` already lists the pattern (and, for
+        // `Ambiguous`, every candidate), so re-deriving that text at each
+        // call site risks drifting from it. `NoMatch` is a lookup failure
+        // (`NotFound`); `Ambiguous` is a policy refusal — the caller must
+        // disambiguate — unified on `Refused` across `umbod ask` and
+        // `umbod answer` (previously `ask.rs` alone mapped it to
+        // `InvalidArgument`, an accidental divergence between two
+        // near-identical private mappers, not a deliberate difference in
+        // policy).
+        match err {
+            TopicMatchError::NoMatch(_) => Self::NotFound(err.to_string()),
+            TopicMatchError::Ambiguous { .. } => Self::Refused(err.to_string()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

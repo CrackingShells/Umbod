@@ -557,6 +557,7 @@ fn cmd_answer_ambiguous_topic_pattern_lists_every_candidate() {
     let (_dir, root) = setup_with_extra_topic(FIX_OPEN, Some("alphabeta"));
     let err = run_answer_str(&root, "alph", "Q-001", Some("text"), false, false, false, false, OutputMode::Human)
         .expect_err("a pattern matching two topics must refuse as ambiguous");
+    common::expect_refused(&err);
     let msg = err.to_string();
     assert!(msg.contains("alpha"), "candidate `alpha` missing from message: {msg}");
     assert!(msg.contains("alphabeta"), "candidate `alphabeta` missing from message: {msg}");
@@ -580,6 +581,7 @@ fn cmd_answer_unknown_topic_pattern_not_found() {
     let (_dir, root) = setup(FIX_OPEN);
     let err = run_answer_str(&root, "ghost", "Q-001", Some("text"), false, false, false, false, OutputMode::Human)
         .expect_err("an unmatched pattern must refuse");
+    common::expect_not_found(&err);
     assert!(err.to_string().contains("no topic matches"), "unexpected message: {err}");
 }
 
