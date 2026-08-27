@@ -52,7 +52,7 @@ use serde_json::json;
 
 use crate::cli::OutputMode;
 use crate::commits::CommitType;
-use crate::git_ops::{assert_head_on_working_branch, install_precommit_hook, HookInstallResult};
+use crate::git_ops::{install_precommit_hook, open_repo_on_working_branch, HookInstallResult};
 use crate::gitignore::ensure_gitignore_entries;
 use crate::identity::AuthorOverride;
 use crate::ux::color::ColorConfig;
@@ -134,14 +134,7 @@ pub fn run_init_as(
         ));
     }
 
-    let repo = Repository::open(project_root).with_context(|| {
-        format!(
-            "failed to open project repository at `{}`",
-            project_root.display()
-        )
-    })?;
-
-    assert_head_on_working_branch(&repo)?;
+    let repo = open_repo_on_working_branch(project_root)?;
     refuse_on_dirty_main(&repo)?;
 
     // Refuse on existing `topic/<slug>` BEFORE any filesystem write
