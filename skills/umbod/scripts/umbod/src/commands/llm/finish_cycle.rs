@@ -197,9 +197,10 @@ pub fn run_finish_cycle_as(
     author: Option<&AuthorOverride>,
 ) -> Result<FinishCycleOutput> {
     if matches!(args.outcome, CycleOutcome::Escalated) && args.escalation_reason.is_none() {
-        return Err(anyhow!(
-            "--outcome escalated requires --escalation-reason"
-        ));
+        return Err(UmbodError::Refused(
+            "--outcome escalated requires --escalation-reason".to_string(),
+        )
+        .into());
     }
 
     let topics = enumerate_topics(project_root).with_context(|| {
@@ -919,10 +920,10 @@ fn acquire_cycle_lock(topic: &Topic) -> Result<LockGuard> {
         .open(&path)
         .with_context(|| format!("failed to open lock file `{}`", path.display()))?;
     file.try_lock_exclusive().map_err(|e| {
-        anyhow!(
+        UmbodError::Refused(format!(
             "failed to acquire per-topic flock at `{}`: {e}; another `umbod` process is running",
             path.display()
-        )
+        ))
     })?;
     Ok(LockGuard(file))
 }
