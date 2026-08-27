@@ -313,6 +313,40 @@ fn cmd_repair_unknown_topic_errors() {
     )
     .unwrap_err();
     assert!(err.to_string().contains("not found"));
+    // `repair`'s report lookup filters an already-computed
+    // `Vec<ValidationReport>` — it is NOT `shared::find_topic`, but it
+    // must still surface the documented E_NOTFOUND/4 rather than
+    // falling through to the generic E_INTERNAL/15 fallback.
+    common::expect_not_found(&err);
+}
+
+/// `repair`'s `validate_project` call (distinct from the report-lookup
+/// case above) must also map a missing `__threads__/` to the
+/// documented E_NOTFOUND/4 via the new `From<ValidateError>` ->
+/// `From<TopicsError>` delegation, not the generic E_INTERNAL/15
+/// fallback.
+#[test]
+fn cmd_repair_threads_root_missing_maps_to_notfound() {
+    if !common::git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let _repo = init_repo(dir.path());
+    // No `__threads__/` directory created at all.
+
+    let color = ColorConfig::disabled();
+    let mut buf: Vec<u8> = Vec::new();
+    let err = run_repair_to_with_mode(
+        dir.path(),
+        "ghost",
+        true,
+        OutputMode::Human,
+        &color,
+        &mut buf,
+    )
+    .expect_err("repair must fail when __threads__/ is absent");
+    common::expect_not_found(&err);
 }
 
 #[test]
