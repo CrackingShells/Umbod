@@ -1034,6 +1034,125 @@ fn begin_cycle_template_carries_slug_and_cycle() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Exit-code assertions (umbod-v0-9-2-exit-codes / begin_and_abort_cycle_errors)
+// ---------------------------------------------------------------------------
+//
+// These pin the documented UmbodError variant + exit code for each
+// begin-cycle failure condition, per the leaf's Step 1. Existing tests
+// above assert message content only; these assert the typed contract
+// scripts branch on (`docs/cli.md`). Each must FAIL against unfixed code
+// (today every one of these sites raises a bare `anyhow!` or discards a
+// typed domain error via `?`'s blanket `From<E> for anyhow::Error`, so no
+// `UmbodError` is ever in the chain for `expect_*` to find).
+
+/// Remove `rel` from the working tree and commit the deletion on the
+/// currently-checked-out branch. Mirrors `commit_one_file`/
+/// `commit_workdir_for_sync` above but for a deletion instead of a write.
+fn delete_and_commit_file(main_root: &Path, rel: &str, summary: &str) {
+    let p = main_root.join(rel);
+    fs::remove_file(&p).unwrap();
+    let repo = git2::Repository::open(main_root).expect("open repo");
+    let mut idx = repo.index().expect("index");
+    idx.remove_path(Path::new(rel)).unwrap();
+    idx.write().unwrap();
+    let tree_oid = idx.write_tree().unwrap();
+    let tree = repo.find_tree(tree_oid).unwrap();
+    let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
+    let parent = repo.head().unwrap().peel_to_commit().unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, summary, &tree, &[&parent])
+        .unwrap();
+}
+
+#[test]
+fn cmd_begin_cycle_resume_abort_prior_is_invalid_argument() {
+    let dir = tempdir().unwrap();
+    let _repo = common::init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+
+    let err = run_begin_cycle(dir.path(), "alpha", true, true, OutputMode::Human, &ColorConfig::disabled())
+        .unwrap_err();
+    common::expect_invalid_argument(&err);
+}
+
+#[test]
+fn cmd_begin_cycle_unknown_topic_is_not_found() {
+    let dir = tempdir().unwrap();
+    let _repo = common::init_repo_with_main_commit(dir.path());
+    fs::create_dir_all(dir.path().join("__threads__")).unwrap();
+
+    let err = run_begin_cycle(dir.path(), "ghost", false, false, OutputMode::Human, &ColorConfig::disabled())
+        .unwrap_err();
+    common::expect_not_found(&err);
+}
+
+#[test]
+fn cmd_begin_cycle_orphan_without_flags_is_refused() {
+    let dir = tempdir().unwrap();
+    let repo = common::init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+
+    let topic = enumerate_topics(dir.path())
+        .unwrap()
+        .into_iter()
+        .find(|t| t.slug == "alpha")
+        .unwrap();
+    create_cycle_dir(&topic, 0).unwrap();
+    checkout_topic_branch(&repo, "alpha");
+
+    let err = run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
+        .unwrap_err();
+    common::expect_refused(&err);
+}
+
+/// Simulates a topic whose `STATUS.md` was deleted on the PI branch
+/// (`main`) after `topic/alpha` branched off it. `begin-cycle`'s own
+/// cycle-boundary sync (`merge_no_ff`) fast-forwards `topic/alpha` to
+/// main's tip because main is strictly ahead — and since HEAD sits on
+/// `topic/alpha`, the fast-forward's `checkout_head` rewrites the working
+/// tree to main's (STATUS.md-less) shape. `begin-cycle`'s own
+/// `parse_status` call then hits a genuine `StatusError::Io(NotFound)`,
+/// not a hand-authored string — a realistic way to reach the documented
+/// "missing STATUS.md" condition without corrupting the topic before
+/// `enumerate_topics` even runs (which would fail earlier, at
+/// enumeration, not at this site).
+#[test]
+fn cmd_begin_cycle_missing_status_after_sync_is_not_found() {
+    let dir = tempdir().unwrap();
+    let repo = common::init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+    commit_workdir_for_sync(dir.path(), "test: scaffold topic alpha");
+    checkout_topic_branch(&repo, "alpha");
+
+    // Back to main: delete STATUS.md there and commit the deletion, so
+    // main is strictly ahead of topic/alpha.
+    repo.set_head("refs/heads/main").unwrap();
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.force();
+    repo.checkout_head(Some(&mut co)).unwrap();
+    delete_and_commit_file(
+        dir.path(),
+        "__threads__/alpha/STATUS.md",
+        "test: delete STATUS.md on main",
+    );
+
+    // Back to topic/alpha, which still has STATUS.md (main's deletion
+    // commit sits on top of the topic branch's tip and hasn't been
+    // synced in yet).
+    repo.set_head("refs/heads/topic/alpha").unwrap();
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.force();
+    repo.checkout_head(Some(&mut co)).unwrap();
+    assert!(
+        dir.path().join("__threads__/alpha/STATUS.md").is_file(),
+        "STATUS.md must still be present on topic/alpha before begin-cycle runs"
+    );
+
+    let err = run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
+        .unwrap_err();
+    common::expect_not_found(&err);
+}
+
 #[test]
 fn begin_cycle_resume_preserves_edited_worklog_and_mode() {
     use std::os::unix::fs::PermissionsExt as _;
