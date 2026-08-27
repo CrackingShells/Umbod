@@ -44,6 +44,7 @@ use anyhow::{Context as _, Result};
 use git2::{ObjectType, Oid, Repository};
 
 use crate::commits::{format_message, CommitType};
+use crate::identity::AuthorOverride;
 use crate::state::{SnapshotLoader, PI_FILES};
 use crate::ux::error::UmbodError;
 
@@ -328,6 +329,70 @@ pub fn assert_head_on_working_branch(repo: &Repository) -> Result<()> {
          Run `git checkout {expected}` from the project root and retry."
     ))
     .into())
+}
+
+/// Open the repo at `root` and assert its `HEAD` is on the configured
+/// working branch, in one call.
+///
+/// Packages the two-line preamble nine PI-mutating handlers (`pause`,
+/// `resume`, `reopen`, `close`, `repair`, `inbox`, `priority`, `answer`,
+/// `init`) each re-derive: `Repository::open(root)` with the context
+/// string `"failed to open git repo at \`{}\`"`, immediately followed by
+/// [`assert_head_on_working_branch`].
+///
+/// **`commands/pi/ack.rs` deliberately does NOT use this helper.** Its
+/// open is opportunistic (`if let Ok(repo) = Repository::open(project_root)`)
+/// because synthetic-topic tests exercise it against a non-git tempdir,
+/// where a failed open means "no repo, no gate to enforce" rather than a
+/// hard error — see [`try_assert_working_branch`] for that shape.
+/// Routing `ack` through this strict helper would turn that tolerated
+/// no-repo case into a hard failure and break `cmd_ack`'s tests.
+///
+/// # Errors
+///
+/// - [`anyhow::Error`] when `root` is not a git repository, or when
+///   `HEAD` cannot be resolved at all (unborn `HEAD`).
+/// - [`UmbodError::Refused`] (wrapped in `anyhow::Error`) when `HEAD` is
+///   on any branch other than the configured working branch — see
+///   [`assert_head_on_working_branch`].
+pub(crate) fn open_repo_on_working_branch(root: &Path) -> Result<Repository> {
+    let repo = Repository::open(root)
+        .with_context(|| format!("failed to open git repo at `{}`", root.display()))?;
+    assert_head_on_working_branch(&repo)?;
+    Ok(repo)
+}
+
+/// Tolerant sibling of [`open_repo_on_working_branch`]: open `root` and
+/// assert the branch guard only if a repo is actually there.
+///
+/// This is the exact shape `commands/pi/ack.rs` uses today
+/// (`if let Ok(repo) = Repository::open(project_root) { assert_head_on_working_branch(&repo)?; }`):
+/// when `root` is not a git repository (or otherwise fails to open),
+/// that is treated as "no repo, no gate to enforce" and this function
+/// returns `Ok(())` rather than propagating the open failure. This
+/// tolerance exists for synthetic-topic tests that run `ack` against a
+/// non-git tempdir. When `root` *does* open as a repo, the branch guard
+/// is enforced exactly as [`assert_head_on_working_branch`] specifies,
+/// and a refusal propagates normally.
+///
+/// Do not use this for the nine strict call sites — use
+/// [`open_repo_on_working_branch`] there instead, so a missing repo at
+/// those sites is a hard error rather than a silently skipped gate.
+///
+/// # Errors
+///
+/// - [`UmbodError::Refused`] (wrapped in `anyhow::Error`) when `root`
+///   opens as a repo but `HEAD` is not on the configured working
+///   branch.
+/// - [`anyhow::Error`] when `root` opens as a repo but `HEAD` cannot be
+///   resolved at all (unborn `HEAD`).
+/// - Never errors solely because `root` is not a git repository — that
+///   case is the documented no-op.
+pub(crate) fn try_assert_working_branch(root: &Path) -> Result<()> {
+    if let Ok(repo) = Repository::open(root) {
+        assert_head_on_working_branch(&repo)?;
+    }
+    Ok(())
 }
 
 /// Read `umbod.pi.branch` from git config. Returns `None` when the key is
@@ -866,6 +931,106 @@ fn overlay_path_into_scratch(
 }
 
 // ===========================================================================
+// Step 2c: Single-file PI commits
+// ===========================================================================
+
+/// Stage one repo-relative file and commit it to `HEAD` via the
+/// on-disk index, using the PI signature and the canonical commit
+/// message format.
+///
+/// This is the shared body of `commands/pi/state_change.rs`'s
+/// `commit_state_change` and `commands/pi/priority.rs`'s
+/// `commit_priority_change`, which were line-for-line identical apart
+/// from two parameter names, their one-line summary computation, and
+/// their trailing `.context(...)` string. `file_path` must be an
+/// absolute path under `worktree_root` (it is `strip_prefix`-ed against
+/// it, mirroring both originals); a path outside `worktree_root` is an
+/// error, not silently tolerated.
+///
+/// Unlike [`commit_scoped`], which builds a **scratch** index seeded
+/// from `HEAD`'s tree so unrelated staged content cannot leak in, this
+/// function stages through the repository's **on-disk** index directly
+/// — matching what `commit_state_change`/`commit_priority_change` did
+/// before extraction. Both existing callers only ever touch
+/// `STATUS.md`, immediately after writing it and before anything else
+/// runs, so there is no unrelated staged content to protect against at
+/// either call site today.
+///
+/// # Closure-shaped staging: considered and declined
+///
+/// The leaf spec asks whether the staging step should accept a
+/// closure so `commands/llm/finish_cycle.rs`'s `commit_close_cycle`
+/// (multi-file, roadmap-ref staging — out of scope for this campaign)
+/// could become a third caller cheaply later. Declined: both real
+/// callers stage exactly one already-known path with no caller-specific
+/// staging logic, so a closure parameter would add an indirection layer
+/// neither one needs today. `commit_close_cycle`'s multi-file staging
+/// is different enough in shape (variable path count, different
+/// missing-path tolerance — see [`commit_scoped`]'s "Missing paths"
+/// section) that it would likely want `commit_scoped` or a dedicated
+/// helper rather than a closure bolted onto this one. The simple
+/// signature below keeps both real callers straightforward; revisit if
+/// a third caller with genuinely matching semantics materialises.
+///
+/// # Errors
+///
+/// Callers that need to preserve a specific diagnostic (e.g.
+/// `"failed to create state-change commit"` vs.
+/// `"failed to create priority-change commit"`) should wrap the whole
+/// call in their own `.with_context(...)` — this function does not take
+/// a context-string parameter, so per-step diagnostics below (staging,
+/// index write, tree write, commit) stay as the innermost frames of the
+/// error chain and the caller's wrapped context becomes the outermost.
+///
+/// - [`anyhow::Error`] when `worktree_root` is not a git repository.
+/// - [`anyhow::Error`] when `file_path` is not under `worktree_root`.
+/// - [`anyhow::Error`] for any libgit2 failure: index load/stage/write,
+///   tree write/lookup, signature resolution, or commit creation.
+pub(crate) fn commit_single_file_change(
+    worktree_root: &Path,
+    slug: &str,
+    file_path: &Path,
+    commit_type: CommitType,
+    summary: &str,
+    author: Option<&AuthorOverride>,
+) -> Result<()> {
+    let repo = Repository::open(worktree_root).with_context(|| {
+        format!(
+            "failed to open worktree repo at `{}`",
+            worktree_root.display()
+        )
+    })?;
+
+    let rel = file_path.strip_prefix(worktree_root).map_err(|_| {
+        anyhow::anyhow!(
+            "path `{}` is not under worktree root `{}`",
+            file_path.display(),
+            worktree_root.display()
+        )
+    })?;
+
+    let mut index = repo.index().context("failed to load worktree index")?;
+    index
+        .add_path(rel)
+        .with_context(|| format!("failed to stage `{}`", rel.display()))?;
+    index.write().context("failed to write index")?;
+    let tree_oid = index.write_tree().context("failed to write tree")?;
+    let tree = repo.find_tree(tree_oid).context("failed to look up tree")?;
+
+    let sig = crate::identity::pi_signature(&repo, author)?;
+
+    let parent_commit = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+    // BORROW: collect a `Vec<&Commit>` so libgit2's `commit` API can
+    // take a slice of borrows; the Vec drops at function exit.
+    let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();
+
+    let message = format_message(commit_type, slug, summary);
+    repo.commit(Some("HEAD"), &sig, &sig, &message, &tree, &parents)
+        .context("failed to create commit")?;
+    Ok(())
+}
+
+// ===========================================================================
 // Step 3: Cycle boundary tagging
 // ===========================================================================
 
@@ -1394,8 +1559,12 @@ mod tests {
     use git2::Repository;
     use tempfile::tempdir;
 
-    use super::{commit_scoped, working_branch};
-    use crate::commits::CommitType;
+    use super::{
+        commit_scoped, commit_single_file_change, open_repo_on_working_branch,
+        try_assert_working_branch, working_branch,
+    };
+    use crate::commits::{format_message, CommitType};
+    use crate::ux::error::UmbodError;
 
     /// Initialise a fresh git repo in `dir` with one commit. Configures
     /// local `user.name`/`user.email` so libgit2 `commit()` succeeds without
@@ -1653,5 +1822,135 @@ mod tests {
             "tree must contain exactly the one overlaid path, nothing seeded"
         );
         assert!(tree.get_path(Path::new("FIRST.md")).is_ok());
+    }
+
+    /// `open_repo_on_working_branch` must succeed and hand back a repo
+    /// whose `HEAD` is on the configured working branch, when that is
+    /// already true.
+    ///
+    /// The working-branch config is pinned to `HEAD`'s actual shorthand
+    /// (rather than assumed to be `"main"`) so this test does not
+    /// depend on the host's `init.defaultBranch` setting.
+    #[test]
+    fn open_repo_on_working_branch_ok_on_pi_branch() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+        let branch_name = repo.head().unwrap().shorthand().unwrap().to_owned();
+        repo.config()
+            .unwrap()
+            .set_str("umbod.pi.branch", &branch_name)
+            .unwrap();
+        drop(repo);
+
+        let opened = open_repo_on_working_branch(dir.path())
+            .expect("must succeed when HEAD is already on the configured working branch");
+        let actual = opened.head().unwrap().shorthand().unwrap().to_owned();
+        assert_eq!(
+            actual, branch_name,
+            "the returned repo's HEAD must be the working branch"
+        );
+    }
+
+    /// `open_repo_on_working_branch` must refuse — via a typed
+    /// [`UmbodError::Refused`], not a generic error — when `HEAD` is on
+    /// a branch other than the configured working branch.
+    #[test]
+    fn open_repo_on_working_branch_refuses_off_branch() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+        let main_branch = repo.head().unwrap().shorthand().unwrap().to_owned();
+        repo.config()
+            .unwrap()
+            .set_str("umbod.pi.branch", &main_branch)
+            .unwrap();
+
+        // Create and check out a branch that is NOT the configured
+        // working branch. Scoped so the `Commit` borrow drops before
+        // `repo` is moved into `drop` below.
+        {
+            let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
+            repo.branch("topic/other", &head_commit, false).unwrap();
+        }
+        repo.set_head("refs/heads/topic/other").unwrap();
+        let mut co = git2::build::CheckoutBuilder::new();
+        co.force();
+        repo.checkout_head(Some(&mut co)).unwrap();
+        drop(repo);
+
+        let Err(err) = open_repo_on_working_branch(dir.path()) else {
+            panic!("must refuse when HEAD is off the configured working branch");
+        };
+        let umbod_err = err
+            .downcast_ref::<UmbodError>()
+            .expect("the refusal must be a typed UmbodError, not an opaque anyhow error");
+        assert!(
+            matches!(umbod_err, UmbodError::Refused(_)),
+            "off-branch refusal must be UmbodError::Refused, got {umbod_err:?}"
+        );
+    }
+
+    /// `try_assert_working_branch` must tolerate a directory that is
+    /// not a git repository at all — the `commands/pi/ack.rs` shape
+    /// this function exists for, exercised against synthetic-topic
+    /// tempdirs with no `.git`.
+    #[test]
+    fn try_assert_working_branch_tolerates_non_git_dir() {
+        let dir = tempdir().unwrap();
+        // Deliberately no `Repository::init` here.
+        let result = try_assert_working_branch(dir.path());
+        assert!(
+            result.is_ok(),
+            "a non-git directory must be tolerated (no repo, no gate to enforce), got {result:?}"
+        );
+    }
+
+    /// `commit_single_file_change` must move `HEAD` to a new one-parent
+    /// commit whose message matches [`format_message`]'s output exactly
+    /// and whose tree contains the staged path.
+    #[test]
+    fn commit_single_file_change_writes_one_commit() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+        let workdir = repo.workdir().unwrap().to_path_buf();
+        let head_before = repo.head().unwrap().target().unwrap();
+        drop(repo);
+
+        let file_path = workdir.join("NOTES.md");
+        fs::write(&file_path, "some notes\n").unwrap();
+
+        commit_single_file_change(
+            &workdir,
+            "test-topic",
+            &file_path,
+            CommitType::Chore,
+            "add notes",
+            None,
+        )
+        .expect("commit_single_file_change should succeed");
+
+        let repo = Repository::open(&workdir).unwrap();
+        let head_after = repo.head().unwrap().target().unwrap();
+        assert_ne!(head_before, head_after, "HEAD must move to a new commit");
+
+        let commit = repo.find_commit(head_after).unwrap();
+        assert_eq!(
+            commit.parent_count(),
+            1,
+            "the new commit must have exactly one parent (the prior HEAD)"
+        );
+        assert_eq!(commit.parent_id(0).unwrap(), head_before);
+
+        let expected_message = format_message(CommitType::Chore, "test-topic", "add notes");
+        assert_eq!(
+            commit.message().unwrap(),
+            expected_message,
+            "commit message must match format_message's output exactly"
+        );
+
+        let tree = commit.tree().unwrap();
+        assert!(
+            tree.get_path(Path::new("NOTES.md")).is_ok(),
+            "the committed tree must contain the staged path"
+        );
     }
 }
