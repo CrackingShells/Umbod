@@ -41,7 +41,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use git2::{ObjectType, Oid, Repository};
+use git2::{ErrorCode, ObjectType, Oid, Repository};
 
 use crate::commits::{format_message, CommitType};
 use crate::identity::AuthorOverride;
@@ -85,6 +85,19 @@ pub enum GitOpsError {
     /// surfacing to the PI.
     #[error("invalid git_ops invocation: {0}")]
     Invalid(String),
+    /// A named ref (currently: a snapshot ref) does not exist.
+    ///
+    /// Distinguished from the catch-all [`Self::Git`] so callers can map
+    /// it to a typed not-found signal instead of falling through to
+    /// `E_INTERNAL`. Promoted only when the underlying [`git2::Error`]
+    /// reports [`git2::ErrorCode::NotFound`] — see [`read_pi_snapshot`]'s
+    /// promotion site — so every other libgit2 failure resolving a ref
+    /// (corrupt repo, I/O error, …) still surfaces as [`Self::Git`].
+    #[error("ref `{ref_name}` not found")]
+    RefNotFound {
+        /// The `refs/...` name that did not resolve.
+        ref_name: String,
+    },
 }
 
 /// Result alias for git_ops APIs.
@@ -583,8 +596,10 @@ pub fn write_pi_snapshot_compat(
 ///
 /// # Errors
 ///
-/// - [`GitOpsError::Git`] when the ref does not exist or any tree/blob
-///   read fails.
+/// - [`GitOpsError::RefNotFound`] when the snapshot ref itself does not
+///   exist (libgit2 reports [`ErrorCode::NotFound`] on the lookup).
+/// - [`GitOpsError::Git`] for any other libgit2 failure resolving the
+///   ref or reading its tree/blobs.
 /// - [`GitOpsError::Invalid`] when the snapshot tree contains a non-UTF-8
 ///   entry name (the writer never produces these; surfaces foreign-tool
 ///   tampering).
@@ -600,7 +615,20 @@ pub fn read_pi_snapshot(
     cycle: u32,
 ) -> GitOpsResult<Vec<(PathBuf, Vec<u8>)>> {
     let ref_name = snapshot_ref_name(slug, cycle);
-    let r = repo.find_reference(&ref_name)?;
+    // EXPLICIT: promote a missing-ref lookup to `RefNotFound` so callers
+    // can distinguish "this ref does not exist" from any other libgit2
+    // failure. `ErrorCode::NotFound` is `git_reference_lookup`'s own
+    // documented not-found signal (GIT_ENOTFOUND) — every other code
+    // (corrupt ODB, I/O, …) still falls through to `GitOpsError::Git`.
+    let r = repo.find_reference(&ref_name).map_err(|e| {
+        if e.code() == ErrorCode::NotFound {
+            GitOpsError::RefNotFound {
+                ref_name: ref_name.clone(),
+            }
+        } else {
+            GitOpsError::Git(e)
+        }
+    })?;
     let commit = r.peel_to_commit()?;
     let tree = commit.tree()?;
     let mut out = Vec::with_capacity(PI_FILES.len());
@@ -638,8 +666,11 @@ pub fn read_pi_snapshot(
 ///
 /// # Errors
 ///
-/// - [`GitOpsError::Git`] for any libgit2 failure resolving the snapshot
-///   refs.
+/// - [`GitOpsError::RefNotFound`] when either snapshot ref (`from_cycle`
+///   or, in two-cycle mode, `to_cycle`) does not exist — see
+///   [`read_pi_snapshot`].
+/// - [`GitOpsError::Git`] for any other libgit2 failure resolving the
+///   snapshot refs.
 /// - [`GitOpsError::Io`] when reading current PI files (only in
 ///   `to_cycle == None` mode).
 /// - [`GitOpsError::Invalid`] when the repo is bare (no working
@@ -2079,5 +2110,61 @@ mod tests {
             b"some notes\n",
             "committed blob bytes must match the staged file content, not just its path"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // read_pi_snapshot: missing-ref promotion to GitOpsError::RefNotFound
+    // -----------------------------------------------------------------------
+    //
+    // `diff_and_snapshot_errors` leaf, Step 3: a missing snapshot ref must
+    // be distinguishable from any other libgit2 failure so `diff.rs` can
+    // map it to `UmbodError::NotFound` (E_NOTFOUND/4) instead of falling
+    // through to E_INTERNAL/15.
+
+    /// A ref that was never written must surface as `RefNotFound`, not
+    /// the catch-all `Git` variant.
+    #[test]
+    fn read_pi_snapshot_missing_ref_is_ref_not_found() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+
+        let err = super::read_pi_snapshot(&repo, "never-written", 1).unwrap_err();
+        assert!(
+            matches!(err, super::GitOpsError::RefNotFound { .. }),
+            "expected GitOpsError::RefNotFound, got: {err:?}"
+        );
+    }
+
+    /// The `ref_name` carried by `RefNotFound` must be the actual
+    /// snapshot ref that failed to resolve, not a placeholder — callers
+    /// (e.g. `diff.rs`) surface it directly in their `NotFound` message.
+    #[test]
+    fn read_pi_snapshot_missing_ref_carries_ref_name() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+
+        let err = super::read_pi_snapshot(&repo, "ghost-topic", 7).unwrap_err();
+        match err {
+            super::GitOpsError::RefNotFound { ref_name } => {
+                assert_eq!(ref_name, super::snapshot_ref_name("ghost-topic", 7));
+            }
+            other => panic!("expected GitOpsError::RefNotFound, got: {other:?}"),
+        }
+    }
+
+    /// A snapshot ref that DOES exist must still read back normally —
+    /// the `NotFound` promotion must not shadow the success path.
+    #[test]
+    fn read_pi_snapshot_existing_ref_still_succeeds() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+        let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
+        let files: Vec<(&Path, Vec<u8>)> = vec![(Path::new("INTENT.md"), b"hello".to_vec())];
+        super::write_pi_snapshot(&repo, "alpha", 1, &files, &sig).unwrap();
+
+        let read_back = super::read_pi_snapshot(&repo, "alpha", 1).unwrap();
+        assert_eq!(read_back.len(), 1);
+        assert_eq!(read_back[0].0, PathBuf::from("INTENT.md"));
+        assert_eq!(read_back[0].1, b"hello");
     }
 }

@@ -26,7 +26,7 @@ use serde::Serialize;
 
 use crate::cli::OutputMode;
 use crate::cycles::latest_cycle;
-use crate::git_ops::{diff_pi_snapshot, DiffEntry, DiffOutput};
+use crate::git_ops::{diff_pi_snapshot, DiffEntry, DiffOutput, GitOpsError};
 use crate::topics::enumerate_topics;
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
@@ -175,11 +175,25 @@ pub fn run_diff_to<W: std::io::Write>(
         }
     };
 
-    let diff = diff_pi_snapshot(&repo, &resolved.slug, from_resolved, to).with_context(|| {
+    let diff = diff_pi_snapshot(&repo, &resolved.slug, from_resolved, to).map_err(|e| {
         let to_label = to.map_or_else(|| "current".to_owned(), |n| format!("{n:03}"));
-        format!(
-            "failed to diff snapshots for topic `{topic}` ({from_resolved:03} → {to_label})"
-        )
+        // EXPLICIT: a missing snapshot ref is the documented E_NOTFOUND
+        // case ("cycle range names a snapshot that does not exist",
+        // docs/cli.md) — mapped locally here rather than via a blanket
+        // `From<GitOpsError> for UmbodError` (out of scope: `Invalid`
+        // collapses unrelated causes into free-form text that cannot be
+        // mapped by variant). Every other `GitOpsError` keeps today's
+        // context-wrapped E_INTERNAL behaviour, unchanged.
+        match e {
+            GitOpsError::RefNotFound { ref_name } => anyhow::Error::from(UmbodError::NotFound(
+                format!(
+                    "snapshot ref `{ref_name}` not found for topic `{topic}` ({from_resolved:03} → {to_label})"
+                ),
+            )),
+            other => anyhow::Error::from(other).context(format!(
+                "failed to diff snapshots for topic `{topic}` ({from_resolved:03} → {to_label})"
+            )),
+        }
     })?;
 
     let view = build_diff_view(&resolved.slug, from_resolved, to, &diff);
