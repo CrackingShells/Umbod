@@ -42,11 +42,11 @@ Convert every enumerated untyped error site to its documented `UmbodError` varia
 ```mermaid
 graph TD
     begin_and_abort_cycle_errors[Begin And Abort Cycle Errors]:::done
-    finish_cycle_errors[Finish Cycle Errors]:::planned
-    diff_and_snapshot_errors[Diff And Snapshot Errors]:::planned
+    finish_cycle_errors[Finish Cycle Errors]:::inprogress
+    diff_and_snapshot_errors[Diff And Snapshot Errors]:::inprogress
     pi_lifecycle_errors[PI Lifecycle Errors]:::done
     pi_read_errors[PI Read Errors]:::planned
-    shared_read_errors[Shared Read Errors]:::planned
+    shared_read_errors[Shared Read Errors]:::inprogress
     topic_match_ambiguous_unification[Topic Match Ambiguous Unification]:::planned
     docs_and_verification[Docs And Verification]:::planned
     classDef done       fill:#166534,color:#bbf7d0
@@ -60,11 +60,11 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `begin_and_abort_cycle_errors.md` | 📄 Leaf Task | ✅ Done |
-| `finish_cycle_errors.md` | 📄 Leaf Task | ⬜ Planned |
-| `diff_and_snapshot_errors.md` | 📄 Leaf Task | ⬜ Planned |
+| `finish_cycle_errors.md` | 📄 Leaf Task | 🔄 In Progress |
+| `diff_and_snapshot_errors.md` | 📄 Leaf Task | 🔄 In Progress |
 | `pi_lifecycle_errors.md` | 📄 Leaf Task | ✅ Done |
 | `pi_read_errors.md` | 📄 Leaf Task | ⬜ Planned |
-| `shared_read_errors.md` | 📄 Leaf Task | ⬜ Planned |
+| `shared_read_errors.md` | 📄 Leaf Task | 🔄 In Progress |
 | `topic_match_ambiguous_unification.md` | 📄 Leaf Task | ⬜ Planned |
 | `docs_and_verification/` | 📁 Directory | ⬜ Planned |
 
