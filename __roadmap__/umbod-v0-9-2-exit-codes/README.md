@@ -27,13 +27,13 @@ Make every exit code `docs/cli.md` documents either actually fire or stop being 
 - [x] Baseline `cargo test --no-fail-fast` green on the integration branch: 1284 passed, zero `test result: FAILED`, measured 2026-08-27 before any dispatch
 
 ## Success Gates
-- ⬜ `cargo test --no-fail-fast` reports zero `test result: FAILED` across all binaries
-- ⬜ An exhaustive `colgrep -e "anyhow!\("` sweep of `src/` leaves no site in the not-found / refusal / bad-argument categories; every survivor is legitimately `Internal`
-- ⬜ `bash tests/e2e/08_exit_codes.sh target/release/umbod` passes, asserting real process exit codes (not in-process error types) for 4, 7, 8 and 2
-- ⬜ `cargo run --example regen_docs -- --check` passes
-- ⬜ `umbod close nonexistent-topic` and `umbod priority nonexistent-topic high` both exit 4 (both were 15)
+- ✅ `cargo test --no-fail-fast` reports zero `test result: FAILED` across all binaries (1355 passed, zero warnings)
+- ✅ Exhaustive `anyhow!` sweep of `src/` is down from 42 sites to 12, each individually justified as legitimately `Internal` (invariants, I/O, GitOpsError wraps, and one already-typed boxing site)
+- ✅ `bash tests/e2e/08_exit_codes.sh` passes with 15 assertions covering real process exit codes 4, 7, 8 and 2, including the two R01 regression captures
+- ✅ `cargo run --example regen_docs -- --check` passes
+- ✅ `umbod close nonexistent-topic` and `umbod priority nonexistent-topic high` both exit 4 (both were 15), pinned at the process boundary
 - ⬜ `git cliff --bumped-version --include-path "skills/umbod/**"` computes exactly `v0.9.2`
-- ⬜ No commit in the campaign uses the `feat` type
+- ✅ No commit in the campaign uses the `feat` type
 
 ## Gotchas
 **THREE PREMISES IN THE ROUND-04 REPORTS ARE FALSE — implementers must report spec defects, not implement them faithfully.**

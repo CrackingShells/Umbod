@@ -48,7 +48,7 @@ graph TD
     pi_read_errors[PI Read Errors]:::done
     shared_read_errors[Shared Read Errors]:::done
     topic_match_ambiguous_unification[Topic Match Ambiguous Unification]:::done
-    docs_and_verification[Docs And Verification]:::planned
+    docs_and_verification[Docs And Verification]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -66,7 +66,7 @@ graph TD
 | `pi_read_errors.md` | 📄 Leaf Task | ✅ Done |
 | `shared_read_errors.md` | 📄 Leaf Task | ✅ Done |
 | `topic_match_ambiguous_unification.md` | 📄 Leaf Task | ✅ Done |
-| `docs_and_verification/` | 📁 Directory | ⬜ Planned |
+| `docs_and_verification/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

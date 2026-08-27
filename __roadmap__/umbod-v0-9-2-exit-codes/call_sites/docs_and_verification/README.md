@@ -36,7 +36,7 @@ Make `docs/cli.md` a truthful contract again and prove the corrected exit codes 
 ## Status
 ```mermaid
 graph TD
-    docs_exit_code_accuracy[Docs Exit Code Accuracy]:::planned
+    docs_exit_code_accuracy[Docs Exit Code Accuracy]:::done
     e2e_exit_code_boundary[E2E Exit Code Boundary]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -48,7 +48,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `docs_exit_code_accuracy.md` | 📄 Leaf Task | ⬜ Planned |
+| `docs_exit_code_accuracy.md` | 📄 Leaf Task | ✅ Done |
 | `e2e_exit_code_boundary.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log
@@ -58,3 +58,5 @@ graph TD
 ## Progress
 | Node | Branch | Commits | Notes |
 |:-----|:-------|:--------|:------|
+| `e2e_exit_code_boundary.md` | --- | 2 | branch claude/v092-e2e. 15 assertions at the real process boundary; teeth proven by a committed-then-reverted inversion. Coordinator hardened the ambiguous exit-2 assertion to pin the stable code. |
+| `docs_exit_code_accuracy.md` | --- | 6 | coordinator-authored, MANDATORY verifier. All 13 R03 claims corrected plus a 14th in prose and 2 defects in section 3. Verifier found the census's 0-unaccounted claim was FALSE (substring-per-file heuristic); 5 missing tests then written, all teeth-checked. |
