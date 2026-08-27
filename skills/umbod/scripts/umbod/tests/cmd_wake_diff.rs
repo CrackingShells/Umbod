@@ -116,11 +116,12 @@ fn cmd_diff_detects_intent_change() {
 }
 
 #[test]
-fn cmd_diff_refuses_when_no_prior_cycle_and_no_from() {
+fn cmd_diff_no_prior_cycle_is_not_found_exit_4() {
     let dir = tempdir().unwrap();
     let _repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
     let err = run_diff_to(dir.path(), "alpha", None, None, OutputMode::Human, &ColorConfig::disabled(), &mut std::io::sink()).unwrap_err();
+    common::expect_not_found(&err);
     let msg = err.to_string();
     assert!(
         msg.contains("no prior cycle") || msg.contains("--from"),
@@ -129,10 +130,35 @@ fn cmd_diff_refuses_when_no_prior_cycle_and_no_from() {
 }
 
 #[test]
-fn cmd_diff_topic_not_found_errors() {
+fn cmd_diff_unknown_topic_is_not_found_exit_4() {
     let dir = tempdir().unwrap();
     let _repo = common::init_repo_with_main_commit(dir.path());
     fs::create_dir_all(dir.path().join("__threads__")).unwrap();
     let err = run_diff_to(dir.path(), "ghost", None, None, OutputMode::Human, &ColorConfig::disabled(), &mut std::io::sink()).unwrap_err();
+    common::expect_not_found(&err);
     assert!(err.to_string().contains("ghost"));
+}
+
+#[test]
+fn cmd_diff_missing_snapshot_ref_is_not_found_exit_4() {
+    let dir = tempdir().unwrap();
+    let _repo = common::init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+
+    // Plant cycle 0 on disk (so `latest_cycle` has a prior cycle to
+    // default `--from` against) but deliberately never write the
+    // snapshot ref for it — this reproduces "cycle range names a
+    // snapshot that does not exist" (docs/cli.md's diff E_NOTFOUND
+    // wording) without hand-rolling a repo; `create_cycle_dir` is the
+    // same fixture helper `tests/git_snapshots.rs` and the other diff
+    // tests in this file use.
+    let topic = enumerate_topics(dir.path())
+        .unwrap()
+        .into_iter()
+        .find(|t| t.slug == "alpha")
+        .unwrap();
+    create_cycle_dir(&topic, 0).unwrap();
+
+    let err = run_diff_to(dir.path(), "alpha", None, None, OutputMode::Human, &ColorConfig::disabled(), &mut std::io::sink()).unwrap_err();
+    common::expect_not_found(&err);
 }
