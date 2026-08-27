@@ -19,12 +19,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context as _, Result};
-use git2::Repository;
 use serde::Serialize;
 
 use crate::cli::OutputMode;
-use crate::git_ops::assert_head_on_working_branch;
+use crate::git_ops::open_repo_on_working_branch;
 use crate::ux::color::ColorConfig;
+use crate::ux::error::UmbodError;
 use crate::ux::render::doc::{Block, Document, Field, Severity};
 use crate::ux::render::emit_view;
 use crate::validate::{validate_project, ValidationReport, ViolationCode};
@@ -179,16 +179,30 @@ pub fn run_repair_to_with_mode<W: std::io::Write>(
 ) -> Result<()> {
     // Branch-alignment gate: PI mutations land on `main`. Run before
     // validation so a misplaced invocation never appears to be a
-    // "nothing to repair" no-op.
-    let repo = Repository::open(project_root)
-        .with_context(|| format!("failed to open git repo at `{}`", project_root.display()))?;
-    assert_head_on_working_branch(&repo)?;
+    // "nothing to repair" no-op. `open_repo_on_working_branch` packages
+    // the `Repository::open` + `assert_head_on_working_branch` preamble
+    // this and eight other strict callers used to re-derive.
+    open_repo_on_working_branch(project_root)?;
+    // EXPLICIT: `.map_err(UmbodError::from)` — a bare `?` here would
+    // resolve anyhow's blanket `From<E> for anyhow::Error` and silently
+    // preserve the untyped E_INTERNAL/15 fallback. `ValidateError::Enumerate`
+    // is not `#[error(transparent)]`, so delegating via `From` discards
+    // its "validation failed" framing; the `.with_context(...)` below
+    // re-adds exactly that framing rather than assuming the delegation
+    // kept it.
     let reports = validate_project(project_root)
+        .map_err(UmbodError::from)
         .with_context(|| format!("validation failed at `{}`", project_root.display()))?;
+    // NOTE: this is NOT `shared::find_topic` — it filters an
+    // already-computed `Vec<ValidationReport>` on `.topic` and returns
+    // `&ValidationReport`, never re-enumerating topics. The identical
+    // "not found under __threads__/" wording is a coincidence with the
+    // shared helper's message, kept unchanged here so no doc example
+    // shifts.
     let report = reports
         .iter()
         .find(|r| r.topic == topic)
-        .ok_or_else(|| anyhow!("topic `{topic}` not found under __threads__/"))?;
+        .ok_or_else(|| UmbodError::NotFound(format!("topic `{topic}` not found under __threads__/")))?;
 
     let plan = plan_repair(report);
     let dry_run = !confirm;
