@@ -455,7 +455,9 @@ refused.
 - 0: priority updated.
 - 4 (`E_NOTFOUND`): topic not found.
 - 7 (`E_REFUSED`): invoked off the PI working branch.
-- 8 (`E_ARGUMENT`): level not one of `high`/`normal`/`low`.
+- 2: `<LEVEL>` not one of `high`/`normal`/`low`. This is a **clap usage error**,
+  not `E_SCHEMA` — clap rejects the value before any handler runs, exiting through
+  its own path rather than the `UmbodError` taxonomy. See §3 on the shared 2.
 
 **Examples**:
 
@@ -723,7 +725,7 @@ matters), so PI commits from the PI working branch no longer trip the pre-commit
 - 0: clean (or all repairs applied).
 - 1 (`E_VALIDATION`): unrepaired violations remain (no `--fix`, or
   violations outside the repair scope).
-- 7 (`E_REFUSED`): `--fix` without `--confirm`.
+  (`--fix` without `--confirm` is a dry-run: it prints the plan and exits 0.)
 
 **Examples**:
 
@@ -765,7 +767,9 @@ working branch (default `main`; see `umbod.pi.branch`); invoking from a
 **Exit codes**:
 - 0: dry-run printed, or repair applied.
 - 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): nothing to repair, violation outside repair scope, or invoked off the PI working branch.
+- 7 (`E_REFUSED`): invoked off the PI working branch.
+  ("Nothing to repair" and "violation outside repair scope" are not refusals:
+  both print a plan or an advisory and exit 0.)
 
 **Examples**:
 
@@ -857,7 +861,8 @@ LLM's cycle-start context-gathering.
 
 **Exit codes**:
 - 0: search completed (zero matches still exits 0).
-- 4 (`E_NOTFOUND`): named topic does not exist (only when `--topic` given).
+  (A `--topic` naming no existing topic is not an error: the search reports zero
+  matches and exits 0, the same as any other empty result.)
 
 **Examples**:
 
@@ -945,7 +950,8 @@ invoking from a `topic/<slug>` worktree is refused.
 
 **Exit codes**:
 - 0: appended.
-- 3 (`E_CONFLICT`): two writers raced and the second was rejected.
+  (No `E_CONFLICT` is possible here: the INBOX append takes a **blocking**
+  `flock`, so a racing writer waits its turn rather than being rejected.)
 - 4 (`E_NOTFOUND`): topic not found.
 - 7 (`E_REFUSED`): invoked off the PI working branch.
 
@@ -1570,7 +1576,8 @@ retry. The cycle tag pointer is never re-stamped.
   is unauthored — still byte-identical to the `begin-cycle` template, or
   empty/whitespace-only. Author the cycle's narrative in place before
   re-running.
-- 8 (`E_ARGUMENT`): unknown outcome value or malformed flag set.
+- 2: unknown `--outcome` value or malformed flag set. This is a **clap usage
+  error**, not `E_SCHEMA` — clap rejects it before any handler runs. See §3.
 
 **Examples**:
 
@@ -1602,7 +1609,8 @@ next `begin-cycle` will reuse the same NNN.
 
 **Exit codes**:
 - 0: aborted.
-- 4 (`E_NOTFOUND`): topic not found, or no unsealed cycle exists.
+- 4 (`E_NOTFOUND`): topic not found.
+  (No unsealed cycle is not an error: `abort-cycle` reports it and exits 0.)
 - 7 (`E_REFUSED`): the cycle is already tagged
   (`cycle/<topic>/NNN` exists) — refuse rather than violate immutability.
 
@@ -1803,10 +1811,10 @@ argv slot.
 
 **Exit codes**:
 - 0: items cleared.
-- 3 (`E_CONFLICT`): an item ID matched an entry that was modified after
-  the cycle began.
 - 4 (`E_NOTFOUND`): topic not found, or one of the named item IDs does
-  not exist in `INBOX.md`.
+  not exist in `INBOX.md`. Item IDs are content hashes, so an entry that changed
+  since you read it is indistinguishable from one that never existed — both report
+  as not-found, and `INBOX.md` is left untouched.
 
 **Examples**:
 
