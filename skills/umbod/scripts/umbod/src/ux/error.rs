@@ -158,10 +158,46 @@ impl From<crate::state::StatusError> for UmbodError {
     }
 }
 
+impl From<crate::topics::TopicsError> for UmbodError {
+    fn from(err: crate::topics::TopicsError) -> Self {
+        use crate::topics::TopicsError;
+        // EXHAUSTIVE: every TopicsError variant is mapped below.
+        // `StatusParse` delegates to `From<StatusError>` above rather than
+        // restating its five-variant match here — that duplication is
+        // exactly the drift this campaign exists to remove.
+        match err {
+            TopicsError::ThreadsRootMissing { project_root } => {
+                Self::NotFound(format!("__threads__/ not found under {project_root}"))
+            }
+            TopicsError::Io { path, source } => {
+                Self::IoError(format!("I/O error on {path}: {source}"))
+            }
+            TopicsError::StatusParse(e) => e.into(),
+        }
+    }
+}
+
+impl From<crate::validate::ValidateError> for UmbodError {
+    fn from(err: crate::validate::ValidateError) -> Self {
+        use crate::validate::ValidateError;
+        // EXHAUSTIVE: every ValidateError variant is mapped below.
+        // `Enumerate` delegates to `From<TopicsError>` above; `Io` follows
+        // the same plain-I/O rule used for `TopicsError::Io`.
+        match err {
+            ValidateError::Enumerate(e) => e.into(),
+            ValidateError::Io { path, source } => {
+                Self::IoError(format!("I/O error on {path}: {source}"))
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::state::StatusError;
+    use crate::topics::TopicsError;
+    use crate::validate::ValidateError;
     use std::io;
 
     #[test]
@@ -214,5 +250,41 @@ mod tests {
                 "expected SchemaInvalid, got: {mapped:?}"
             );
         }
+    }
+
+    #[test]
+    fn topics_threads_root_missing_maps_to_notfound() {
+        let err = TopicsError::ThreadsRootMissing {
+            project_root: "/tmp/proj".to_string(),
+        };
+        let mapped: UmbodError = err.into();
+        assert!(matches!(mapped, UmbodError::NotFound(_)));
+    }
+
+    #[test]
+    fn topics_status_parse_delegates_to_status_mapping() {
+        let status_err = StatusError::Io {
+            path: "__threads__/foo/STATUS.md".to_string(),
+            source: io::Error::new(io::ErrorKind::NotFound, "no such file or directory"),
+        };
+        let err = TopicsError::StatusParse(status_err);
+        let mapped: UmbodError = err.into();
+        assert!(
+            matches!(mapped, UmbodError::NotFound(_)),
+            "StatusParse must delegate to the StatusError mapping, got: {mapped:?}"
+        );
+    }
+
+    #[test]
+    fn validate_enumerate_delegates_to_topics_mapping() {
+        let topics_err = TopicsError::ThreadsRootMissing {
+            project_root: "/tmp/proj".to_string(),
+        };
+        let err = ValidateError::Enumerate(topics_err);
+        let mapped: UmbodError = err.into();
+        assert!(
+            matches!(mapped, UmbodError::NotFound(_)),
+            "Enumerate must delegate to the TopicsError mapping, got: {mapped:?}"
+        );
     }
 }
