@@ -1574,6 +1574,7 @@ mod tests {
         try_assert_working_branch, working_branch,
     };
     use crate::commits::{format_message, CommitType};
+    use crate::identity::AuthorOverride;
     use crate::ux::error::UmbodError;
 
     /// Initialise a fresh git repo in `dir` with one commit. Configures
@@ -1914,6 +1915,58 @@ mod tests {
         );
     }
 
+    /// `try_assert_working_branch` must still REFUSE — via a typed
+    /// [`UmbodError::Refused`] — when `root` opens as a REAL git
+    /// repository whose `HEAD` is on a branch other than the configured
+    /// working branch. The tolerance this function exists for
+    /// (`ack.rs`'s non-git-tempdir tests) covers only the "no repo at
+    /// all" case.
+    ///
+    /// This is the dangerous direction the shipped suite had no
+    /// coverage for: every `cmd_ack.rs` test runs via
+    /// `scaffold_topic_on_main`, i.e. always on the correct branch, so
+    /// before this test the only evidence that `ack`'s tolerant path
+    /// still enforces the gate on a real off-branch repo was a
+    /// verifier's throwaway probe during the `git_ops_shared_helpers`
+    /// leaf's review, never a test that ships with the suite. A
+    /// tolerant open that swallowed the refusal too (not just the
+    /// missing-repo case) would silently disable the gate, and the
+    /// suite would not have noticed.
+    #[test]
+    fn try_assert_working_branch_refuses_on_wrong_branch() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+        let main_branch = repo.head().unwrap().shorthand().unwrap().to_owned();
+        repo.config()
+            .unwrap()
+            .set_str("umbod.pi.branch", &main_branch)
+            .unwrap();
+
+        // Create and check out a branch that is NOT the configured
+        // working branch. Scoped so the `Commit` borrow drops before
+        // `repo` is moved into `drop` below.
+        {
+            let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
+            repo.branch("topic/other", &head_commit, false).unwrap();
+        }
+        repo.set_head("refs/heads/topic/other").unwrap();
+        let mut co = git2::build::CheckoutBuilder::new();
+        co.force();
+        repo.checkout_head(Some(&mut co)).unwrap();
+        drop(repo);
+
+        let Err(err) = try_assert_working_branch(dir.path()) else {
+            panic!("must refuse when a real repo's HEAD is off the configured working branch");
+        };
+        let umbod_err = err
+            .downcast_ref::<UmbodError>()
+            .expect("the refusal must be a typed UmbodError, not an opaque anyhow error");
+        assert!(
+            matches!(umbod_err, UmbodError::Refused(_)),
+            "off-branch refusal must be UmbodError::Refused, got {umbod_err:?}"
+        );
+    }
+
     /// `commit_single_file_change` must move `HEAD` to a new one-parent
     /// commit whose message matches [`format_message`]'s output exactly
     /// and whose tree contains the staged path.
@@ -1961,6 +2014,70 @@ mod tests {
         assert!(
             tree.get_path(Path::new("NOTES.md")).is_ok(),
             "the committed tree must contain the staged path"
+        );
+    }
+
+    /// `commit_single_file_change` with `Some(AuthorOverride)` must
+    /// attribute the new commit to the override identity, not the
+    /// ambient `user.name`/`user.email` the fixture repo configures.
+    ///
+    /// The level-0 test above only ever passed `None`; a dropped
+    /// override would silently mis-attribute every state-change and
+    /// priority-change commit in production (both callers thread an
+    /// `author` parameter through for exactly this purpose). This test
+    /// also checks the committed BLOB's bytes, not just that the path
+    /// is present in the tree — the level-0 test asserted presence
+    /// only, which would not catch a staged-empty-file bug.
+    #[test]
+    fn commit_single_file_change_honors_author_override() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+        let workdir = repo.workdir().unwrap().to_path_buf();
+        drop(repo);
+
+        let file_path = workdir.join("NOTES.md");
+        fs::write(&file_path, "some notes\n").unwrap();
+
+        let author = AuthorOverride {
+            name: "Override Author".to_owned(),
+            email: "override@invalid.local".to_owned(),
+        };
+
+        commit_single_file_change(
+            &workdir,
+            "test-topic",
+            &file_path,
+            CommitType::Chore,
+            "add notes",
+            Some(&author),
+        )
+        .expect("commit_single_file_change should succeed with an author override");
+
+        let repo = Repository::open(&workdir).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(
+            head.author().name(),
+            Some("Override Author"),
+            "commit author name must come from the override, not ambient git config"
+        );
+        assert_eq!(
+            head.author().email(),
+            Some("override@invalid.local"),
+            "commit author email must come from the override, not ambient git config"
+        );
+
+        let tree = head.tree().unwrap();
+        let entry = tree
+            .get_path(Path::new("NOTES.md"))
+            .expect("committed tree must contain the staged path");
+        let object = entry.to_object(&repo).unwrap();
+        let blob = object
+            .as_blob()
+            .expect("NOTES.md entry must peel to a blob");
+        assert_eq!(
+            blob.content(),
+            b"some notes\n",
+            "committed blob bytes must match the staged file content, not just its path"
         );
     }
 }

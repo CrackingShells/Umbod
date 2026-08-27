@@ -73,9 +73,27 @@ fn cmd_priority_refuses_on_closed_topic() {
         s.contains("closed"),
         "expected closed-topic refusal, got: {s}"
     );
+    common::expect_refused(&err);
 
     // Priority must not have changed.
     assert_eq!(read_priority(&wt, TOPIC), Priority::Normal);
+}
+
+/// `umbod priority` on a topic with no `STATUS.md` must exit 4
+/// (`E_NOTFOUND`), not the generic `E_INTERNAL` fallback.
+#[test]
+fn cmd_priority_missing_topic_is_not_found() {
+    let Some((_dir, wt)) = common::arrange_topic(TOPIC) else { return };
+
+    let err = run_priority(
+        "nonexistent-topic",
+        &wt,
+        PriorityLevel::High,
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .unwrap_err();
+    common::expect_not_found(&err);
 }
 
 #[test]

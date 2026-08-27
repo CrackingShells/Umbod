@@ -52,10 +52,11 @@ use serde_json::json;
 
 use crate::cli::OutputMode;
 use crate::commits::CommitType;
-use crate::git_ops::{assert_head_on_working_branch, install_precommit_hook, HookInstallResult};
+use crate::git_ops::{install_precommit_hook, open_repo_on_working_branch, HookInstallResult};
 use crate::gitignore::ensure_gitignore_entries;
 use crate::identity::AuthorOverride;
 use crate::ux::color::ColorConfig;
+use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
 
 /// The umbod-managed `.gitignore` entries. Currently a single rule:
@@ -128,20 +129,14 @@ pub fn run_init_as(
 
     let topic_dir = project_root.join("__threads__").join(slug);
     if topic_dir.exists() {
-        return Err(anyhow!(
+        return Err(UmbodError::Refused(format!(
             "topic `{slug}` already exists at `{}`; pick a fresh slug",
             topic_dir.display()
-        ));
+        ))
+        .into());
     }
 
-    let repo = Repository::open(project_root).with_context(|| {
-        format!(
-            "failed to open project repository at `{}`",
-            project_root.display()
-        )
-    })?;
-
-    assert_head_on_working_branch(&repo)?;
+    let repo = open_repo_on_working_branch(project_root)?;
     refuse_on_dirty_main(&repo)?;
 
     // Refuse on existing `topic/<slug>` BEFORE any filesystem write
@@ -154,9 +149,10 @@ pub fn run_init_as(
         .find_branch(&branch_name, git2::BranchType::Local)
         .is_ok()
     {
-        return Err(anyhow!(
+        return Err(UmbodError::Refused(format!(
             "branch `{branch_name}` already exists; refusing to overwrite"
-        ));
+        ))
+        .into());
     }
 
     // Install the hook BEFORE the scaffold commit so re-runs of init
@@ -168,10 +164,11 @@ pub fn run_init_as(
         .context("failed to install pre-commit hook")?;
     let hook_label = hook_status_label(hook_status);
     if matches!(hook_status, HookInstallResult::ConflictRequiresForce) {
-        return Err(anyhow!(
+        return Err(UmbodError::Refused(format!(
             "refusing to overwrite existing `.git/hooks/pre-commit` (no `# umbod-managed` \
              sentinel); back it up or remove it before re-running `umbod init {slug}`"
-        ));
+        ))
+        .into());
     }
 
     let gitignore_modified = ensure_gitignore_entries(project_root, GITIGNORE_UMBOD_ENTRIES)
@@ -243,10 +240,12 @@ fn refuse_on_dirty_main(repo: &Repository) -> Result<()> {
         .statuses(Some(&mut opts))
         .context("failed to read git status on main")?;
     if !statuses.is_empty() {
-        return Err(anyhow!(
+        return Err(UmbodError::Refused(
             "working tree has uncommitted tracked changes; commit or stash before \
              running `umbod init`"
-        ));
+                .to_owned(),
+        )
+        .into());
     }
     Ok(())
 }
