@@ -168,13 +168,28 @@ contract and will not be silently renamed.
 | 0 | — | — | Success. |
 | 1 | `E_VALIDATION` | `ValidationFailed` | `umbod validate` surfaced unrepaired violations (no `--fix`). |
 | 2 | `E_SCHEMA` | `SchemaInvalid` | STATUS / INTENT / HANDOFF frontmatter failed schema validation. |
-| 3 | `E_CONFLICT` | `Conflict` | Two writers raced on INBOX/QUESTIONS, or a libgit2 ref-update raced. |
+| 3 | `E_CONFLICT` | `Conflict` | A libgit2 ref-update or cycle-boundary merge raced (`begin-cycle`, `finish-cycle`), or a project name already exists. Not INBOX/QUESTIONS: those take a blocking `flock`, so a racing writer waits rather than being rejected. |
 | 4 | `E_NOTFOUND` | `NotFound` | Topic / cycle / file the caller named does not exist. |
-| 5 | `E_CONCURRENT` | `ConcurrentEdit` | PI edited a file under the LLM's lock window (or vice versa). |
+| 5 | `E_CONCURRENT` | `ConcurrentEdit` | **Currently unreachable** — no command constructs this variant. Reserved for PI/LLM lock-window collisions; `finish-cycle`'s drift gate, its only former producer, was removed by design. |
 | 6 | `E_IO` | `IoError` | Underlying I/O failure (read, write, fsync, lock acquire). |
 | 7 | `E_REFUSED` | `Refused` | Handler refused on policy grounds (FSM-illegal transition, missing `--confirm`, dirty worktree, …). |
 | 8 | `E_ARGUMENT` | `InvalidArgument` | Slug failed regex, numeric flag out of range, mutually-exclusive flags both set. |
 | 15 | `E_INTERNAL` | `Internal` | Catch-all for unexpected failures. |
+
+Two codes are not repeated in the per-command tables below, because they are
+reachable almost everywhere rather than being specific to one verb:
+
+- **`E_SCHEMA` (2)** is returned by any command that reads a topic's frontmatter
+  when that file is malformed — every lifecycle verb, and the read and cycle
+  commands. `umbod validate` is the deliberate exception: it *reports* violations
+  and exits 1 rather than failing to read them.
+- **`E_INTERNAL` (15)** is the catch-all for unexpected failures anywhere.
+
+**Exit 2 is shared, and the two senses are not distinguishable from the code
+alone.** A malformed on-disk file yields `E_SCHEMA` (2) through the taxonomy, but a
+CLI *usage* error — an unknown flag, a bad enum value — also exits 2, via clap's own
+path, before any handler runs and without an `error[<code>]:` line. Scripts that need
+to tell them apart must look for that prefix on stderr, not just the status.
 
 The format on stderr is always `umbod: error[<code>]: <message>`. With
 `--json`, the same information is emitted as the
@@ -545,6 +560,7 @@ needed.
 
 **Exit codes**:
 - 0: rendered.
+- 2 (`E_SCHEMA`): the topic's `STATUS.md` or `QUESTIONS.md` frontmatter is malformed.
 - 4 (`E_NOTFOUND`): topic not found.
 
 **Examples**:
