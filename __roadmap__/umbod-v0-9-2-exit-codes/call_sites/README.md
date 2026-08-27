@@ -42,12 +42,12 @@ Convert every enumerated untyped error site to its documented `UmbodError` varia
 ```mermaid
 graph TD
     begin_and_abort_cycle_errors[Begin And Abort Cycle Errors]:::done
-    finish_cycle_errors[Finish Cycle Errors]:::inprogress
-    diff_and_snapshot_errors[Diff And Snapshot Errors]:::inprogress
+    finish_cycle_errors[Finish Cycle Errors]:::done
+    diff_and_snapshot_errors[Diff And Snapshot Errors]:::done
     pi_lifecycle_errors[PI Lifecycle Errors]:::done
-    pi_read_errors[PI Read Errors]:::planned
-    shared_read_errors[Shared Read Errors]:::inprogress
-    topic_match_ambiguous_unification[Topic Match Ambiguous Unification]:::planned
+    pi_read_errors[PI Read Errors]:::inprogress
+    shared_read_errors[Shared Read Errors]:::done
+    topic_match_ambiguous_unification[Topic Match Ambiguous Unification]:::inprogress
     docs_and_verification[Docs And Verification]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -60,12 +60,12 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `begin_and_abort_cycle_errors.md` | 📄 Leaf Task | ✅ Done |
-| `finish_cycle_errors.md` | 📄 Leaf Task | 🔄 In Progress |
-| `diff_and_snapshot_errors.md` | 📄 Leaf Task | 🔄 In Progress |
+| `finish_cycle_errors.md` | 📄 Leaf Task | ✅ Done |
+| `diff_and_snapshot_errors.md` | 📄 Leaf Task | ✅ Done |
 | `pi_lifecycle_errors.md` | 📄 Leaf Task | ✅ Done |
-| `pi_read_errors.md` | 📄 Leaf Task | ⬜ Planned |
-| `shared_read_errors.md` | 📄 Leaf Task | 🔄 In Progress |
-| `topic_match_ambiguous_unification.md` | 📄 Leaf Task | ⬜ Planned |
+| `pi_read_errors.md` | 📄 Leaf Task | 🔄 In Progress |
+| `shared_read_errors.md` | 📄 Leaf Task | ✅ Done |
+| `topic_match_ambiguous_unification.md` | 📄 Leaf Task | 🔄 In Progress |
 | `docs_and_verification/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
@@ -77,3 +77,6 @@ graph TD
 |:-----|:-------|:--------|:------|
 | `pi_lifecycle_errors.md` | --- | 4 | wave A, branch claude/v092-pi-lifecycle. 6 of 9 strict guard sites adopted; ack tolerant. Both level-0 test gaps closed. Found ack.rs's FSM refusal is a 2nd unreachable site. git_ops edits confined to mod tests. |
 | `begin_and_abort_cycle_errors.md` | --- | 4 | wave A, branch claude/v092-begin-abort. Found begin_cycle's FSM refusal unreachable, and an out-of-inventory write_status site (fixed, not test-driven). |
+| `finish_cycle_errors.md` | --- | 3 | wave B. Real deterministic flock test written rather than taking the offered unit-test out. Found the coordinator's slug premise false for both its sites (they named the path, not the slug) — coordinator reworded. Both parse_status sites appear unreachable: enumerate_topics parses the same path first. |
+| `shared_read_errors.md` | --- | 3 | wave B. Answered R01's open question: the umbod questions bug is an oversight, not divergence. Fixed BOTH parse_questions sites (leaf text said 'the other two'; there are 2 total). Guard adoption now 7/9. |
+| `diff_and_snapshot_errors.md` | --- | 3 | wave B. Added GitOpsError::RefNotFound, promoted only on ErrorCode::NotFound — verified against git2 0.18.3 source, not assumed. No exhaustive match over GitOpsError exists, so zero arms forced. All six git suites pass individually. |
