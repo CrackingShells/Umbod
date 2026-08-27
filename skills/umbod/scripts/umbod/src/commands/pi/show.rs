@@ -15,7 +15,7 @@
 use std::fs;
 use std::path::Path;
 
-use anyhow::{anyhow, Context as _, Result};
+use anyhow::{anyhow, Result};
 use git2::{Oid, Repository};
 use serde::Serialize;
 
@@ -455,9 +455,7 @@ fn build_show_view(project_root: &Path, topic_slug: &str) -> Result<ShowView> {
     };
 
     let questions = parse_questions(&topic.questions_path)
-        .with_context(|| {
-            format!("failed to parse `{}`", topic.questions_path.display())
-        })?;
+        .map_err(|e| crate::commands::shared::map_questions_error(&topic.slug, e))?;
     let open_q = count_open(topic).unwrap_or(0);
 
     let recent_commits = recent_commits_for(project_root, topic).unwrap_or_default();

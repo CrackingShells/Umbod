@@ -65,6 +65,10 @@ demonstrates.
 Add a `2 (E_SCHEMA): STATUS.md frontmatter failed schema validation` bullet to each affected command.
 This is the one step that ADDS claims rather than removing them, so it is the one most likely to
 over-reach: a command that never reads `STATUS.md` on a user path must not gain the bullet.
+(e) `umbod show` now returns `E_SCHEMA`/2 on a malformed `QUESTIONS.md` (coordinator fix, routing
+`show.rs` through `map_questions_error` like `questions.rs`). Its table currently documents ONLY exits 0
+and 4, so this needs the new claim — and check whether it also needs `6 (E_IO)`, since
+`map_questions_error` maps `QuestionsError::Io` there.
 TWO MORE, found by the begin_and_abort implementer — do not rediscover them either:
 (c) `begin-cycle` has NO reachable state-based refusal on the pi-reviewed consume path. Verified: the FSM
 table at `src/state.rs:167` defines `(PiReviewed, CycleStarted) => Active` unconditionally, and the call
