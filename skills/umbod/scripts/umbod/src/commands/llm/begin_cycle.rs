@@ -341,6 +341,7 @@ pub fn run_begin_cycle_as(
         let mut next = cur_status;
         next.state = to;
         write_status(&status_path, &next, &body)
+            .map_err(UmbodError::from)
             .with_context(|| format!("failed to write STATUS.md for topic `{topic}`"))?;
 
         let mut rel_paths = vec![Path::new("__threads__").join(&resolved.slug).join("STATUS.md")];
