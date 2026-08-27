@@ -43,15 +43,32 @@ pub(crate) fn absolutize(path: &Path) -> Result<PathBuf> {
 /// `require_existing_dir` failed because the (absolutized) path does not
 /// exist or is not a directory.
 ///
-/// Deliberately carries no `From<NotADirectory> for UmbodError`
-/// blanket impl — mirrors the existing `TopicMatchError` pattern
-/// (`crate::matcher::TopicMatchError`, mapped by two separate
-/// `map_topic_match_error` functions in `src/commands/llm/ask.rs` and
-/// `src/commands/pi/answer.rs`, each choosing a different
-/// [`crate::ux::error::UmbodError`] variant for its own context). Each
-/// future caller of [`require_existing_dir`] maps this error into
-/// whichever `UmbodError` variant fits its own command, so the mapping
-/// stays local instead of forcing one blanket policy on every caller.
+/// Deliberately carries no `From<NotADirectory> for UmbodError` blanket
+/// impl — but NOT, as an earlier version of this comment claimed,
+/// because callers disagree about the right variant. They do not: all
+/// four production callers
+/// (`commands/discover.rs`, `config.rs` twice, and `main.rs`) map this
+/// to `UmbodError::NotFound(e.to_string())`, unanimously.
+///
+/// That earlier rationale cited `crate::matcher::TopicMatchError`'s two
+/// divergent `map_topic_match_error` functions as precedent. The
+/// citation does not hold, for two reasons. It never applied to *this*
+/// type, which has no divergence to point at. And the divergence it
+/// cited was itself accidental rather than designed — the two functions
+/// were authored ten minutes apart in one session, neither referencing
+/// the other — which is why v0.9.2 unifies them onto a single
+/// `From<TopicMatchError>` impl. It is no longer a precedent for
+/// anything.
+///
+/// The real reason to keep the explicit `.map_err(...)` at each call
+/// site is visibility, not policy. Exit codes are part of the CLI
+/// contract that scripts branch on (`docs/cli.md` §3 says so
+/// explicitly), and `main::format_error` recovers the code by
+/// downcasting whatever it finds in the chain. Writing the mapping at
+/// the call site keeps "this failure exits 4" legible in the diff that
+/// causes it; hiding it behind a blanket conversion would not change
+/// behaviour, but it would move that decision somewhere a reviewer of
+/// the call site cannot see.
 ///
 /// The message wording (`"does not exist or is not a directory"`) is
 /// pinned: a later leaf's tests assert on the literal substrings `"does
