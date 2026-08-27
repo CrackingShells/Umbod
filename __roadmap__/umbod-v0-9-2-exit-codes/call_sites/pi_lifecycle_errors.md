@@ -73,7 +73,19 @@ whether that is `InvalidArgument` or genuinely `Internal`: it fires only when a 
 foreign path, which is arguably a programming error rather than user input. Either is defensible —
 pick one, justify it in the Progress note, and if you conclude it should stay `Internal`, say so
 rather than converting it for uniformity.
-**Deliverables**: `src/commands/pi/state_change.rs` — delegating commit, inlined `StatusError` match removed; `src/commands/pi/priority.rs` — delegating commit
+TWO TEST GAPS INHERITED FROM LEVEL 0 — close them in this step, they are your files now.
+(a) NOTHING in the shipped suite covers `try_assert_working_branch` refusing on a REAL repo whose HEAD is
+on the wrong branch. All 11 `cmd_ack.rs` tests run via `scaffold_topic_on_main`, i.e. always on the
+correct branch, so the only evidence that `ack`'s tolerant path still enforces the gate was a verifier's
+throwaway probe. Add a shipped test: real repo, HEAD moved off the working branch, assert it REFUSES.
+This is the dangerous direction — a tolerant open that swallowed the refusal too would silently disable
+the gate, and the suite would not notice.
+(b) No test exercises `commit_single_file_change` with `Some(AuthorOverride)`; the level-0 test passes
+`None`. A dropped override silently mis-attributes commits. Both `state_change` and `priority` thread an
+`author` parameter, so assert the resulting commit's author matches the override.
+Also note the level-0 commit test asserts the staged path is present in the tree but not the blob's byte
+content, so it would not catch a staged-empty-file bug in isolation. Cheap to strengthen while you are here.
+**Deliverables**: `src/commands/pi/state_change.rs` — delegating commit, inlined `StatusError` match removed; `src/commands/pi/priority.rs` — delegating commit; `src/git_ops.rs` — a `try_assert_working_branch` wrong-branch refusal test and a `commit_single_file_change` author-override test
 **Consistency Checks**: `cargo test --test cmd_state_transitions --test cmd_priority` (expected: PASS)
 **Commit**: `refactor(pi): delegate state and priority commits to the shared helper`
 

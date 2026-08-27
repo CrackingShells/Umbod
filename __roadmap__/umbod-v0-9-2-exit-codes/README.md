@@ -55,10 +55,10 @@ Note `expect_not_found` asserts only the variant and exit code, NEVER the messag
 ## Status
 ```mermaid
 graph TD
-    error_taxonomy_conversions[Error Taxonomy Conversions]:::inprogress
-    shared_topic_resolution[Shared Topic Resolution]:::inprogress
-    git_ops_shared_helpers[Git Ops Shared Helpers]:::inprogress
-    test_exit_code_helpers[Test Exit Code Helpers]:::inprogress
+    error_taxonomy_conversions[Error Taxonomy Conversions]:::done
+    shared_topic_resolution[Shared Topic Resolution]:::done
+    git_ops_shared_helpers[Git Ops Shared Helpers]:::done
+    test_exit_code_helpers[Test Exit Code Helpers]:::done
     call_sites[Call Sites]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -70,10 +70,10 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `error_taxonomy_conversions.md` | 📄 Leaf Task | 🔄 In Progress |
-| `shared_topic_resolution.md` | 📄 Leaf Task | 🔄 In Progress |
-| `git_ops_shared_helpers.md` | 📄 Leaf Task | 🔄 In Progress |
-| `test_exit_code_helpers.md` | 📄 Leaf Task | 🔄 In Progress |
+| `error_taxonomy_conversions.md` | 📄 Leaf Task | ✅ Done |
+| `shared_topic_resolution.md` | 📄 Leaf Task | ✅ Done |
+| `git_ops_shared_helpers.md` | 📄 Leaf Task | ✅ Done |
+| `test_exit_code_helpers.md` | 📄 Leaf Task | ✅ Done |
 | `call_sites/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
@@ -83,3 +83,7 @@ graph TD
 ## Progress
 | Node | Branch | Commits | Notes |
 |:-----|:-------|:--------|:------|
+| `error_taxonomy_conversions.md` | --- | 3 | branch claude/v092-error-taxonomy. Verified adversarially: merge as-is. Step-3 design claim CONFIRMED — impls alone changed no test. Verifier empirically proved .context() does not break downcast_ref (main.rs:154 walks the chain). |
+| `shared_topic_resolution.md` | --- | 2 | branch claude/v092-shared-topic. Mechanical; merged on implementer report. Independently re-confirmed the corrected 8-site inventory and that repair.rs:188 is a different operation. |
+| `git_ops_shared_helpers.md` | --- | 3 | branch claude/v092-git-ops-helpers. Verified adversarially: merge as-is. Live-index use confirmed PRE-EXISTING (both originals identical), not a regression. Tolerant path empirically still refuses on wrong branch. |
+| `test_exit_code_helpers.md` | --- | 1 | coordinator-authored, no worktree branch. Found the two expect_refused copies had drifted; worklog_inplace's omitted exit_code(). Steps 1-2 bundled into one commit — deviation. |
