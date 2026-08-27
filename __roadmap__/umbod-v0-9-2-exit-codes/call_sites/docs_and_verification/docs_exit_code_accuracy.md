@@ -65,6 +65,14 @@ demonstrates.
 Add a `2 (E_SCHEMA): STATUS.md frontmatter failed schema validation` bullet to each affected command.
 This is the one step that ADDS claims rather than removing them, so it is the one most likely to
 over-reach: a command that never reads `STATUS.md` on a user path must not gain the bullet.
+TWO FURTHER GAPS, both found by the error-taxonomy verifier — do not rediscover them:
+(a) `TopicsError::ThreadsRootMissing` now maps to `NotFound`/exit 4, but `umbod status`'s exit-code table
+lists only 0 and 6. Add the `4 (E_NOTFOUND)` claim for a missing `__threads__/` root, and check every
+other `enumerate_topics` consumer's table for the same omission.
+(b) Exit 2 is genuinely AMBIGUOUS and this is PRE-EXISTING, not caused by the campaign: `E_SCHEMA` is 2,
+and a clap usage error also exits 2 via clap's own `std::process::exit`, bypassing `format_error`
+entirely. A script branching on 2 cannot tell "bad CLI usage" from "bad on-disk file". Say so plainly in
+§3's Exit codes section rather than leaving each command's bullet to imply 2 means only one of them.
 **Deliverables**: `skills/umbod/scripts/umbod/docs/cli.md` — an `E_SCHEMA` bullet on each command demonstrated to return it
 **Consistency Checks**: `cargo run --example regen_docs -- --check` (expected: PASS)
 **Commit**: `docs(cli): document the E_SCHEMA code for malformed STATUS frontmatter`
