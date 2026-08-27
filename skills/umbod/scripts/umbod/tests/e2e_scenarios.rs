@@ -127,3 +127,17 @@ fn e2e_06_questions_answer_dismiss() {
 fn e2e_07_project_discover() {
     run_scenario("07_project_discover.sh");
 }
+
+/// v0.9.2 exit-code campaign's process-boundary proof
+/// (`__roadmap__/umbod-v0-9-2-exit-codes/`): every other leaf in that
+/// campaign asserts a `UmbodError` variant in-process and trusts
+/// `main::format_error` to translate it to the right `$?`; this
+/// scenario is the only one that runs the compiled binary as a real
+/// subprocess and reads the exit status a shell caller would actually
+/// see, for the not-found (4), refused (7), bad-argument (8) and
+/// schema-invalid (2) categories, plus the two live regressions R01
+/// recorded at exit 15 before this campaign.
+#[test]
+fn e2e_08_exit_codes() {
+    run_scenario("08_exit_codes.sh");
+}
