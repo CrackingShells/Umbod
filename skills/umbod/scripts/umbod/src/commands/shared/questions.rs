@@ -62,6 +62,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result};
 
+use crate::commands::shared::map_questions_error;
 use crate::commands::shared::questions_view::{
     DigestRowView, QuestionsView, RenderOpts, ShowMode, TableRowView,
 };
@@ -166,12 +167,8 @@ struct DigestRow {
 
 /// Build one [`DigestRow`] for `topic`.
 fn build_digest_row(topic: &Topic) -> Result<DigestRow> {
-    let questions = parse_questions(&topic.questions_path).with_context(|| {
-        format!(
-            "failed to parse QUESTIONS.md for topic `{}`",
-            topic.slug,
-        )
-    })?;
+    let questions = parse_questions(&topic.questions_path)
+        .map_err(|e| map_questions_error(&topic.slug, e))?;
     let open_hard_count = questions.iter().filter(|q| q.is_open_hard()).count();
     let open_questions: Vec<Question> = questions.into_iter().filter(Question::is_open).collect();
     let display_state = derive_display_state(topic.status.state, open_hard_count);
@@ -428,12 +425,8 @@ pub fn run_questions_to<W: std::io::Write>(
                 continue;
             }
         }
-        let qs = parse_questions(&topic.questions_path).with_context(|| {
-            format!(
-                "failed to parse QUESTIONS.md for topic `{}`",
-                topic.slug,
-            )
-        })?;
+        let qs = parse_questions(&topic.questions_path)
+            .map_err(|e| map_questions_error(&topic.slug, e))?;
         let open_hard_count = qs.iter().filter(|q| q.is_open_hard()).count();
         let display_state = derive_display_state(topic.status.state, open_hard_count);
         for q in qs {
