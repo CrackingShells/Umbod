@@ -122,4 +122,15 @@ printf 'this is not yaml frontmatter at all\njust garbage text\n' > "$STATUS_PAT
 
 assert_exit_code 2 pause "$BETA"
 
+# Exit 2 is AMBIGUOUS: E_SCHEMA and a clap usage error share it (clap exits via
+# its own std::process::exit and never reaches format_error). `pause <topic>` is
+# a valid command line, so the 2 above can only be E_SCHEMA today — but asserting
+# the number alone would still pass if a future edit made the invocation
+# malformed. Pin the stable code too, so this can never pass for the wrong reason.
+if [[ "$UMBOD_STDERR" == *"E_SCHEMA"* ]]; then
+    pass "corrupt STATUS.md — stderr carries E_SCHEMA (not a clap usage error)"
+else
+    record_fail "corrupt STATUS.md — exit 2 was not E_SCHEMA; stderr: $UMBOD_STDERR"
+fi
+
 summary
