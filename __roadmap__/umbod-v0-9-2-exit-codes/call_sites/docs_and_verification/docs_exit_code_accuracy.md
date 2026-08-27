@@ -62,9 +62,25 @@ Determine the affected set BY RUNNING THE BINARY against a fixture with corrupt 
 infer it from the call-site inventory. Candidates include `pause`, `resume`, `close`, `reopen`, `ack`,
 `priority`, `begin-cycle`, `finish-cycle`, `show` and `status`, but the actual set is whatever the binary
 demonstrates.
-Add a `2 (E_SCHEMA): STATUS.md frontmatter failed schema validation` bullet to each affected command.
-This is the one step that ADDS claims rather than removing them, so it is the one most likely to
-over-reach: a command that never reads `STATUS.md` on a user path must not gain the bullet.
+SUPERSEDED BY MEASUREMENT — do NOT add a bullet per command. The coordinator probed a corrupt-STATUS.md
+fixture against every command: exit 2 comes back from SIXTEEN of them (pause, resume, close, ack,
+priority, show, status, next, begin-cycle, reopen, questions, inbox, diff, abort-cycle, log, repair);
+only `validate` differs, returning 1 because it reports violations rather than failing to read them.
+Sixteen duplicated bullets would be bloat and a drift liability, and the doc's OWN convention rules it
+out: `E_INTERNAL`/15 has zero per-command claims and is documented only in §3's taxonomy table. E_SCHEMA
+is now equally universal and belongs in the same place — where §3's row for exit 2 already describes it
+correctly.
+So: add ONE sentence to §3 stating that any command reading topic frontmatter can return 2, and add a
+per-command bullet ONLY to `umbod show`, whose table lists just 0 and 4 and would otherwise mislead.
+§3 ALSO HAS TWO DEFECTS OF ITS OWN that R03 never examined, because R03 only checked per-command claims:
+(A) the exit-3 row's cause reads "Two writers raced on INBOX/QUESTIONS, or a libgit2 ref-update raced" —
+but INBOX uses a blocking `lock_exclusive()` and neither inbox.rs nor inbox_ack.rs constructs Conflict at
+all. The real producers are begin-cycle, finish-cycle and project (name collision). Rewrite the cause.
+(B) the exit-5 row presents "PI edited a file under the LLM's lock window" as a live typical cause, but
+nothing constructs ConcurrentEdit. KEEP the row — §3 documents the taxonomy and the variant exists with a
+stable code — but mark it currently unreachable instead of describing a cause users might expect.
+And state the exit-2 collision in §3: a clap usage error also exits 2 via clap's own process::exit,
+never reaching format_error, so the code alone cannot distinguish a malformed file from bad usage.
 (e) `umbod show` now returns `E_SCHEMA`/2 on a malformed `QUESTIONS.md` (coordinator fix, routing
 `show.rs` through `map_questions_error` like `questions.rs`). Its table currently documents ONLY exits 0
 and 4, so this needs the new claim — and check whether it also needs `6 (E_IO)`, since
