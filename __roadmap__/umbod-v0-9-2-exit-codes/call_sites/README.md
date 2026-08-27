@@ -1,0 +1,73 @@
+# Call Sites
+
+## Context
+Depth-1 level of the v0.9.2 campaign. Runs after all four level-0 seams have landed and merged, and
+consumes every one of them: `From<StatusError>`/`From<TopicsError>`/`From<ValidateError>` from
+`src/ux/error.rs`, `find_topic` from `src/commands/shared/mod.rs`, `open_repo_on_working_branch` and
+`commit_single_file_change` from `src/git_ops.rs`, and the `expect_*` assertions from `tests/common/`.
+Every leaf here owns a disjoint set of source files so the siblings can run in parallel without merge
+conflicts. Produces the corrected exit codes that `docs_and_verification/` then documents and proves
+at the process boundary.
+
+## Reference Documents
+- [R01 untyped-error inventory](../../../__reports__/umbod-cli/04-untyped_error_exit_codes_observation_v0.md) — per-site file:line and target variant for every leaf here
+- [R02 shared find_topic notice](../../../__reports__/umbod-cli/04-shared_find_topic_helper_notice_v0.md) — which 8 sites adopt the shared lookup, and why `repair.rs` does not
+
+## Goal
+Convert every enumerated untyped error site to its documented `UmbodError` variant, adopting the level-0 seams rather than hand-rolling each fix.
+
+## Pre-conditions
+- [ ] All four level-0 leaves `done` and merged into `claude/v0-9-2-bug-fixes-696d33`
+- [ ] Level-0 integration checkpoint passed: `find_topic`'s and `From<StatusError>`'s not-found wording agree
+- [ ] Each leaf's task worktree created from the integration branch tip, NOT from `main`
+
+## Success Gates
+- ⬜ Every site in R01's inventory is either converted, or recorded in that leaf's Progress notes as legitimately `Internal`
+- ⬜ All 9 branch-guard sites adopt `open_repo_on_working_branch`, with `pi/ack.rs` still on its deliberate opportunistic path
+- ⬜ Both duplicate commit helpers are collapsed onto `commit_single_file_change`
+- ⬜ All 8 topic-lookup sites call the shared `find_topic`; zero private copies remain
+- ⬜ `cargo test --no-fail-fast` green after each leaf's merge, conflicts included
+
+## Gotchas
+**FILE OWNERSHIP IS EXCLUSIVE.** Each leaf owns the files listed in its own Deliverables and must not edit a sibling's files, even to fix an obvious adjacent bug — report it instead. The partition is by file precisely because `llm/begin_cycle.rs` alone holds a Refused, a NotFound, a `parse_status` and an InvalidArgument site; partitioning by error category would put three leaves in one file.
+**THE BRANCH-GUARD ADOPTION IS DISTRIBUTED.** The 9 guard sites live across `pi_lifecycle_errors` (pause/resume/close/reopen/init/priority), `pi_read_errors` (repair), `shared_read_errors` (inbox) and `topic_match_ambiguous_unification` (answer). No single leaf can confirm all 9 adopted it — that is a coordinator integration check, not a leaf gate.
+**`pi/ack.rs:138` MUST KEEP ITS `if let Ok(repo)` FORM.** Its opening is deliberately opportunistic because synthetic-topic tests use a non-git tempdir; the doc comment says so. Unifying it with the strict 9 would break `cmd_ack` tests and silently disable the gate's error path.
+**TWO BORDERLINE SITES ARE ALREADY SETTLED — do not re-litigate.** `llm/diff.rs:171` and `llm/finish_cycle.rs:232` are both `NotFound`, because `docs/cli.md` documents `diff` as "topic not found, or cycle range names a snapshot that does not exist" and `finish-cycle` as "topic / cycle not found".
+
+## Status
+```mermaid
+graph TD
+    begin_and_abort_cycle_errors[Begin And Abort Cycle Errors]:::planned
+    finish_cycle_errors[Finish Cycle Errors]:::planned
+    diff_and_snapshot_errors[Diff And Snapshot Errors]:::planned
+    pi_lifecycle_errors[PI Lifecycle Errors]:::planned
+    pi_read_errors[PI Read Errors]:::planned
+    shared_read_errors[Shared Read Errors]:::planned
+    topic_match_ambiguous_unification[Topic Match Ambiguous Unification]:::planned
+    docs_and_verification[Docs And Verification]:::planned
+    classDef done       fill:#166534,color:#bbf7d0
+    classDef inprogress fill:#854d0e,color:#fef08a
+    classDef planned    fill:#374151,color:#e5e7eb
+    classDef amendment  fill:#1e3a5f,color:#bfdbfe
+    classDef blocked    fill:#7f1d1d,color:#fecaca
+```
+
+## Nodes
+| Node | Type | Status |
+|:-----|:-----|:-------|
+| `begin_and_abort_cycle_errors.md` | 📄 Leaf Task | ⬜ Planned |
+| `finish_cycle_errors.md` | 📄 Leaf Task | ⬜ Planned |
+| `diff_and_snapshot_errors.md` | 📄 Leaf Task | ⬜ Planned |
+| `pi_lifecycle_errors.md` | 📄 Leaf Task | ⬜ Planned |
+| `pi_read_errors.md` | 📄 Leaf Task | ⬜ Planned |
+| `shared_read_errors.md` | 📄 Leaf Task | ⬜ Planned |
+| `topic_match_ambiguous_unification.md` | 📄 Leaf Task | ⬜ Planned |
+| `docs_and_verification/` | 📁 Directory | ⬜ Planned |
+
+## Amendment Log
+| ID | Date | Source | Nodes Added | Rationale |
+|:---|:-----|:-------|:------------|:----------|
+
+## Progress
+| Node | Branch | Commits | Notes |
+|:-----|:-------|:--------|:------|

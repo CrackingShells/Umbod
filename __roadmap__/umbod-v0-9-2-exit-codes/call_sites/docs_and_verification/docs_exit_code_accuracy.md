@@ -1,0 +1,103 @@
+# Docs Exit Code Accuracy
+
+**Goal**: Correct all 13 `docs/cli.md` claims that do not match behavior, and document the new `E_SCHEMA` codes the exhaustive `StatusError` mapping makes reachable.
+**Pre-conditions**:
+- [ ] All seven `call_sites/` leaves merged, so the documented behaviour is final
+- [ ] The set of commands whose malformed-file path now returns `E_SCHEMA` is confirmed by running the binary, not predicted
+- [ ] `cargo run --example regen_docs -- --check` passes on the integration branch before any prose edit
+**Success Gates**:
+- ⬜ None of the 13 R03 claims remains; no claim describes a removed feature, a by-design no-op, or an impossible race
+- ⬜ Every command whose malformed-file read now returns `E_SCHEMA` documents `2 (E_SCHEMA)`
+- ⬜ `cargo run --example regen_docs -- --check` passes against a freshly built release binary
+- ⬜ The three round-04 reports are no longer `status: open` and `__reports__/umbod-cli/README.md` records the resolution
+- ⬜ Every exit-code claim left in `docs/cli.md` is either backed by a test or was verified live
+**References**: [R03 docs accuracy notice](../../../../__reports__/umbod-cli/04-docs_exit_code_accuracy_notice_v0.md) — the 13 claims grouped by why each is wrong
+
+## Step 1: Delete the four phantom-feature claims
+**Goal**: Stop documenting features that were removed or never built.
+**Implementation Logic**:
+Remove: `init`'s "or slug is reserved" from its `7 (E_REFUSED)` bullet (no reserved-slug logic exists
+anywhere); `begin-cycle`'s hard-question hard-block; `begin-cycle`'s topic-state-eligibility gate (only
+the `PiReviewed → Active` consume step exists); and `finish-cycle`'s `5 (E_CONCURRENT)` drift-detection
+bullet.
+These are corrected as prose, NOT built. Building any would be a `feat` commit, which git-cliff bumps to
+minor and breaks the v0.9.2 target. `finish-cycle`'s drift detection was additionally removed on purpose
+— that module's own doc comment says so — and rebuilding it would reverse a past decision.
+Before deleting each one, confirm the feature really is absent by reading the named module. A claim that
+turns out to be implemented is a spec defect: report it instead of deleting the documentation for
+working behaviour.
+`finish-cycle`'s `E_CONCURRENT` bullet is the largest edit; check whether removing it leaves any other
+part of that section referring to drift detection.
+**Deliverables**: `skills/umbod/scripts/umbod/docs/cli.md` — reserved-slug clause, both begin-cycle claims and the finish-cycle `E_CONCURRENT` bullet removed
+**Consistency Checks**: `cargo run --example regen_docs -- --check` (expected: PASS)
+**Commit**: `docs(cli): remove exit-code claims for removed and never-built features`
+
+## Step 2: Correct the no-op, clap-level and impossible-race claims
+**Goal**: Make the remaining nine claims describe what the binary actually does.
+**Implementation Logic**:
+Five by-design no-ops documented as refusals: `validate --fix` without `--confirm` exits 0 (dry-run
+print), not `E_REFUSED`; `repair`'s "nothing to repair" and "violation outside repair scope" both exit 0;
+`abort-cycle`'s "no unsealed cycle" exits 0, not `E_NOTFOUND`; `search-reports --topic <nonexistent>`
+exits 0 with "no matches", not `E_NOTFOUND`.
+Two clap-level: `priority`'s invalid `<LEVEL>` and `finish-cycle`'s invalid `--outcome` both short-circuit
+as clap usage errors with exit 2 before reaching `UmbodError`. Document exit 2 as a clap usage error —
+and note it is NOT `E_SCHEMA`, which also uses 2. That collision is worth a word in the Exit codes
+section so a reader is not misled.
+Two impossible races: `inbox`'s and `inbox-ack`'s `E_CONFLICT` claims. `inbox` takes a BLOCKING file
+lock, so a racing writer waits rather than being rejected; `inbox-ack`'s `--items` are content-hash ids
+with no mechanism to tell "never existed" from "changed since". Remove both.
+Verify each of the nine live before editing. R03 was written 2026-08-26 and the call-site leaves have
+since changed behaviour — a claim that was wrong then may be right now.
+**Deliverables**: `skills/umbod/scripts/umbod/docs/cli.md` — the five no-op claims corrected to exit 0, the two clap cases documented as usage errors with the 2/E_SCHEMA collision noted, both `E_CONFLICT` claims removed
+**Consistency Checks**: `cargo run --example regen_docs -- --check` (expected: PASS)
+**Commit**: `docs(cli): correct no-op, clap-level and impossible-race exit-code claims`
+
+## Step 3: Document the new `E_SCHEMA` codes
+**Goal**: Close the ownership gap the exhaustive `StatusError` mapping opened.
+**Implementation Logic**:
+The exhaustive `From<StatusError>` makes a malformed `STATUS.md` return `E_SCHEMA`/2 where it previously
+returned `E_INTERNAL`/15. Every command that reads `STATUS.md` on a user-facing path now has a reachable
+exit 2 that no section documents.
+Determine the affected set BY RUNNING THE BINARY against a fixture with corrupt frontmatter — do not
+infer it from the call-site inventory. Candidates include `pause`, `resume`, `close`, `reopen`, `ack`,
+`priority`, `begin-cycle`, `finish-cycle`, `show` and `status`, but the actual set is whatever the binary
+demonstrates.
+Add a `2 (E_SCHEMA): STATUS.md frontmatter failed schema validation` bullet to each affected command.
+This is the one step that ADDS claims rather than removing them, so it is the one most likely to
+over-reach: a command that never reads `STATUS.md` on a user path must not gain the bullet.
+**Deliverables**: `skills/umbod/scripts/umbod/docs/cli.md` — an `E_SCHEMA` bullet on each command demonstrated to return it
+**Consistency Checks**: `cargo run --example regen_docs -- --check` (expected: PASS)
+**Commit**: `docs(cli): document the E_SCHEMA code for malformed STATUS frontmatter`
+
+## Step 4: Close out the round-04 reports
+**Goal**: Leave no report claiming an open finding that this campaign resolved.
+**Implementation Logic**:
+Update the frontmatter `status: open` in all three round-04 reports to reflect resolution, and rewrite
+`__reports__/umbod-cli/README.md`'s Round 04 bullets and Status section to record what shipped in
+v0.9.2, following the phrasing pattern the Round 02 and Round 03 entries already use.
+Record the three corrected premises explicitly — the `find_topic` 9-vs-8 miscount, the `TopicsError`
+scope, and the false `paths.rs` precedent — so a future reader knows the reports contained errors and
+what they were. A resolution note that hides the corrections leaves the same trap for the next campaign.
+Do NOT rewrite the reports' body findings. They are a dated record; the status and the README index are
+what change.
+COMMIT-TYPE NOTE: this project's vocabulary uses `report(<topic>)` for report-document commits (see
+`cliff.toml`, where `report` is a recognised non-bumping type), but the managing-roadmaps leaf grammar
+only admits the conventional-commit types, so the Commit field below reads `docs`. Use
+`report(umbod-cli): close round 04 — exit-code campaign resolved in v0.9.2` for the ACTUAL commit. Both
+types are non-bumping, so the v0.9.2 target is unaffected either way.
+**Deliverables**: `__reports__/umbod-cli/04-*.md` — frontmatter status updated; `__reports__/umbod-cli/README.md` — Round 04 bullets and Status section recording the resolution and the three corrected premises
+**Consistency Checks**: `bash /Users/hacker/.claude/skills/managing-roadmaps/scripts/dirtree-rdm.sh validate __roadmap__/umbod-v0-9-2-exit-codes/` (expected: PASS)
+**Commit**: `docs(umbod-cli): close round 04 — exit-code campaign resolved in v0.9.2`
+
+## Step 5: Prove every remaining claim is backed
+**Goal**: Make "the doc is a truthful contract" a checked fact rather than an assertion.
+**Implementation Logic**:
+Walk every `**Exit codes**:` bullet left in `docs/cli.md` and classify each as backed by a named test, or
+verified live in this step. Anything neither is a residual gap — either back it or delete it.
+This is the campaign's central claim, so the check must be an enumeration and not a spot-check. Record
+the count of claims and how each is backed in the Progress note.
+Then rebuild release and run `regen_docs --check` one final time, since the earlier steps changed prose
+that sits adjacent to generated example blocks.
+**Deliverables**: none (verification only); Progress note enumerating every exit-code claim with its backing test or live verification
+**Consistency Checks**: `cargo run --example regen_docs -- --check` (expected: PASS)
+**Commit**: `docs(cli): verify every remaining exit-code claim is test-backed or live-verified`
