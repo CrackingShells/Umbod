@@ -69,7 +69,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, Context as _, Result};
+use anyhow::{Context as _, Result};
 use git2::{Repository, Status};
 use serde_json::{json, Value};
 
@@ -80,6 +80,7 @@ use crate::state::{
 };
 use crate::cli::OutputMode;
 use crate::ux::color::ColorConfig;
+use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
 
 /// Short label for each of the four PI-mailbox files. The `(stem,
@@ -138,7 +139,12 @@ pub fn run_ack_as(topic: &str, project_root: &Path, author: Option<&AuthorOverri
     crate::git_ops::try_assert_working_branch(project_root)?;
     let topic_root = project_root.join("__threads__").join(topic);
     let status_path = topic_root.join("STATUS.md");
+    // INTERLEAVE: `.map_err(UmbodError::from)` runs before the existing
+    // `.with_context(...)` so the slug context is preserved without a
+    // second "topic" mention beyond what this pre-existing context
+    // already carries (see the campaign Gotchas).
     let (status, body) = parse_status(&status_path)
+        .map_err(UmbodError::from)
         .with_context(|| format!("failed to read STATUS for topic `{topic}`"))?;
 
     match status.state {
@@ -148,18 +154,20 @@ pub fn run_ack_as(topic: &str, project_root: &Path, author: Option<&AuthorOverri
         // resume this" or "noted, keep paused"?). Force the PI to
         // disambiguate via `umbod resume` / `umbod reopen`.
         TopicState::Closed => {
-            return Err(anyhow!(
+            return Err(UmbodError::Refused(format!(
                 "refusing to ack topic `{topic}`: state is `closed`. \
                  Run `umbod reopen {topic} --confirm` first if you want \
                  to reactivate it."
-            ));
+            ))
+            .into());
         }
         TopicState::Paused => {
-            return Err(anyhow!(
+            return Err(UmbodError::Refused(format!(
                 "refusing to ack topic `{topic}`: state is `paused`. \
                  Run `umbod resume {topic}` first if you want to \
                  reactivate it."
-            ));
+            ))
+            .into());
         }
         // EXPLICIT: every other state accepts the ack as a commit of
         // pending PI edits. Only `needs-pi-review` carries an FSM
@@ -179,8 +187,18 @@ pub fn run_ack_as(topic: &str, project_root: &Path, author: Option<&AuthorOverri
     // it at begin-cycle) and resets the stall counter — ack is a
     // resolution signal, so the deferred-decision brake starts fresh.
     let new_state = if status.state == TopicState::NeedsPiReview {
+        // EXPLICIT: unreachable in practice — the FSM's only edge
+        // labelled `PiAck` is `(NeedsPiReview, PiAck) => PiReviewed`
+        // (see `src/state.rs`'s `can_transition`), and this branch only
+        // calls `can_transition` when `status.state ==
+        // TopicState::NeedsPiReview`. Kept typed (rather than deleted)
+        // per the leaf spec's enumeration of ack.rs's three refusals, and
+        // as a defensive guard should a future FSM edit narrow that edge.
         let to = can_transition(status.state, Trigger::PiAck).map_err(|e| {
-            anyhow!("refusing to ack topic `{topic}` (state {}): {e}", status.state)
+            UmbodError::Refused(format!(
+                "refusing to ack topic `{topic}` (state {}): {e}",
+                status.state
+            ))
         })?;
         let mut next = status;
         next.state = to;

@@ -58,6 +58,7 @@ use regex::Regex;
 
 use crate::questions::format_q_id;
 use crate::topics::Topic;
+use crate::ux::error::UmbodError;
 
 /// Topic-slug regex applied by [`validate_slug`].
 ///
@@ -73,16 +74,20 @@ pub(crate) const SLUG_PATTERN: &str = r"^[a-z][a-z0-9_-]*$";
 ///
 /// # Errors
 ///
-/// Returns [`anyhow::Error`] when `slug` does not match
-/// `^[a-z][a-z0-9_-]*$`.
+/// Returns [`UmbodError::InvalidArgument`] (`E_ARGUMENT`, exit 8) when
+/// `slug` does not match `^[a-z][a-z0-9_-]*$`. The message text is
+/// unchanged from the previous bare `anyhow!` — only the type changed —
+/// since it is asserted verbatim in `src/config.rs`'s tests and appears
+/// in `docs/cli.md` example captures.
 pub(crate) fn validate_slug(slug: &str) -> anyhow::Result<()> {
     let re = Regex::new(SLUG_PATTERN)
         .expect("SLUG_PATTERN is a compile-time constant; regex compile cannot fail");
     if !re.is_match(slug) {
-        return Err(anyhow::anyhow!(
+        return Err(UmbodError::InvalidArgument(format!(
             "invalid topic slug `{slug}`: must match {SLUG_PATTERN} \
              (lowercase letter, then letters / digits / `_` / `-`)"
-        ));
+        ))
+        .into());
     }
     Ok(())
 }

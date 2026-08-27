@@ -17,7 +17,7 @@
 
 use std::path::Path;
 
-use anyhow::{anyhow, Context as _, Result};
+use anyhow::{Context as _, Result};
 
 use crate::cli::{OutputMode, PriorityLevel};
 use crate::commits::CommitType;
@@ -25,6 +25,7 @@ use crate::git_ops::{commit_single_file_change, open_repo_on_working_branch};
 use crate::identity::AuthorOverride;
 use crate::state::{parse_status, write_status, Priority, TopicState};
 use crate::ux::color::ColorConfig;
+use crate::ux::error::UmbodError;
 use crate::ux::json::{from_to_value, render_summary, SummaryArgs};
 use crate::ux::render::doc::Field;
 
@@ -73,13 +74,20 @@ pub fn run_priority_as(
     open_repo_on_working_branch(worktree_root)?;
     let topic_root = worktree_root.join("__threads__").join(topic);
     let status_path = topic_root.join("STATUS.md");
+    // INTERLEAVE: `.map_err(UmbodError::from)` runs before the existing
+    // `.with_context(...)` so the slug context is preserved without a
+    // second "topic" mention (see the campaign Gotchas on the
+    // NotFound-message regression pattern established in
+    // `state_change.rs`).
     let (mut status, body) = parse_status(&status_path)
+        .map_err(UmbodError::from)
         .with_context(|| format!("failed to read STATUS for topic `{topic}`"))?;
 
     if status.state == TopicState::Closed {
-        return Err(anyhow!(
+        return Err(UmbodError::Refused(format!(
             "refusing to set priority on closed topic `{topic}`; reopen first with `umbod reopen --confirm`"
-        ));
+        ))
+        .into());
     }
 
     let new = priority_from_cli(level);
