@@ -261,9 +261,8 @@ directly and use whatever Conventional Commits type fits the change
 > `finish-cycle` / `begin-cycle` failures. The implementation
 > consolidated those into the categorical taxonomy above:
 > `umbod next` returning no eligible topic exits 0 with an explicit
-> `no_eligible_topic` payload (it is not a failure); `finish-cycle`
-> drift fires `E_CONCURRENT` (5); `begin-cycle` orphan-without-resume
-> fires `E_REFUSED` (7). Branch on the stable code, not the exact
+> `no_eligible_topic` payload (it is not a failure); `begin-cycle`
+> orphan-without-resume fires `E_REFUSED` (7). Branch on the stable code, not the exact
 > integer, to insulate against future re-numbering inside the reserved
 > band.
 
@@ -311,7 +310,7 @@ a flag on the current `umbod init` command line.)
 **Exit codes**:
 - 0: topic created.
 - 4 (`E_NOTFOUND`): repo root not located.
-- 7 (`E_REFUSED`): slug already exists, or slug is reserved.
+- 7 (`E_REFUSED`): slug already exists.
 - 8 (`E_ARGUMENT`): slug failed the kebab-case regex.
 
 **Examples**:
@@ -1455,11 +1454,10 @@ happens here, at cycle-open time, once a topic is actually committed to.
   on stderr names the offending paths; resolve manually on `topic/<slug>`
   then re-run `umbod begin-cycle`.
 - 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): hard-block fired (open Q exists); or the tracked
-  working tree is dirty (commit or stash changes, then re-run) and the
-  auto-checkout of `topic/<slug>` could not proceed; or orphan cycle
-  detected without `--resume`/`--abort-prior`; or topic state is
-  ineligible.
+- 7 (`E_REFUSED`): the tracked working tree is dirty (commit or stash
+  changes, then re-run) and the auto-checkout of `topic/<slug>` could not
+  proceed; or an orphan cycle was detected without
+  `--resume`/`--abort-prior`.
 
 **Examples**:
 
@@ -1564,10 +1562,6 @@ retry. The cycle tag pointer is never re-stamped.
   merge — re-run safety skips the L3 gate / close commit / tag steps when
   both the close commit AND tag for cycle-NNN are already present.
 - 4 (`E_NOTFOUND`): topic / cycle not found.
-- 5 (`E_CONCURRENT`): drift detected — a PI file's content hash changed
-  versus the `begin-cycle` snapshot. The LLM should re-read the PI
-  channel (`umbod diff`) and either fold the change in or exit with a
-  remediation note.
 - 7 (`E_REFUSED`): outcome inconsistent with state (e.g.
   `--outcome escalated` without `--escalation-reason`; pre-commit hook
   refused), OR the L3 honesty-contract gate refused on untraced
