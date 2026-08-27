@@ -32,6 +32,7 @@ Convert every enumerated untyped error site to its documented `UmbodError` varia
 **DISPATCHED IN THREE WAVES, THOUGH THE GRAPH IS STILL PARALLEL.** These seven leaves are siblings and have no dependency on each other; the waves are purely a coordinator scheduling decision (rate-limit management, and reviewing the slug mandate's first application before six leaves copy it). Do not read the waves as roadmap structure. Wave A: `pi_lifecycle_errors`, `begin_and_abort_cycle_errors`. Wave B: `finish_cycle_errors`, `shared_read_errors`, `diff_and_snapshot_errors`. Wave C: `pi_read_errors`, `topic_match_ambiguous_unification`.
 **ONE GENUINE CROSS-LEAF FILE OVERLAP, resolved by wave order.** `pi_lifecycle_errors` and `diff_and_snapshot_errors` BOTH touch `src/git_ops.rs` — the former only inside the `#[cfg(test)] mod tests` block (the two test gaps inherited from level 0), the latter only in the snapshot-ref functions near lines 528 and 670. They are in different waves precisely so the second rebases over the first rather than conflicting. Each must confine its edits to its own region of that file; if you find yourself editing the other's region, stop and report it.
 **WAVE A ESTABLISHES THE SLUG PATTERN.** `state_change.rs` is the single site in the whole campaign where the exhaustive `From<StatusError>` genuinely regresses a message (it builds the slug inside the `UmbodError` body, which a generic `From` cannot reproduce). Wave A's handling of it is reviewed before waves B and C apply the same mandate, so get it right and describe what you did precisely in your report.
+**WAVE A'S RENDERED MESSAGE, for waves B and C to match.** `begin_cycle.rs`'s slug site renders as ``failed to parse STATUS.md for topic `alpha`: topic not found: no STATUS.md at `<path>` `` — slug appears exactly once, no stutter, so the interleave pattern works. One wart worth knowing rather than churning over: the surviving context says "failed to parse" while the root cause is now "not found", which is mildly inaccurate for a missing file. The same pairing will appear at `priority.rs`, `ack.rs` and both `finish_cycle.rs` sites, since all four carry similar "failed to read/parse STATUS" context. Do NOT rewrite that context just for tidiness — the message is informative and names the slug, and churning it would make the five sites diverge from each other. Only reword if you are touching the line anyway.
 **FILE OWNERSHIP IS EXCLUSIVE.** Each leaf owns the files listed in its own Deliverables and must not edit a sibling's files, even to fix an obvious adjacent bug — report it instead. The partition is by file precisely because `llm/begin_cycle.rs` alone holds a Refused, a NotFound, a `parse_status` and an InvalidArgument site; partitioning by error category would put three leaves in one file.
 **THE BRANCH-GUARD ADOPTION IS DISTRIBUTED.** The 9 guard sites live across `pi_lifecycle_errors` (pause/resume/close/reopen/init/priority), `pi_read_errors` (repair), `shared_read_errors` (inbox) and `topic_match_ambiguous_unification` (answer). No single leaf can confirm all 9 adopted it — that is a coordinator integration check, not a leaf gate.
 **`pi/ack.rs:138` MUST KEEP ITS `if let Ok(repo)` FORM.** Its opening is deliberately opportunistic because synthetic-topic tests use a non-git tempdir; the doc comment says so. Unifying it with the strict 9 would break `cmd_ack` tests and silently disable the gate's error path.
@@ -40,10 +41,10 @@ Convert every enumerated untyped error site to its documented `UmbodError` varia
 ## Status
 ```mermaid
 graph TD
-    begin_and_abort_cycle_errors[Begin And Abort Cycle Errors]:::planned
+    begin_and_abort_cycle_errors[Begin And Abort Cycle Errors]:::inprogress
     finish_cycle_errors[Finish Cycle Errors]:::planned
     diff_and_snapshot_errors[Diff And Snapshot Errors]:::planned
-    pi_lifecycle_errors[PI Lifecycle Errors]:::planned
+    pi_lifecycle_errors[PI Lifecycle Errors]:::inprogress
     pi_read_errors[PI Read Errors]:::planned
     shared_read_errors[Shared Read Errors]:::planned
     topic_match_ambiguous_unification[Topic Match Ambiguous Unification]:::planned
@@ -58,10 +59,10 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `begin_and_abort_cycle_errors.md` | 📄 Leaf Task | ⬜ Planned |
+| `begin_and_abort_cycle_errors.md` | 📄 Leaf Task | 🔄 In Progress |
 | `finish_cycle_errors.md` | 📄 Leaf Task | ⬜ Planned |
 | `diff_and_snapshot_errors.md` | 📄 Leaf Task | ⬜ Planned |
-| `pi_lifecycle_errors.md` | 📄 Leaf Task | ⬜ Planned |
+| `pi_lifecycle_errors.md` | 📄 Leaf Task | 🔄 In Progress |
 | `pi_read_errors.md` | 📄 Leaf Task | ⬜ Planned |
 | `shared_read_errors.md` | 📄 Leaf Task | ⬜ Planned |
 | `topic_match_ambiguous_unification.md` | 📄 Leaf Task | ⬜ Planned |

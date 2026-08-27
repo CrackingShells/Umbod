@@ -59,7 +59,7 @@ graph TD
     shared_topic_resolution[Shared Topic Resolution]:::done
     git_ops_shared_helpers[Git Ops Shared Helpers]:::done
     test_exit_code_helpers[Test Exit Code Helpers]:::done
-    call_sites[Call Sites]:::planned
+    call_sites[Call Sites]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -74,7 +74,7 @@ graph TD
 | `shared_topic_resolution.md` | 📄 Leaf Task | ✅ Done |
 | `git_ops_shared_helpers.md` | 📄 Leaf Task | ✅ Done |
 | `test_exit_code_helpers.md` | 📄 Leaf Task | ✅ Done |
-| `call_sites/` | 📁 Directory | ⬜ Planned |
+| `call_sites/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

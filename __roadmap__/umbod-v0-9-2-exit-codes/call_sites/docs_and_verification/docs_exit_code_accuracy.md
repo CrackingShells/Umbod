@@ -65,6 +65,16 @@ demonstrates.
 Add a `2 (E_SCHEMA): STATUS.md frontmatter failed schema validation` bullet to each affected command.
 This is the one step that ADDS claims rather than removing them, so it is the one most likely to
 over-reach: a command that never reads `STATUS.md` on a user path must not gain the bullet.
+TWO MORE, found by the begin_and_abort implementer — do not rediscover them either:
+(c) `begin-cycle` has NO reachable state-based refusal on the pi-reviewed consume path. Verified: the FSM
+table at `src/state.rs:167` defines `(PiReviewed, CycleStarted) => Active` unconditionally, and the call
+site only runs when the state is already `PiReviewed`, so `can_transition` can never return `Err` there.
+The branch is kept and typed as `Refused` because the `Result` must be handled, but it cannot fire. This
+REINFORCES R03's finding that `begin-cycle`'s topic-state-eligibility gate does not exist — do not
+document any state-based `E_REFUSED` for `begin-cycle` on this path.
+(d) `begin_cycle.rs`'s `write_status` call now maps `StatusError` to `E_SCHEMA`/`E_IO` instead of
+`E_INTERNAL` (an out-of-inventory fix). Check whether `begin-cycle`'s table needs those codes; note this
+particular change is NOT covered by a dedicated test, so verify the behaviour live before documenting it.
 TWO FURTHER GAPS, both found by the error-taxonomy verifier — do not rediscover them:
 (a) `TopicsError::ThreadsRootMissing` now maps to `NotFound`/exit 4, but `umbod status`'s exit-code table
 lists only 0 and 6. Add the `4 (E_NOTFOUND)` claim for a missing `__threads__/` root, and check every
