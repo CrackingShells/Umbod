@@ -80,7 +80,7 @@ use std::fs;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::Path;
 
-use anyhow::{anyhow, Context as _, Result};
+use anyhow::{Context as _, Result};
 use git2::Repository;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
@@ -91,6 +91,7 @@ use crate::cycles::{cycle_dir_path, latest_cycle, next_cycle_number};
 use crate::identity::AuthorOverride;
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
+use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
 
 /// JSON output schema for `umbod inbox-ack`.
@@ -179,13 +180,8 @@ pub fn run_inbox_ack_as(
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let topics = enumerate_topics(project_root).with_context(|| {
-        format!(
-            "failed to enumerate topics under `{}`",
-            project_root.display()
-        )
-    })?;
-    let resolved = find_topic(&topics, topic)?;
+    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
+    let resolved = crate::commands::shared::find_topic(&topics, topic)?;
 
     // Resolve the archive cycle dir BEFORE acquiring the flock so we
     // do not hold the lock across cycles dir creation. The cycle
@@ -410,16 +406,6 @@ pub fn split_entries(inbox: &str) -> Vec<String> {
     out
 }
 
-/// Find the [`Topic`] matching `slug`.
-fn find_topic<'a>(topics: &'a [Topic], slug: &str) -> Result<&'a Topic> {
-    // BORROW: returns a shared reference into the caller's Vec; no
-    // ownership transfer.
-    topics
-        .iter()
-        .find(|t| t.slug == slug)
-        .ok_or_else(|| anyhow!("topic `{slug}` not found under __threads__/"))
-}
-
 /// Resolve the cycle dir that should host `INBOX-consumed.md` for
 /// this ack call.
 ///
@@ -510,12 +496,13 @@ fn ack_under_lock(topic: &Topic, items: &[String], archive_path: &Path) -> Resul
         }
     }
     if !unmatched.is_empty() {
-        return Err(anyhow!(
+        return Err(UmbodError::NotFound(format!(
             "{count} INBOX item id(s) did not match any current entry: {ids}; \
              INBOX left untouched. Re-read INBOX to obtain fresh ids.",
             count = unmatched.len(),
             ids = unmatched.join(", "),
-        ));
+        ))
+        .into());
     }
 
     // Partition entries into kept / archived in original order.
@@ -605,9 +592,10 @@ fn commit_inbox_ack(
     // not via `repo.workdir()`, so this is purely a guard against a
     // bare repo invocation).
     if repo.workdir().is_none() {
-        return Err(anyhow!(
-            "repository has no workdir; cannot commit inbox-ack"
-        ));
+        return Err(UmbodError::Refused(
+            "repository has no workdir; cannot commit inbox-ack".to_owned(),
+        )
+        .into());
     }
 
     // Compute project-root-relative paths. `cycle_dir_path` returns an

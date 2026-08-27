@@ -92,6 +92,13 @@ fn run_to_string(root: &Path, args: &QuestionsReadArgs, mode: OutputMode) -> Str
     String::from_utf8(buf).expect("utf-8 output")
 }
 
+/// Same as [`run_to_string`] but expects failure and returns the error.
+fn run_expect_err(root: &Path, args: &QuestionsReadArgs, mode: OutputMode) -> anyhow::Error {
+    let color = ColorConfig::disabled();
+    let mut buf: Vec<u8> = Vec::new();
+    run_questions_to(root, args, mode, &color, &mut buf).expect_err("questions must fail")
+}
+
 const Q_OPEN_ALPHA: &str = "\
 # Questions
 
@@ -134,6 +141,55 @@ const Q_MIXED: &str = "\
 *dismissed: superseded by Q-010 \u{2014} PI, 2026-01-01*
 *answer:*
 ";
+
+// ===========================================================================
+// Exit-code contract: documented failures on the read path
+// ===========================================================================
+//
+// v0.9.2 shared_read_errors leaf. `build_digest_row`'s `parse_questions`
+// call used to discard the typed `QuestionsError` behind a bare
+// `.with_context(...)?`, so a malformed QUESTIONS.md fell through to
+// E_INTERNAL/15 instead of the E_SCHEMA/2 that `ask`/`answer` already
+// produce for the identical parse failure. The name of the first test
+// below is EXACT — it is the filter step 2's consistency check binds on.
+
+#[test]
+fn questions_malformed_is_schema_invalid() {
+    let dir = tempdir().unwrap();
+    // Section header present but no `*answer:*` line — `QuestionsError::MissingAnswer`,
+    // the same malformation `questions_parser_rejects_missing_answer_line`
+    // (tests/questions_parser.rs) exercises against the parser directly.
+    make_topic_with_questions(
+        dir.path(),
+        "broken",
+        TopicState::Active,
+        "## Q-001 a?\n*asked: cycle-001*\nbut no answer line\n",
+    );
+    let err = run_expect_err(dir.path(), &QuestionsReadArgs::default(), OutputMode::Human);
+    common::expect_schema_invalid(&err);
+}
+
+#[test]
+fn questions_digest_mode_enumerate_topics_missing_threads_dir_is_not_found() {
+    let dir = tempdir().unwrap();
+    // No `__threads__/` at all — bare invocation stays in digest mode.
+    let err = run_expect_err(dir.path(), &QuestionsReadArgs::default(), OutputMode::Human);
+    common::expect_not_found(&err);
+}
+
+#[test]
+fn questions_table_mode_enumerate_topics_missing_threads_dir_is_not_found() {
+    let dir = tempdir().unwrap();
+    // A `-t` pattern forces the flat-table dispatch branch, which
+    // enumerates topics at its own call site distinct from the digest
+    // branch's.
+    let args = QuestionsReadArgs {
+        topic_pattern: Some("anything".to_owned()),
+        ..QuestionsReadArgs::default()
+    };
+    let err = run_expect_err(dir.path(), &args, OutputMode::Human);
+    common::expect_not_found(&err);
+}
 
 // ===========================================================================
 // Default / digest

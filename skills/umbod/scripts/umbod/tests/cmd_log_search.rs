@@ -142,7 +142,52 @@ fn cmd_log_unknown_cycle_errors() {
         &mut buf,
     )
     .unwrap_err();
+    // v0.9.2 shared_read_errors leaf: cycle-not-found used to be a bare
+    // `anyhow!(...)`, falling through to E_INTERNAL/15 instead of the
+    // documented E_NOTFOUND/4.
+    common::expect_not_found(&err);
     assert!(err.to_string().contains("not found"));
+}
+
+/// v0.9.2 shared_read_errors leaf: `enumerate_topics` used to be
+/// discarded behind a bare `.with_context(...)?`, so a missing
+/// `__threads__/` fell through to E_INTERNAL/15 instead of E_NOTFOUND/4.
+#[test]
+fn cmd_log_enumerate_topics_missing_threads_dir_is_not_found() {
+    let dir = tempdir().unwrap();
+    // No `__threads__/` at all.
+    let mut buf: Vec<u8> = Vec::new();
+    let err = run_log_to(
+        dir.path(),
+        "ghost",
+        None,
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+        &mut buf,
+    )
+    .expect_err("missing __threads__ must error");
+    common::expect_not_found(&err);
+}
+
+/// v0.9.2 shared_read_errors leaf: the private topic lookup used a
+/// bare `anyhow!(...)` for an unknown slug, falling through to
+/// E_INTERNAL/15 instead of E_NOTFOUND/4.
+#[test]
+fn cmd_log_unknown_topic_is_not_found() {
+    let dir = tempdir().unwrap();
+    make_topic(dir.path(), "alpha", &common::default_status("alpha", TopicState::Active));
+    let mut buf: Vec<u8> = Vec::new();
+    let err = run_log_to(
+        dir.path(),
+        "ghost",
+        None,
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+        &mut buf,
+    )
+    .expect_err("unknown topic must error");
+    common::expect_not_found(&err);
+    assert!(err.to_string().contains("ghost"), "expected slug in error");
 }
 
 #[test]
