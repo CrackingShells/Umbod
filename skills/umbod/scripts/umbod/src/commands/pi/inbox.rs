@@ -40,15 +40,15 @@
 
 use std::path::Path;
 
-use anyhow::{anyhow, Context as _, Result};
+use anyhow::{Context as _, Result};
 use chrono::Utc;
-use git2::Repository;
 use serde_json::json;
 
 use crate::cli::OutputMode;
-use crate::git_ops::assert_head_on_working_branch;
-use crate::topics::{append_inbox, enumerate_topics, Topic};
+use crate::git_ops::open_repo_on_working_branch;
+use crate::topics::{append_inbox, enumerate_topics};
 use crate::ux::color::ColorConfig;
+use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
 
 /// Run the `umbod inbox <topic> --append <text> [--re-cycle N]`
@@ -57,7 +57,8 @@ use crate::ux::json::{render_summary, SummaryArgs};
 /// `worktree_root` is the per-topic worktree (`<project>/.umbod/
 /// worktrees/<topic>/`) — same convention as the other PI signaling
 /// handlers. The handler resolves the topic via [`enumerate_topics`]
-/// to obtain a [`Topic`] (and therefore the canonical INBOX path),
+/// and [`crate::commands::shared::find_topic`] to obtain a
+/// [`crate::topics::Topic`] (and therefore the canonical INBOX path),
 /// formats the entry as documented in the module header, and delegates
 /// the write to [`append_inbox`].
 ///
@@ -78,17 +79,10 @@ pub fn run_inbox_append(
 ) -> Result<()> {
     // Branch-alignment gate: PI signaling lands on `main`. Run before
     // any I/O so a misplaced invocation never partially mutates state.
-    let repo = Repository::open(worktree_root)
-        .with_context(|| format!("failed to open git repo at `{}`", worktree_root.display()))?;
-    assert_head_on_working_branch(&repo)?;
+    open_repo_on_working_branch(worktree_root)?;
 
-    let topics = enumerate_topics(worktree_root).with_context(|| {
-        format!(
-            "failed to enumerate topics under `{}`",
-            worktree_root.display()
-        )
-    })?;
-    let resolved = find_topic(&topics, topic)?;
+    let topics = enumerate_topics(worktree_root).map_err(UmbodError::from)?;
+    let resolved = crate::commands::shared::find_topic(&topics, topic)?;
 
     let entry = build_entry(text, re_cycle);
     append_inbox(resolved, &entry)
@@ -118,16 +112,6 @@ pub fn run_inbox_append(
         }),
     );
     Ok(())
-}
-
-/// Locate the [`Topic`] matching `slug` in the enumerated list.
-fn find_topic<'a>(topics: &'a [Topic], slug: &str) -> Result<&'a Topic> {
-    // BORROW: `topics` is borrowed from the caller; we return a
-    // borrowed reference so the caller keeps ownership of the Vec.
-    topics
-        .iter()
-        .find(|t| t.slug == slug)
-        .ok_or_else(|| anyhow!("topic `{slug}` not found under __threads__/"))
 }
 
 /// Build the INBOX entry block per the module-level format spec.

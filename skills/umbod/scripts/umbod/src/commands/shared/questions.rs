@@ -60,7 +60,7 @@
 
 use std::path::Path;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 
 use crate::commands::shared::map_questions_error;
 use crate::commands::shared::questions_view::{
@@ -73,6 +73,7 @@ use crate::questions::{parse_questions, Question, QuestionPriority, QuestionStat
 use crate::state::TopicState;
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
+use crate::ux::error::UmbodError;
 use crate::ux::render::human::HumanRenderer;
 use crate::ux::render::llm::LlmRenderer;
 
@@ -374,12 +375,7 @@ pub fn run_questions_to<W: std::io::Write>(
     let digest_mode = !args.any_filter() && !args.full;
 
     if digest_mode {
-        let topics = enumerate_topics(project_root).with_context(|| {
-            format!(
-                "failed to enumerate topics under `{}`",
-                project_root.display()
-            )
-        })?;
+        let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
         let mut digest_rows: Vec<DigestRowView> = Vec::with_capacity(topics.len());
         for topic in &topics {
             let row = build_digest_row(topic)?;
@@ -405,12 +401,7 @@ pub fn run_questions_to<W: std::io::Write>(
     }
 
     // Table / filtered mode.
-    let topics = enumerate_topics(project_root).with_context(|| {
-        format!(
-            "failed to enumerate topics under `{}`",
-            project_root.display()
-        )
-    })?;
+    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
 
     let mut rows: Vec<Row> = Vec::new();
     // Every id + status pair that survives the `-t/--topic` filter,

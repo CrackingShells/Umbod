@@ -16,13 +16,14 @@
 use std::fs;
 use std::path::Path;
 
-use anyhow::{anyhow, Context as _, Result};
+use anyhow::Result;
 use serde::Serialize;
 
 use crate::cli::OutputMode;
 use crate::cycles::{cycle_dir_path, validate_handoff, HandoffFrontmatter};
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
+use crate::ux::error::UmbodError;
 use crate::ux::render::doc::{Block, Document, Field};
 use crate::ux::render::human::HumanRenderer;
 use crate::ux::render::llm::LlmRenderer;
@@ -228,17 +229,8 @@ pub fn run_log_to<W: std::io::Write>(
     color: &ColorConfig,
     out: &mut W,
 ) -> Result<()> {
-    let topics = enumerate_topics(project_root)
-        .with_context(|| {
-            format!(
-                "failed to enumerate topics under `{}`",
-                project_root.display()
-            )
-        })?;
-    let topic = topics
-        .iter()
-        .find(|t| t.slug == topic_slug)
-        .ok_or_else(|| anyhow!("topic `{topic_slug}` not found under __threads__/"))?;
+    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
+    let topic = crate::commands::shared::find_topic(&topics, topic_slug)?;
 
     let view = match cycle {
         Some(n) => build_single_view(topic, n)?,
@@ -279,10 +271,11 @@ pub fn run_log_to<W: std::io::Write>(
 fn build_single_view(topic: &Topic, n: u32) -> Result<LogView> {
     let dir = cycle_dir_path(topic, n);
     if !dir.is_dir() {
-        return Err(anyhow!(
+        return Err(UmbodError::NotFound(format!(
             "cycle `cycle-{n:03}` not found for topic `{}`",
             topic.slug,
-        ));
+        ))
+        .into());
     }
     let handoff_path = dir.join("HANDOFF.md");
     let worklog_path = dir.join("WORKLOG.md");
