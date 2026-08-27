@@ -44,8 +44,15 @@ files here.
 fits, or leave the `if let Ok(repo)` in place. Its open is deliberately tolerant because synthetic-topic
 tests use a non-git tempdir — its own comment says so, and making it strict would break `cmd_ack` and
 silently disable the gate's error path. This is the single most likely way to break this leaf.
-`init.rs`'s preamble is split across a multi-line `.with_context` (near 137-144); confirm the wording
-the helper produces matches what any test or doc example expects before deleting the local version.
+`init.rs` DIVERGES, and the decision is already made — do not re-derive it. Its preamble uses
+`"failed to open project repository at \`{}\`"` while the other eight sites use
+`"failed to open git repo at \`{}\`"`. The level-0 implementer found this (the leaf spec had claimed all
+nine were byte-identical, which was wrong) and built the helper with the eight-site majority wording.
+The coordinator verified that NOTHING in `tests/` or `docs/` asserts either string, so: adopt the helper
+at `init.rs` and let its wording change to the majority form. Do not add a context-string parameter to
+the helper — that would reintroduce the per-caller variation the consolidation exists to remove.
+`init.rs` also calls `refuse_on_dirty_main(&repo)?` immediately after the guard. The helper returns the
+`Repository`, so keep that call — do not drop it when replacing the preamble.
 **Deliverables**: `src/commands/pi/{pause,resume,close,reopen,priority,init}.rs` — preambles replaced by `open_repo_on_working_branch`; `src/commands/pi/ack.rs` — opportunistic open preserved
 **Consistency Checks**: `cargo test --test cmd_pi_branch_alignment --test cmd_ack` (expected: PASS)
 **Commit**: `refactor(pi): adopt the shared repo-open and branch-guard helper`

@@ -49,10 +49,10 @@ Make every exit code `docs/cli.md` documents either actually fire or stop being 
 ## Status
 ```mermaid
 graph TD
-    error_taxonomy_conversions[Error Taxonomy Conversions]:::planned
-    shared_topic_resolution[Shared Topic Resolution]:::planned
-    git_ops_shared_helpers[Git Ops Shared Helpers]:::planned
-    test_exit_code_helpers[Test Exit Code Helpers]:::planned
+    error_taxonomy_conversions[Error Taxonomy Conversions]:::inprogress
+    shared_topic_resolution[Shared Topic Resolution]:::inprogress
+    git_ops_shared_helpers[Git Ops Shared Helpers]:::inprogress
+    test_exit_code_helpers[Test Exit Code Helpers]:::inprogress
     call_sites[Call Sites]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -64,10 +64,10 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `error_taxonomy_conversions.md` | 📄 Leaf Task | ⬜ Planned |
-| `shared_topic_resolution.md` | 📄 Leaf Task | ⬜ Planned |
-| `git_ops_shared_helpers.md` | 📄 Leaf Task | ⬜ Planned |
-| `test_exit_code_helpers.md` | 📄 Leaf Task | ⬜ Planned |
+| `error_taxonomy_conversions.md` | 📄 Leaf Task | 🔄 In Progress |
+| `shared_topic_resolution.md` | 📄 Leaf Task | 🔄 In Progress |
+| `git_ops_shared_helpers.md` | 📄 Leaf Task | 🔄 In Progress |
+| `test_exit_code_helpers.md` | 📄 Leaf Task | 🔄 In Progress |
 | `call_sites/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
