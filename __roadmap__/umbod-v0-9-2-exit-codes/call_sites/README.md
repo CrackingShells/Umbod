@@ -41,10 +41,10 @@ Convert every enumerated untyped error site to its documented `UmbodError` varia
 ## Status
 ```mermaid
 graph TD
-    begin_and_abort_cycle_errors[Begin And Abort Cycle Errors]:::inprogress
+    begin_and_abort_cycle_errors[Begin And Abort Cycle Errors]:::done
     finish_cycle_errors[Finish Cycle Errors]:::planned
     diff_and_snapshot_errors[Diff And Snapshot Errors]:::planned
-    pi_lifecycle_errors[PI Lifecycle Errors]:::inprogress
+    pi_lifecycle_errors[PI Lifecycle Errors]:::done
     pi_read_errors[PI Read Errors]:::planned
     shared_read_errors[Shared Read Errors]:::planned
     topic_match_ambiguous_unification[Topic Match Ambiguous Unification]:::planned
@@ -59,10 +59,10 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `begin_and_abort_cycle_errors.md` | 📄 Leaf Task | 🔄 In Progress |
+| `begin_and_abort_cycle_errors.md` | 📄 Leaf Task | ✅ Done |
 | `finish_cycle_errors.md` | 📄 Leaf Task | ⬜ Planned |
 | `diff_and_snapshot_errors.md` | 📄 Leaf Task | ⬜ Planned |
-| `pi_lifecycle_errors.md` | 📄 Leaf Task | 🔄 In Progress |
+| `pi_lifecycle_errors.md` | 📄 Leaf Task | ✅ Done |
 | `pi_read_errors.md` | 📄 Leaf Task | ⬜ Planned |
 | `shared_read_errors.md` | 📄 Leaf Task | ⬜ Planned |
 | `topic_match_ambiguous_unification.md` | 📄 Leaf Task | ⬜ Planned |
@@ -75,3 +75,5 @@ graph TD
 ## Progress
 | Node | Branch | Commits | Notes |
 |:-----|:-------|:--------|:------|
+| `pi_lifecycle_errors.md` | --- | 4 | wave A, branch claude/v092-pi-lifecycle. 6 of 9 strict guard sites adopted; ack tolerant. Both level-0 test gaps closed. Found ack.rs's FSM refusal is a 2nd unreachable site. git_ops edits confined to mod tests. |
+| `begin_and_abort_cycle_errors.md` | --- | 4 | wave A, branch claude/v092-begin-abort. Found begin_cycle's FSM refusal unreachable, and an out-of-inventory write_status site (fixed, not test-driven). |

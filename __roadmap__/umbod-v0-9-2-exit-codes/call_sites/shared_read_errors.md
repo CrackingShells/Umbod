@@ -26,7 +26,7 @@ R01 could not pin the `questions` finding and left it as a hand-off question. It
 a typed `QuestionsError`, while `ask.rs:306` and `answer.rs:200` route the identical error through
 `crate::commands::shared::map_questions_error`. So the answer to R01's question is: it is an oversight,
 not an intentional difference.
-**Deliverables**: `tests/cmd_questions.rs`, `tests/cmd_log_search.rs`, `tests/cmd_inbox_ack.rs`, `tests/cmd_inbox.rs` — `#[test]` per condition using the shared `common::expect_*` helpers
+**Deliverables**: `tests/cmd_questions.rs`, `tests/cmd_log_search.rs`, `tests/cmd_inbox_ack.rs`, `tests/cmd_inbox.rs` — `#[test]` per condition using the shared `common::expect_*` helpers. Name the malformed-QUESTIONS.md case EXACTLY `questions_malformed_is_schema_invalid`: step 2's consistency check filters on that name, because the whole `cmd_questions` binary cannot go green until step 3 also converts the `enumerate_topics` sites in the same file.
 **Consistency Checks**: `cargo test --test cmd_questions --test cmd_log_search --test cmd_inbox_ack` (expected: FAIL)
 **Commit**: `test(shared): assert documented exit codes on the shared read and signal paths`
 
@@ -44,7 +44,7 @@ cannot carry that context — a plain function is the correct tool here and both
 Check whether the other two `parse_questions` call sites in this file need the same treatment, and
 whether dropping `.with_context(...)` loses diagnostic detail the mapper does not supply.
 **Deliverables**: `src/commands/shared/questions.rs` — `build_digest_row` routing through `map_questions_error`
-**Consistency Checks**: `cargo test --test cmd_questions` (expected: PASS)
+**Consistency Checks**: `cargo test --test cmd_questions questions_malformed_is_schema_invalid` (expected: PASS)
 **Commit**: `fix(shared): map questions read failures through map_questions_error`
 
 ## Step 3: Adopt the seams and type the remaining sites
