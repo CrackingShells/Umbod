@@ -45,9 +45,9 @@ graph TD
     finish_cycle_errors[Finish Cycle Errors]:::done
     diff_and_snapshot_errors[Diff And Snapshot Errors]:::done
     pi_lifecycle_errors[PI Lifecycle Errors]:::done
-    pi_read_errors[PI Read Errors]:::inprogress
+    pi_read_errors[PI Read Errors]:::done
     shared_read_errors[Shared Read Errors]:::done
-    topic_match_ambiguous_unification[Topic Match Ambiguous Unification]:::inprogress
+    topic_match_ambiguous_unification[Topic Match Ambiguous Unification]:::done
     docs_and_verification[Docs And Verification]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -63,9 +63,9 @@ graph TD
 | `finish_cycle_errors.md` | 📄 Leaf Task | ✅ Done |
 | `diff_and_snapshot_errors.md` | 📄 Leaf Task | ✅ Done |
 | `pi_lifecycle_errors.md` | 📄 Leaf Task | ✅ Done |
-| `pi_read_errors.md` | 📄 Leaf Task | 🔄 In Progress |
+| `pi_read_errors.md` | 📄 Leaf Task | ✅ Done |
 | `shared_read_errors.md` | 📄 Leaf Task | ✅ Done |
-| `topic_match_ambiguous_unification.md` | 📄 Leaf Task | 🔄 In Progress |
+| `topic_match_ambiguous_unification.md` | 📄 Leaf Task | ✅ Done |
 | `docs_and_verification/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
@@ -80,3 +80,5 @@ graph TD
 | `finish_cycle_errors.md` | --- | 3 | wave B. Real deterministic flock test written rather than taking the offered unit-test out. Found the coordinator's slug premise false for both its sites (they named the path, not the slug) — coordinator reworded. Both parse_status sites appear unreachable: enumerate_topics parses the same path first. |
 | `shared_read_errors.md` | --- | 3 | wave B. Answered R01's open question: the umbod questions bug is an oversight, not divergence. Fixed BOTH parse_questions sites (leaf text said 'the other two'; there are 2 total). Guard adoption now 7/9. |
 | `diff_and_snapshot_errors.md` | --- | 3 | wave B. Added GitOpsError::RefNotFound, promoted only on ErrorCode::NotFound — verified against git2 0.18.3 source, not assumed. No exhaustive match over GitOpsError exists, so zero arms forced. All six git suites pass individually. |
+| `pi_read_errors.md` | --- | 3 | wave C. Closed the silent umbod status E_IO bug with a self-verifying chmod fixture that skips rather than false-passing. Applied the ValidateError non-transparent finding unprompted. Reported the show.rs QuestionsError gap instead of fixing it; coordinator handled it. |
+| `topic_match_ambiguous_unification.md` | --- | 3 | wave C, adversarially verified. Contract change is exactly exit 8->7 for ask -t ambiguous; message text proven BYTE-IDENTICAL, so no wording drift. Guard adoption completed at 9/9. Verifier corrected two premises in the coordinator's brief. |

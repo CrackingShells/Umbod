@@ -37,7 +37,7 @@ Make `docs/cli.md` a truthful contract again and prove the corrected exit codes 
 ```mermaid
 graph TD
     docs_exit_code_accuracy[Docs Exit Code Accuracy]:::planned
-    e2e_exit_code_boundary[E2E Exit Code Boundary]:::inprogress
+    e2e_exit_code_boundary[E2E Exit Code Boundary]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -49,7 +49,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `docs_exit_code_accuracy.md` | 📄 Leaf Task | ⬜ Planned |
-| `e2e_exit_code_boundary.md` | 📄 Leaf Task | 🔄 In Progress |
+| `e2e_exit_code_boundary.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
