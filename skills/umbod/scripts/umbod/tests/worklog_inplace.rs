@@ -14,6 +14,8 @@
 
 mod common;
 
+use common::expect_refused;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -26,7 +28,6 @@ use umbod::cycles::{cycle_dir_path, render_worklog_template};
 use umbod::git_ops::cycle_tag_name;
 use umbod::topics::enumerate_topics;
 use umbod::ux::color::ColorConfig;
-use umbod::ux::error::UmbodError;
 
 // --- fixtures (duplicated from tests/cmd_finish_cycle.rs) -------------------
 //
@@ -115,20 +116,6 @@ fn cycle_dir_for(project_root: &Path, slug: &str, cycle_n: u32) -> PathBuf {
         .find(|t| t.slug == slug)
         .unwrap_or_else(|| panic!("topic `{slug}` not found under __threads__/"));
     cycle_dir_path(&topic, cycle_n)
-}
-
-/// Downcast an `anyhow::Error` chain to `UmbodError::Refused`, panicking
-/// with the full error text if the chain doesn't carry one.
-fn expect_refused(err: &anyhow::Error) -> &UmbodError {
-    let refused = err
-        .chain()
-        .find_map(|e| e.downcast_ref::<UmbodError>())
-        .unwrap_or_else(|| panic!("expected UmbodError in chain, got: {err}"));
-    assert!(
-        matches!(refused, UmbodError::Refused(_)),
-        "expected UmbodError::Refused, got variant: {refused:?}"
-    );
-    refused
 }
 
 // =============================================================================

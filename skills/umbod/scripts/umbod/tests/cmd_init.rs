@@ -383,6 +383,7 @@ fn cmd_init_rejects_invalid_slug_uppercase() {
     let err = run_init("BadSlug", dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("invalid topic slug"), "unexpected msg: {msg}");
+    common::expect_invalid_argument(&err);
 }
 
 #[test]
@@ -391,6 +392,7 @@ fn cmd_init_rejects_invalid_slug_leading_digit() {
     let _repo = common::init_repo_with_main_commit(dir.path());
     let err = run_init("9topic", dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     assert!(err.to_string().contains("invalid topic slug"));
+    common::expect_invalid_argument(&err);
 }
 
 #[test]
@@ -399,6 +401,7 @@ fn cmd_init_rejects_invalid_slug_empty() {
     let _repo = common::init_repo_with_main_commit(dir.path());
     let err = run_init("", dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     assert!(err.to_string().contains("invalid topic slug"));
+    common::expect_invalid_argument(&err);
 }
 
 #[test]
@@ -407,6 +410,7 @@ fn cmd_init_rejects_invalid_slug_with_spaces() {
     let _repo = common::init_repo_with_main_commit(dir.path());
     let err = run_init("bad slug", dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     assert!(err.to_string().contains("invalid topic slug"));
+    common::expect_invalid_argument(&err);
 }
 
 #[test]
@@ -427,6 +431,7 @@ fn cmd_init_rejects_collision_with_existing_topic() {
         err.to_string().contains("already exists"),
         "unexpected msg: {err}"
     );
+    common::expect_refused(&err);
 }
 
 #[test]
@@ -443,6 +448,7 @@ fn cmd_init_rejects_dirty_main_working_tree() {
         s.contains("uncommitted") || s.contains("dirty") || s.contains("commit or stash"),
         "expected dirty-tree error, got: {s}"
     );
+    common::expect_refused(&err);
 }
 
 #[test]
@@ -459,6 +465,40 @@ fn cmd_init_rejects_existing_topic_branch() {
         err.to_string().contains("already exists"),
         "unexpected msg: {err}"
     );
+    common::expect_refused(&err);
+}
+
+/// `umbod init` must refuse (exit 7 / [`UmbodError::Refused`]) when a
+/// foreign `.git/hooks/pre-commit` exists without the `# umbod-managed`
+/// sentinel — this is Step 1's exit-code assertion for the hook-conflict
+/// refusal near `init.rs:171`; `precommit_conflict.rs` and
+/// `git_hooks.rs` already cover `install_precommit_hook`'s own
+/// `ConflictRequiresForce` outcome directly, but nothing previously
+/// drove that outcome through `run_init`'s error path end-to-end.
+#[test]
+fn cmd_init_rejects_hook_conflict_as_refused() {
+    if !common::git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let _repo = common::init_repo_with_main_commit(dir.path());
+
+    let hooks_dir = dir.path().join(".git").join("hooks");
+    fs::create_dir_all(&hooks_dir).unwrap();
+    fs::write(
+        hooks_dir.join("pre-commit"),
+        "#!/bin/sh\necho \"user hook\"\nexit 0\n",
+    )
+    .unwrap();
+
+    let err = run_init("topic-y", dir.path(), OutputMode::Human, &ColorConfig::disabled())
+        .expect_err("init must refuse when a foreign pre-commit hook is present");
+    assert!(
+        err.to_string().contains("pre-commit"),
+        "expected hook-conflict message, got: {err}"
+    );
+    common::expect_refused(&err);
 }
 
 #[test]

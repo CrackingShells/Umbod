@@ -45,15 +45,14 @@
 
 use std::path::Path;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use chrono::Utc;
-use git2::Repository;
 
 use crate::cli::OutputMode;
 use crate::commands::shared::{map_questions_error, mutation_summary_parts};
 use crate::cycles::latest_cycle;
-use crate::git_ops::assert_head_on_working_branch;
-use crate::matcher::{canonicalize_q_id, resolve_topic_pattern, TopicMatchError};
+use crate::git_ops::open_repo_on_working_branch;
+use crate::matcher::{canonicalize_q_id, resolve_topic_pattern};
 use crate::questions::{
     apply_mutation, AnswerMode, DismissActor, Mutation, MutationContext, MutationOutcome,
 };
@@ -146,17 +145,10 @@ pub fn run_answer_to<W: std::io::Write>(
 
     // Branch-alignment gate: PI mutations land on the working branch,
     // same precondition as `umbod inbox`/`umbod priority`.
-    let repo = Repository::open(project_root)
-        .with_context(|| format!("failed to open git repo at `{}`", project_root.display()))?;
-    assert_head_on_working_branch(&repo)?;
+    open_repo_on_working_branch(project_root)?;
 
-    let topics = enumerate_topics(project_root).with_context(|| {
-        format!(
-            "failed to enumerate topics under `{}`",
-            project_root.display()
-        )
-    })?;
-    let resolved = resolve_topic_pattern(&topics, topic_pattern).map_err(map_topic_match_error)?;
+    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
+    let resolved = resolve_topic_pattern(&topics, topic_pattern).map_err(UmbodError::from)?;
 
     let canonical = canonicalize_q_id(id);
 
@@ -217,17 +209,6 @@ const fn verb_for(replace: bool, add: bool, dismiss: bool, clear: bool) -> &'sta
         "append"
     } else {
         "answer"
-    }
-}
-
-/// Map a [`TopicMatchError`] to the matching [`UmbodError`] category:
-/// no match is a lookup failure, ambiguous is a policy refusal (the PI
-/// must disambiguate) — both messages already list every detail
-/// (candidates included) via `TopicMatchError`'s own `Display`.
-fn map_topic_match_error(err: TopicMatchError) -> UmbodError {
-    match err {
-        TopicMatchError::NoMatch(_) => UmbodError::NotFound(err.to_string()),
-        TopicMatchError::Ambiguous { .. } => UmbodError::Refused(err.to_string()),
     }
 }
 

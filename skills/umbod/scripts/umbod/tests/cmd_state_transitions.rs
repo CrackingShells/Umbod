@@ -9,6 +9,9 @@
 
 mod common;
 
+use common::{expect_not_found, expect_refused, expect_schema_invalid};
+
+use std::fs;
 use std::path::Path;
 
 use git2::Repository;
@@ -19,7 +22,6 @@ use umbod::commands::pi::reopen::run_reopen;
 use umbod::commands::pi::resume::run_resume;
 use umbod::state::{parse_status, TopicState};
 use umbod::ux::color::ColorConfig;
-use umbod::ux::error::UmbodError;
 
 const TOPIC: &str = "demo";
 const MISSING_TOPIC: &str = "nonexistent-topic";
@@ -29,38 +31,6 @@ fn read_state(worktree: &Path, slug: &str) -> TopicState {
     let status_path = worktree.join("__threads__").join(slug).join("STATUS.md");
     let (fm, _body) = parse_status(&status_path).expect("parse STATUS");
     fm.state
-}
-
-/// Downcast an `anyhow::Error` chain to `UmbodError::Refused`, asserting
-/// the exit code is `E_REFUSED` (7) and panicking with the full error
-/// text if the chain doesn't carry a `UmbodError` at all.
-fn expect_refused(err: &anyhow::Error) -> &UmbodError {
-    let refused = err
-        .chain()
-        .find_map(|e| e.downcast_ref::<UmbodError>())
-        .unwrap_or_else(|| panic!("expected UmbodError in chain, got: {err}"));
-    assert!(
-        matches!(refused, UmbodError::Refused(_)),
-        "expected UmbodError::Refused, got variant: {refused:?}"
-    );
-    assert_eq!(refused.exit_code(), 7);
-    refused
-}
-
-/// Downcast an `anyhow::Error` chain to `UmbodError::NotFound`, asserting
-/// the exit code is `E_NOTFOUND` (4) and panicking with the full error
-/// text if the chain doesn't carry a `UmbodError` at all.
-fn expect_not_found(err: &anyhow::Error) -> &UmbodError {
-    let not_found = err
-        .chain()
-        .find_map(|e| e.downcast_ref::<UmbodError>())
-        .unwrap_or_else(|| panic!("expected UmbodError in chain, got: {err}"));
-    assert!(
-        matches!(not_found, UmbodError::NotFound(_)),
-        "expected UmbodError::NotFound, got variant: {not_found:?}"
-    );
-    assert_eq!(not_found.exit_code(), 4);
-    not_found
 }
 
 // ---------------------------------------------------------------------------
@@ -103,6 +73,23 @@ fn cmd_state_transitions_pause_missing_topic_is_not_found() {
 
     let err = run_pause(MISSING_TOPIC, &wt, OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     expect_not_found(&err);
+}
+
+/// A malformed `STATUS.md` (no YAML frontmatter at all) must exit 2
+/// (`E_SCHEMA`), not the generic `E_INTERNAL` fallback. This is a NEW
+/// reachable code this leaf exposes: `f690266` deliberately mapped only
+/// `StatusError::Io` + `NotFound` for the hand-inlined match this leaf
+/// removes, leaving malformed frontmatter on exit 15 in every
+/// `state_change`-family command until the exhaustive `From<StatusError>`
+/// conversion lands.
+#[test]
+fn cmd_state_transitions_pause_malformed_status_is_schema_invalid() {
+    let Some((_dir, wt)) = common::arrange_topic(TOPIC) else { return };
+    let status_path = wt.join("__threads__").join(TOPIC).join("STATUS.md");
+    fs::write(&status_path, "not frontmatter at all\n").unwrap();
+
+    let err = run_pause(TOPIC, &wt, OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
+    expect_schema_invalid(&err);
 }
 
 // ---------------------------------------------------------------------------

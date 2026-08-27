@@ -135,6 +135,10 @@ fn cmd_inbox_ack_mismatch_refuses_and_leaves_inbox_untouched() {
     let bogus = "0".repeat(64);
     let err = run_inbox_ack(TOPIC, std::slice::from_ref(&bogus), dir.path(), OutputMode::Human, &ColorConfig::disabled())
         .expect_err("mismatched id must error");
+    // v0.9.2 shared_read_errors leaf: unmatched INBOX item ids used to
+    // be a bare `anyhow!(...)`, falling through to E_INTERNAL/15
+    // instead of the documented E_NOTFOUND/4.
+    common::expect_not_found(&err);
     // anyhow's Display shows only the top context; the structured
     // mismatch message lives in the source chain.
     let chain = format!("{err:#}");
@@ -278,8 +282,24 @@ fn cmd_inbox_ack_unknown_topic_errors() {
     let bogus = "0".repeat(64);
     let err = run_inbox_ack("ghost", &[bogus], dir.path(), OutputMode::Human, &ColorConfig::disabled())
         .expect_err("unknown topic must error");
+    // v0.9.2 shared_read_errors leaf: the private topic lookup used a
+    // bare `anyhow!(...)` for an unknown slug, falling through to
+    // E_INTERNAL/15 instead of E_NOTFOUND/4.
+    common::expect_not_found(&err);
     let msg = err.to_string();
     assert!(msg.contains("ghost"), "expected slug in error, got: {msg}");
+}
+
+/// v0.9.2 shared_read_errors leaf: `enumerate_topics` used to be
+/// discarded behind a bare `.with_context(...)?`, so a missing
+/// `__threads__/` fell through to E_INTERNAL/15 instead of E_NOTFOUND/4.
+#[test]
+fn cmd_inbox_ack_enumerate_topics_missing_threads_dir_is_not_found() {
+    let dir = tempdir().unwrap();
+    // No `__threads__/` at all.
+    let err = run_inbox_ack(TOPIC, &[], dir.path(), OutputMode::Human, &ColorConfig::disabled())
+        .expect_err("missing __threads__ must error");
+    common::expect_not_found(&err);
 }
 
 #[test]
@@ -414,6 +434,30 @@ fn cmd_inbox_ack_no_commit_when_no_items() {
         head_before, head_after,
         "HEAD must NOT advance when acked == 0"
     );
+}
+
+/// v0.9.2 shared_read_errors leaf. R01 (the untyped-error inventory)
+/// missed this site entirely: `commit_inbox_ack`'s "repository has no
+/// workdir" guard was a bare `anyhow!(...)`, falling through to
+/// E_INTERNAL/15 instead of the correct E_REFUSED/7. Reachable when
+/// `project_root` opens as a real (bare) git repository — so the
+/// `acked > 0` branch takes the `Repository::open` `Ok` arm — but has
+/// no working directory to build a scoped commit against.
+#[test]
+fn cmd_inbox_ack_bare_repo_workdir_missing_is_refused() {
+    let dir = tempdir().unwrap();
+    Repository::init_bare(dir.path()).expect("init bare repo");
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
+    let topics = enumerate_topics(dir.path()).unwrap();
+    let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
+    append_inbox(&topic, "ts-1\nentry body\n\n").unwrap();
+
+    let entries = split_entries(&read_inbox(dir.path(), TOPIC));
+    let h = entry_digest(&entries[0]);
+
+    let err = run_inbox_ack(TOPIC, &[h], dir.path(), OutputMode::Human, &ColorConfig::disabled())
+        .expect_err("bare repo with no workdir must be refused");
+    common::expect_refused(&err);
 }
 
 // --- argv parsing: --items accepts space-separated multi-value ---------------

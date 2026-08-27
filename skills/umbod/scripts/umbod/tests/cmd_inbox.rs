@@ -163,12 +163,31 @@ fn cmd_inbox_append_unknown_topic_errors() {
 
     let err = run_inbox_append("ghost", "won't land", None, dir.path(), OutputMode::Human, &ColorConfig::disabled())
         .expect_err("unknown topic must error");
+    // v0.9.2 shared_read_errors leaf: the private topic lookup used a
+    // bare `anyhow!(...)` for an unknown slug, falling through to
+    // E_INTERNAL/15 instead of E_NOTFOUND/4.
+    common::expect_not_found(&err);
     let msg = err.to_string();
     assert!(msg.contains("ghost"), "expected slug in error, got: {msg}");
     assert!(
         msg.contains("not found") || msg.contains("__threads__"),
         "expected not-found diagnostic, got: {msg}"
     );
+}
+
+/// v0.9.2 shared_read_errors leaf: `enumerate_topics` used to be
+/// discarded behind a bare `.with_context(...)?`, so a missing
+/// `__threads__/` fell through to E_INTERNAL/15 instead of E_NOTFOUND/4.
+#[test]
+fn cmd_inbox_append_enumerate_topics_missing_threads_dir_is_not_found() {
+    let dir = tempdir().unwrap();
+    // Real repo on `main`, satisfying the branch-alignment gate, but no
+    // `__threads__/` directory at all.
+    init_repo_on_main(dir.path());
+
+    let err = run_inbox_append(TOPIC, "text", None, dir.path(), OutputMode::Human, &ColorConfig::disabled())
+        .expect_err("missing __threads__ must error");
+    common::expect_not_found(&err);
 }
 
 #[test]

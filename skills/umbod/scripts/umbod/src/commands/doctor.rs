@@ -122,11 +122,31 @@ pub fn run(project_root: &Path, mode: OutputMode, color: &ColorConfig) -> Result
     let report = build_report(project_root)?;
     let output = render(&report, mode, color);
     print!("{output}");
-    // Exit-code mapping: Ok/Warn → 0, Stale/Unknown → non-zero.
-    match report.staleness {
+    staleness_exit(report.staleness, &report.staleness_message)
+}
+
+/// Map a [`Staleness`] verdict onto the process exit contract.
+///
+/// Extracted from [`run`] for the same reason [`assess_staleness`] was: `run`
+/// builds its report from compile-time constants (`BUILD_GIT_SHA`,
+/// `BUILD_SOURCE_DIR`), which a test cannot steer, so the mapping itself would
+/// otherwise be unreachable from the suite. `docs/cli.md` documents
+/// `7 (E_REFUSED)` for a stale or unknown binary, and this is the only place
+/// that promise is kept.
+///
+/// # Errors
+///
+/// Returns [`UmbodError::Refused`] (`E_REFUSED`, exit 7) for `Stale` and
+/// `Unknown`; `Ok`/`Warn` succeed, a dirty build tree being a warning rather
+/// than a failure.
+// EXHAUSTIVE: the Staleness taxonomy is closed; a new verdict must make a
+// deliberate exit-code choice here rather than defaulting.
+pub fn staleness_exit(staleness: Staleness, message: &str) -> Result<()> {
+    match staleness {
         Staleness::Ok | Staleness::Warn => Ok(()),
-        Staleness::Stale => Err(UmbodError::Refused(report.staleness_message.clone()).into()),
-        Staleness::Unknown => Err(UmbodError::Refused(report.staleness_message.clone()).into()),
+        Staleness::Stale | Staleness::Unknown => {
+            Err(UmbodError::Refused(message.to_owned()).into())
+        }
     }
 }
 

@@ -60,8 +60,9 @@
 
 use std::path::Path;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 
+use crate::commands::shared::map_questions_error;
 use crate::commands::shared::questions_view::{
     DigestRowView, QuestionsView, RenderOpts, ShowMode, TableRowView,
 };
@@ -72,6 +73,7 @@ use crate::questions::{parse_questions, Question, QuestionPriority, QuestionStat
 use crate::state::TopicState;
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
+use crate::ux::error::UmbodError;
 use crate::ux::render::human::HumanRenderer;
 use crate::ux::render::llm::LlmRenderer;
 
@@ -166,12 +168,8 @@ struct DigestRow {
 
 /// Build one [`DigestRow`] for `topic`.
 fn build_digest_row(topic: &Topic) -> Result<DigestRow> {
-    let questions = parse_questions(&topic.questions_path).with_context(|| {
-        format!(
-            "failed to parse QUESTIONS.md for topic `{}`",
-            topic.slug,
-        )
-    })?;
+    let questions = parse_questions(&topic.questions_path)
+        .map_err(|e| map_questions_error(&topic.slug, e))?;
     let open_hard_count = questions.iter().filter(|q| q.is_open_hard()).count();
     let open_questions: Vec<Question> = questions.into_iter().filter(Question::is_open).collect();
     let display_state = derive_display_state(topic.status.state, open_hard_count);
@@ -377,12 +375,7 @@ pub fn run_questions_to<W: std::io::Write>(
     let digest_mode = !args.any_filter() && !args.full;
 
     if digest_mode {
-        let topics = enumerate_topics(project_root).with_context(|| {
-            format!(
-                "failed to enumerate topics under `{}`",
-                project_root.display()
-            )
-        })?;
+        let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
         let mut digest_rows: Vec<DigestRowView> = Vec::with_capacity(topics.len());
         for topic in &topics {
             let row = build_digest_row(topic)?;
@@ -408,12 +401,7 @@ pub fn run_questions_to<W: std::io::Write>(
     }
 
     // Table / filtered mode.
-    let topics = enumerate_topics(project_root).with_context(|| {
-        format!(
-            "failed to enumerate topics under `{}`",
-            project_root.display()
-        )
-    })?;
+    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
 
     let mut rows: Vec<Row> = Vec::new();
     // Every id + status pair that survives the `-t/--topic` filter,
@@ -428,12 +416,8 @@ pub fn run_questions_to<W: std::io::Write>(
                 continue;
             }
         }
-        let qs = parse_questions(&topic.questions_path).with_context(|| {
-            format!(
-                "failed to parse QUESTIONS.md for topic `{}`",
-                topic.slug,
-            )
-        })?;
+        let qs = parse_questions(&topic.questions_path)
+            .map_err(|e| map_questions_error(&topic.slug, e))?;
         let open_hard_count = qs.iter().filter(|q| q.is_open_hard()).count();
         let display_state = derive_display_state(topic.status.state, open_hard_count);
         for q in qs {

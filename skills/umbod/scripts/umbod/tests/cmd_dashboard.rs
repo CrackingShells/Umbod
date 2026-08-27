@@ -11,6 +11,7 @@
 mod common;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 use git2::Repository;
@@ -23,6 +24,7 @@ use umbod::cycles::{create_cycle_dir, cycle_dir_path, write_cycle_files, FinishC
 use umbod::state::{write_stall_counter, Priority, StatusFrontmatter, TopicState};
 use umbod::topics::enumerate_topics;
 use umbod::ux::color::{detect_for_writer, ColorConfig};
+use umbod::ux::error::UmbodError;
 use umbod::ux::render::doc::RETIRED_GLYPHS;
 
 /// Lay out a synthetic topic at `<root>/__threads__/<slug>/` with the
@@ -314,6 +316,81 @@ fn cmd_show_errors_on_unknown_topic() {
     let mut buf: Vec<u8> = Vec::new();
     let err = run_show_to(dir.path(), "nope", OutputMode::Human, &ColorConfig::disabled(), &mut buf).unwrap_err();
     assert!(err.to_string().contains("not found"));
+    // `show`'s topic lookup (inlined, then `shared::find_topic`) must
+    // surface the documented E_NOTFOUND/4, not fall through to the
+    // generic E_INTERNAL/15 fallback.
+    common::expect_not_found(&err);
+}
+
+// ---------------------------------------------------------------------------
+// pi_read_errors leaf: enumerate_topics failures on the read paths must
+// map to their documented codes rather than falling through to the
+// generic E_INTERNAL/15 fallback.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn cmd_status_threads_root_missing_maps_to_notfound() {
+    let dir = tempdir().unwrap();
+    // No `__threads__/` directory at all.
+    let mut buf: Vec<u8> = Vec::new();
+    let err = run_status_to(dir.path(), false, OutputMode::Human, &ColorConfig::disabled(), &mut buf)
+        .expect_err("status must fail when __threads__/ is absent");
+    common::expect_not_found(&err);
+}
+
+#[test]
+fn cmd_show_threads_root_missing_maps_to_notfound() {
+    let dir = tempdir().unwrap();
+    // No `__threads__/` directory at all.
+    let mut buf: Vec<u8> = Vec::new();
+    let err = run_show_to(dir.path(), "anything", OutputMode::Human, &ColorConfig::disabled(), &mut buf)
+        .expect_err("show must fail when __threads__/ is absent");
+    common::expect_not_found(&err);
+}
+
+/// The silent one: a permission failure mid-`__threads__/`-walk must
+/// surface as `E_IO`/6 through `umbod status`, not the generic
+/// `E_INTERNAL`/15 fallback that today's bare `.with_context(...)?`
+/// (resolving anyhow's blanket `From`) actually produces.
+///
+/// Self-verifying fixture: chmod 000 on `__threads__/` should block
+/// `fs::read_dir`. If the platform or test runner bypasses Unix
+/// permission bits (e.g. running as root in some CI containers), the
+/// probe below detects that and skips rather than asserting a false
+/// pass.
+#[test]
+fn cmd_status_permission_denied_walking_threads_maps_to_e_io() {
+    let dir = tempdir().unwrap();
+    make_topic(dir.path(), "alpha", &common::default_status("alpha", TopicState::Active));
+
+    let threads = dir.path().join("__threads__");
+    fs::set_permissions(&threads, fs::Permissions::from_mode(0o000)).unwrap();
+    let permission_bits_enforced = fs::read_dir(&threads).is_err();
+    if !permission_bits_enforced {
+        fs::set_permissions(&threads, fs::Permissions::from_mode(0o755)).unwrap();
+        eprintln!(
+            "skipping cmd_status_permission_denied_walking_threads_maps_to_e_io: \
+             Unix permission bits are not enforced for this process (running as root?)"
+        );
+        return;
+    }
+
+    let mut buf: Vec<u8> = Vec::new();
+    let result = run_status_to(dir.path(), false, OutputMode::Human, &ColorConfig::disabled(), &mut buf);
+    // Restore permissions before any assertion can panic, so the tempdir
+    // can still be cleaned up on drop.
+    fs::set_permissions(&threads, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let err = result.expect_err("status must fail when __threads__/ cannot be read");
+    let e = err
+        .chain()
+        .find_map(|e| e.downcast_ref::<UmbodError>())
+        .unwrap_or_else(|| panic!("expected UmbodError in chain, got: {err}"));
+    assert!(
+        matches!(e, UmbodError::IoError(_)),
+        "expected UmbodError::IoError, got variant: {e:?}"
+    );
+    assert_eq!(e.exit_code(), 6, "E_IO must exit 6");
 }
 
 // ---------------------------------------------------------------------------
@@ -461,4 +538,26 @@ fn cmd_status_no_orphan_advisory_when_latest_cycle_is_tagged() {
         !buf.contains("unsealed cycle"),
         "no orphan advisory expected once the cycle is tagged; got: {buf}"
     );
+}
+
+#[test]
+fn cmd_show_malformed_status_is_schema_invalid() {
+    // Pins `docs/cli.md`'s `2 (E_SCHEMA)` claim for `umbod show`, which the
+    // v0.9.2 campaign added when the exhaustive `From<StatusError>` made that
+    // code reachable. Before that conversion this path returned the generic
+    // E_INTERNAL/15, so the exit code is the whole point of the assertion —
+    // `expect_schema_invalid` checks the variant AND that it maps to 2.
+    let dir = tempdir().unwrap();
+    make_topic(dir.path(), "broken", &common::default_status("broken", TopicState::Active));
+    // Replace the frontmatter with something that is not YAML at all.
+    fs::write(
+        dir.path().join("__threads__").join("broken").join("STATUS.md"),
+        "---\nthis is: [not valid yaml\n---\nbody\n",
+    )
+    .unwrap();
+
+    let mut buf: Vec<u8> = Vec::new();
+    let err = run_show_to(dir.path(), "broken", OutputMode::Human, &ColorConfig::disabled(), &mut buf)
+        .unwrap_err();
+    common::expect_schema_invalid(&err);
 }

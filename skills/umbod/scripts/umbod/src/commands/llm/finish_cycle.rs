@@ -197,21 +197,14 @@ pub fn run_finish_cycle_as(
     author: Option<&AuthorOverride>,
 ) -> Result<FinishCycleOutput> {
     if matches!(args.outcome, CycleOutcome::Escalated) && args.escalation_reason.is_none() {
-        return Err(anyhow!(
-            "--outcome escalated requires --escalation-reason"
-        ));
+        return Err(UmbodError::Refused(
+            "--outcome escalated requires --escalation-reason".to_string(),
+        )
+        .into());
     }
 
-    let topics = enumerate_topics(project_root).with_context(|| {
-        format!(
-            "failed to enumerate topics under `{}`",
-            project_root.display()
-        )
-    })?;
-    let topic = topics
-        .iter()
-        .find(|t| t.slug == args.topic)
-        .ok_or_else(|| anyhow!("topic `{}` not found under __threads__/", args.topic))?;
+    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
+    let topic = crate::commands::shared::find_topic(&topics, &args.topic)?;
 
     let repo = Repository::open(project_root).with_context(|| {
         format!(
@@ -230,10 +223,10 @@ pub fn run_finish_cycle_as(
     let cycle_n = latest_cycle(topic)
         .with_context(|| format!("failed to enumerate cycles for `{}`", args.topic))?
         .ok_or_else(|| {
-            anyhow!(
+            UmbodError::NotFound(format!(
                 "no cycle directory found for topic `{}`; run `umbod begin-cycle` first",
                 args.topic
-            )
+            ))
         })?;
 
     // -- Re-run safety -----------------------------------------------------
@@ -331,12 +324,9 @@ pub fn run_finish_cycle_as(
     // illegal transition orphan the immutable HANDOFF/ARTIFACTS/WORKLOG
     // triple: if the transition is illegal we now return before any
     // file is written, so a retry never has to fight read-only leftovers.
-    let (status, body) = parse_status(&topic.status_path).with_context(|| {
-        format!(
-            "failed to parse STATUS.md at `{}`",
-            topic.status_path.display()
-        )
-    })?;
+    let (status, body) = parse_status(&topic.status_path)
+        .map_err(UmbodError::from)
+        .with_context(|| format!("failed to parse STATUS.md for topic `{}`", topic.slug))?;
     let mut new_status = status;
     apply_cadence_and_outcome(&mut new_status, args)?;
 
@@ -708,7 +698,8 @@ fn resume_merge_back_after_conflict(
     // resolution is not guaranteed to carry topic's close-cycle STATUS
     // update. Reading first preserves the pre-realignment read source.
     let (status, _) = parse_status(&topic.status_path)
-        .with_context(|| format!("failed to re-read STATUS.md at `{}`", topic.status_path.display()))?;
+        .map_err(UmbodError::from)
+        .with_context(|| format!("failed to re-read STATUS.md for topic `{}`", topic.slug))?;
     let stall_counter = crate::state::read_stall_counter(&topic.root).unwrap_or(0);
     merge_back_to_pi_branch_or_refuse(repo, &topic.slug, cycle, &sig)?;
     let stalled = matches!(status.state, TopicState::Stalled);
@@ -919,10 +910,10 @@ fn acquire_cycle_lock(topic: &Topic) -> Result<LockGuard> {
         .open(&path)
         .with_context(|| format!("failed to open lock file `{}`", path.display()))?;
     file.try_lock_exclusive().map_err(|e| {
-        anyhow!(
+        UmbodError::Refused(format!(
             "failed to acquire per-topic flock at `{}`: {e}; another `umbod` process is running",
             path.display()
-        )
+        ))
     })?;
     Ok(LockGuard(file))
 }

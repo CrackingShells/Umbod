@@ -136,14 +136,14 @@ pub fn run_begin_cycle_as(
     color: &ColorConfig,
 ) -> Result<()> {
     if resume && abort_prior {
-        return Err(anyhow!(
-            "--resume and --abort-prior are mutually exclusive; pick one"
-        ));
+        return Err(UmbodError::InvalidArgument(
+            "--resume and --abort-prior are mutually exclusive; pick one".to_string(),
+        )
+        .into());
     }
 
-    let topics = enumerate_topics(project_root)
-        .with_context(|| format!("failed to enumerate topics under `{}`", project_root.display()))?;
-    let resolved = find_topic(&topics, topic)?;
+    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
+    let resolved = crate::commands::shared::find_topic(&topics, topic)?;
 
     let repo = Repository::open(project_root).with_context(|| {
         format!(
@@ -239,11 +239,12 @@ pub fn run_begin_cycle_as(
             // mentions both flags so the recovery options are visible
             // at the error site without re-reading docs.
             let path = cycle_dir_path(resolved, n);
-            return Err(anyhow!(
+            return Err(UmbodError::Refused(format!(
                 "topic `{topic}` has an orphan cycle at `{path}` (cycle-{n:03}); \
                  pass --resume to take ownership of it, or --abort-prior to discard it",
                 path = path.display(),
-            ));
+            ))
+            .into());
         }
         (Some(n), true, false) => (n, true),
         (Some(n), false, true) => {
@@ -328,14 +329,19 @@ pub fn run_begin_cycle_as(
     // consumes `pi-reviewed` produces one commit, not two.
     let status_path = resolved.status_path.clone();
     let (cur_status, body) = parse_status(&status_path)
+        .map_err(UmbodError::from)
         .with_context(|| format!("failed to parse STATUS.md for topic `{topic}`"))?;
     let mut worklog_committed = false;
     if cur_status.state == TopicState::PiReviewed {
-        let to = can_transition(cur_status.state, Trigger::CycleStarted)
-            .map_err(|e| anyhow!("begin-cycle: cannot consume pi-reviewed for `{topic}`: {e}"))?;
+        let to = can_transition(cur_status.state, Trigger::CycleStarted).map_err(|e| {
+            UmbodError::Refused(format!(
+                "begin-cycle: cannot consume pi-reviewed for `{topic}`: {e}"
+            ))
+        })?;
         let mut next = cur_status;
         next.state = to;
         write_status(&status_path, &next, &body)
+            .map_err(UmbodError::from)
             .with_context(|| format!("failed to write STATUS.md for topic `{topic}`"))?;
 
         let mut rel_paths = vec![Path::new("__threads__").join(&resolved.slug).join("STATUS.md")];
@@ -585,16 +591,6 @@ fn set_worklog_writable(path: &Path) -> Result<()> {
     fs::set_permissions(path, perms)
         .with_context(|| format!("failed to chmod `{}`", path.display()))?;
     Ok(())
-}
-
-/// Find the [`Topic`] matching `slug`.
-fn find_topic<'a>(topics: &'a [Topic], slug: &str) -> Result<&'a Topic> {
-    // BORROW: returns a shared reference into the caller's Vec; no
-    // ownership transfer.
-    topics
-        .iter()
-        .find(|t| t.slug == slug)
-        .ok_or_else(|| anyhow!("topic `{slug}` not found under __threads__/"))
 }
 
 /// Read the four PI files from `topic.root` and write them to the

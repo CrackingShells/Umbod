@@ -20,15 +20,16 @@
 
 use std::path::Path;
 
-use anyhow::{anyhow, Context as _, Result};
+use anyhow::{Context as _, Result};
 use git2::Repository;
 use serde::Serialize;
 
 use crate::cli::OutputMode;
 use crate::cycles::latest_cycle;
-use crate::git_ops::{diff_pi_snapshot, DiffEntry, DiffOutput};
-use crate::topics::{enumerate_topics, Topic};
+use crate::git_ops::{diff_pi_snapshot, DiffEntry, DiffOutput, GitOpsError};
+use crate::topics::enumerate_topics;
 use crate::ux::color::ColorConfig;
+use crate::ux::error::UmbodError;
 use crate::ux::render::doc::{Block, DiffLine, Document};
 use crate::ux::render::human::HumanRenderer;
 use crate::ux::render::llm::LlmRenderer;
@@ -147,9 +148,8 @@ pub fn run_diff_to<W: std::io::Write>(
     color: &ColorConfig,
     out: &mut W,
 ) -> Result<()> {
-    let topics = enumerate_topics(project_root)
-        .with_context(|| format!("failed to enumerate topics under `{}`", project_root.display()))?;
-    let resolved = find_topic(&topics, topic)?;
+    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
+    let resolved = crate::commands::shared::find_topic(&topics, topic)?;
 
     let repo = Repository::open(project_root).with_context(|| {
         format!(
@@ -168,18 +168,32 @@ pub fn run_diff_to<W: std::io::Write>(
                 format!("failed to probe cycles dir for topic `{topic}`")
             })?;
             latest.ok_or_else(|| {
-                anyhow!(
+                UmbodError::NotFound(format!(
                     "topic `{topic}` has no prior cycle; pass --from N explicitly"
-                )
+                ))
             })?
         }
     };
 
-    let diff = diff_pi_snapshot(&repo, &resolved.slug, from_resolved, to).with_context(|| {
+    let diff = diff_pi_snapshot(&repo, &resolved.slug, from_resolved, to).map_err(|e| {
         let to_label = to.map_or_else(|| "current".to_owned(), |n| format!("{n:03}"));
-        format!(
-            "failed to diff snapshots for topic `{topic}` ({from_resolved:03} → {to_label})"
-        )
+        // EXPLICIT: a missing snapshot ref is the documented E_NOTFOUND
+        // case ("cycle range names a snapshot that does not exist",
+        // docs/cli.md) — mapped locally here rather than via a blanket
+        // `From<GitOpsError> for UmbodError` (out of scope: `Invalid`
+        // collapses unrelated causes into free-form text that cannot be
+        // mapped by variant). Every other `GitOpsError` keeps today's
+        // context-wrapped E_INTERNAL behaviour, unchanged.
+        match e {
+            GitOpsError::RefNotFound { ref_name } => anyhow::Error::from(UmbodError::NotFound(
+                format!(
+                    "snapshot ref `{ref_name}` not found for topic `{topic}` ({from_resolved:03} → {to_label})"
+                ),
+            )),
+            other => anyhow::Error::from(other).context(format!(
+                "failed to diff snapshots for topic `{topic}` ({from_resolved:03} → {to_label})"
+            )),
+        }
     })?;
 
     let view = build_diff_view(&resolved.slug, from_resolved, to, &diff);
@@ -225,16 +239,6 @@ fn build_diff_view(slug: &str, from: u32, to: Option<u32>, diff: &DiffOutput) ->
 // ---------------------------------------------------------------------------
 // Private helpers
 // ---------------------------------------------------------------------------
-
-/// Locate the [`Topic`] matching `slug` in `topics`.
-fn find_topic<'a>(topics: &'a [Topic], slug: &str) -> Result<&'a Topic> {
-    // BORROW: returns a reference into the caller-owned slice; no
-    // ownership transfer needed.
-    topics
-        .iter()
-        .find(|t| t.slug == slug)
-        .ok_or_else(|| anyhow!("topic `{slug}` not found under __threads__/"))
-}
 
 /// Convert a [`DiffEntry`] into the serialisable [`DiffEntryView`] row.
 fn diff_entry_to_view(e: &DiffEntry) -> DiffEntryView {

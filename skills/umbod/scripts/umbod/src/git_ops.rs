@@ -41,9 +41,10 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use git2::{ObjectType, Oid, Repository};
+use git2::{ErrorCode, ObjectType, Oid, Repository};
 
 use crate::commits::{format_message, CommitType};
+use crate::identity::AuthorOverride;
 use crate::state::{SnapshotLoader, PI_FILES};
 use crate::ux::error::UmbodError;
 
@@ -84,6 +85,19 @@ pub enum GitOpsError {
     /// surfacing to the PI.
     #[error("invalid git_ops invocation: {0}")]
     Invalid(String),
+    /// A named ref (currently: a snapshot ref) does not exist.
+    ///
+    /// Distinguished from the catch-all [`Self::Git`] so callers can map
+    /// it to a typed not-found signal instead of falling through to
+    /// `E_INTERNAL`. Promoted only when the underlying [`git2::Error`]
+    /// reports [`git2::ErrorCode::NotFound`] — see [`read_pi_snapshot`]'s
+    /// promotion site — so every other libgit2 failure resolving a ref
+    /// (corrupt repo, I/O error, …) still surfaces as [`Self::Git`].
+    #[error("ref `{ref_name}` not found")]
+    RefNotFound {
+        /// The `refs/...` name that did not resolve.
+        ref_name: String,
+    },
 }
 
 /// Result alias for git_ops APIs.
@@ -281,8 +295,18 @@ pub fn checkout_topic_branch(repo: &Repository, slug: &str) -> Result<()> {
 
 /// Refuse if HEAD of `repo` is not on the configured working branch.
 ///
-/// PI mutating subcommands (`ack`, `inbox`, `pause`, `resume`,
-/// `reopen`, `close`, `priority`, `repair`) edit the four
+/// The nine STRICT callers — `pause`, `resume`, `reopen`, `close`,
+/// `repair`, `inbox`, `priority`, `answer`, `init` — reach this through
+/// [`open_repo_on_working_branch`], which packages the
+/// `Repository::open` + guard preamble each of them used to re-derive.
+/// `ack` is the deliberate TENTH, tolerant caller: it opens
+/// opportunistically (synthetic-topic tests use a non-git tempdir, so a
+/// failed open means "no repo, no gate to enforce") and reaches this
+/// via [`try_assert_working_branch`]. Note the guard itself still
+/// refuses in the tolerant case once a repo IS present — only the open
+/// failure is swallowed.
+///
+/// These subcommands edit the four
 /// protocol-canonical PI files under `__threads__/<slug>/`, which
 /// live on the working branch post-amendment-A1. Running any of them
 /// while HEAD points elsewhere (typically a `topic/<slug>` checkout
@@ -328,6 +352,70 @@ pub fn assert_head_on_working_branch(repo: &Repository) -> Result<()> {
          Run `git checkout {expected}` from the project root and retry."
     ))
     .into())
+}
+
+/// Open the repo at `root` and assert its `HEAD` is on the configured
+/// working branch, in one call.
+///
+/// Packages the two-line preamble nine PI-mutating handlers (`pause`,
+/// `resume`, `reopen`, `close`, `repair`, `inbox`, `priority`, `answer`,
+/// `init`) each re-derive: `Repository::open(root)` with the context
+/// string `"failed to open git repo at \`{}\`"`, immediately followed by
+/// [`assert_head_on_working_branch`].
+///
+/// **`commands/pi/ack.rs` deliberately does NOT use this helper.** Its
+/// open is opportunistic (`if let Ok(repo) = Repository::open(project_root)`)
+/// because synthetic-topic tests exercise it against a non-git tempdir,
+/// where a failed open means "no repo, no gate to enforce" rather than a
+/// hard error — see [`try_assert_working_branch`] for that shape.
+/// Routing `ack` through this strict helper would turn that tolerated
+/// no-repo case into a hard failure and break `cmd_ack`'s tests.
+///
+/// # Errors
+///
+/// - [`anyhow::Error`] when `root` is not a git repository, or when
+///   `HEAD` cannot be resolved at all (unborn `HEAD`).
+/// - [`UmbodError::Refused`] (wrapped in `anyhow::Error`) when `HEAD` is
+///   on any branch other than the configured working branch — see
+///   [`assert_head_on_working_branch`].
+pub(crate) fn open_repo_on_working_branch(root: &Path) -> Result<Repository> {
+    let repo = Repository::open(root)
+        .with_context(|| format!("failed to open git repo at `{}`", root.display()))?;
+    assert_head_on_working_branch(&repo)?;
+    Ok(repo)
+}
+
+/// Tolerant sibling of [`open_repo_on_working_branch`]: open `root` and
+/// assert the branch guard only if a repo is actually there.
+///
+/// This is the exact shape `commands/pi/ack.rs` uses today
+/// (`if let Ok(repo) = Repository::open(project_root) { assert_head_on_working_branch(&repo)?; }`):
+/// when `root` is not a git repository (or otherwise fails to open),
+/// that is treated as "no repo, no gate to enforce" and this function
+/// returns `Ok(())` rather than propagating the open failure. This
+/// tolerance exists for synthetic-topic tests that run `ack` against a
+/// non-git tempdir. When `root` *does* open as a repo, the branch guard
+/// is enforced exactly as [`assert_head_on_working_branch`] specifies,
+/// and a refusal propagates normally.
+///
+/// Do not use this for the nine strict call sites — use
+/// [`open_repo_on_working_branch`] there instead, so a missing repo at
+/// those sites is a hard error rather than a silently skipped gate.
+///
+/// # Errors
+///
+/// - [`UmbodError::Refused`] (wrapped in `anyhow::Error`) when `root`
+///   opens as a repo but `HEAD` is not on the configured working
+///   branch.
+/// - [`anyhow::Error`] when `root` opens as a repo but `HEAD` cannot be
+///   resolved at all (unborn `HEAD`).
+/// - Never errors solely because `root` is not a git repository — that
+///   case is the documented no-op.
+pub(crate) fn try_assert_working_branch(root: &Path) -> Result<()> {
+    if let Ok(repo) = Repository::open(root) {
+        assert_head_on_working_branch(&repo)?;
+    }
+    Ok(())
 }
 
 /// Read `umbod.pi.branch` from git config. Returns `None` when the key is
@@ -508,8 +596,10 @@ pub fn write_pi_snapshot_compat(
 ///
 /// # Errors
 ///
-/// - [`GitOpsError::Git`] when the ref does not exist or any tree/blob
-///   read fails.
+/// - [`GitOpsError::RefNotFound`] when the snapshot ref itself does not
+///   exist (libgit2 reports [`ErrorCode::NotFound`] on the lookup).
+/// - [`GitOpsError::Git`] for any other libgit2 failure resolving the
+///   ref or reading its tree/blobs.
 /// - [`GitOpsError::Invalid`] when the snapshot tree contains a non-UTF-8
 ///   entry name (the writer never produces these; surfaces foreign-tool
 ///   tampering).
@@ -525,7 +615,20 @@ pub fn read_pi_snapshot(
     cycle: u32,
 ) -> GitOpsResult<Vec<(PathBuf, Vec<u8>)>> {
     let ref_name = snapshot_ref_name(slug, cycle);
-    let r = repo.find_reference(&ref_name)?;
+    // EXPLICIT: promote a missing-ref lookup to `RefNotFound` so callers
+    // can distinguish "this ref does not exist" from any other libgit2
+    // failure. `ErrorCode::NotFound` is `git_reference_lookup`'s own
+    // documented not-found signal (GIT_ENOTFOUND) — every other code
+    // (corrupt ODB, I/O, …) still falls through to `GitOpsError::Git`.
+    let r = repo.find_reference(&ref_name).map_err(|e| {
+        if e.code() == ErrorCode::NotFound {
+            GitOpsError::RefNotFound {
+                ref_name: ref_name.clone(),
+            }
+        } else {
+            GitOpsError::Git(e)
+        }
+    })?;
     let commit = r.peel_to_commit()?;
     let tree = commit.tree()?;
     let mut out = Vec::with_capacity(PI_FILES.len());
@@ -563,8 +666,11 @@ pub fn read_pi_snapshot(
 ///
 /// # Errors
 ///
-/// - [`GitOpsError::Git`] for any libgit2 failure resolving the snapshot
-///   refs.
+/// - [`GitOpsError::RefNotFound`] when either snapshot ref (`from_cycle`
+///   or, in two-cycle mode, `to_cycle`) does not exist — see
+///   [`read_pi_snapshot`].
+/// - [`GitOpsError::Git`] for any other libgit2 failure resolving the
+///   snapshot refs.
 /// - [`GitOpsError::Io`] when reading current PI files (only in
 ///   `to_cycle == None` mode).
 /// - [`GitOpsError::Invalid`] when the repo is bare (no working
@@ -862,6 +968,106 @@ fn overlay_path_into_scratch(
         path: path_str.as_bytes().to_vec(),
     };
     scratch.add(&entry)?;
+    Ok(())
+}
+
+// ===========================================================================
+// Step 2c: Single-file PI commits
+// ===========================================================================
+
+/// Stage one repo-relative file and commit it to `HEAD` via the
+/// on-disk index, using the PI signature and the canonical commit
+/// message format.
+///
+/// This is the shared body of `commands/pi/state_change.rs`'s
+/// `commit_state_change` and `commands/pi/priority.rs`'s
+/// `commit_priority_change`, which were line-for-line identical apart
+/// from two parameter names, their one-line summary computation, and
+/// their trailing `.context(...)` string. `file_path` must be an
+/// absolute path under `worktree_root` (it is `strip_prefix`-ed against
+/// it, mirroring both originals); a path outside `worktree_root` is an
+/// error, not silently tolerated.
+///
+/// Unlike [`commit_scoped`], which builds a **scratch** index seeded
+/// from `HEAD`'s tree so unrelated staged content cannot leak in, this
+/// function stages through the repository's **on-disk** index directly
+/// — matching what `commit_state_change`/`commit_priority_change` did
+/// before extraction. Both existing callers only ever touch
+/// `STATUS.md`, immediately after writing it and before anything else
+/// runs, so there is no unrelated staged content to protect against at
+/// either call site today.
+///
+/// # Closure-shaped staging: considered and declined
+///
+/// The leaf spec asks whether the staging step should accept a
+/// closure so `commands/llm/finish_cycle.rs`'s `commit_close_cycle`
+/// (multi-file, roadmap-ref staging — out of scope for this campaign)
+/// could become a third caller cheaply later. Declined: both real
+/// callers stage exactly one already-known path with no caller-specific
+/// staging logic, so a closure parameter would add an indirection layer
+/// neither one needs today. `commit_close_cycle`'s multi-file staging
+/// is different enough in shape (variable path count, different
+/// missing-path tolerance — see [`commit_scoped`]'s "Missing paths"
+/// section) that it would likely want `commit_scoped` or a dedicated
+/// helper rather than a closure bolted onto this one. The simple
+/// signature below keeps both real callers straightforward; revisit if
+/// a third caller with genuinely matching semantics materialises.
+///
+/// # Errors
+///
+/// Callers that need to preserve a specific diagnostic (e.g.
+/// `"failed to create state-change commit"` vs.
+/// `"failed to create priority-change commit"`) should wrap the whole
+/// call in their own `.with_context(...)` — this function does not take
+/// a context-string parameter, so per-step diagnostics below (staging,
+/// index write, tree write, commit) stay as the innermost frames of the
+/// error chain and the caller's wrapped context becomes the outermost.
+///
+/// - [`anyhow::Error`] when `worktree_root` is not a git repository.
+/// - [`anyhow::Error`] when `file_path` is not under `worktree_root`.
+/// - [`anyhow::Error`] for any libgit2 failure: index load/stage/write,
+///   tree write/lookup, signature resolution, or commit creation.
+pub(crate) fn commit_single_file_change(
+    worktree_root: &Path,
+    slug: &str,
+    file_path: &Path,
+    commit_type: CommitType,
+    summary: &str,
+    author: Option<&AuthorOverride>,
+) -> Result<()> {
+    let repo = Repository::open(worktree_root).with_context(|| {
+        format!(
+            "failed to open worktree repo at `{}`",
+            worktree_root.display()
+        )
+    })?;
+
+    let rel = file_path.strip_prefix(worktree_root).map_err(|_| {
+        anyhow::anyhow!(
+            "path `{}` is not under worktree root `{}`",
+            file_path.display(),
+            worktree_root.display()
+        )
+    })?;
+
+    let mut index = repo.index().context("failed to load worktree index")?;
+    index
+        .add_path(rel)
+        .with_context(|| format!("failed to stage `{}`", rel.display()))?;
+    index.write().context("failed to write index")?;
+    let tree_oid = index.write_tree().context("failed to write tree")?;
+    let tree = repo.find_tree(tree_oid).context("failed to look up tree")?;
+
+    let sig = crate::identity::pi_signature(&repo, author)?;
+
+    let parent_commit = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+    // BORROW: collect a `Vec<&Commit>` so libgit2's `commit` API can
+    // take a slice of borrows; the Vec drops at function exit.
+    let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();
+
+    let message = format_message(commit_type, slug, summary);
+    repo.commit(Some("HEAD"), &sig, &sig, &message, &tree, &parents)
+        .context("failed to create commit")?;
     Ok(())
 }
 
@@ -1394,8 +1600,13 @@ mod tests {
     use git2::Repository;
     use tempfile::tempdir;
 
-    use super::{commit_scoped, working_branch};
-    use crate::commits::CommitType;
+    use super::{
+        commit_scoped, commit_single_file_change, open_repo_on_working_branch,
+        try_assert_working_branch, working_branch,
+    };
+    use crate::commits::{format_message, CommitType};
+    use crate::identity::AuthorOverride;
+    use crate::ux::error::UmbodError;
 
     /// Initialise a fresh git repo in `dir` with one commit. Configures
     /// local `user.name`/`user.email` so libgit2 `commit()` succeeds without
@@ -1653,5 +1864,307 @@ mod tests {
             "tree must contain exactly the one overlaid path, nothing seeded"
         );
         assert!(tree.get_path(Path::new("FIRST.md")).is_ok());
+    }
+
+    /// `open_repo_on_working_branch` must succeed and hand back a repo
+    /// whose `HEAD` is on the configured working branch, when that is
+    /// already true.
+    ///
+    /// The working-branch config is pinned to `HEAD`'s actual shorthand
+    /// (rather than assumed to be `"main"`) so this test does not
+    /// depend on the host's `init.defaultBranch` setting.
+    #[test]
+    fn open_repo_on_working_branch_ok_on_pi_branch() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+        let branch_name = repo.head().unwrap().shorthand().unwrap().to_owned();
+        repo.config()
+            .unwrap()
+            .set_str("umbod.pi.branch", &branch_name)
+            .unwrap();
+        drop(repo);
+
+        let opened = open_repo_on_working_branch(dir.path())
+            .expect("must succeed when HEAD is already on the configured working branch");
+        let actual = opened.head().unwrap().shorthand().unwrap().to_owned();
+        assert_eq!(
+            actual, branch_name,
+            "the returned repo's HEAD must be the working branch"
+        );
+    }
+
+    /// `open_repo_on_working_branch` must refuse — via a typed
+    /// [`UmbodError::Refused`], not a generic error — when `HEAD` is on
+    /// a branch other than the configured working branch.
+    #[test]
+    fn open_repo_on_working_branch_refuses_off_branch() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+        let main_branch = repo.head().unwrap().shorthand().unwrap().to_owned();
+        repo.config()
+            .unwrap()
+            .set_str("umbod.pi.branch", &main_branch)
+            .unwrap();
+
+        // Create and check out a branch that is NOT the configured
+        // working branch. Scoped so the `Commit` borrow drops before
+        // `repo` is moved into `drop` below.
+        {
+            let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
+            repo.branch("topic/other", &head_commit, false).unwrap();
+        }
+        repo.set_head("refs/heads/topic/other").unwrap();
+        let mut co = git2::build::CheckoutBuilder::new();
+        co.force();
+        repo.checkout_head(Some(&mut co)).unwrap();
+        drop(repo);
+
+        let Err(err) = open_repo_on_working_branch(dir.path()) else {
+            panic!("must refuse when HEAD is off the configured working branch");
+        };
+        let umbod_err = err
+            .downcast_ref::<UmbodError>()
+            .expect("the refusal must be a typed UmbodError, not an opaque anyhow error");
+        assert!(
+            matches!(umbod_err, UmbodError::Refused(_)),
+            "off-branch refusal must be UmbodError::Refused, got {umbod_err:?}"
+        );
+    }
+
+    /// `try_assert_working_branch` must tolerate a directory that is
+    /// not a git repository at all — the `commands/pi/ack.rs` shape
+    /// this function exists for, exercised against synthetic-topic
+    /// tempdirs with no `.git`.
+    #[test]
+    fn try_assert_working_branch_tolerates_non_git_dir() {
+        let dir = tempdir().unwrap();
+        // Deliberately no `Repository::init` here.
+        let result = try_assert_working_branch(dir.path());
+        assert!(
+            result.is_ok(),
+            "a non-git directory must be tolerated (no repo, no gate to enforce), got {result:?}"
+        );
+    }
+
+    /// `try_assert_working_branch` must still REFUSE — via a typed
+    /// [`UmbodError::Refused`] — when `root` opens as a REAL git
+    /// repository whose `HEAD` is on a branch other than the configured
+    /// working branch. The tolerance this function exists for
+    /// (`ack.rs`'s non-git-tempdir tests) covers only the "no repo at
+    /// all" case.
+    ///
+    /// This is the dangerous direction the shipped suite had no
+    /// coverage for: every `cmd_ack.rs` test runs via
+    /// `scaffold_topic_on_main`, i.e. always on the correct branch, so
+    /// before this test the only evidence that `ack`'s tolerant path
+    /// still enforces the gate on a real off-branch repo was a
+    /// verifier's throwaway probe during the `git_ops_shared_helpers`
+    /// leaf's review, never a test that ships with the suite. A
+    /// tolerant open that swallowed the refusal too (not just the
+    /// missing-repo case) would silently disable the gate, and the
+    /// suite would not have noticed.
+    #[test]
+    fn try_assert_working_branch_refuses_on_wrong_branch() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+        let main_branch = repo.head().unwrap().shorthand().unwrap().to_owned();
+        repo.config()
+            .unwrap()
+            .set_str("umbod.pi.branch", &main_branch)
+            .unwrap();
+
+        // Create and check out a branch that is NOT the configured
+        // working branch. Scoped so the `Commit` borrow drops before
+        // `repo` is moved into `drop` below.
+        {
+            let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
+            repo.branch("topic/other", &head_commit, false).unwrap();
+        }
+        repo.set_head("refs/heads/topic/other").unwrap();
+        let mut co = git2::build::CheckoutBuilder::new();
+        co.force();
+        repo.checkout_head(Some(&mut co)).unwrap();
+        drop(repo);
+
+        let Err(err) = try_assert_working_branch(dir.path()) else {
+            panic!("must refuse when a real repo's HEAD is off the configured working branch");
+        };
+        let umbod_err = err
+            .downcast_ref::<UmbodError>()
+            .expect("the refusal must be a typed UmbodError, not an opaque anyhow error");
+        assert!(
+            matches!(umbod_err, UmbodError::Refused(_)),
+            "off-branch refusal must be UmbodError::Refused, got {umbod_err:?}"
+        );
+    }
+
+    /// `commit_single_file_change` must move `HEAD` to a new one-parent
+    /// commit whose message matches [`format_message`]'s output exactly
+    /// and whose tree contains the staged path.
+    #[test]
+    fn commit_single_file_change_writes_one_commit() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+        let workdir = repo.workdir().unwrap().to_path_buf();
+        let head_before = repo.head().unwrap().target().unwrap();
+        drop(repo);
+
+        let file_path = workdir.join("NOTES.md");
+        fs::write(&file_path, "some notes\n").unwrap();
+
+        commit_single_file_change(
+            &workdir,
+            "test-topic",
+            &file_path,
+            CommitType::Chore,
+            "add notes",
+            None,
+        )
+        .expect("commit_single_file_change should succeed");
+
+        let repo = Repository::open(&workdir).unwrap();
+        let head_after = repo.head().unwrap().target().unwrap();
+        assert_ne!(head_before, head_after, "HEAD must move to a new commit");
+
+        let commit = repo.find_commit(head_after).unwrap();
+        assert_eq!(
+            commit.parent_count(),
+            1,
+            "the new commit must have exactly one parent (the prior HEAD)"
+        );
+        assert_eq!(commit.parent_id(0).unwrap(), head_before);
+
+        let expected_message = format_message(CommitType::Chore, "test-topic", "add notes");
+        assert_eq!(
+            commit.message().unwrap(),
+            expected_message,
+            "commit message must match format_message's output exactly"
+        );
+
+        let tree = commit.tree().unwrap();
+        assert!(
+            tree.get_path(Path::new("NOTES.md")).is_ok(),
+            "the committed tree must contain the staged path"
+        );
+    }
+
+    /// `commit_single_file_change` with `Some(AuthorOverride)` must
+    /// attribute the new commit to the override identity, not the
+    /// ambient `user.name`/`user.email` the fixture repo configures.
+    ///
+    /// The level-0 test above only ever passed `None`; a dropped
+    /// override would silently mis-attribute every state-change and
+    /// priority-change commit in production (both callers thread an
+    /// `author` parameter through for exactly this purpose). This test
+    /// also checks the committed BLOB's bytes, not just that the path
+    /// is present in the tree — the level-0 test asserted presence
+    /// only, which would not catch a staged-empty-file bug.
+    #[test]
+    fn commit_single_file_change_honors_author_override() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+        let workdir = repo.workdir().unwrap().to_path_buf();
+        drop(repo);
+
+        let file_path = workdir.join("NOTES.md");
+        fs::write(&file_path, "some notes\n").unwrap();
+
+        let author = AuthorOverride {
+            name: "Override Author".to_owned(),
+            email: "override@invalid.local".to_owned(),
+        };
+
+        commit_single_file_change(
+            &workdir,
+            "test-topic",
+            &file_path,
+            CommitType::Chore,
+            "add notes",
+            Some(&author),
+        )
+        .expect("commit_single_file_change should succeed with an author override");
+
+        let repo = Repository::open(&workdir).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(
+            head.author().name(),
+            Some("Override Author"),
+            "commit author name must come from the override, not ambient git config"
+        );
+        assert_eq!(
+            head.author().email(),
+            Some("override@invalid.local"),
+            "commit author email must come from the override, not ambient git config"
+        );
+
+        let tree = head.tree().unwrap();
+        let entry = tree
+            .get_path(Path::new("NOTES.md"))
+            .expect("committed tree must contain the staged path");
+        let object = entry.to_object(&repo).unwrap();
+        let blob = object
+            .as_blob()
+            .expect("NOTES.md entry must peel to a blob");
+        assert_eq!(
+            blob.content(),
+            b"some notes\n",
+            "committed blob bytes must match the staged file content, not just its path"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // read_pi_snapshot: missing-ref promotion to GitOpsError::RefNotFound
+    // -----------------------------------------------------------------------
+    //
+    // `diff_and_snapshot_errors` leaf, Step 3: a missing snapshot ref must
+    // be distinguishable from any other libgit2 failure so `diff.rs` can
+    // map it to `UmbodError::NotFound` (E_NOTFOUND/4) instead of falling
+    // through to E_INTERNAL/15.
+
+    /// A ref that was never written must surface as `RefNotFound`, not
+    /// the catch-all `Git` variant.
+    #[test]
+    fn read_pi_snapshot_missing_ref_is_ref_not_found() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+
+        let err = super::read_pi_snapshot(&repo, "never-written", 1).unwrap_err();
+        assert!(
+            matches!(err, super::GitOpsError::RefNotFound { .. }),
+            "expected GitOpsError::RefNotFound, got: {err:?}"
+        );
+    }
+
+    /// The `ref_name` carried by `RefNotFound` must be the actual
+    /// snapshot ref that failed to resolve, not a placeholder — callers
+    /// (e.g. `diff.rs`) surface it directly in their `NotFound` message.
+    #[test]
+    fn read_pi_snapshot_missing_ref_carries_ref_name() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+
+        let err = super::read_pi_snapshot(&repo, "ghost-topic", 7).unwrap_err();
+        match err {
+            super::GitOpsError::RefNotFound { ref_name } => {
+                assert_eq!(ref_name, super::snapshot_ref_name("ghost-topic", 7));
+            }
+            other => panic!("expected GitOpsError::RefNotFound, got: {other:?}"),
+        }
+    }
+
+    /// A snapshot ref that DOES exist must still read back normally —
+    /// the `NotFound` promotion must not shadow the success path.
+    #[test]
+    fn read_pi_snapshot_existing_ref_still_succeeds() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+        let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
+        let files: Vec<(&Path, Vec<u8>)> = vec![(Path::new("INTENT.md"), b"hello".to_vec())];
+        super::write_pi_snapshot(&repo, "alpha", 1, &files, &sig).unwrap();
+
+        let read_back = super::read_pi_snapshot(&repo, "alpha", 1).unwrap();
+        assert_eq!(read_back.len(), 1);
+        assert_eq!(read_back[0].0, PathBuf::from("INTENT.md"));
+        assert_eq!(read_back[0].1, b"hello");
     }
 }

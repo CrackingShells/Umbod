@@ -17,13 +17,13 @@
 
 use std::path::Path;
 
-use anyhow::{anyhow, Context as _, Result};
-use git2::Repository;
+use anyhow::{Context as _, Result};
 
 use crate::cli::OutputMode;
-use crate::commits::{format_message, CommitType};
+use crate::commits::CommitType;
+use crate::git_ops::commit_single_file_change;
 use crate::identity::AuthorOverride;
-use crate::state::{can_transition, parse_status, write_status, StatusError, TopicState, Trigger};
+use crate::state::{can_transition, parse_status, write_status, TopicState, Trigger};
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{from_to_value, render_summary, SummaryArgs};
@@ -56,19 +56,27 @@ pub fn apply_state_change(
 ) -> Result<(TopicState, TopicState)> {
     let topic_root = worktree_root.join("__threads__").join(slug);
     let status_path = topic_root.join("STATUS.md");
-    let (mut status, body) = parse_status(&status_path).map_err(|e| -> anyhow::Error {
-        // A missing STATUS.md means the topic slug itself doesn't exist —
-        // that's E_NOTFOUND, not an internal failure. Any other StatusError
-        // (permission-denied I/O, malformed frontmatter, bad YAML) stays a
-        // generic internal error: the topic exists but something else is
-        // wrong, which isn't this helper's contract to diagnose.
-        if let StatusError::Io { source, .. } = &e {
-            if source.kind() == std::io::ErrorKind::NotFound {
-                return UmbodError::NotFound(format!("topic `{slug}` not found (no STATUS.md at `{}`)", status_path.display())).into();
-            }
-        }
-        anyhow::Error::new(e).context(format!("failed to read STATUS for topic `{slug}`"))
-    })?;
+    // The exhaustive `From<StatusError> for UmbodError` (see
+    // `src/ux/error.rs`) now covers strictly more than the hand-inlined
+    // match this replaced: a missing STATUS.md still maps to
+    // `UmbodError::NotFound`, and malformed frontmatter — previously
+    // left on the generic `E_INTERNAL` fallback — now maps to
+    // `UmbodError::SchemaInvalid` (`E_SCHEMA`, exit 2).
+    //
+    // The one thing the generic `From` impl cannot reproduce is the
+    // slug: `f690266`'s hand-inlined `NotFound` message built the slug
+    // INTO the error body (`"topic \`{slug}\` not found ..."`), but a
+    // `From` impl only ever sees the bare `StatusError` and has no way
+    // to know which topic asked for it. The `.context(...)` layer below
+    // recovers the slug without restating "topic" (the root message
+    // already says "topic not found: ..."), so `main.rs`'s `{err:#}`
+    // rendering reads as ``\`{slug}\`: topic not found: ...`` rather
+    // than stuttering. `main.rs:154` walks the whole chain via
+    // `err.chain().find_map(...)`, so the `.context(...)` layer does not
+    // hide the `UmbodError` from that lookup — see the campaign Gotchas.
+    let (mut status, body) = parse_status(&status_path)
+        .map_err(UmbodError::from)
+        .context(format!("`{slug}`"))?;
 
     let from = status.state;
     let to = can_transition(from, trigger).map_err(|e| {
@@ -87,6 +95,13 @@ pub fn apply_state_change(
 /// Stage the touched `STATUS.md` and commit on the current branch with
 /// the canonical state-change message.
 ///
+/// Delegates staging, tree/commit construction and signature resolution
+/// to the shared [`commit_single_file_change`] — this function now only
+/// supplies the state-change-specific summary text and the
+/// diagnostic naming this command in particular, so a failure still
+/// reads "failed to create state-change commit" rather than the
+/// helper's generic innermost frame.
+///
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] for any libgit2 / index failure.
@@ -98,43 +113,16 @@ fn commit_state_change(
     to: TopicState,
     author: Option<&AuthorOverride>,
 ) -> Result<()> {
-    let repo = Repository::open(worktree_root).with_context(|| {
-        format!(
-            "failed to open worktree repo at `{}`",
-            worktree_root.display()
-        )
-    })?;
-
-    // Compute the path relative to the worktree root for `index.add_path`.
-    let rel = status_path
-        .strip_prefix(worktree_root)
-        .map_err(|_| anyhow!(
-            "STATUS path `{}` is not under worktree root `{}`",
-            status_path.display(),
-            worktree_root.display()
-        ))?;
-
-    let mut index = repo.index().context("failed to load worktree index")?;
-    index
-        .add_path(rel)
-        .with_context(|| format!("failed to stage `{}`", rel.display()))?;
-    index.write().context("failed to write index")?;
-    let tree_oid = index.write_tree().context("failed to write tree")?;
-    let tree = repo.find_tree(tree_oid).context("failed to look up tree")?;
-
-    let sig = crate::identity::pi_signature(&repo, author)?;
-
-    let parent_commit = repo
-        .head()
-        .ok()
-        .and_then(|h| h.peel_to_commit().ok());
-    let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();
-
     let summary = format!("state change {from} → {to}");
-    let message = format_message(CommitType::Chore, slug, &summary);
-    repo.commit(Some("HEAD"), &sig, &sig, &message, &tree, &parents)
-        .context("failed to create state-change commit")?;
-    Ok(())
+    commit_single_file_change(
+        worktree_root,
+        slug,
+        status_path,
+        CommitType::Chore,
+        &summary,
+        author,
+    )
+    .context("failed to create state-change commit")
 }
 
 /// Print the canonical one-line success summary for a state-change

@@ -10,6 +10,7 @@ date: 2026-08-26
 domain: code
 confidence: confirmed
 urgency: medium
+resolution: resolved in v0.9.2 (campaign __roadmap__/umbod-v0-9-2-exit-codes) — see the corrections note below
 deferred-because: full fix is a 36-site, ~12-file effort — far larger than the v0.9.1 patch campaign that surfaced the pattern; needs its own dedicated triage and roadmap, not an inline fix
 ---
 
@@ -76,3 +77,35 @@ Working theory: the exact fix pattern is already established and proven three ti
 ## Scope Boundary
 
 This report does not authorize touching `docs/cli.md`'s generated Examples blocks directly (must go through `regen_docs --write`), nor does it authorize fixing the 13 separate doc-accuracy findings covered in the companion notice `04-docs_exit_code_accuracy_notice_v0.md` — those are documentation corrections, not the same code-fix shape, and mixing the two would blur triage.
+
+## Corrections (added 2026-08-27, at campaign close)
+
+This inventory was load-bearing for the whole v0.9.2 campaign and it was wrong in BOTH
+directions. Recorded here so the next campaign does not inherit the same premises.
+
+**Counted sites that cannot fire (4).** Two of the thirteen `Refused` sites are unreachable
+branches: `begin_cycle.rs`'s and `ack.rs`'s FSM refusals are each gated on a state whose only
+FSM edge is unconditional (`(PiReviewed, CycleStarted) => Active` and
+`(NeedsPiReview, PiAck) => PiReviewed`), so `can_transition` can never return `Err` there.
+Both were typed defensively because the `Result` must be handled, but no test can drive them.
+Separately, `finish_cycle.rs`'s two `parse_status` sites are unreachable in practice:
+`enumerate_topics` runs first in every invocation and already parses the same path, and
+nothing between touches it.
+
+**Missed real sites (3).** `begin_cycle.rs`'s `write_status` call had the identical bug shape
+as the `parse_status` site beside it. `inbox_ack.rs`'s "repository has no workdir" guard was a
+`Refused` site never listed. `show.rs`'s `parse_questions` call fell through to `E_INTERNAL`
+for a malformed QUESTIONS.md.
+
+**Scoped a systemic gap too narrowly.** The `TopicsError` finding was framed as affecting
+`umbod status`; in fact all 14 `enumerate_topics` callers discarded the typed error with a
+byte-identical context string.
+
+**One classification question answered.** The report asked whether `umbod questions` missing
+`map_questions_error` was an oversight or intentional. It was an oversight: `ask.rs` and
+`answer.rs` route the identical error through that helper and no divergent rationale exists
+anywhere in the codebase.
+
+The two borderline sites the report flagged (`diff.rs`'s no-prior-cycle,
+`finish_cycle.rs`'s no-cycle-directory) needed no judgement call: `docs/cli.md` already
+documented both as `E_NOTFOUND`.

@@ -168,13 +168,29 @@ contract and will not be silently renamed.
 | 0 | — | — | Success. |
 | 1 | `E_VALIDATION` | `ValidationFailed` | `umbod validate` surfaced unrepaired violations (no `--fix`). |
 | 2 | `E_SCHEMA` | `SchemaInvalid` | STATUS / INTENT / HANDOFF frontmatter failed schema validation. |
-| 3 | `E_CONFLICT` | `Conflict` | Two writers raced on INBOX/QUESTIONS, or a libgit2 ref-update raced. |
+| 3 | `E_CONFLICT` | `Conflict` | A libgit2 ref-update or cycle-boundary merge raced (`begin-cycle`, `finish-cycle`), or a project name already exists. Not INBOX/QUESTIONS: those take a blocking `flock`, so a racing writer waits rather than being rejected. |
 | 4 | `E_NOTFOUND` | `NotFound` | Topic / cycle / file the caller named does not exist. |
-| 5 | `E_CONCURRENT` | `ConcurrentEdit` | PI edited a file under the LLM's lock window (or vice versa). |
+| 5 | `E_CONCURRENT` | `ConcurrentEdit` | **Currently unreachable** — no command constructs this variant. Reserved for PI/LLM lock-window collisions; `finish-cycle`'s drift gate, its only former producer, was removed by design. |
 | 6 | `E_IO` | `IoError` | Underlying I/O failure (read, write, fsync, lock acquire). |
 | 7 | `E_REFUSED` | `Refused` | Handler refused on policy grounds (FSM-illegal transition, missing `--confirm`, dirty worktree, …). |
 | 8 | `E_ARGUMENT` | `InvalidArgument` | Slug failed regex, numeric flag out of range, mutually-exclusive flags both set. |
 | 15 | `E_INTERNAL` | `Internal` | Catch-all for unexpected failures. |
+
+Two codes are not repeated in the per-command tables below, because they are
+reachable almost everywhere rather than being specific to one verb:
+
+- **`E_SCHEMA` (2)** is returned by any command that reads a topic's frontmatter
+  when that file is malformed — every lifecycle verb, and the read and cycle
+  commands. `umbod validate` and `umbod repair` are the deliberate exceptions:
+  both treat malformed frontmatter as a *reportable violation* rather than a read
+  failure — `validate` exits 1, and `repair` prints a plan and exits 0.
+- **`E_INTERNAL` (15)** is the catch-all for unexpected failures anywhere.
+
+**Exit 2 is shared, and the two senses are not distinguishable from the code
+alone.** A malformed on-disk file yields `E_SCHEMA` (2) through the taxonomy, but a
+CLI *usage* error — an unknown flag, a bad enum value — also exits 2, via clap's own
+path, before any handler runs and without an `error[<code>]:` line. Scripts that need
+to tell them apart must look for that prefix on stderr, not just the status.
 
 The format on stderr is always `umbod: error[<code>]: <message>`. With
 `--json`, the same information is emitted as the
@@ -261,9 +277,8 @@ directly and use whatever Conventional Commits type fits the change
 > `finish-cycle` / `begin-cycle` failures. The implementation
 > consolidated those into the categorical taxonomy above:
 > `umbod next` returning no eligible topic exits 0 with an explicit
-> `no_eligible_topic` payload (it is not a failure); `finish-cycle`
-> drift fires `E_CONCURRENT` (5); `begin-cycle` orphan-without-resume
-> fires `E_REFUSED` (7). Branch on the stable code, not the exact
+> `no_eligible_topic` payload (it is not a failure); `begin-cycle`
+> orphan-without-resume fires `E_REFUSED` (7). Branch on the stable code, not the exact
 > integer, to insulate against future re-numbering inside the reserved
 > band.
 
@@ -311,7 +326,7 @@ a flag on the current `umbod init` command line.)
 **Exit codes**:
 - 0: topic created.
 - 4 (`E_NOTFOUND`): repo root not located.
-- 7 (`E_REFUSED`): slug already exists, or slug is reserved.
+- 7 (`E_REFUSED`): slug already exists.
 - 8 (`E_ARGUMENT`): slug failed the kebab-case regex.
 
 **Examples**:
@@ -456,7 +471,8 @@ refused.
 - 0: priority updated.
 - 4 (`E_NOTFOUND`): topic not found.
 - 7 (`E_REFUSED`): invoked off the PI working branch.
-- 8 (`E_ARGUMENT`): level not one of `high`/`normal`/`low`.
+- 2 (argument parser): `<LEVEL>` not one of `high`/`normal`/`low`. Rejected before
+  any handler runs, so this is not `E_SCHEMA` despite sharing the exit code — see §3.
 
 **Examples**:
 
@@ -544,6 +560,7 @@ needed.
 
 **Exit codes**:
 - 0: rendered.
+- 2 (`E_SCHEMA`): the topic's `STATUS.md` or `QUESTIONS.md` frontmatter is malformed.
 - 4 (`E_NOTFOUND`): topic not found.
 
 **Examples**:
@@ -724,7 +741,7 @@ matters), so PI commits from the PI working branch no longer trip the pre-commit
 - 0: clean (or all repairs applied).
 - 1 (`E_VALIDATION`): unrepaired violations remain (no `--fix`, or
   violations outside the repair scope).
-- 7 (`E_REFUSED`): `--fix` without `--confirm`.
+  (`--fix` without `--confirm` is a dry-run: it prints the plan and exits 0.)
 
 **Examples**:
 
@@ -766,7 +783,9 @@ working branch (default `main`; see `umbod.pi.branch`); invoking from a
 **Exit codes**:
 - 0: dry-run printed, or repair applied.
 - 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): nothing to repair, violation outside repair scope, or invoked off the PI working branch.
+- 7 (`E_REFUSED`): invoked off the PI working branch.
+  ("Nothing to repair" and "violation outside repair scope" are not refusals:
+  both print a plan or an advisory and exit 0.)
 
 **Examples**:
 
@@ -858,7 +877,8 @@ LLM's cycle-start context-gathering.
 
 **Exit codes**:
 - 0: search completed (zero matches still exits 0).
-- 4 (`E_NOTFOUND`): named topic does not exist (only when `--topic` given).
+  (A `--topic` naming no existing topic is not an error: the search reports zero
+  matches and exits 0, the same as any other empty result.)
 
 **Examples**:
 
@@ -946,7 +966,8 @@ invoking from a `topic/<slug>` worktree is refused.
 
 **Exit codes**:
 - 0: appended.
-- 3 (`E_CONFLICT`): two writers raced and the second was rejected.
+  (No `E_CONFLICT` is possible here: the INBOX append takes a **blocking**
+  `flock`, so a racing writer waits its turn rather than being rejected.)
 - 4 (`E_NOTFOUND`): topic not found.
 - 7 (`E_REFUSED`): invoked off the PI working branch.
 
@@ -1455,11 +1476,10 @@ happens here, at cycle-open time, once a topic is actually committed to.
   on stderr names the offending paths; resolve manually on `topic/<slug>`
   then re-run `umbod begin-cycle`.
 - 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): hard-block fired (open Q exists); or the tracked
-  working tree is dirty (commit or stash changes, then re-run) and the
-  auto-checkout of `topic/<slug>` could not proceed; or orphan cycle
-  detected without `--resume`/`--abort-prior`; or topic state is
-  ineligible.
+- 7 (`E_REFUSED`): the tracked working tree is dirty (commit or stash
+  changes, then re-run) and the auto-checkout of `topic/<slug>` could not
+  proceed; or an orphan cycle was detected without
+  `--resume`/`--abort-prior`.
 
 **Examples**:
 
@@ -1564,10 +1584,6 @@ retry. The cycle tag pointer is never re-stamped.
   merge — re-run safety skips the L3 gate / close commit / tag steps when
   both the close commit AND tag for cycle-NNN are already present.
 - 4 (`E_NOTFOUND`): topic / cycle not found.
-- 5 (`E_CONCURRENT`): drift detected — a PI file's content hash changed
-  versus the `begin-cycle` snapshot. The LLM should re-read the PI
-  channel (`umbod diff`) and either fold the change in or exit with a
-  remediation note.
 - 7 (`E_REFUSED`): outcome inconsistent with state (e.g.
   `--outcome escalated` without `--escalation-reason`; pre-commit hook
   refused), OR the L3 honesty-contract gate refused on untraced
@@ -1576,7 +1592,9 @@ retry. The cycle tag pointer is never re-stamped.
   is unauthored — still byte-identical to the `begin-cycle` template, or
   empty/whitespace-only. Author the cycle's narrative in place before
   re-running.
-- 8 (`E_ARGUMENT`): unknown outcome value or malformed flag set.
+- 2 (argument parser): unknown `--outcome` value or malformed flag set. Rejected
+  before any handler runs, so this is not `E_SCHEMA` despite sharing the exit code —
+  see §3.
 
 **Examples**:
 
@@ -1608,7 +1626,8 @@ next `begin-cycle` will reuse the same NNN.
 
 **Exit codes**:
 - 0: aborted.
-- 4 (`E_NOTFOUND`): topic not found, or no unsealed cycle exists.
+- 4 (`E_NOTFOUND`): topic not found.
+  (No unsealed cycle is not an error: `abort-cycle` reports it and exits 0.)
 - 7 (`E_REFUSED`): the cycle is already tagged
   (`cycle/<topic>/NNN` exists) — refuse rather than violate immutability.
 
@@ -1704,9 +1723,9 @@ a HEAD that is not on a `topic/*` branch is a hard error (`E_ARGUMENT`)
 demanding `-t` explicitly; it never silently falls back to some other
 topic. When `-t` is given, it resolves as a pattern (exact slug, glob,
 or substring) via the same matcher `umbod answer` uses — a match on
-more than one topic is refused (`E_ARGUMENT`, not `E_REFUSED` — a
-difference from `umbod answer`'s ambiguous-pattern refusal, which is
-`E_REFUSED`) listing every candidate.
+more than one topic is refused (`E_REFUSED`, exit 7 — the same
+refusal `umbod answer`'s ambiguous-pattern case returns) listing
+every candidate.
 
 **Backward compatibility**: a `QUESTIONS.md` authored before the
 priority field existed is parsed as all-hard, so the original blocking
@@ -1744,12 +1763,13 @@ only the quoted question text).
   question id absent from `QUESTIONS.md`; or HEAD is inferred to a
   `topic/<slug>` branch whose `<slug>` no longer exists under
   `__threads__/`.
-- 7 (`E_REFUSED`): `--revise`/`--withdraw` target is not currently
-  `open` (message names the current status); or `--revise` on an open
-  question with neither `TEXT` nor `--priority` given ("requested no
-  change" — the not-open check takes priority when both would apply).
-- 8 (`E_ARGUMENT`): `-t` pattern is ambiguous (every candidate listed);
-  or `-t` omitted and HEAD is not on a `topic/<slug>` branch.
+- 7 (`E_REFUSED`): `-t` pattern is ambiguous (every candidate listed);
+  or `--revise`/`--withdraw` target is not currently `open` (message
+  names the current status); or `--revise` on an open question with
+  neither `TEXT` nor `--priority` given ("requested no change" — the
+  not-open check takes priority when both would apply).
+- 8 (`E_ARGUMENT`): `-t` omitted and HEAD is not on a `topic/<slug>`
+  branch.
 - 2 (argument parser): `-i` without `--revise`/`--withdraw`; `--hard`
   or `--priority` combined with `--withdraw`; both `--revise` and
   `--withdraw` set; or `TEXT` missing in create mode — clap rejects all
@@ -1808,10 +1828,10 @@ argv slot.
 
 **Exit codes**:
 - 0: items cleared.
-- 3 (`E_CONFLICT`): an item ID matched an entry that was modified after
-  the cycle began.
 - 4 (`E_NOTFOUND`): topic not found, or one of the named item IDs does
-  not exist in `INBOX.md`.
+  not exist in `INBOX.md`. Item IDs are content hashes, so an entry that changed
+  since you read it is indistinguishable from one that never existed — both report
+  as not-found, and `INBOX.md` is left untouched.
 
 **Examples**:
 

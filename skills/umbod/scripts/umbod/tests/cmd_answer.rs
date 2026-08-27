@@ -29,6 +29,8 @@
 
 mod common;
 
+use std::process::Command;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -557,6 +559,7 @@ fn cmd_answer_ambiguous_topic_pattern_lists_every_candidate() {
     let (_dir, root) = setup_with_extra_topic(FIX_OPEN, Some("alphabeta"));
     let err = run_answer_str(&root, "alph", "Q-001", Some("text"), false, false, false, false, OutputMode::Human)
         .expect_err("a pattern matching two topics must refuse as ambiguous");
+    common::expect_refused(&err);
     let msg = err.to_string();
     assert!(msg.contains("alpha"), "candidate `alpha` missing from message: {msg}");
     assert!(msg.contains("alphabeta"), "candidate `alphabeta` missing from message: {msg}");
@@ -580,6 +583,7 @@ fn cmd_answer_unknown_topic_pattern_not_found() {
     let (_dir, root) = setup(FIX_OPEN);
     let err = run_answer_str(&root, "ghost", "Q-001", Some("text"), false, false, false, false, OutputMode::Human)
         .expect_err("an unmatched pattern must refuse");
+    common::expect_not_found(&err);
     assert!(err.to_string().contains("no topic matches"), "unexpected message: {err}");
 }
 
@@ -609,4 +613,34 @@ fn cmd_answer_off_main_refused() {
     let msg = err.to_string();
     assert!(msg.contains("must run on"), "unexpected message: {msg}");
     assert!(msg.contains("main"), "message must name the expected branch: {msg}");
+}
+
+// ----------------------------------------------------------------------------
+// Clap arity — the documented `2 (argument parser)` claim.
+//
+// Distinct from `E_SCHEMA`, which is also exit 2: clap rejects the value before
+// any handler runs, so no `UmbodError` is ever constructed and no
+// `error[<code>]:` prefix appears on stderr. That prefix is the only reliable
+// discriminator between the two senses of 2 (see `docs/cli.md` §3), so these
+// tests assert BOTH the code and the absence of that prefix.
+// ----------------------------------------------------------------------------
+
+fn answer_clap_probe(args: &[&str]) -> (Option<i32>, String) {
+    let out = Command::new(common::umbod_bin())
+        .arg("answer")
+        .args(args)
+        .output()
+        .expect("failed to spawn umbod binary; run `cargo build` first");
+    (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+#[test]
+fn cmd_answer_conflicting_mode_flags_rejected_by_clap() {
+    let (code, stderr) = answer_clap_probe(&["alpha", "-i", "q1", "--replace", "x", "--dismiss"]);
+    assert_eq!(code, Some(2), "clap must reject two mode flags together; stderr={stderr}");
+    assert!(
+        !stderr.contains("error[E_"),
+        "a clap usage error must NOT carry an error[<code>] prefix — that would mean it \
+         reached the UmbodError taxonomy; stderr={stderr}"
+    );
 }

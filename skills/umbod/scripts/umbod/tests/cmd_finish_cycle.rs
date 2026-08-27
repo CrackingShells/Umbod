@@ -8,6 +8,8 @@
 
 mod common;
 
+use std::process::Command;
+
 use std::fs;
 use std::path::Path;
 
@@ -226,6 +228,7 @@ fn cmd_finish_cycle_escalated_requires_escalation_reason() {
         err.to_string().contains("escalation"),
         "expected escalation diagnostic, got: {err}"
     );
+    common::expect_refused(&err);
 }
 
 #[test]
@@ -1536,5 +1539,168 @@ fn finish_cycle_does_not_reclaim_tagged_cycle() {
     assert_eq!(
         handoff_before, handoff_after,
         "a tagged cycle's HANDOFF.md must be untouched by a re-run"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Exit-code assertions (umbod-v0-9-2-exit-codes / finish_cycle_errors)
+// ---------------------------------------------------------------------------
+//
+// These pin the documented UmbodError variant + exit code for each
+// finish-cycle failure condition, per the leaf's Step 1. Existing tests
+// above assert message content only (`cmd_finish_cycle_escalated_requires_
+// escalation_reason` now also asserts the exit code in place, per the
+// "repurpose over add" convention). Each new test here must FAIL against
+// unfixed code (today every one of these sites raises a bare `anyhow!` or
+// discards a typed domain error via `?`'s blanket `From<E> for
+// anyhow::Error`, so no `UmbodError` is ever in the chain for `expect_*`
+// to find).
+
+#[test]
+fn cmd_finish_cycle_unknown_topic_is_not_found() {
+    let dir = tempdir().unwrap();
+    let _repo = common::init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+
+    let args = finish_args("ghost", CycleOutcome::Open, None, false);
+    let err = run_finish_cycle(&args, dir.path()).unwrap_err();
+    common::expect_not_found(&err);
+}
+
+#[test]
+fn cmd_finish_cycle_no_cycle_directory_is_not_found() {
+    let dir = tempdir().unwrap();
+    let repo = common::init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
+    // Deliberately never call `run_begin_cycle`: no `cycles/cycle-000/`
+    // directory exists on disk, so `latest_cycle` returns `None` before
+    // the L3 gate or the flock are ever reached.
+
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
+    let err = run_finish_cycle(&args, dir.path()).unwrap_err();
+    common::expect_not_found(&err);
+}
+
+/// Missing/unreadable `STATUS.md` surfaces as `NotFound` via the
+/// `enumerate_topics` conversion (near line 205), NOT via either of the
+/// two `parse_status` call sites the leaf spec names (near lines 334 and
+/// 710).
+///
+/// Both of those sites re-read `topic.status_path` — the EXACT path
+/// `enumerate_topics` already parsed successfully moments earlier in the
+/// SAME invocation, with nothing in between that writes to it (unlike
+/// `begin-cycle`, which runs a cycle-boundary sync — a real working-tree
+/// checkout — between its own `enumerate_topics` call and its own
+/// `parse_status` call, which is precisely what lets
+/// `cmd_begin_cycle_missing_status_after_sync_is_not_found` reach that
+/// site honestly). `finish-cycle` has no analogous mutator anywhere
+/// between its `enumerate_topics` call and either `parse_status` call:
+/// checked exhaustively, lines 194–333 touch `status_path` nowhere except
+/// the line-334 read itself, and `resume_merge_back_after_conflict`
+/// (line 710) is likewise only ever reached AFTER this same invocation's
+/// `enumerate_topics` has already parsed the same file. Both sites are
+/// therefore converted (per Step 3) for defensive correctness, but appear
+/// unreachable via any deterministic, non-racy test — see the Progress
+/// note for this leaf.
+#[test]
+fn cmd_finish_cycle_missing_status_is_not_found() {
+    let dir = tempdir().unwrap();
+    let _repo = common::init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+
+    // Delete STATUS.md before finish-cycle ever runs `enumerate_topics`.
+    // No commit needed: `enumerate_topics` is the second statement in
+    // `run_finish_cycle_as` (right after the escalation-reason check),
+    // long before the L3 clean-tree gate, so an uncommitted deletion
+    // trips this conversion first rather than being caught as a
+    // `Refused` untraced-file offender.
+    let status_path = dir.path().join("__threads__/alpha/STATUS.md");
+    fs::remove_file(&status_path).unwrap();
+
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
+    let err = run_finish_cycle(&args, dir.path()).unwrap_err();
+    common::expect_not_found(&err);
+}
+
+/// The per-topic flock is real OS advisory locking (`fs2`/`flock(2)`),
+/// associated with the *open file description* rather than the process —
+/// on this platform (confirmed empirically before writing this test), a
+/// second, independently-`open()`ed handle to the SAME lock path
+/// conflicts with a held exclusive lock even within a single process.
+/// That makes "another `umbod` process is running" deterministically
+/// reproducible WITHOUT spawning a second process or a background
+/// thread: this test just opens+locks the exact path
+/// `acquire_cycle_lock` will use, holds it live across the
+/// `run_finish_cycle` call, and drops it only once the assertion is
+/// done. This can fail (if locking regresses to non-exclusive, or the
+/// site regresses back to an untyped `anyhow!`), so it is not the "test
+/// that cannot fail" the leaf spec warns against — no unit-testing
+/// fallback was needed.
+#[test]
+fn finish_cycle_flock_contention_is_refused() {
+    let dir = tempdir().unwrap();
+    let repo = common::init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha", "per-cycle", 3);
+    checkout_topic_branch(&repo, "alpha");
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
+
+    // Pre-create and hold the exact lock file `acquire_cycle_lock` will
+    // try to open, mirroring its own path construction
+    // (`<topic.root>/.umbod/cycle.lock`).
+    let lock_dir = dir.path().join("__threads__").join("alpha").join(".umbod");
+    fs::create_dir_all(&lock_dir).unwrap();
+    let lock_path = lock_dir.join("cycle.lock");
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(&lock_path)
+        .unwrap();
+    {
+        use fs2::FileExt as _;
+        held.lock_exclusive().unwrap();
+    }
+
+    // No `author_worklog` needed: flock acquisition happens before the
+    // unauthored-WORKLOG gate check, so the run must fail here first.
+    let args = finish_args("alpha", CycleOutcome::Open, None, false);
+    let err = run_finish_cycle(&args, dir.path()).unwrap_err();
+    common::expect_refused(&err);
+    assert!(
+        err.to_string().contains("another `umbod` process is running"),
+        "expected the flock-contention diagnostic, got: {err}"
+    );
+
+    drop(held);
+}
+
+// ----------------------------------------------------------------------------
+// Clap arity — the documented `2 (argument parser)` claim.
+//
+// Distinct from `E_SCHEMA`, which is also exit 2: clap rejects the value before
+// any handler runs, so no `UmbodError` is ever constructed and no
+// `error[<code>]:` prefix appears on stderr. That prefix is the only reliable
+// discriminator between the two senses of 2 (see `docs/cli.md` §3), so these
+// tests assert BOTH the code and the absence of that prefix.
+// ----------------------------------------------------------------------------
+
+fn finish_cycle_clap_probe(args: &[&str]) -> (Option<i32>, String) {
+    let out = Command::new(common::umbod_bin())
+        .arg("finish-cycle")
+        .args(args)
+        .output()
+        .expect("failed to spawn umbod binary; run `cargo build` first");
+    (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+#[test]
+fn cmd_finish_cycle_invalid_outcome_rejected_by_clap() {
+    let (code, stderr) = finish_cycle_clap_probe(&["alpha", "--outcome", "bogus-outcome"]);
+    assert_eq!(code, Some(2), "clap must reject an unknown --outcome value; stderr={stderr}");
+    assert!(
+        !stderr.contains("error[E_"),
+        "a clap usage error must NOT carry an error[<code>] prefix — that would mean it \
+         reached the UmbodError taxonomy; stderr={stderr}"
     );
 }

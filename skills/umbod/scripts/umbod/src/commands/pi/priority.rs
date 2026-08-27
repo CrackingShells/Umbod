@@ -17,15 +17,15 @@
 
 use std::path::Path;
 
-use anyhow::{anyhow, Context as _, Result};
-use git2::Repository;
+use anyhow::{Context as _, Result};
 
 use crate::cli::{OutputMode, PriorityLevel};
-use crate::commits::{format_message, CommitType};
-use crate::git_ops::assert_head_on_working_branch;
+use crate::commits::CommitType;
+use crate::git_ops::{commit_single_file_change, open_repo_on_working_branch};
 use crate::identity::AuthorOverride;
 use crate::state::{parse_status, write_status, Priority, TopicState};
 use crate::ux::color::ColorConfig;
+use crate::ux::error::UmbodError;
 use crate::ux::json::{from_to_value, render_summary, SummaryArgs};
 use crate::ux::render::doc::Field;
 
@@ -71,18 +71,23 @@ pub fn run_priority_as(
     color: &ColorConfig,
 ) -> Result<()> {
     // Branch-alignment gate: PI lifecycle mutations land on `main`.
-    let repo = Repository::open(worktree_root)
-        .with_context(|| format!("failed to open git repo at `{}`", worktree_root.display()))?;
-    assert_head_on_working_branch(&repo)?;
+    open_repo_on_working_branch(worktree_root)?;
     let topic_root = worktree_root.join("__threads__").join(topic);
     let status_path = topic_root.join("STATUS.md");
+    // INTERLEAVE: `.map_err(UmbodError::from)` runs before the existing
+    // `.with_context(...)` so the slug context is preserved without a
+    // second "topic" mention (see the campaign Gotchas on the
+    // NotFound-message regression pattern established in
+    // `state_change.rs`).
     let (mut status, body) = parse_status(&status_path)
+        .map_err(UmbodError::from)
         .with_context(|| format!("failed to read STATUS for topic `{topic}`"))?;
 
     if status.state == TopicState::Closed {
-        return Err(anyhow!(
+        return Err(UmbodError::Refused(format!(
             "refusing to set priority on closed topic `{topic}`; reopen first with `umbod reopen --confirm`"
-        ));
+        ))
+        .into());
     }
 
     let new = priority_from_cli(level);
@@ -152,6 +157,13 @@ const fn priority_from_cli(level: PriorityLevel) -> Priority {
 
 /// Stage the touched STATUS.md and commit on the current branch with
 /// `chore(<slug>): priority <old> → <new>`.
+///
+/// Delegates staging, tree/commit construction and signature resolution
+/// to the shared [`commit_single_file_change`] — this function now only
+/// supplies the priority-change-specific summary text and the
+/// diagnostic naming this command in particular, so a failure still
+/// reads "failed to create priority-change commit" rather than the
+/// helper's generic innermost frame.
 fn commit_priority_change(
     worktree_root: &Path,
     slug: &str,
@@ -160,46 +172,20 @@ fn commit_priority_change(
     new: Priority,
     author: Option<&AuthorOverride>,
 ) -> Result<()> {
-    let repo = Repository::open(worktree_root).with_context(|| {
-        format!(
-            "failed to open worktree repo at `{}`",
-            worktree_root.display()
-        )
-    })?;
-
-    let rel = status_path
-        .strip_prefix(worktree_root)
-        .map_err(|_| anyhow!(
-            "STATUS path `{}` is not under worktree root `{}`",
-            status_path.display(),
-            worktree_root.display()
-        ))?;
-
-    let mut index = repo.index().context("failed to load worktree index")?;
-    index
-        .add_path(rel)
-        .with_context(|| format!("failed to stage `{}`", rel.display()))?;
-    index.write().context("failed to write index")?;
-    let tree_oid = index.write_tree().context("failed to write tree")?;
-    let tree = repo.find_tree(tree_oid).context("failed to look up tree")?;
-
-    let sig = crate::identity::pi_signature(&repo, author)?;
-
-    let parent_commit = repo
-        .head()
-        .ok()
-        .and_then(|h| h.peel_to_commit().ok());
-    let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();
-
     let summary = format!(
         "priority {} → {}",
         priority_kebab(old),
         priority_kebab(new)
     );
-    let message = format_message(CommitType::Chore, slug, &summary);
-    repo.commit(Some("HEAD"), &sig, &sig, &message, &tree, &parents)
-        .context("failed to create priority-change commit")?;
-    Ok(())
+    commit_single_file_change(
+        worktree_root,
+        slug,
+        status_path,
+        CommitType::Chore,
+        &summary,
+        author,
+    )
+    .context("failed to create priority-change commit")
 }
 
 /// Kebab-case rendering of [`Priority`] for commit messages.

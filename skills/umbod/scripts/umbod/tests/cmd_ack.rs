@@ -116,6 +116,7 @@ fn cmd_ack_refuses_when_paused() {
         msg.contains("umbod resume"),
         "expected resume hint, got: {msg}"
     );
+    common::expect_refused(&err);
 
     // State must be untouched by the refusal.
     let topic_root = dir.path().join("__threads__").join(TOPIC);
@@ -135,6 +136,7 @@ fn cmd_ack_refuses_when_closed() {
         msg.contains("umbod reopen"),
         "expected reopen hint, got: {msg}"
     );
+    common::expect_refused(&err);
 }
 
 #[test]
@@ -147,6 +149,7 @@ fn cmd_ack_errors_when_status_missing() {
     let err = run_ack(TOPIC, dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect_err("must surface missing STATUS");
     let msg = err.to_string();
     assert!(msg.contains("STATUS"), "expected STATUS in error, got: {msg}");
+    common::expect_not_found(&err);
 }
 
 // ---------------------------------------------------------------------------

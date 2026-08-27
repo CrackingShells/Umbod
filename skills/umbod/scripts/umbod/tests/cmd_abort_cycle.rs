@@ -222,3 +222,47 @@ fn cmd_abort_cycle_topic_not_found_errors() {
     let err = run_abort_cycle(dir.path(), "ghost").unwrap_err();
     assert!(err.to_string().contains("ghost"));
 }
+
+// ---------------------------------------------------------------------------
+// Exit-code assertions (umbod-v0-9-2-exit-codes / begin_and_abort_cycle_errors)
+// ---------------------------------------------------------------------------
+//
+// These pin the documented UmbodError variant + exit code for each
+// abort-cycle failure condition, per the leaf's Step 1. Must FAIL against
+// unfixed code: both sites raise a bare `anyhow!` today, so no
+// `UmbodError` is ever in the chain for `expect_*` to find.
+
+#[test]
+fn cmd_abort_cycle_unknown_topic_is_not_found() {
+    let dir = tempdir().unwrap();
+    let _repo = common::init_repo_with_main_commit(dir.path());
+    fs::create_dir_all(dir.path().join("__threads__")).unwrap();
+
+    let err = run_abort_cycle(dir.path(), "ghost").unwrap_err();
+    common::expect_not_found(&err);
+}
+
+#[test]
+fn cmd_abort_cycle_tagged_cycle_is_refused() {
+    let dir = tempdir().unwrap();
+    let repo = common::init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), "alpha");
+    checkout_topic_branch(&repo, "alpha");
+
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).expect("begin-cycle");
+    author_worklog(dir.path(), "alpha", 0);
+
+    let args = FinishCycleArgs {
+        topic: "alpha".to_owned(),
+        outcome: CycleOutcome::Open,
+        next_decision: "next".to_owned(),
+        artifacts: vec![],
+        roadmap_refs: vec![],
+        escalation_reason: None,
+        no_tag: false,
+    };
+    run_finish_cycle(&args, dir.path()).expect("finish-cycle");
+
+    let err = run_abort_cycle(dir.path(), "alpha").unwrap_err();
+    common::expect_refused(&err);
+}
