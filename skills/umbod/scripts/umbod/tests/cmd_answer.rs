@@ -29,6 +29,8 @@
 
 mod common;
 
+use std::process::Command;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -611,4 +613,34 @@ fn cmd_answer_off_main_refused() {
     let msg = err.to_string();
     assert!(msg.contains("must run on"), "unexpected message: {msg}");
     assert!(msg.contains("main"), "message must name the expected branch: {msg}");
+}
+
+// ----------------------------------------------------------------------------
+// Clap arity — the documented `2 (argument parser)` claim.
+//
+// Distinct from `E_SCHEMA`, which is also exit 2: clap rejects the value before
+// any handler runs, so no `UmbodError` is ever constructed and no
+// `error[<code>]:` prefix appears on stderr. That prefix is the only reliable
+// discriminator between the two senses of 2 (see `docs/cli.md` §3), so these
+// tests assert BOTH the code and the absence of that prefix.
+// ----------------------------------------------------------------------------
+
+fn answer_clap_probe(args: &[&str]) -> (Option<i32>, String) {
+    let out = Command::new(common::umbod_bin())
+        .arg("answer")
+        .args(args)
+        .output()
+        .expect("failed to spawn umbod binary; run `cargo build` first");
+    (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+#[test]
+fn cmd_answer_conflicting_mode_flags_rejected_by_clap() {
+    let (code, stderr) = answer_clap_probe(&["alpha", "-i", "q1", "--replace", "x", "--dismiss"]);
+    assert_eq!(code, Some(2), "clap must reject two mode flags together; stderr={stderr}");
+    assert!(
+        !stderr.contains("error[E_"),
+        "a clap usage error must NOT carry an error[<code>] prefix — that would mean it \
+         reached the UmbodError taxonomy; stderr={stderr}"
+    );
 }

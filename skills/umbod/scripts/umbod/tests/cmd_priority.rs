@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::process::Command;
+
 use std::path::Path;
 
 use umbod::cli::{OutputMode, PriorityLevel};
@@ -118,4 +120,34 @@ fn cmd_priority_works_when_paused() {
     run_priority(TOPIC, &wt, PriorityLevel::High, OutputMode::Human, &ColorConfig::disabled()).expect("priority on paused");
 
     assert_eq!(read_priority(&wt, TOPIC), Priority::High);
+}
+
+// ----------------------------------------------------------------------------
+// Clap arity — the documented `2 (argument parser)` claim.
+//
+// Distinct from `E_SCHEMA`, which is also exit 2: clap rejects the value before
+// any handler runs, so no `UmbodError` is ever constructed and no
+// `error[<code>]:` prefix appears on stderr. That prefix is the only reliable
+// discriminator between the two senses of 2 (see `docs/cli.md` §3), so these
+// tests assert BOTH the code and the absence of that prefix.
+// ----------------------------------------------------------------------------
+
+fn priority_clap_probe(args: &[&str]) -> (Option<i32>, String) {
+    let out = Command::new(common::umbod_bin())
+        .arg("priority")
+        .args(args)
+        .output()
+        .expect("failed to spawn umbod binary; run `cargo build` first");
+    (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+#[test]
+fn cmd_priority_invalid_level_rejected_by_clap() {
+    let (code, stderr) = priority_clap_probe(&["alpha", "bogus-level"]);
+    assert_eq!(code, Some(2), "clap must reject a <LEVEL> outside high/normal/low; stderr={stderr}");
+    assert!(
+        !stderr.contains("error[E_"),
+        "a clap usage error must NOT carry an error[<code>] prefix — that would mean it \
+         reached the UmbodError taxonomy; stderr={stderr}"
+    );
 }

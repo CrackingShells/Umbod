@@ -181,8 +181,9 @@ reachable almost everywhere rather than being specific to one verb:
 
 - **`E_SCHEMA` (2)** is returned by any command that reads a topic's frontmatter
   when that file is malformed — every lifecycle verb, and the read and cycle
-  commands. `umbod validate` is the deliberate exception: it *reports* violations
-  and exits 1 rather than failing to read them.
+  commands. `umbod validate` and `umbod repair` are the deliberate exceptions:
+  both treat malformed frontmatter as a *reportable violation* rather than a read
+  failure — `validate` exits 1, and `repair` prints a plan and exits 0.
 - **`E_INTERNAL` (15)** is the catch-all for unexpected failures anywhere.
 
 **Exit 2 is shared, and the two senses are not distinguishable from the code

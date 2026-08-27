@@ -8,6 +8,8 @@
 
 mod common;
 
+use std::process::Command;
+
 use std::fs;
 use std::path::Path;
 
@@ -1671,4 +1673,34 @@ fn finish_cycle_flock_contention_is_refused() {
     );
 
     drop(held);
+}
+
+// ----------------------------------------------------------------------------
+// Clap arity — the documented `2 (argument parser)` claim.
+//
+// Distinct from `E_SCHEMA`, which is also exit 2: clap rejects the value before
+// any handler runs, so no `UmbodError` is ever constructed and no
+// `error[<code>]:` prefix appears on stderr. That prefix is the only reliable
+// discriminator between the two senses of 2 (see `docs/cli.md` §3), so these
+// tests assert BOTH the code and the absence of that prefix.
+// ----------------------------------------------------------------------------
+
+fn finish_cycle_clap_probe(args: &[&str]) -> (Option<i32>, String) {
+    let out = Command::new(common::umbod_bin())
+        .arg("finish-cycle")
+        .args(args)
+        .output()
+        .expect("failed to spawn umbod binary; run `cargo build` first");
+    (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+#[test]
+fn cmd_finish_cycle_invalid_outcome_rejected_by_clap() {
+    let (code, stderr) = finish_cycle_clap_probe(&["alpha", "--outcome", "bogus-outcome"]);
+    assert_eq!(code, Some(2), "clap must reject an unknown --outcome value; stderr={stderr}");
+    assert!(
+        !stderr.contains("error[E_"),
+        "a clap usage error must NOT carry an error[<code>] prefix — that would mean it \
+         reached the UmbodError taxonomy; stderr={stderr}"
+    );
 }

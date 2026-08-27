@@ -29,7 +29,7 @@ use std::path::Path;
 use std::process::Command;
 
 use tempfile::tempdir;
-use umbod::commands::doctor::{assess_staleness, Staleness};
+use umbod::commands::doctor::{assess_staleness, staleness_exit, Staleness};
 
 // ---------------------------------------------------------------------------
 // Git repo fixture helpers
@@ -275,4 +275,29 @@ fn doctor_stale_after_source_commit() {
         Staleness::Warn,
         "Stale must not be treated as Warn (exit-code regression guard)"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Exit-code contract: `docs/cli.md` documents `7 (E_REFUSED)` for a stale or
+// unknown binary. `run` builds its report from compile-time constants a test
+// cannot steer, so the mapping is exercised through the `staleness_exit` seam.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn doctor_stale_maps_to_refused_exit_7() {
+    let err = staleness_exit(Staleness::Stale, "rebuild: cargo install --path /x").unwrap_err();
+    common::expect_refused(&err);
+}
+
+#[test]
+fn doctor_unknown_maps_to_refused_exit_7() {
+    let err = staleness_exit(Staleness::Unknown, "source not at /x").unwrap_err();
+    common::expect_refused(&err);
+}
+
+#[test]
+fn doctor_ok_and_warn_do_not_fail() {
+    // A dirty build tree is documented as a warning, not a failure — exit 0.
+    assert!(staleness_exit(Staleness::Ok, "up to date").is_ok());
+    assert!(staleness_exit(Staleness::Warn, "built from a dirty tree").is_ok());
 }

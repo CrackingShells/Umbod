@@ -539,3 +539,25 @@ fn cmd_status_no_orphan_advisory_when_latest_cycle_is_tagged() {
         "no orphan advisory expected once the cycle is tagged; got: {buf}"
     );
 }
+
+#[test]
+fn cmd_show_malformed_status_is_schema_invalid() {
+    // Pins `docs/cli.md`'s `2 (E_SCHEMA)` claim for `umbod show`, which the
+    // v0.9.2 campaign added when the exhaustive `From<StatusError>` made that
+    // code reachable. Before that conversion this path returned the generic
+    // E_INTERNAL/15, so the exit code is the whole point of the assertion —
+    // `expect_schema_invalid` checks the variant AND that it maps to 2.
+    let dir = tempdir().unwrap();
+    make_topic(dir.path(), "broken", &common::default_status("broken", TopicState::Active));
+    // Replace the frontmatter with something that is not YAML at all.
+    fs::write(
+        dir.path().join("__threads__").join("broken").join("STATUS.md"),
+        "---\nthis is: [not valid yaml\n---\nbody\n",
+    )
+    .unwrap();
+
+    let mut buf: Vec<u8> = Vec::new();
+    let err = run_show_to(dir.path(), "broken", OutputMode::Human, &ColorConfig::disabled(), &mut buf)
+        .unwrap_err();
+    common::expect_schema_invalid(&err);
+}
