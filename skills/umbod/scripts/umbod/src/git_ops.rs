@@ -44,6 +44,7 @@ use anyhow::{Context as _, Result};
 use git2::{ObjectType, Oid, Repository};
 
 use crate::commits::{format_message, CommitType};
+use crate::identity::AuthorOverride;
 use crate::state::{SnapshotLoader, PI_FILES};
 use crate::ux::error::UmbodError;
 
@@ -926,6 +927,106 @@ fn overlay_path_into_scratch(
         path: path_str.as_bytes().to_vec(),
     };
     scratch.add(&entry)?;
+    Ok(())
+}
+
+// ===========================================================================
+// Step 2c: Single-file PI commits
+// ===========================================================================
+
+/// Stage one repo-relative file and commit it to `HEAD` via the
+/// on-disk index, using the PI signature and the canonical commit
+/// message format.
+///
+/// This is the shared body of `commands/pi/state_change.rs`'s
+/// `commit_state_change` and `commands/pi/priority.rs`'s
+/// `commit_priority_change`, which were line-for-line identical apart
+/// from two parameter names, their one-line summary computation, and
+/// their trailing `.context(...)` string. `file_path` must be an
+/// absolute path under `worktree_root` (it is `strip_prefix`-ed against
+/// it, mirroring both originals); a path outside `worktree_root` is an
+/// error, not silently tolerated.
+///
+/// Unlike [`commit_scoped`], which builds a **scratch** index seeded
+/// from `HEAD`'s tree so unrelated staged content cannot leak in, this
+/// function stages through the repository's **on-disk** index directly
+/// — matching what `commit_state_change`/`commit_priority_change` did
+/// before extraction. Both existing callers only ever touch
+/// `STATUS.md`, immediately after writing it and before anything else
+/// runs, so there is no unrelated staged content to protect against at
+/// either call site today.
+///
+/// # Closure-shaped staging: considered and declined
+///
+/// The leaf spec asks whether the staging step should accept a
+/// closure so `commands/llm/finish_cycle.rs`'s `commit_close_cycle`
+/// (multi-file, roadmap-ref staging — out of scope for this campaign)
+/// could become a third caller cheaply later. Declined: both real
+/// callers stage exactly one already-known path with no caller-specific
+/// staging logic, so a closure parameter would add an indirection layer
+/// neither one needs today. `commit_close_cycle`'s multi-file staging
+/// is different enough in shape (variable path count, different
+/// missing-path tolerance — see [`commit_scoped`]'s "Missing paths"
+/// section) that it would likely want `commit_scoped` or a dedicated
+/// helper rather than a closure bolted onto this one. The simple
+/// signature below keeps both real callers straightforward; revisit if
+/// a third caller with genuinely matching semantics materialises.
+///
+/// # Errors
+///
+/// Callers that need to preserve a specific diagnostic (e.g.
+/// `"failed to create state-change commit"` vs.
+/// `"failed to create priority-change commit"`) should wrap the whole
+/// call in their own `.with_context(...)` — this function does not take
+/// a context-string parameter, so per-step diagnostics below (staging,
+/// index write, tree write, commit) stay as the innermost frames of the
+/// error chain and the caller's wrapped context becomes the outermost.
+///
+/// - [`anyhow::Error`] when `worktree_root` is not a git repository.
+/// - [`anyhow::Error`] when `file_path` is not under `worktree_root`.
+/// - [`anyhow::Error`] for any libgit2 failure: index load/stage/write,
+///   tree write/lookup, signature resolution, or commit creation.
+pub(crate) fn commit_single_file_change(
+    worktree_root: &Path,
+    slug: &str,
+    file_path: &Path,
+    commit_type: CommitType,
+    summary: &str,
+    author: Option<&AuthorOverride>,
+) -> Result<()> {
+    let repo = Repository::open(worktree_root).with_context(|| {
+        format!(
+            "failed to open worktree repo at `{}`",
+            worktree_root.display()
+        )
+    })?;
+
+    let rel = file_path.strip_prefix(worktree_root).map_err(|_| {
+        anyhow::anyhow!(
+            "path `{}` is not under worktree root `{}`",
+            file_path.display(),
+            worktree_root.display()
+        )
+    })?;
+
+    let mut index = repo.index().context("failed to load worktree index")?;
+    index
+        .add_path(rel)
+        .with_context(|| format!("failed to stage `{}`", rel.display()))?;
+    index.write().context("failed to write index")?;
+    let tree_oid = index.write_tree().context("failed to write tree")?;
+    let tree = repo.find_tree(tree_oid).context("failed to look up tree")?;
+
+    let sig = crate::identity::pi_signature(&repo, author)?;
+
+    let parent_commit = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+    // BORROW: collect a `Vec<&Commit>` so libgit2's `commit` API can
+    // take a slice of borrows; the Vec drops at function exit.
+    let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();
+
+    let message = format_message(commit_type, slug, summary);
+    repo.commit(Some("HEAD"), &sig, &sig, &message, &tree, &parents)
+        .context("failed to create commit")?;
     Ok(())
 }
 
