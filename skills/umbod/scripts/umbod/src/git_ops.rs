@@ -330,6 +330,70 @@ pub fn assert_head_on_working_branch(repo: &Repository) -> Result<()> {
     .into())
 }
 
+/// Open the repo at `root` and assert its `HEAD` is on the configured
+/// working branch, in one call.
+///
+/// Packages the two-line preamble nine PI-mutating handlers (`pause`,
+/// `resume`, `reopen`, `close`, `repair`, `inbox`, `priority`, `answer`,
+/// `init`) each re-derive: `Repository::open(root)` with the context
+/// string `"failed to open git repo at \`{}\`"`, immediately followed by
+/// [`assert_head_on_working_branch`].
+///
+/// **`commands/pi/ack.rs` deliberately does NOT use this helper.** Its
+/// open is opportunistic (`if let Ok(repo) = Repository::open(project_root)`)
+/// because synthetic-topic tests exercise it against a non-git tempdir,
+/// where a failed open means "no repo, no gate to enforce" rather than a
+/// hard error — see [`try_assert_working_branch`] for that shape.
+/// Routing `ack` through this strict helper would turn that tolerated
+/// no-repo case into a hard failure and break `cmd_ack`'s tests.
+///
+/// # Errors
+///
+/// - [`anyhow::Error`] when `root` is not a git repository, or when
+///   `HEAD` cannot be resolved at all (unborn `HEAD`).
+/// - [`UmbodError::Refused`] (wrapped in `anyhow::Error`) when `HEAD` is
+///   on any branch other than the configured working branch — see
+///   [`assert_head_on_working_branch`].
+pub(crate) fn open_repo_on_working_branch(root: &Path) -> Result<Repository> {
+    let repo = Repository::open(root)
+        .with_context(|| format!("failed to open git repo at `{}`", root.display()))?;
+    assert_head_on_working_branch(&repo)?;
+    Ok(repo)
+}
+
+/// Tolerant sibling of [`open_repo_on_working_branch`]: open `root` and
+/// assert the branch guard only if a repo is actually there.
+///
+/// This is the exact shape `commands/pi/ack.rs` uses today
+/// (`if let Ok(repo) = Repository::open(project_root) { assert_head_on_working_branch(&repo)?; }`):
+/// when `root` is not a git repository (or otherwise fails to open),
+/// that is treated as "no repo, no gate to enforce" and this function
+/// returns `Ok(())` rather than propagating the open failure. This
+/// tolerance exists for synthetic-topic tests that run `ack` against a
+/// non-git tempdir. When `root` *does* open as a repo, the branch guard
+/// is enforced exactly as [`assert_head_on_working_branch`] specifies,
+/// and a refusal propagates normally.
+///
+/// Do not use this for the nine strict call sites — use
+/// [`open_repo_on_working_branch`] there instead, so a missing repo at
+/// those sites is a hard error rather than a silently skipped gate.
+///
+/// # Errors
+///
+/// - [`UmbodError::Refused`] (wrapped in `anyhow::Error`) when `root`
+///   opens as a repo but `HEAD` is not on the configured working
+///   branch.
+/// - [`anyhow::Error`] when `root` opens as a repo but `HEAD` cannot be
+///   resolved at all (unborn `HEAD`).
+/// - Never errors solely because `root` is not a git repository — that
+///   case is the documented no-op.
+pub(crate) fn try_assert_working_branch(root: &Path) -> Result<()> {
+    if let Ok(repo) = Repository::open(root) {
+        assert_head_on_working_branch(&repo)?;
+    }
+    Ok(())
+}
+
 /// Read `umbod.pi.branch` from git config. Returns `None` when the key is
 /// absent, the config cannot be opened, the value is not valid UTF-8,
 /// or the trimmed value is empty.
