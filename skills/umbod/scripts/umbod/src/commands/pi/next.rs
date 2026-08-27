@@ -20,7 +20,7 @@
 use std::path::Path;
 use std::time::SystemTime;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use serde::Serialize;
 
 use crate::cli::OutputMode;
@@ -29,6 +29,7 @@ use crate::selection::topic_eligibility;
 use crate::state::{Priority, TopicState};
 use crate::topics::{enumerate_topics, select_next_topic, CycleClock, Topic};
 use crate::ux::color::ColorConfig;
+use crate::ux::error::UmbodError;
 use crate::ux::render::doc::{Block, Document, Field};
 use crate::ux::render::human::HumanRenderer;
 use crate::ux::render::llm::LlmRenderer;
@@ -211,8 +212,16 @@ pub fn run_next_to<W: std::io::Write>(
     color: &ColorConfig,
     out: &mut W,
 ) -> Result<()> {
-    let topics = enumerate_topics(project_root)
-        .with_context(|| format!("failed to enumerate topics under `{}`", project_root.display()))?;
+    // EXPLICIT: `.map_err(UmbodError::from)` — a bare `?` here would
+    // resolve anyhow's blanket `From<E> for anyhow::Error` and silently
+    // preserve the untyped E_INTERNAL/15 fallback. `next` names no
+    // topic slug of its own (it selects, not looks up), so the only
+    // typed outcome here is whatever `From<TopicsError>` already
+    // distinguishes: a missing `__threads__/` maps to NotFound, a
+    // permission failure mid-walk maps to IoError. No separate
+    // topic-not-found branch is added — there is no named topic to
+    // miss.
+    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
 
     let traces: Vec<CandidateTrace> = topics.iter().map(build_trace).collect();
 
@@ -339,7 +348,41 @@ fn build_next_view(traces: &[CandidateTrace], winner: Option<&str>, explain: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ux::error::UmbodError;
     use crate::ux::render::doc::{Block, RETIRED_GLYPHS};
+
+    /// `next.rs`'s `enumerate_topics` call must map a missing
+    /// `__threads__/` to the documented E_NOTFOUND/4, not the generic
+    /// E_INTERNAL/15 fallback that a bare `.with_context(...)?` (which
+    /// resolves anyhow's blanket `From`) produces today.
+    ///
+    /// Placed as a unit test (rather than an integration test in
+    /// `tests/`) because this leaf's owned test files are
+    /// `cmd_show.rs`/`cmd_dashboard.rs`/`cmd_validate.rs`, none of
+    /// which cover `umbod next`; `tempfile` is available here the same
+    /// way `crate::topics`'s own unit tests already use it.
+    #[test]
+    fn run_next_threads_root_missing_maps_to_notfound() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut buf: Vec<u8> = Vec::new();
+        let err = run_next_to(
+            dir.path(),
+            false,
+            OutputMode::Json,
+            &ColorConfig::disabled(),
+            &mut buf,
+        )
+        .expect_err("next must fail when __threads__/ is absent");
+        let e = err
+            .chain()
+            .find_map(|e| e.downcast_ref::<UmbodError>())
+            .unwrap_or_else(|| panic!("expected UmbodError in chain, got: {err}"));
+        assert!(
+            matches!(e, UmbodError::NotFound(_)),
+            "expected UmbodError::NotFound, got variant: {e:?}"
+        );
+        assert_eq!(e.exit_code(), 4, "E_NOTFOUND must exit 4");
+    }
 
     fn minimal_view_winner(winner: &str) -> NextView {
         NextView {

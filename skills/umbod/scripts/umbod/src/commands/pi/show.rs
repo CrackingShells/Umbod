@@ -28,6 +28,7 @@ use crate::questions::{count_open, parse_questions, Question};
 use crate::state::{Priority, ReviewCadence, TopicState};
 use crate::topics::{enumerate_topics, Topic};
 use crate::ux::color::ColorConfig;
+use crate::ux::error::UmbodError;
 use crate::ux::render::doc::{Block, Document, Field};
 use crate::ux::render::human::HumanRenderer;
 use crate::ux::render::llm::LlmRenderer;
@@ -430,17 +431,11 @@ pub fn run_show_to<W: std::io::Write>(
 ///
 /// See [`run_show`].
 fn build_show_view(project_root: &Path, topic_slug: &str) -> Result<ShowView> {
-    let topics = enumerate_topics(project_root)
-        .with_context(|| {
-            format!(
-                "failed to enumerate topics under `{}`",
-                project_root.display()
-            )
-        })?;
-    let topic = topics
-        .iter()
-        .find(|t| t.slug == topic_slug)
-        .ok_or_else(|| anyhow!("topic `{topic_slug}` not found under __threads__/"))?;
+    // EXPLICIT: `.map_err(UmbodError::from)` — a bare `?` here would
+    // resolve anyhow's blanket `From<E> for anyhow::Error` and silently
+    // preserve the untyped E_INTERNAL/15 fallback.
+    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
+    let topic = crate::commands::shared::find_topic(&topics, topic_slug)?;
 
     let intent_body = fs::read_to_string(&topic.intent_path).unwrap_or_default();
     // Read INBOX as best-effort: a missing or unreadable file degrades
