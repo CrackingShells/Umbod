@@ -142,9 +142,8 @@ pub fn run_begin_cycle_as(
         .into());
     }
 
-    let topics = enumerate_topics(project_root)
-        .with_context(|| format!("failed to enumerate topics under `{}`", project_root.display()))?;
-    let resolved = find_topic(&topics, topic)?;
+    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
+    let resolved = crate::commands::shared::find_topic(&topics, topic)?;
 
     let repo = Repository::open(project_root).with_context(|| {
         format!(
@@ -330,6 +329,7 @@ pub fn run_begin_cycle_as(
     // consumes `pi-reviewed` produces one commit, not two.
     let status_path = resolved.status_path.clone();
     let (cur_status, body) = parse_status(&status_path)
+        .map_err(UmbodError::from)
         .with_context(|| format!("failed to parse STATUS.md for topic `{topic}`"))?;
     let mut worklog_committed = false;
     if cur_status.state == TopicState::PiReviewed {
@@ -590,16 +590,6 @@ fn set_worklog_writable(path: &Path) -> Result<()> {
     fs::set_permissions(path, perms)
         .with_context(|| format!("failed to chmod `{}`", path.display()))?;
     Ok(())
-}
-
-/// Find the [`Topic`] matching `slug`.
-fn find_topic<'a>(topics: &'a [Topic], slug: &str) -> Result<&'a Topic> {
-    // BORROW: returns a shared reference into the caller's Vec; no
-    // ownership transfer.
-    topics
-        .iter()
-        .find(|t| t.slug == slug)
-        .ok_or_else(|| anyhow!("topic `{slug}` not found under __threads__/"))
 }
 
 /// Read the four PI files from `topic.root` and write them to the

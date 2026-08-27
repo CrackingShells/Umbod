@@ -21,7 +21,7 @@
 use std::fs;
 use std::path::Path;
 
-use anyhow::{anyhow, Context as _, Result};
+use anyhow::{Context as _, Result};
 use git2::Repository;
 use serde::Serialize;
 
@@ -60,16 +60,8 @@ pub struct AbortCycleOutput {
 ///   refuse rather than corrupt the replay-from-git invariant);
 /// - `fs::remove_dir_all` fails for any non-permission reason.
 pub fn run_abort_cycle(project_root: &Path, topic_slug: &str) -> Result<AbortCycleOutput> {
-    let topics = enumerate_topics(project_root).with_context(|| {
-        format!(
-            "failed to enumerate topics under `{}`",
-            project_root.display()
-        )
-    })?;
-    let topic = topics
-        .iter()
-        .find(|t| t.slug == topic_slug)
-        .ok_or_else(|| anyhow!("topic `{topic_slug}` not found under __threads__/"))?;
+    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
+    let topic = crate::commands::shared::find_topic(&topics, topic_slug)?;
 
     let repo = Repository::open(project_root).with_context(|| {
         format!(
