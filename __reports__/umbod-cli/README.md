@@ -23,6 +23,9 @@ Reports on the `umbod` CLI (crate at `skills/umbod/scripts/umbod/`).
 - [04-shared_find_topic_helper_notice_v0.md](04-shared_find_topic_helper_notice_v0.md) — **(latest)** 9 of the 36 sites are one lookup pattern copy-pasted per command module; notice on consolidating into one shared helper before patching all 9.
 - [04-docs_exit_code_accuracy_notice_v0.md](04-docs_exit_code_accuracy_notice_v0.md) — **(latest)** 13 separate `docs/cli.md` claims that don't match real behavior for reasons other than the untyped-error bug — removed/never-built features, by-design no-ops documented as refusals, clap-level validation mismatches, and two architecturally-impossible race claims.
 
+### Round 05
+- [05-repair_confirm_reports_unapplied_fix_v0.md](05-repair_confirm_reports_unapplied_fix_v0.md) — **(latest)** `umbod repair --confirm` on a `STATUS.md` with no frontmatter reports `fixed: status-frontmatter-schema` and exits 0 while leaving the file byte-for-byte unchanged. A write path reporting success without writing; found during v0.9.2 verification and deliberately kept out of that release.
+
 ## Status
 
 - Deferred follow-up captured: `wake` uncommitted-flip fragility (round 00). Tracked additionally as a macOS reminder on the **Umbod** list. Not yet scheduled into a campaign. **Superseded in part**: v0.8.1 corrected the stale `wake`/persisted-`blocked` *doc comments* in `questions.rs`/`state.rs`; the round-00 observation's underlying concern predates the wake retirement and is otherwise moot.
