@@ -1559,8 +1559,12 @@ mod tests {
     use git2::Repository;
     use tempfile::tempdir;
 
-    use super::{commit_scoped, working_branch};
-    use crate::commits::CommitType;
+    use super::{
+        commit_scoped, commit_single_file_change, open_repo_on_working_branch,
+        try_assert_working_branch, working_branch,
+    };
+    use crate::commits::{format_message, CommitType};
+    use crate::ux::error::UmbodError;
 
     /// Initialise a fresh git repo in `dir` with one commit. Configures
     /// local `user.name`/`user.email` so libgit2 `commit()` succeeds without
@@ -1818,5 +1822,135 @@ mod tests {
             "tree must contain exactly the one overlaid path, nothing seeded"
         );
         assert!(tree.get_path(Path::new("FIRST.md")).is_ok());
+    }
+
+    /// `open_repo_on_working_branch` must succeed and hand back a repo
+    /// whose `HEAD` is on the configured working branch, when that is
+    /// already true.
+    ///
+    /// The working-branch config is pinned to `HEAD`'s actual shorthand
+    /// (rather than assumed to be `"main"`) so this test does not
+    /// depend on the host's `init.defaultBranch` setting.
+    #[test]
+    fn open_repo_on_working_branch_ok_on_pi_branch() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+        let branch_name = repo.head().unwrap().shorthand().unwrap().to_owned();
+        repo.config()
+            .unwrap()
+            .set_str("umbod.pi.branch", &branch_name)
+            .unwrap();
+        drop(repo);
+
+        let opened = open_repo_on_working_branch(dir.path())
+            .expect("must succeed when HEAD is already on the configured working branch");
+        let actual = opened.head().unwrap().shorthand().unwrap().to_owned();
+        assert_eq!(
+            actual, branch_name,
+            "the returned repo's HEAD must be the working branch"
+        );
+    }
+
+    /// `open_repo_on_working_branch` must refuse — via a typed
+    /// [`UmbodError::Refused`], not a generic error — when `HEAD` is on
+    /// a branch other than the configured working branch.
+    #[test]
+    fn open_repo_on_working_branch_refuses_off_branch() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+        let main_branch = repo.head().unwrap().shorthand().unwrap().to_owned();
+        repo.config()
+            .unwrap()
+            .set_str("umbod.pi.branch", &main_branch)
+            .unwrap();
+
+        // Create and check out a branch that is NOT the configured
+        // working branch. Scoped so the `Commit` borrow drops before
+        // `repo` is moved into `drop` below.
+        {
+            let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
+            repo.branch("topic/other", &head_commit, false).unwrap();
+        }
+        repo.set_head("refs/heads/topic/other").unwrap();
+        let mut co = git2::build::CheckoutBuilder::new();
+        co.force();
+        repo.checkout_head(Some(&mut co)).unwrap();
+        drop(repo);
+
+        let Err(err) = open_repo_on_working_branch(dir.path()) else {
+            panic!("must refuse when HEAD is off the configured working branch");
+        };
+        let umbod_err = err
+            .downcast_ref::<UmbodError>()
+            .expect("the refusal must be a typed UmbodError, not an opaque anyhow error");
+        assert!(
+            matches!(umbod_err, UmbodError::Refused(_)),
+            "off-branch refusal must be UmbodError::Refused, got {umbod_err:?}"
+        );
+    }
+
+    /// `try_assert_working_branch` must tolerate a directory that is
+    /// not a git repository at all — the `commands/pi/ack.rs` shape
+    /// this function exists for, exercised against synthetic-topic
+    /// tempdirs with no `.git`.
+    #[test]
+    fn try_assert_working_branch_tolerates_non_git_dir() {
+        let dir = tempdir().unwrap();
+        // Deliberately no `Repository::init` here.
+        let result = try_assert_working_branch(dir.path());
+        assert!(
+            result.is_ok(),
+            "a non-git directory must be tolerated (no repo, no gate to enforce), got {result:?}"
+        );
+    }
+
+    /// `commit_single_file_change` must move `HEAD` to a new one-parent
+    /// commit whose message matches [`format_message`]'s output exactly
+    /// and whose tree contains the staged path.
+    #[test]
+    fn commit_single_file_change_writes_one_commit() {
+        let dir = tempdir().unwrap();
+        let repo = init_bare_repo(dir.path());
+        let workdir = repo.workdir().unwrap().to_path_buf();
+        let head_before = repo.head().unwrap().target().unwrap();
+        drop(repo);
+
+        let file_path = workdir.join("NOTES.md");
+        fs::write(&file_path, "some notes\n").unwrap();
+
+        commit_single_file_change(
+            &workdir,
+            "test-topic",
+            &file_path,
+            CommitType::Chore,
+            "add notes",
+            None,
+        )
+        .expect("commit_single_file_change should succeed");
+
+        let repo = Repository::open(&workdir).unwrap();
+        let head_after = repo.head().unwrap().target().unwrap();
+        assert_ne!(head_before, head_after, "HEAD must move to a new commit");
+
+        let commit = repo.find_commit(head_after).unwrap();
+        assert_eq!(
+            commit.parent_count(),
+            1,
+            "the new commit must have exactly one parent (the prior HEAD)"
+        );
+        assert_eq!(commit.parent_id(0).unwrap(), head_before);
+
+        let expected_message = format_message(CommitType::Chore, "test-topic", "add notes");
+        assert_eq!(
+            commit.message().unwrap(),
+            expected_message,
+            "commit message must match format_message's output exactly"
+        );
+
+        let tree = commit.tree().unwrap();
+        assert!(
+            tree.get_path(Path::new("NOTES.md")).is_ok(),
+            "the committed tree must contain the staged path"
+        );
     }
 }
