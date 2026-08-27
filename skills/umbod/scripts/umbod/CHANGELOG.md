@@ -3,6 +3,36 @@
 All notable changes to the `umbod` skill are documented here.
 Only commits that touch `skills/umbod/` (the crate source and skill docs) are included.
 
+## [0.9.2] - 2026-08-27
+
+### Bug Fixes
+
+- *(pi)* Map missing-topic STATUS.md read to E_NOTFOUND
+- *(llm)* Return E_REFUSED and E_ARGUMENT on begin-cycle and abort-cycle policy paths
+- *(llm)* Map begin-cycle and abort-cycle lookup failures to E_NOTFOUND
+- *(llm)* Map begin-cycle's pi-reviewed STATUS write to E_SCHEMA/E_IO
+- *(pi)* Return E_REFUSED and E_ARGUMENT on PI lifecycle policy paths
+- *(llm)* Map diff topic and cycle-range misses to E_NOTFOUND
+- *(git-ops)* Surface a missing snapshot ref as E_NOTFOUND instead of E_INTERNAL
+- *(shared)* Map questions read failures through map_questions_error
+- *(shared)* Map shared read lookup and refusal paths to their documented codes
+- *(llm)* Return E_REFUSED on finish-cycle escalation and lock-contention paths
+- *(llm)* Map finish-cycle topic, cycle and STATUS lookups to E_NOTFOUND
+- *(llm)* Name the topic instead of the path in finish-cycle STATUS contexts
+- *(pi)* Map topic-enumeration failures to their documented E_IO and E_NOTFOUND codes
+- *(pi)* Type repair's report lookup and validation failures
+- *(pi)* Map show's QUESTIONS.md parse failure through map_questions_error
+- *(ux)* Unify ambiguous topic-pattern refusal on E_REFUSED
+
+### Refactor
+
+- *(shared)* Add shared find_topic returning typed E_NOTFOUND
+- *(ux)* Add exhaustive From<StatusError> for UmbodError
+- *(ux)* Add delegating From<TopicsError> and From<ValidateError>
+- *(git-ops)* Add open_repo_on_working_branch guard wrapper
+- *(git-ops)* Add commit_single_file_change helper
+- *(pi)* Adopt the shared repo-open and branch-guard helper
+- *(pi)* Delegate state and priority commits to the shared helper
 ## [0.9.1] - 2026-08-26
 
 ### Bug Fixes
