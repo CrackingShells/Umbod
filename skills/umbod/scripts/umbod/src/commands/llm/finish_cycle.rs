@@ -326,12 +326,7 @@ pub fn run_finish_cycle_as(
     // file is written, so a retry never has to fight read-only leftovers.
     let (status, body) = parse_status(&topic.status_path)
         .map_err(UmbodError::from)
-        .with_context(|| {
-            format!(
-                "failed to parse STATUS.md at `{}`",
-                topic.status_path.display()
-            )
-        })?;
+        .with_context(|| format!("failed to parse STATUS.md for topic `{}`", topic.slug))?;
     let mut new_status = status;
     apply_cadence_and_outcome(&mut new_status, args)?;
 
@@ -704,7 +699,7 @@ fn resume_merge_back_after_conflict(
     // update. Reading first preserves the pre-realignment read source.
     let (status, _) = parse_status(&topic.status_path)
         .map_err(UmbodError::from)
-        .with_context(|| format!("failed to re-read STATUS.md at `{}`", topic.status_path.display()))?;
+        .with_context(|| format!("failed to re-read STATUS.md for topic `{}`", topic.slug))?;
     let stall_counter = crate::state::read_stall_counter(&topic.root).unwrap_or(0);
     merge_back_to_pi_branch_or_refuse(repo, &topic.slug, cycle, &sig)?;
     let stalled = matches!(status.state, TopicState::Stalled);
