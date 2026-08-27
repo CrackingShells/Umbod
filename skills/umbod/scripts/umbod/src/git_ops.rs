@@ -282,8 +282,18 @@ pub fn checkout_topic_branch(repo: &Repository, slug: &str) -> Result<()> {
 
 /// Refuse if HEAD of `repo` is not on the configured working branch.
 ///
-/// PI mutating subcommands (`ack`, `inbox`, `pause`, `resume`,
-/// `reopen`, `close`, `priority`, `repair`) edit the four
+/// The nine STRICT callers — `pause`, `resume`, `reopen`, `close`,
+/// `repair`, `inbox`, `priority`, `answer`, `init` — reach this through
+/// [`open_repo_on_working_branch`], which packages the
+/// `Repository::open` + guard preamble each of them used to re-derive.
+/// `ack` is the deliberate TENTH, tolerant caller: it opens
+/// opportunistically (synthetic-topic tests use a non-git tempdir, so a
+/// failed open means "no repo, no gate to enforce") and reaches this
+/// via [`try_assert_working_branch`]. Note the guard itself still
+/// refuses in the tolerant case once a repo IS present — only the open
+/// failure is swallowed.
+///
+/// These subcommands edit the four
 /// protocol-canonical PI files under `__threads__/<slug>/`, which
 /// live on the working branch post-amendment-A1. Running any of them
 /// while HEAD points elsewhere (typically a `topic/<slug>` checkout
