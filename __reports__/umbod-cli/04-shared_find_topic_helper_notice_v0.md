@@ -11,7 +11,7 @@ reversibility: easy (additive extraction, revertible)
 evidence: verified
 spotted-during: exhaustive sweep for untyped-error exit-code bugs (companion observation 04-untyped_error_exit_codes_observation_v0.md)
 date: 2026-08-26
-status: open
+status: accepted — resolved in v0.9.2
 ---
 
 ## TL;DR

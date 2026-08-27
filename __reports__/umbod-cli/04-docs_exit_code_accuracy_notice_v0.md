@@ -11,7 +11,7 @@ reversibility: easy (prose-only, regenerated via regen_docs)
 evidence: verified
 spotted-during: live build-and-probe cross-check of every docs/cli.md Exit-codes claim against the real binary (companion observation 04-untyped_error_exit_codes_observation_v0.md)
 date: 2026-08-26
-status: open
+status: accepted — resolved in v0.9.2
 ---
 
 ## TL;DR
