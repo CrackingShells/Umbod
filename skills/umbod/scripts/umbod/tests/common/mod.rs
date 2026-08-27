@@ -26,10 +26,12 @@
 
 pub mod branch;
 pub mod cleanliness;
+pub mod exit_codes;
 pub mod repo;
 pub mod topic;
 
 pub use branch::{arrange_topic, force_state, write_gitignore};
+pub use exit_codes::{expect_invalid_argument, expect_not_found, expect_refused, expect_schema_invalid};
 pub use cleanliness::{
     assert_repo_clean_tracked, assert_repo_clean_untracked, assert_unrelated_staged_file_untouched,
 };
