@@ -136,9 +136,10 @@ pub fn run_begin_cycle_as(
     color: &ColorConfig,
 ) -> Result<()> {
     if resume && abort_prior {
-        return Err(anyhow!(
-            "--resume and --abort-prior are mutually exclusive; pick one"
-        ));
+        return Err(UmbodError::InvalidArgument(
+            "--resume and --abort-prior are mutually exclusive; pick one".to_string(),
+        )
+        .into());
     }
 
     let topics = enumerate_topics(project_root)
@@ -239,11 +240,12 @@ pub fn run_begin_cycle_as(
             // mentions both flags so the recovery options are visible
             // at the error site without re-reading docs.
             let path = cycle_dir_path(resolved, n);
-            return Err(anyhow!(
+            return Err(UmbodError::Refused(format!(
                 "topic `{topic}` has an orphan cycle at `{path}` (cycle-{n:03}); \
                  pass --resume to take ownership of it, or --abort-prior to discard it",
                 path = path.display(),
-            ));
+            ))
+            .into());
         }
         (Some(n), true, false) => (n, true),
         (Some(n), false, true) => {
@@ -331,8 +333,11 @@ pub fn run_begin_cycle_as(
         .with_context(|| format!("failed to parse STATUS.md for topic `{topic}`"))?;
     let mut worklog_committed = false;
     if cur_status.state == TopicState::PiReviewed {
-        let to = can_transition(cur_status.state, Trigger::CycleStarted)
-            .map_err(|e| anyhow!("begin-cycle: cannot consume pi-reviewed for `{topic}`: {e}"))?;
+        let to = can_transition(cur_status.state, Trigger::CycleStarted).map_err(|e| {
+            UmbodError::Refused(format!(
+                "begin-cycle: cannot consume pi-reviewed for `{topic}`: {e}"
+            ))
+        })?;
         let mut next = cur_status;
         next.state = to;
         write_status(&status_path, &next, &body)

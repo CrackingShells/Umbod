@@ -30,6 +30,7 @@ use crate::cycles::{cycle_dir_path, latest_cycle};
 use crate::git_ops::list_cycle_tags;
 use crate::topics::enumerate_topics;
 use crate::ux::color::ColorConfig;
+use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
 
 /// Structured JSON output of `umbod abort-cycle`.
@@ -93,10 +94,11 @@ pub fn run_abort_cycle(project_root: &Path, topic_slug: &str) -> Result<AbortCyc
         .with_context(|| format!("failed to enumerate cycle tags for `{topic_slug}`"))?;
     let is_tagged = tags.iter().any(|(n, _)| *n == cycle_n);
     if is_tagged {
-        return Err(anyhow!(
+        return Err(UmbodError::Refused(format!(
             "cycle `cycle-{cycle_n:03}` for topic `{topic_slug}` is already finalized \
              (tag `cycle/{topic_slug}/{cycle_n:03}` exists); refusing to abort a tagged cycle",
-        ));
+        ))
+        .into());
     }
 
     let target = cycle_dir_path(topic, cycle_n);
