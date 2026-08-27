@@ -10,6 +10,7 @@ date: 2026-08-27
 domain: code
 confidence: confirmed
 urgency: medium
+status: open
 deferred-because: a functional write-path bug, unrelated to v0.9.2's exit-code contract work; folding it into a docs release would have mixed a behavioural fix into a documentation change with no test of its own
 ---
 
