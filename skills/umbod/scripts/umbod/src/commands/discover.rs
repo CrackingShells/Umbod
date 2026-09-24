@@ -209,7 +209,7 @@ fn group_thousands(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -638,6 +638,15 @@ mod tests {
     use crate::ux::color::ColorConfig;
     use crate::ux::render::doc::RETIRED_GLYPHS;
     use crate::ux::render::human::HumanRenderer;
+
+    #[test]
+    fn group_thousands_inserts_commas_every_three_digits() {
+        assert_eq!(group_thousands(0), "0");
+        assert_eq!(group_thousands(999), "999");
+        assert_eq!(group_thousands(1_000), "1,000");
+        assert_eq!(group_thousands(48_213), "48,213");
+        assert_eq!(group_thousands(1_234_567), "1,234,567");
+    }
 
     fn add_view(name: &str, path: &str) -> DiscoverCandidateView {
         DiscoverCandidateView {
