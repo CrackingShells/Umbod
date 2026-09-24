@@ -1272,6 +1272,15 @@ fn build_examples(bin: &Path) -> Result<BTreeMap<&'static str, Vec<String>>> {
     b.stdout("project", &n(&sb, &proj_list_populated.stdout));
     out.insert("project_list_populated", b.records);
 
+    // `umbod list` — the cross-project dashboard — with `demo-project`
+    // already registered above, so this Examples block captures a
+    // populated (not empty) run, matching `project_list_populated`'s
+    // own "at least one registered project" shape.
+    let list_populated = sb.run_ok(&["list"]);
+    let mut b = Block::default();
+    b.stdout("list", &n(&sb, &list_populated.stdout));
+    out.insert("list", b.records);
+
     let proj_show = sb.run_ok(&["project", "demo-project"]);
     let mut b = Block::default();
     b.stdout("project demo-project", &n(&sb, &proj_show.stdout));

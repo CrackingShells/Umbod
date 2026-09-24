@@ -336,7 +336,10 @@ pub enum Command {
     Doctor,
 
     /// Per-topic dashboard ("the morning-coffee command").
-    #[command(next_help_heading = "PI read", about = "[PI] Per-topic dashboard")]
+    #[command(
+        next_help_heading = "PI read",
+        about = "[PI] Per-topic dashboard of one project (zoom in: show <topic>)"
+    )]
     Status {
         /// Include per-topic STATUS frontmatter.
         #[arg(long)]
@@ -344,7 +347,10 @@ pub enum Command {
     },
 
     /// Show full STATUS, latest cycle outcome, open questions, recent commits.
-    #[command(next_help_heading = "PI read", about = "[PI] Full topic detail")]
+    #[command(
+        next_help_heading = "PI read",
+        about = "[PI] Full topic detail — the innermost rung of list -> status -> show"
+    )]
     Show { topic: String },
 
     /// Predict which topic the LLM will pick as the next selection target.
@@ -732,6 +738,15 @@ pub enum Command {
     },
 
     // ----- Projects (config/meta) -----
+    /// List every registered project's health and how many topics need
+    /// the PI — the top rung of the `list` → `status` → `show` zoom
+    /// ladder.
+    #[command(
+        next_help_heading = "Projects",
+        about = "[Shared] List registered projects and what needs you (zoom in: status, then show)"
+    )]
+    List,
+
     /// Manage the cross-project registry (`~/.config/umbod/projects.toml`).
     ///
     /// Exactly one mode applies per invocation: the default (list every
@@ -786,6 +801,14 @@ pub enum Command {
         /// Search subdirectories recursively.
         #[arg(long)]
         recursive: bool,
+        /// Number of threads for the recursive walk (only affects
+        /// `--recursive`). Defaults to `min(4, available CPUs)`; must
+        /// be between 1 and 64.
+        // Out-of-range values are rejected by the handler (`E_ARGUMENT`/8), not by clap's
+        // own range validation (usage error, exit 2), so it agrees with
+        // `docs/cli.md` §3's "numeric flag out of range" convention.
+        #[arg(short = 'j', long = "jobs")]
+        jobs: Option<u16>,
         /// Acknowledgement gate for any mutating follow-up.
         #[arg(long)]
         confirm: bool,

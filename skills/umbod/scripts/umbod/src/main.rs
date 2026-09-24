@@ -281,14 +281,7 @@ fn resolve_project_root(args: &Cli) -> Result<PathBuf> {
     let resolved: PathBuf = if let Some(name) = &args.project {
         let registry = ProjectRegistry::load()?;
         match registry.get(name) {
-            Some(entry) => {
-                let path = entry.path.clone();
-                if path.is_absolute() {
-                    path
-                } else {
-                    crate::config::config_dir()?.join(path)
-                }
-            }
+            Some(entry) => entry.resolved_path()?,
             None => {
                 let known: Vec<String> = registry.list().map(|(n, _)| n.to_owned()).collect();
                 return Err(UmbodError::from(ConfigError::NotFound {
@@ -397,6 +390,18 @@ fn dispatch(args: Cli) -> Result<()> {
     // it via `require_root`.
     let root = if matches!(args.command, Command::Project { .. } | Command::Discover { .. }) {
         None
+    } else if matches!(args.command, Command::List) {
+        // `list` acts on the cross-project registry, so the resolved
+        // root only feeds the `(here)` marker and the `__threads__` gate
+        // below is skipped. An EXPLICIT `--project`/`--directory` that
+        // fails to resolve (unknown name, missing dir) is still a user
+        // error and propagates like on every other command; only an
+        // implicit cwd that cannot be read degrades to "no marker".
+        if args.project.is_some() || args.directory.is_some() {
+            Some(resolve_project_root(&args)?)
+        } else {
+            resolve_project_root(&args).ok()
+        }
     } else {
         Some(resolve_project_root(&args)?)
     };
@@ -411,7 +416,11 @@ fn dispatch(args: Cli) -> Result<()> {
     if let Some(root) = &root {
         let skip_threads_check = matches!(
             args.command,
-            Command::Init { .. } | Command::Doctor | Command::Project { .. } | Command::Discover { .. }
+            Command::Init { .. }
+                | Command::Doctor
+                | Command::Project { .. }
+                | Command::Discover { .. }
+                | Command::List
         );
         if !skip_threads_check && !topics::is_umbod_project(root) {
             return Err(UmbodError::InvalidArgument(format!(
@@ -593,6 +602,11 @@ fn dispatch(args: Cli) -> Result<()> {
         // under `~/.config/umbod`, not a project root; deliberately do
         // NOT take `root` (which is `None` here — see the `root`
         // binding above).
+        //
+        // `List` is the one exception that DOES take `root`: it is
+        // `Some`/`None` depending on whether resolution succeeded (see
+        // the `root` binding above), used only for the `(here)` marker.
+        Command::List => commands::list::run(root.as_deref(), mode, &color),
         Command::Project {
             name,
             add,
@@ -604,8 +618,9 @@ fn dispatch(args: Cli) -> Result<()> {
         Command::Discover {
             path,
             recursive,
+            jobs,
             confirm,
-        } => commands::discover::run(path, recursive, confirm, mode, &color),
+        } => commands::discover::run(path, recursive, jobs, confirm, mode, &color),
     }
 }
 

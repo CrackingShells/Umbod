@@ -29,6 +29,7 @@ regex = "1.10"
 fs2 = "0.4"
 toml = "0.8"
 dirs = "5"
+ignore = "0.4.33"
 
 [build-dependencies]
 vergen-gitcl = { version = "9", features = ["build"] }

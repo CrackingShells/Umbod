@@ -448,3 +448,56 @@ fn empty_directory_is_not_an_error_and_yields_zero_candidates() {
         "empty dir must yield zero candidates: {parsed:?}"
     );
 }
+
+/// The progress line is drawn only on an interactive stderr in human
+/// mode. `Command::output()` always pipes the child's stderr — never a
+/// TTY — so this is the same "piped stderr" shape a redirected-to-file
+/// invocation would see: zero progress bytes, full stop.
+#[test]
+fn discover_recursive_writes_nothing_to_non_tty_stderr() {
+    let config_dir = tempdir().expect("config dir");
+    let workspace = build_fixture_tree();
+
+    let (code, _stdout, stderr) =
+        run_umbod(config_dir.path(), &["discover", workspace.path().to_str().unwrap(), "--recursive"]);
+
+    assert_eq!(code, 0, "a clean recursive scan must exit 0");
+    assert!(stderr.is_empty(), "piped (non-TTY) stderr must carry zero progress-line bytes: {stderr:?}");
+}
+
+/// `--jobs` is bounded above: clap accepts any `u16`, and an unbounded
+/// value made `ignore` try to spawn that many OS threads and panic with
+/// exit 101 once the per-user process limit was hit. Both ends of the
+/// range must fail with the documented `E_ARGUMENT` (8), not a panic.
+#[test]
+fn discover_jobs_out_of_range_is_invalid_argument() {
+    let config_dir = tempdir().expect("config dir");
+    let workspace = build_fixture_tree();
+    let root = workspace.path().to_str().unwrap();
+
+    for bad in ["0", "65", "65535"] {
+        let (code, _stdout, stderr) = run_umbod(config_dir.path(), &["discover", root, "--recursive", "-j", bad]);
+        assert_eq!(code, 8, "-j {bad} must exit E_ARGUMENT (8), not panic: {stderr}");
+    }
+    let (code, _stdout, stderr) = run_umbod(config_dir.path(), &["discover", root, "--recursive", "-j", "64"]);
+    assert_eq!(code, 0, "-j 64 is the inclusive upper bound: {stderr}");
+}
+
+/// `--json` output is unaffected by the progress line's existence: it
+/// never touches stdout, and `--json` never draws it in the first
+/// place (human mode only) — stdout must still parse cleanly.
+#[test]
+fn discover_recursive_json_stdout_parses() {
+    let config_dir = tempdir().expect("config dir");
+    let workspace = build_fixture_tree();
+
+    let (code, stdout, stderr) = run_umbod(
+        config_dir.path(),
+        &["--json", "discover", workspace.path().to_str().unwrap(), "--recursive"],
+    );
+
+    assert_eq!(code, 0, "a clean recursive --json scan must exit 0; stderr={stderr}");
+    assert!(stderr.is_empty(), "--json must never draw a progress line: {stderr:?}");
+    let parsed: Value = serde_json::from_str(&stdout).expect("--json stdout must parse as JSON");
+    assert!(parsed["candidates"].as_array().is_some(), "parsed JSON must carry a candidates array: {parsed:?}");
+}

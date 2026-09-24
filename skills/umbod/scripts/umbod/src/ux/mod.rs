@@ -16,9 +16,13 @@
 //!   renderer and [`json`]'s mutation-summary composition, kept in one
 //!   place so the canon's truncation rule has exactly one
 //!   implementation.
+//! - [`progress`]: [`progress::ProgressLine`], a live stderr-only
+//!   progress line for long-running scans (currently `umbod discover
+//!   --recursive`), erased before the final result prints.
 
 pub mod color;
 pub mod error;
 pub mod json;
+pub mod progress;
 pub mod render;
 pub(crate) mod text;

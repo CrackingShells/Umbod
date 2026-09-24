@@ -309,4 +309,107 @@ must see seam-topic (registered path, not either unrelated cwd)"
 fi
 pass "SEAM: --project seamproj status (from a second unrelated cwd) sees the registered project's own topic"
 
+# ---------------------------------------------------------------------------
+# `umbod list` — the top rung of the list -> status -> show zoom ladder,
+# read against the very registry this scenario has been populating above
+# (alpha, proj-x, proj-y, seamproj are all still registered at this
+# point). Appended at the END so the sibling `discover` leaf's own
+# additions to this file conflict only additively.
+# ---------------------------------------------------------------------------
+
+LIST_UNRELATED_CWD="$SANDBOX_DIR/list-unrelated-cwd"
+mkdir -p "$LIST_UNRELATED_CWD"
+cd "$LIST_UNRELATED_CWD"
+run_umbod list
+list_from_outside="$UMBOD_STDOUT"
+cd "$SANDBOX_DIR"
+
+if ! grep -q "alpha" <<< "$list_from_outside" || ! grep -q "seamproj" <<< "$list_from_outside"; then
+    echo "    list (from an unrelated cwd): $list_from_outside" >&2
+    record_fail "expected every registered project (alpha, seamproj, ...) to appear in 'umbod list'"
+fi
+pass "list (from an unrelated cwd): shows every registered project, exit 0"
+
+run_umbod --project seamproj list
+list_via_project_flag="$UMBOD_STDOUT"
+if ! grep -q "seamproj.*(here)" <<< "$list_via_project_flag"; then
+    echo "    --project seamproj list: $list_via_project_flag" >&2
+    record_fail "expected seamproj's row to be marked (here) via --project"
+fi
+pass "--project seamproj list: marks seamproj's row (here)"
+
+# Delete one fixture root (alpha's) after the fact: `list` must still
+# exit 0 and report that row as `missing`, never abort the whole table.
+rm -rf "$PROJECT_A_DIR"
+run_umbod list
+list_after_delete="$UMBOD_STDOUT"
+if ! grep -q "alpha.*missing" <<< "$list_after_delete"; then
+    echo "    list (after deleting alpha's root): $list_after_delete" >&2
+    record_fail "expected alpha's row to read 'missing' after its registered root was deleted"
+fi
+pass "list (after deleting a fixture root): exit 0, that row reads missing"
+
+# `umbod list --json | jq -e 'length >= 1'` equivalent: this harness's
+# other assertions are all plain `grep -q` over JSON substrings (see
+# every check above), with no `jq`/`python3` dependency anywhere in
+# lib.sh or a sibling scenario, so this follows that established
+# convention rather than introducing a new tool dependency for one check.
+run_umbod list --json
+list_json="$UMBOD_STDOUT"
+name_count="$(grep -o '"name":' <<< "$list_json" | wc -l | tr -d ' ')"
+if [[ "$name_count" -lt 1 ]]; then
+    echo "    list --json: $list_json" >&2
+    record_fail "expected 'umbod list --json' to report at least one row (jq -e 'length >= 1' equivalent)"
+fi
+pass "list --json: reports at least one row (length >= 1)"
+
+# ---------------------------------------------------------------------------
+# `discover --recursive -j`: byte-identical stdout across job counts,
+# empty stderr at any -j, and `-j 0` rejected with E_ARGUMENT (exit 8)
+# ---------------------------------------------------------------------------
+#
+# tests/cmd_discover.rs already pins jobs-parity against the walkdir
+# oracle in-process (discover::tests::parity — 9 fixtures x jobs in
+# {1, 2, 4, 8}). What this block adds is the same guarantee across a
+# REAL process boundary and a real filesystem tree — this harness's
+# whole reason to exist (see the file header) — plus the one
+# clap-vs-handler exit-code distinction (`-j 0`) that can only be
+# observed by actually spawning the binary and reading its exit
+# status, not by calling the library function directly.
+
+JOBS_TREE="$SANDBOX_DIR/jobs-tree"
+mkdir -p \
+    "$JOBS_TREE/alpha/__threads__" \
+    "$JOBS_TREE/nested/beta/__threads__" \
+    "$JOBS_TREE/nested/deeper/gamma/__threads__"
+
+run_umbod discover "$JOBS_TREE" --recursive -j 1 --json
+stdout_j1="$UMBOD_STDOUT"
+stderr_j1="$UMBOD_STDERR"
+
+run_umbod discover "$JOBS_TREE" --recursive -j 4 --json
+stdout_j4="$UMBOD_STDOUT"
+stderr_j4="$UMBOD_STDERR"
+
+if [[ "$stdout_j1" != "$stdout_j4" ]]; then
+    echo "    -j 1 stdout: $stdout_j1" >&2
+    echo "    -j 4 stdout: $stdout_j4" >&2
+    record_fail "discover --recursive -j 1 and -j 4 must produce byte-identical stdout"
+fi
+pass "discover --recursive: -j 1 and -j 4 produce byte-identical stdout"
+
+if [[ -n "$stderr_j1" || -n "$stderr_j4" ]]; then
+    echo "    -j 1 stderr: $stderr_j1" >&2
+    echo "    -j 4 stderr: $stderr_j4" >&2
+    record_fail "discover --recursive with piped stderr must write zero progress bytes, at any -j"
+fi
+pass "discover --recursive: piped (non-TTY) stderr stays empty at -j 1 and -j 4"
+
+run_umbod_expect_fail discover "$JOBS_TREE" --recursive -j 0
+if [[ "$UMBOD_EXIT" -ne 8 ]]; then
+    echo "    stderr: $UMBOD_STDERR" >&2
+    record_fail "discover --recursive -j 0 must exit 8 (E_ARGUMENT — handler-side, not clap's own usage-error exit 2), got $UMBOD_EXIT"
+fi
+pass "discover --recursive -j 0 exits 8 (E_ARGUMENT)"
+
 summary
