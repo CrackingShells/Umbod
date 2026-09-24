@@ -448,3 +448,38 @@ fn empty_directory_is_not_an_error_and_yields_zero_candidates() {
         "empty dir must yield zero candidates: {parsed:?}"
     );
 }
+
+/// The progress line is drawn only on an interactive stderr in human
+/// mode. `Command::output()` always pipes the child's stderr — never a
+/// TTY — so this is the same "piped stderr" shape a redirected-to-file
+/// invocation would see: zero progress bytes, full stop.
+#[test]
+fn discover_recursive_writes_nothing_to_non_tty_stderr() {
+    let config_dir = tempdir().expect("config dir");
+    let workspace = build_fixture_tree();
+
+    let (code, _stdout, stderr) =
+        run_umbod(config_dir.path(), &["discover", workspace.path().to_str().unwrap(), "--recursive"]);
+
+    assert_eq!(code, 0, "a clean recursive scan must exit 0");
+    assert!(stderr.is_empty(), "piped (non-TTY) stderr must carry zero progress-line bytes: {stderr:?}");
+}
+
+/// `--json` output is unaffected by the progress line's existence: it
+/// never touches stdout, and `--json` never draws it in the first
+/// place (human mode only) — stdout must still parse cleanly.
+#[test]
+fn discover_recursive_json_stdout_parses() {
+    let config_dir = tempdir().expect("config dir");
+    let workspace = build_fixture_tree();
+
+    let (code, stdout, stderr) = run_umbod(
+        config_dir.path(),
+        &["--json", "discover", workspace.path().to_str().unwrap(), "--recursive"],
+    );
+
+    assert_eq!(code, 0, "a clean recursive --json scan must exit 0; stderr={stderr}");
+    assert!(stderr.is_empty(), "--json must never draw a progress line: {stderr:?}");
+    let parsed: Value = serde_json::from_str(&stdout).expect("--json stdout must parse as JSON");
+    assert!(parsed["candidates"].as_array().is_some(), "parsed JSON must carry a candidates array: {parsed:?}");
+}
