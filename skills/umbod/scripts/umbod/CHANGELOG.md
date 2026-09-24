@@ -3,6 +3,20 @@
 All notable changes to the `umbod` skill are documented here.
 Only commits that touch `skills/umbod/` (the crate source and skill docs) are included.
 
+## [0.10.0] - 2026-09-24
+
+### Bug Fixes
+
+- *(list)* Error on an explicit --project/--directory that does not resolve
+- *(discover)* Satisfy clippy manual_is_multiple_of in group_thousands
+- *(discover)* Keep implementation rationale out of the --jobs help text
+- *(discover,list)* Bound --jobs at 64 and mark (here) from inside a project
+
+### Features
+
+- *(list)* Add umbod list, the cross-project rung of the zoom ladder
+- *(discover)* Walk the tree in parallel with -j/--jobs (default 4)
+- *(discover)* Show a live scanning line on stderr during recursive walks
 ## [0.9.2] - 2026-08-27
 
 ### Bug Fixes
