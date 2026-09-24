@@ -618,8 +618,9 @@ fn dispatch(args: Cli) -> Result<()> {
         Command::Discover {
             path,
             recursive,
+            jobs,
             confirm,
-        } => commands::discover::run(path, recursive, confirm, mode, &color),
+        } => commands::discover::run(path, recursive, jobs, confirm, mode, &color),
     }
 }
 
