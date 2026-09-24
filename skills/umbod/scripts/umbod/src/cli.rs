@@ -802,10 +802,11 @@ pub enum Command {
         #[arg(long)]
         recursive: bool,
         /// Number of threads for the recursive walk (only affects
-        /// `--recursive`). Defaults to `min(4, available CPUs)`. Must
-        /// be at least 1 — rejected by the handler (`E_ARGUMENT`/8),
-        /// not by clap's own range validation, so it agrees with
-        /// `docs/cli.md` §3's "numeric flag out of range" convention.
+        /// `--recursive`). Defaults to `min(4, available CPUs)`; must
+        /// be at least 1.
+        // `0` is rejected by the handler (`E_ARGUMENT`/8), not by clap's
+        // own range validation (usage error, exit 2), so it agrees with
+        // `docs/cli.md` §3's "numeric flag out of range" convention.
         #[arg(short = 'j', long = "jobs")]
         jobs: Option<u16>,
         /// Acknowledgement gate for any mutating follow-up.
