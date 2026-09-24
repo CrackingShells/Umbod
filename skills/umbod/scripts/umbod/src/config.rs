@@ -55,6 +55,32 @@ pub(crate) struct ProjectEntry {
     pub(crate) path: PathBuf,
 }
 
+impl ProjectEntry {
+    /// Resolve this entry's `path` to an absolute filesystem path.
+    ///
+    /// [`ProjectRegistry::add`] / [`ProjectRegistry::reassign`] always
+    /// absolutize before persisting, but nothing stops a hand-edited
+    /// `projects.toml` from storing a relative path anyway. An absolute
+    /// `path` is returned as-is; a relative one is joined onto
+    /// [`config_dir`] — the directory holding `projects.toml` itself —
+    /// deliberately NOT the caller's cwd, mirroring
+    /// `main::resolve_project_root`'s `--project` anchor (see that
+    /// function's doc comment for why cwd-anchoring would defeat
+    /// `--project`'s location-independence).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error only when `path` is relative and [`config_dir`]
+    /// cannot be resolved.
+    pub(crate) fn resolved_path(&self) -> Result<PathBuf> {
+        if self.path.is_absolute() {
+            Ok(self.path.clone())
+        } else {
+            Ok(config_dir()?.join(&self.path))
+        }
+    }
+}
+
 /// The cross-project registry: project name → [`ProjectEntry`].
 ///
 /// Serializes as a single top-level `projects` table so the on-disk
@@ -531,6 +557,31 @@ mod tests {
         std::env::set_var("HOME", "/home/dir");
 
         assert_eq!(config_dir().unwrap(), PathBuf::from("/home/dir/.config/umbod"));
+    }
+
+    // --- ProjectEntry::resolved_path -----------------------------------
+
+    #[test]
+    fn resolved_path_absolute_passes_through_unchanged() {
+        let entry = ProjectEntry {
+            path: PathBuf::from("/abs/somewhere"),
+        };
+        assert_eq!(entry.resolved_path().unwrap(), PathBuf::from("/abs/somewhere"));
+    }
+
+    #[test]
+    fn resolved_path_relative_joins_onto_config_dir() {
+        let _lock = ENV_GUARD.lock().unwrap();
+        let _scope = EnvVarScope::new(&CONFIG_ENV_VARS);
+        std::env::set_var("UMBOD_CONFIG_DIR", "/override/dir");
+
+        let entry = ProjectEntry {
+            path: PathBuf::from("relative/project"),
+        };
+        assert_eq!(
+            entry.resolved_path().unwrap(),
+            PathBuf::from("/override/dir/relative/project")
+        );
     }
 
     // --- CRUD --------------------------------------------------------

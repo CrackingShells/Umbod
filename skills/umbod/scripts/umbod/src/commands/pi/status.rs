@@ -491,7 +491,11 @@ fn stall_field(row: &StatusRowView) -> Field {
 /// Compute the age in whole days since the most recent PI-file mtime.
 ///
 /// Returns `None` when none of the four PI files yields a mtime.
-fn compute_age_days(topic: &Topic, now: SystemTime) -> Option<u64> {
+///
+/// `pub(crate)` so [`crate::commands::list`] can reuse it for the
+/// `idle(days)` column instead of duplicating the mtime-scan logic —
+/// see that module's Gotcha on NOT reusing `build_row_view` wholesale.
+pub(crate) fn compute_age_days(topic: &Topic, now: SystemTime) -> Option<u64> {
     let mut latest: Option<SystemTime> = None;
     for path in [
         &topic.intent_path,

@@ -120,6 +120,11 @@ impl ProjectView {
                         max_col_width: None,
                     });
                 }
+                // Trailing hint only — the bare listing's own shape
+                // above is otherwise untouched (locked: `umbod project
+                // --json` output must stay byte-identical; this is the
+                // one line the campaign Gotchas permit adding).
+                doc.push(Block::Paragraph("Health and attention: umbod list".to_owned()));
             }
             ProjectOp::Show => {
                 let name = self.name.clone().unwrap_or_default();

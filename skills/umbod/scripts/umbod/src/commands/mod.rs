@@ -4,12 +4,14 @@
 //! - [`llm`]: LLM-facing commands (cycle, signaling).
 //! - [`shared`]: commands invoked by both audiences.
 //! - [`doctor`]: diagnostic subcommand (binary staleness + env sanity).
-//! - [`project`] / [`discover`]: config/meta commands — cross-project
-//!   registry management and project-root discovery under a directory,
-//!   invoked from outside any single project's checkout.
+//! - [`list`] / [`project`] / [`discover`]: config/meta commands —
+//!   the cross-project dashboard, registry management, and project-root
+//!   discovery under a directory, invoked from outside any single
+//!   project's checkout.
 
 pub mod discover;
 pub mod doctor;
+pub mod list;
 pub mod llm;
 pub mod pi;
 pub mod project;

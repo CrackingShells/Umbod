@@ -336,7 +336,10 @@ pub enum Command {
     Doctor,
 
     /// Per-topic dashboard ("the morning-coffee command").
-    #[command(next_help_heading = "PI read", about = "[PI] Per-topic dashboard")]
+    #[command(
+        next_help_heading = "PI read",
+        about = "[PI] Per-topic dashboard of one project (zoom in: show <topic>)"
+    )]
     Status {
         /// Include per-topic STATUS frontmatter.
         #[arg(long)]
@@ -344,7 +347,10 @@ pub enum Command {
     },
 
     /// Show full STATUS, latest cycle outcome, open questions, recent commits.
-    #[command(next_help_heading = "PI read", about = "[PI] Full topic detail")]
+    #[command(
+        next_help_heading = "PI read",
+        about = "[PI] Full topic detail — the innermost rung of list -> status -> show"
+    )]
     Show { topic: String },
 
     /// Predict which topic the LLM will pick as the next selection target.
@@ -732,6 +738,15 @@ pub enum Command {
     },
 
     // ----- Projects (config/meta) -----
+    /// List every registered project's health and how many topics need
+    /// the PI — the top rung of the `list` → `status` → `show` zoom
+    /// ladder.
+    #[command(
+        next_help_heading = "Projects",
+        about = "[Shared] List registered projects and what needs you (zoom in: status, then show)"
+    )]
+    List,
+
     /// Manage the cross-project registry (`~/.config/umbod/projects.toml`).
     ///
     /// Exactly one mode applies per invocation: the default (list every
