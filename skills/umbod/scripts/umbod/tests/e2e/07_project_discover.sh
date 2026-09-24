@@ -363,4 +363,53 @@ if [[ "$name_count" -lt 1 ]]; then
 fi
 pass "list --json: reports at least one row (length >= 1)"
 
+# ---------------------------------------------------------------------------
+# `discover --recursive -j`: byte-identical stdout across job counts,
+# empty stderr at any -j, and `-j 0` rejected with E_ARGUMENT (exit 8)
+# ---------------------------------------------------------------------------
+#
+# tests/cmd_discover.rs already pins jobs-parity against the walkdir
+# oracle in-process (discover::tests::parity — 9 fixtures x jobs in
+# {1, 2, 4, 8}). What this block adds is the same guarantee across a
+# REAL process boundary and a real filesystem tree — this harness's
+# whole reason to exist (see the file header) — plus the one
+# clap-vs-handler exit-code distinction (`-j 0`) that can only be
+# observed by actually spawning the binary and reading its exit
+# status, not by calling the library function directly.
+
+JOBS_TREE="$SANDBOX_DIR/jobs-tree"
+mkdir -p \
+    "$JOBS_TREE/alpha/__threads__" \
+    "$JOBS_TREE/nested/beta/__threads__" \
+    "$JOBS_TREE/nested/deeper/gamma/__threads__"
+
+run_umbod discover "$JOBS_TREE" --recursive -j 1 --json
+stdout_j1="$UMBOD_STDOUT"
+stderr_j1="$UMBOD_STDERR"
+
+run_umbod discover "$JOBS_TREE" --recursive -j 4 --json
+stdout_j4="$UMBOD_STDOUT"
+stderr_j4="$UMBOD_STDERR"
+
+if [[ "$stdout_j1" != "$stdout_j4" ]]; then
+    echo "    -j 1 stdout: $stdout_j1" >&2
+    echo "    -j 4 stdout: $stdout_j4" >&2
+    record_fail "discover --recursive -j 1 and -j 4 must produce byte-identical stdout"
+fi
+pass "discover --recursive: -j 1 and -j 4 produce byte-identical stdout"
+
+if [[ -n "$stderr_j1" || -n "$stderr_j4" ]]; then
+    echo "    -j 1 stderr: $stderr_j1" >&2
+    echo "    -j 4 stderr: $stderr_j4" >&2
+    record_fail "discover --recursive with piped stderr must write zero progress bytes, at any -j"
+fi
+pass "discover --recursive: piped (non-TTY) stderr stays empty at -j 1 and -j 4"
+
+run_umbod_expect_fail discover "$JOBS_TREE" --recursive -j 0
+if [[ "$UMBOD_EXIT" -ne 8 ]]; then
+    echo "    stderr: $UMBOD_STDERR" >&2
+    record_fail "discover --recursive -j 0 must exit 8 (E_ARGUMENT — handler-side, not clap's own usage-error exit 2), got $UMBOD_EXIT"
+fi
+pass "discover --recursive -j 0 exits 8 (E_ARGUMENT)"
+
 summary

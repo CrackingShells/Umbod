@@ -2052,7 +2052,7 @@ once; register (or reassign to) a path only after initializing it.
 
 **Audience**: Shared
 
-**Synopsis**: `umbod discover <path> [--recursive] [--confirm]`
+**Synopsis**: `umbod discover <path> [--recursive] [-j, --jobs <N>] [--confirm]`
 
 **Behavior**: Scans `path` for candidate umbod project roots —
 directories containing a `__threads__/` subdirectory (the same cheap
@@ -2061,10 +2061,12 @@ validation, so one malformed `STATUS.md` elsewhere in the scan can never
 abort it) — and previews registering each one into the cross-project
 registry `umbod project` (above) manages. Without `--recursive`, only
 `path` itself and its immediate child directories are examined; with
-`--recursive`, the whole subtree is walked, skipping dot-prefixed
-directories and never descending into a directory literally named
-`__threads__` (so a project's own topic dirs can never surface as a
-separate, spurious candidate).
+`--recursive`, the whole subtree is walked in parallel across `--jobs`
+threads, skipping dot-prefixed directories and never descending into a
+directory literally named `__threads__` (so a project's own topic dirs
+can never surface as a separate, spurious candidate). The candidate set
+found is identical regardless of `--jobs` — only wall-clock time
+differs.
 
 A candidate is skipped, with a reason, instead of queued for
 registration when: its auto-derived name (its directory's basename)
@@ -2081,15 +2083,26 @@ candidate that unexpectedly fails registration is demoted to a skip
 (with the error as its reason) rather than aborting the whole batch, so
 every sibling candidate is still processed.
 
+While a `--recursive` scan is in flight, a live `scanning: <N> dirs,
+<M> projects found` line is drawn on stderr and erased again before
+the result prints — but only when stderr is an interactive terminal
+and the output is human-formatted: piped/redirected stderr, `--json`,
+and `--format llm` all stay at zero stderr bytes, and `--jobs` never
+changes stdout's content.
+
 **Flags**:
 - `--recursive`: walk the whole subtree under `path`, not just its
   immediate children.
+- `-j, --jobs <N>`: number of threads for the recursive walk (ignored
+  without `--recursive`). Defaults to `min(4, available CPUs)`. Must be
+  at least `1`.
 - `--confirm`: register every non-collision candidate (without it, only
   previews).
 
 **Exit codes**:
 - 0: scan (and, with `--confirm`, registration) completed.
 - 4 (`E_NOTFOUND`): `path` does not exist or is not a directory.
+- 8 (`E_ARGUMENT`): `--jobs 0` (must be at least 1).
 
 **Examples**:
 
