@@ -81,10 +81,11 @@ project root, exactly as before. Two global flags let a caller target a
 *different* project without `cd`-ing there first: `--directory <path>`
 (an explicit path) or `--project <name>` (a name looked up in the
 cross-project registry, `~/.config/umbod/projects.toml`; `--project`
-wins if both are given). Registering, renaming, or discovering projects
-(`umbod project`, `umbod discover`) is a **PI-side, between-cycles**
-concern — like the rest of `references/umbod-patterns.md` §7's
-awareness map, the agent recognizes these commands but never runs them.
+wins if both are given). Listing project health (`umbod list`),
+registering, renaming, or discovering projects (`umbod project`,
+`umbod discover`) is a **PI-side, between-cycles** concern — like the
+rest of `references/umbod-patterns.md` §7's awareness map, the agent
+recognizes these commands but never runs them.
 Within a single cycle you are already inside the right project's
 checkout, so neither flag is something you reach for. Full reference:
 `scripts/umbod/docs/cli.md` §2 and §9.

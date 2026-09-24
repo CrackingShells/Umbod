@@ -300,7 +300,8 @@ canonical detail see `../scripts/umbod/docs/cli.md`.
 | `umbod priority <slug> <high\|normal\|low>` | PI | Adjusts `umbod next`'s ranking. |
 | `umbod ack <slug>` | PI | "I reviewed, looks good, continue" — sets `needs-pi-review → pi-reviewed` (selection-eligible like `active`, consumed back to `active` at `begin-cycle`) without forcing a content edit. The only way a `needs-pi-review` topic becomes eligible again. |
 | `umbod inbox <slug> --append "..."` | PI | Atomic append to INBOX.md. |
-| `umbod status` | PI | Per-topic dashboard ("morning-coffee command"). |
+| `umbod list` | PI | Cross-project dashboard: health + needs-you per registered project; zoom in with `status`, then `show`. |
+| `umbod status` | PI | Per-topic dashboard of one project ("morning-coffee command"); zoom in further with `show <slug>`. |
 | `umbod show <slug>` | Shared | Full topic detail (state, last cycle, open Qs, branch, recent commits). The agent reads this during the manifest step (§1); the PI reads it during review. |
 | `umbod questions` | Shared | Cross-topic question dashboard, read-only. Bare invocation shows the digest (per-topic open Qs + next_decision). Any of `-t`/`-i`/`--status`/`--show` switches to a filtered flat table; `--full` renders reading cards. |
 | `umbod answer -t <t> -i <Q-NNN> "..."` | PI | Writes the answer atomically (auto-signs `— PI, <date>`); `--replace` overwrites, `--add` appends a line below. `--dismiss` writes a tombstone (reason optional, auto-fills); `--clear` removes it (or the answer) again. The PI-facing counterpart to the agent's `umbod ask --revise`/`--withdraw`. |

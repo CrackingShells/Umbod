@@ -59,11 +59,11 @@ per-repo pattern for agent identity. The setting governs:
 - 7. LLM cycle (`diff`, `begin-cycle`, `finish-cycle`, `abort-cycle`) —
   preceded by `next` (§5), the selection step
 - 8. LLM signaling (`ask`, `inbox-ack`)
-- 9. Projects (`project`, `discover`)
+- 9. Projects (`list`, `project`, `discover`)
 
 ## 1. Quick reference
 
-Twenty-six commands. The audience tag is the *primary* caller; commands
+Twenty-seven commands. The audience tag is the *primary* caller; commands
 tagged Shared are intended to be useful to both.
 
 | Command | Audience | Purpose |
@@ -75,8 +75,8 @@ tagged Shared are intended to be useful to both.
 | `close` | PI | Mark a topic done (state change only — no merge, no branch deletion). |
 | `priority` | PI | Set `priority: high|normal|low` in STATUS. |
 | `doctor` | Shared | Diagnose binary staleness and environment sanity. |
-| `status` | PI | Per-topic dashboard ("morning-coffee command"). |
-| `show` | PI | Full STATUS, latest cycle outcome, open Qs, recent commits. |
+| `status` | PI | Per-topic dashboard of one project ("morning-coffee command"; zoom in: `show <topic>`). |
+| `show` | PI | Full STATUS, latest cycle outcome, open Qs, recent commits — the innermost rung of `list` → `status` → `show`. |
 | `next` | Shared | Read-only topic-selection step; names the topic the LLM should pass to `begin-cycle`. |
 | `validate` | Shared | Validate every topic; with `--fix --confirm` repair. |
 | `repair` | PI | Last-resort schema repair for a single topic. |
@@ -92,6 +92,7 @@ tagged Shared are intended to be useful to both.
 | `abort-cycle` | LLM | Discard a partially-written cycle dir before tagging. |
 | `ask` | LLM | Create, revise, or withdraw a `QUESTIONS.md` entry (auto-incremented Q-NNN on create). |
 | `inbox-ack` | LLM | Acknowledge consumed INBOX items; CLI clears them atomically. |
+| `list` | Shared | Cross-project dashboard: health + needs-you per registered project (zoom in: `status`, then `show`). |
 | `project` | Shared | Manage the cross-project registry (`~/.config/umbod/projects.toml`): list, show, add, remove, rename, reassign. |
 | `discover` | Shared | Scan a directory for candidate project roots and batch-register them into the registry. |
 
@@ -1848,16 +1849,87 @@ argv slot.
 
 ## 9. Projects
 
-Both commands here act on the **cross-project registry**
-(`~/.config/umbod/projects.toml`), never on a single project's
-`__threads__/`. Neither consults `--directory`/`--project` (§2) — they
-are how those two flags' `--project NAME` lookup gets populated in the
-first place. Resolution order for the registry's own location: 1.
-`$UMBOD_CONFIG_DIR` (test/CI escape hatch, taken verbatim), 2.
-`$XDG_CONFIG_HOME/umbod`, 3. `<home>/.config/umbod` — the XDG default,
-used even on macOS (deliberately **not** `~/Library/Application
-Support`). A missing `projects.toml` is not an error: both commands
-treat it as an empty registry.
+All three commands here read the **cross-project registry**
+(`~/.config/umbod/projects.toml`). `project` and `discover` act on the
+registry alone, never on a single project's `__threads__/`, and never
+consult `--directory`/`--project` (§2) — they are how those two flags'
+`--project NAME` lookup gets populated in the first place. `list`
+additionally reads (never writes) each registered project's own
+`__threads__/` and consults `--directory`/`--project`/cwd, but only to
+decide the `(here)` marker — a resolution failure there just means no
+row is marked, never a hard error (see `umbod list` below). Resolution
+order for the registry's own location: 1. `$UMBOD_CONFIG_DIR` (test/CI
+escape hatch, taken verbatim), 2. `$XDG_CONFIG_HOME/umbod`, 3.
+`<home>/.config/umbod` — the XDG default, used even on macOS
+(deliberately **not** `~/Library/Application Support`). A missing
+`projects.toml` is not an error: every command here treats it as an
+empty registry.
+
+### `umbod list` — cross-project dashboard
+
+**Audience**: Shared
+
+**Synopsis**: `umbod list`
+
+**Behavior**: The top rung of the `list` → `status` → `show` zoom
+ladder: one row per registered project, sorted by name, showing its
+health and how many of its topics need the PI. `status` (§5) then
+zooms in to a per-topic breakdown of ONE project; `show` zooms in
+further to one topic's full detail.
+
+Columns:
+- `project` — the registered name, with a `(here)` suffix on the one
+  project the global `--project`/`--directory`/cwd resolution (§2)
+  resolves to for this invocation (compared via canonicalized paths, so
+  a registered path reached through a symlink still matches). A
+  resolution failure (e.g. an unknown cwd, or `--project` naming
+  nothing registered) just means no row is marked — `list` itself never
+  errors over it.
+- `health` — `ok`; `missing` (the registered path no longer exists);
+  `not-a-project` (the path exists but has no `__threads__/`);
+  `unreadable` (`__threads__/` exists but a topic's STATUS or QUESTIONS
+  failed to parse). One unhealthy project never aborts the list: it
+  gets its own row with `-`/`null` numeric fields and a `warn:` callout
+  naming its remedy.
+- `open` — count of that project's non-`closed` topics.
+- `needs-you` — count of topics that need the PI: stored state
+  `needs-pi-review`, `stalled`, or legacy `blocked`, OR at least one
+  open question (hard or soft). `paused` and `closed` never count, and
+  a topic that is BOTH `needs-pi-review` AND has an open question counts
+  once, not twice. There is deliberately no `open-Qs` column here —
+  questions are folded into `needs-you`; the per-state and
+  per-question breakdown lives one zoom down, in `umbod --project X
+  status`.
+- `idle(days)` — the minimum age (in whole days, by the same PI-file
+  mtime scan `status` uses) over that project's non-`closed` topics.
+- `path` — the registered (resolved, absolutized) filesystem path.
+
+`--json` carries `open_questions` and `by_state` (per-state topic
+counts, including `closed`) in addition to the table's columns, for
+scripts that want the finer breakdown without an extra `status` call.
+For an unhealthy row every numeric/`by_state` key is still present, as
+JSON `null` — never absent. Filesystem only: `list` never opens a git
+repository (orphan-cycle advisories stay in `status`/`show`).
+
+**Flags**: none besides the global flags (§2).
+
+**Exit codes**:
+- 0: the dashboard rendered, whether or not any individual registered
+  project is unhealthy.
+- Non-zero only if the registry file itself fails to load.
+
+**Examples**:
+
+    $ umbod list
+    umbod list
+    project       health  open  needs-you  idle(days)  path
+    demo-project  ok      0     0          -           registered-projects/demo-project
+    info: 1 registered project(s); 0 need you
+    Zoom in: umbod --project <name> status
+
+**See also**: `umbod status` (per-topic dashboard of ONE project),
+`umbod show` (one topic's full detail), `umbod project` (registry
+CRUD).
 
 ### `umbod project` — manage the cross-project registry
 
@@ -1930,6 +2002,7 @@ once; register (or reassign to) a path only after initializing it.
     umbod project
     info: 0 registered project(s)
     no registered projects
+    Health and attention: umbod list
 
     $ umbod project demo-project --add registered-projects/demo-project
     umbod project
@@ -1948,6 +2021,7 @@ once; register (or reassign to) a path only after initializing it.
     info: 1 registered project(s)
     name          path
     demo-project  registered-projects/demo-project
+    Health and attention: umbod list
 
     $ umbod project demo-project
     umbod project
