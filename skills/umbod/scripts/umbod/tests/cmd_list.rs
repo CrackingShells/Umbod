@@ -269,6 +269,53 @@ fn list_marks_here_from_cwd() {
 }
 
 #[test]
+fn list_marks_here_from_a_subdirectory_of_the_project() {
+    // The most ordinary place to stand is INSIDE a project — e.g. a
+    // topic dir — not at its root; that must still mark the row.
+    let Some((_dir, root)) = arrange_topic("here-topic-sub") else {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    };
+    let config_dir = tempdir().unwrap();
+    let unrelated_cwd = tempdir().unwrap();
+    register(config_dir.path(), unrelated_cwd.path(), "subdir-proj", &root);
+
+    let topic_dir = root.join("__threads__").join("here-topic-sub");
+    let (code, stdout, stderr) = run_umbod(config_dir.path(), &topic_dir, &["list"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("subdir-proj (here)"), "a cwd inside the project must mark it: {stdout}");
+}
+
+#[test]
+fn list_marks_only_the_deepest_enclosing_project() {
+    // A project nested inside another: standing in the inner one marks
+    // the inner row only, never its enclosing parent as well.
+    let Some((_dir, outer)) = arrange_topic("here-topic-outer") else {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    };
+    let inner = outer.join("nested").join("inner");
+    fs::create_dir_all(inner.join("__threads__")).unwrap();
+    let config_dir = tempdir().unwrap();
+    let unrelated_cwd = tempdir().unwrap();
+    register(config_dir.path(), unrelated_cwd.path(), "outer", &outer);
+    register(config_dir.path(), unrelated_cwd.path(), "inner", &inner);
+
+    let (code, stdout, stderr) = run_umbod(config_dir.path(), &inner, &["--json", "list"]);
+    assert_eq!(code, 0, "{stderr}");
+    let rows: Value = serde_json::from_str(&stdout).expect("list --json parses");
+    let current = |name: &str| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == name)
+            .map(|r| r["current"].clone())
+    };
+    assert_eq!(current("inner"), Some(Value::Bool(true)), "{stdout}");
+    assert_eq!(current("outer"), Some(Value::Bool(false)), "{stdout}");
+}
+
+#[test]
 fn list_marks_here_via_project_flag() {
     let Some((_dir, root)) = arrange_topic("here-topic-b") else {
         eprintln!("skipping: git CLI not on PATH");

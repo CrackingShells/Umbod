@@ -1880,10 +1880,13 @@ zooms in to a per-topic breakdown of ONE project; `show` zooms in
 further to one topic's full detail.
 
 Columns:
-- `project` — the registered name, with a `(here)` suffix on the one
-  project the global `--project`/`--directory`/cwd resolution (§2)
-  resolves to for this invocation (compared via canonicalized paths, so
-  a registered path reached through a symlink still matches). A cwd
+- `project` — the registered name, with a `(here)` suffix on the
+  project whose root is the deepest ancestor-or-self of the directory
+  the global `--project`/`--directory`/cwd resolution (§2) resolves to
+  for this invocation — so running from inside a project (e.g. a topic
+  directory) still marks it, and a nested project wins over the one
+  enclosing it. Paths are compared canonicalized, so a registered path
+  reached through a symlink still matches. A cwd
   that is not inside any registered project just means no row is
   marked. An explicit `--project` naming nothing registered, or a
   `--directory` that does not exist, is a user error exactly as on
@@ -2095,14 +2098,15 @@ changes stdout's content.
   immediate children.
 - `-j, --jobs <N>`: number of threads for the recursive walk (ignored
   without `--recursive`). Defaults to `min(4, available CPUs)`. Must be
-  at least `1`.
+  between `1` and `64` (the walk is filesystem-latency bound; more
+  threads buy nothing).
 - `--confirm`: register every non-collision candidate (without it, only
   previews).
 
 **Exit codes**:
 - 0: scan (and, with `--confirm`, registration) completed.
 - 4 (`E_NOTFOUND`): `path` does not exist or is not a directory.
-- 8 (`E_ARGUMENT`): `--jobs 0` (must be at least 1).
+- 8 (`E_ARGUMENT`): `--jobs` outside `1..=64`.
 
 **Examples**:
 

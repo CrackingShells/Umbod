@@ -373,14 +373,32 @@ pub fn run(here: Option<&Path>, mode: OutputMode, color: &ColorConfig) -> Result
     let here_canon: Option<PathBuf> = here.and_then(|p| std::fs::canonicalize(p).ok());
 
     let mut rows: Vec<ListRowView> = Vec::new();
+    let mut roots: Vec<Option<PathBuf>> = Vec::new();
     for (name, entry) in registry.list() {
         let resolved = entry.resolved_path()?;
         let mut row = summarize_project(&resolved, now);
         row.name = name.to_owned();
-        row.current = here_canon.as_deref().is_some_and(|h| {
-            std::fs::canonicalize(&resolved).is_ok_and(|c| c == h)
-        });
+        roots.push(std::fs::canonicalize(&resolved).ok());
         rows.push(row);
+    }
+
+    // `(here)` marks the registered project whose root is the DEEPEST
+    // ancestor-or-self of the resolved cwd, so running from inside a
+    // project (e.g. `__threads__/<topic>/`) still marks it, and a project
+    // nested inside another wins over its parent. `Path::starts_with`
+    // compares whole components, so `/a/proj` never matches `/a/proj-2`.
+    if let Some(h) = here_canon.as_deref() {
+        let deepest = roots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, root)| root.as_deref().filter(|r| h.starts_with(r)).map(|r| (i, r)))
+            .max_by_key(|(_, r)| r.components().count())
+            .map(|(i, _)| i);
+        if let Some(i) = deepest {
+            // INDEX: `i` comes from enumerating `roots`, which has exactly
+            // one entry per `rows` entry (both pushed in the loop above).
+            rows[i].current = true;
+        }
     }
 
     let view = ListView { rows };

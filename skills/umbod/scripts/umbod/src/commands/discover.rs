@@ -400,6 +400,12 @@ fn candidate_dirs_recursive(
     dirs
 }
 
+/// Upper bound on `-j/--jobs`. The walk is filesystem-latency bound, so
+/// threads past a few dozen buy nothing, while an unbounded value (clap
+/// accepts any `u16`) makes `ignore` try to spawn that many OS threads
+/// and panic with exit 101 once the per-user process limit is hit.
+const MAX_JOBS: usize = 64;
+
 /// Default `-j/--jobs` when the flag is omitted: `min(4, available
 /// parallelism)`, falling back to `1` if the OS query itself errors
 /// (e.g. on a platform where it is unsupported).
@@ -564,12 +570,13 @@ pub fn run(
     color: &ColorConfig,
 ) -> Result<()> {
     let jobs = match jobs {
-        Some(0) => {
-            return Err(UmbodError::InvalidArgument("--jobs must be at least 1".to_owned()).into());
+        Some(n) if n == 0 || usize::from(n) > MAX_JOBS => {
+            return Err(UmbodError::InvalidArgument(format!(
+                "--jobs must be between 1 and {MAX_JOBS}, got {n}"
+            ))
+            .into());
         }
-        // CAST: `u16` -> `usize` is always widening/lossless on every
-        // platform this crate targets (`usize` is at least 16 bits).
-        Some(n) => n as usize,
+        Some(n) => usize::from(n),
         None => default_jobs(),
     };
     let dry_run = !confirm;
