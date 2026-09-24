@@ -28,7 +28,9 @@
 //! - or an earlier candidate in the SAME scan already claimed that name
 //!   (two discovered directories sharing a basename).
 
+use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
@@ -44,6 +46,7 @@ use crate::paths;
 use crate::topics::{is_umbod_project, THREADS_DIR};
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
+use crate::ux::progress::ProgressLine;
 use crate::ux::render::doc::{Block, Document, Field, Severity};
 use crate::ux::render::emit_view;
 
@@ -182,6 +185,38 @@ impl DiscoverView {
 // Scanning
 // ---------------------------------------------------------------------------
 
+/// Cheap, always-safe-to-create counters a running
+/// [`crate::ux::progress::ProgressLine`] reads live while a recursive
+/// walk is in flight. Constructing one costs nothing observable (two
+/// zero-initialized atomics) — the cost that matters, the per-directory
+/// `fetch_add`s, is only ever paid when [`candidate_dirs_recursive`] is
+/// actually given `Some(&counters)`.
+#[derive(Clone, Default)]
+pub(crate) struct ProgressCounters {
+    /// Directories visited so far (every directory pushed into the
+    /// candidate list; the symlinked-root exclusion is applied first).
+    dirs_visited: Arc<AtomicU64>,
+    /// Of those, how many pass [`is_umbod_project`].
+    projects_found: Arc<AtomicU64>,
+}
+
+/// Format `n` with `,` thousands separators, e.g. `48213` ->
+/// `"48,213"`. Purely local — the crate has no existing thousands
+/// formatter, and this one exists only to render the progress line's
+/// dir/project counts per the output canon (words only, still readable
+/// at five and six digits).
+fn group_thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Enumerate directories to examine under `path`.
 ///
 /// Non-recursive: `path` itself plus its immediate child directories.
@@ -208,9 +243,17 @@ impl DiscoverView {
 /// Output order is deterministic (path-sorted) so the candidate list —
 /// and therefore the same-scan collision tiebreak in
 /// [`scan_candidates`] — never depends on filesystem iteration order.
-fn candidate_dirs(path: &Path, recursive: bool, jobs: usize) -> Vec<PathBuf> {
+/// `counters`, when `Some`, is updated live as the recursive walk
+/// visits directories — see [`candidate_dirs_recursive`]; ignored in
+/// the non-recursive branch (too cheap a scan to need a progress line).
+fn candidate_dirs(
+    path: &Path,
+    recursive: bool,
+    jobs: usize,
+    counters: Option<&ProgressCounters>,
+) -> Vec<PathBuf> {
     if recursive {
-        return candidate_dirs_recursive(path, jobs);
+        return candidate_dirs_recursive(path, jobs, counters);
     }
 
     let mut dirs: Vec<PathBuf> = Vec::new();
@@ -280,7 +323,19 @@ fn candidate_dirs(path: &Path, recursive: bool, jobs: usize) -> Vec<PathBuf> {
 /// came from the already-followed `fs::metadata`, and the root's own
 /// `link` flag is hardcoded `false`). The only way to know the root
 /// itself was a symlink is to check `path` before the walk even starts.
-fn candidate_dirs_recursive(path: &Path, jobs: usize) -> Vec<PathBuf> {
+///
+/// `counters`, when `Some`, is incremented live as each directory is
+/// visited/pushed — see [`ProgressCounters`] — so a concurrently
+/// running [`crate::ux::progress::ProgressLine`] has fresh numbers to
+/// render. `None` (every parity test, and every non-interactive run)
+/// skips the increments entirely rather than counting into a discarded
+/// counter — cheap either way, but `Option` keeps that cost from being
+/// paid by call sites that will never render a progress line.
+fn candidate_dirs_recursive(
+    path: &Path,
+    jobs: usize,
+    counters: Option<&ProgressCounters>,
+) -> Vec<PathBuf> {
     // Pre-walk check for the adaptation above — `symlink_metadata`
     // (unlike `metadata`) reports the link itself, never its target.
     let root_is_symlink = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
@@ -302,17 +357,32 @@ fn candidate_dirs_recursive(path: &Path, jobs: usize) -> Vec<PathBuf> {
 
     walker.run(|| {
         let dirs = Arc::clone(&dirs);
+        // `counters` is `Option<&ProgressCounters>` — a `Copy` value —
+        // so `move` here just copies the reference into each worker's
+        // own closure; the borrow is valid for this whole call (`'s` in
+        // `WalkParallel::run`'s signature is scoped to it via
+        // `std::thread::scope` inside `ignore`, never `'static`).
         Box::new(move |result| {
             if let Ok(entry) = result {
                 let is_symlinked_root = root_is_symlink && entry.depth() == 0;
                 if !is_symlinked_root && entry.file_type().is_some_and(|ft| ft.is_dir()) {
+                    let visited = strip_leading_dot_slash(entry.into_path());
+                    if let Some(counters) = counters {
+                        counters.dirs_visited.fetch_add(1, Ordering::Relaxed);
+                        // One cheap stat per visited directory —
+                        // acceptable so the progress line can report a
+                        // live project count, not just a dir count.
+                        if is_umbod_project(&visited) {
+                            counters.projects_found.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
                     // BORROW: `dirs` is this closure's own `Arc` clone
                     // (one per worker thread); locking it only ever
                     // contends against sibling worker threads, never
                     // against the caller, which still holds the
                     // original `Arc` untouched until `run` returns.
                     let mut guard = dirs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    guard.push(strip_leading_dot_slash(entry.into_path()));
+                    guard.push(visited);
                 }
             }
             WalkState::Continue
@@ -374,7 +444,9 @@ fn derive_name(dir: &Path) -> String {
 
 /// Scan `path` for umbod project roots and classify each one against
 /// `registry`. `jobs` is the recursive walker's thread count (ignored
-/// when `recursive` is `false`) — see [`candidate_dirs`].
+/// when `recursive` is `false`); `counters`, when `Some`, is updated
+/// live for a concurrently running progress line — see
+/// [`candidate_dirs`].
 ///
 /// # Errors
 ///
@@ -387,6 +459,7 @@ pub(crate) fn scan_candidates(
     path: &Path,
     recursive: bool,
     jobs: usize,
+    counters: Option<&ProgressCounters>,
     registry: &ProjectRegistry,
 ) -> Result<Vec<DiscoverCandidateView>> {
     paths::require_existing_dir(path).map_err(|e| UmbodError::NotFound(e.to_string()))?;
@@ -394,7 +467,7 @@ pub(crate) fn scan_candidates(
     let mut claimed_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut out = Vec::new();
 
-    for dir in candidate_dirs(path, recursive, jobs) {
+    for dir in candidate_dirs(path, recursive, jobs, counters) {
         if !is_umbod_project(&dir) {
             continue;
         }
@@ -502,8 +575,37 @@ pub fn run(
     let dry_run = !confirm;
 
     let mut registry = ProjectRegistry::load().context("failed to load project registry")?;
-    let mut candidates = scan_candidates(&path, recursive, jobs, &registry)
-        .with_context(|| format!("failed to scan `{}` for umbod project roots", path.display()))?;
+
+    // A progress line only ever makes sense for `--recursive` (the
+    // non-recursive scan is one `read_dir`, over before a human could
+    // read anything), only in human mode (never `--json`/`--format
+    // llm`), and only when stderr is a real TTY — piped or redirected
+    // stderr must stay at zero bytes.
+    let progress_enabled = recursive && mode == OutputMode::Human && std::io::stderr().is_terminal();
+    let counters = ProgressCounters::default();
+    let progress = ProgressLine::start(progress_enabled, {
+        let counters = counters.clone();
+        move || {
+            let dirs = counters.dirs_visited.load(Ordering::Relaxed);
+            let projects = counters.projects_found.load(Ordering::Relaxed);
+            format!(
+                "scanning: {} dirs, {} projects found",
+                group_thousands(dirs),
+                group_thousands(projects)
+            )
+        }
+    });
+
+    let scan_result = scan_candidates(&path, recursive, jobs, Some(&counters), &registry)
+        .with_context(|| format!("failed to scan `{}` for umbod project roots", path.display()));
+
+    // Erase the progress line — on the success path AND on every error
+    // path — before anything else is written, so a scan failure's own
+    // error message (via `main.rs`'s `format_error`) is never printed
+    // underneath a still-live `scanning: ...` line.
+    progress.finish();
+
+    let mut candidates = scan_result?;
 
     if confirm {
         for candidate in &mut candidates {
@@ -655,7 +757,7 @@ mod tests {
         std::fs::create_dir_all(root.join("child-a")).unwrap();
         std::fs::create_dir_all(root.join("child-b/grandchild")).unwrap();
 
-        let dirs = candidate_dirs(root, false, 1);
+        let dirs = candidate_dirs(root, false, 1, None);
         assert!(dirs.contains(&root.to_path_buf()), "must include the root itself");
         assert!(dirs.contains(&root.join("child-a")));
         assert!(dirs.contains(&root.join("child-b")));
@@ -671,7 +773,7 @@ mod tests {
         let root = tmp.path();
         std::fs::create_dir_all(root.join("child-a/grandchild")).unwrap();
 
-        let dirs = candidate_dirs(root, true, 1);
+        let dirs = candidate_dirs(root, true, 1, None);
         assert!(
             dirs.iter().any(|d| d.ends_with("grandchild")),
             "recursive must reach grandchildren: {dirs:?}"
@@ -684,7 +786,7 @@ mod tests {
         let root = tmp.path();
         std::fs::create_dir_all(root.join(".git/inner")).unwrap();
 
-        let dirs = candidate_dirs(root, true, 1);
+        let dirs = candidate_dirs(root, true, 1, None);
         assert!(
             !dirs.iter().any(|d| d.to_string_lossy().contains(".git")),
             "recursive walk must skip dot-prefixed directories: {dirs:?}"
@@ -702,7 +804,7 @@ mod tests {
         std::fs::create_dir_all(root.join(".hidden-dir")).unwrap();
         std::fs::create_dir_all(root.join("visible-dir")).unwrap();
 
-        let dirs = candidate_dirs(root, false, 1);
+        let dirs = candidate_dirs(root, false, 1, None);
         assert!(
             !dirs.iter().any(|d| d.ends_with(".hidden-dir")),
             "non-recursive must also skip dot-prefixed immediate children: {dirs:?}"
@@ -723,7 +825,7 @@ mod tests {
         // clone" shape from the leaf report).
         std::fs::create_dir_all(root.join("parent/__threads__/some-topic/__threads__")).unwrap();
 
-        let dirs = candidate_dirs(root, true, 1);
+        let dirs = candidate_dirs(root, true, 1, None);
         assert!(
             dirs.contains(&root.join("parent")),
             "the project root itself must still be visited: {dirs:?}"
@@ -752,7 +854,7 @@ mod tests {
         std::fs::create_dir_all(root.join("parent/child/__threads__")).unwrap();
 
         let registry = ProjectRegistry::default();
-        let candidates = scan_candidates(root, true, 1, &registry).expect("scan");
+        let candidates = scan_candidates(root, true, 1, None, &registry).expect("scan");
 
         assert!(
             candidates.iter().any(|c| c.name == "parent"),
@@ -787,7 +889,7 @@ mod tests {
         std::fs::create_dir_all(root.join("plain-dir")).unwrap();
 
         let registry = ProjectRegistry::default();
-        let candidates = scan_candidates(root, false, 1, &registry).expect("scan");
+        let candidates = scan_candidates(root, false, 1, None, &registry).expect("scan");
 
         let found_proj_a = candidates.iter().any(|c| c.name == "proj-a");
         let found_plain = candidates.iter().any(|c| c.name == "plain-dir");
@@ -815,7 +917,7 @@ mod tests {
             .add("proj-a", elsewhere.path().to_path_buf())
             .expect("seed registry");
 
-        let candidates = scan_candidates(root, false, 1, &registry).expect("scan");
+        let candidates = scan_candidates(root, false, 1, None, &registry).expect("scan");
         let candidate = candidates.iter().find(|c| c.name == "proj-a").expect("candidate present");
         assert!(
             matches!(candidate.action, CandidateAction::SkipCollision { .. }),
@@ -836,7 +938,7 @@ mod tests {
         std::fs::create_dir_all(root.join("valid-proj/__threads__")).unwrap();
 
         let registry = ProjectRegistry::default();
-        let candidates = scan_candidates(root, false, 1, &registry).expect("scan");
+        let candidates = scan_candidates(root, false, 1, None, &registry).expect("scan");
 
         let invalid = candidates
             .iter()
@@ -871,7 +973,7 @@ mod tests {
         let missing = tmp.path().join("does-not-exist");
 
         let registry = ProjectRegistry::default();
-        let err = scan_candidates(&missing, false, 1, &registry).expect_err("missing path must error");
+        let err = scan_candidates(&missing, false, 1, None, &registry).expect_err("missing path must error");
         assert!(
             err.to_string().contains("does not exist"),
             "error must explain the path is missing: {err}"
@@ -887,7 +989,7 @@ mod tests {
         std::fs::write(&file_path, b"not a directory").unwrap();
 
         let registry = ProjectRegistry::default();
-        let err = scan_candidates(&file_path, false, 1, &registry).expect_err("file path must error");
+        let err = scan_candidates(&file_path, false, 1, None, &registry).expect_err("file path must error");
         assert!(
             err.to_string().contains("not a directory"),
             "error must explain the path is not a directory: {err}"
@@ -903,7 +1005,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
 
         let registry = ProjectRegistry::default();
-        let candidates = scan_candidates(tmp.path(), false, 1, &registry).expect("empty dir must not error");
+        let candidates = scan_candidates(tmp.path(), false, 1, None, &registry).expect("empty dir must not error");
         assert!(candidates.is_empty(), "empty dir must yield zero candidates: {candidates:?}");
     }
 
@@ -959,7 +1061,7 @@ mod tests {
         fn assert_parity(root: &Path) {
             let expected = reference_candidate_dirs(root);
             for &jobs in &JOBS {
-                let actual = candidate_dirs_recursive(root, jobs);
+                let actual = candidate_dirs_recursive(root, jobs, None);
                 assert_eq!(
                     actual, expected,
                     "candidate_dirs_recursive(_, {jobs}) diverged from the walkdir oracle for {root:?}"
@@ -1132,7 +1234,7 @@ mod tests {
             // both walkers agree on some (possibly still `./`-prefixed)
             // path.
             for jobs in JOBS {
-                for p in candidate_dirs_recursive(&dot_root, jobs) {
+                for p in candidate_dirs_recursive(&dot_root, jobs, None) {
                     assert!(
                         !p.to_string_lossy().starts_with("./"),
                         "leading `./` must be stripped: {p:?}"
