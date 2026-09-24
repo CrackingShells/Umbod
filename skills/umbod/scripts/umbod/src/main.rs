@@ -391,12 +391,17 @@ fn dispatch(args: Cli) -> Result<()> {
     let root = if matches!(args.command, Command::Project { .. } | Command::Discover { .. }) {
         None
     } else if matches!(args.command, Command::List) {
-        // `list` joins `Project`/`Discover` in never hard-failing on
-        // root resolution: it acts on the cross-project registry, and a
-        // `--project`/`--directory` problem (unknown name, unreadable
-        // cwd) only means the `(here)` marker cannot be computed — it
-        // must never abort the whole dashboard.
-        resolve_project_root(&args).ok()
+        // `list` acts on the cross-project registry, so the resolved
+        // root only feeds the `(here)` marker and the `__threads__` gate
+        // below is skipped. An EXPLICIT `--project`/`--directory` that
+        // fails to resolve (unknown name, missing dir) is still a user
+        // error and propagates like on every other command; only an
+        // implicit cwd that cannot be read degrades to "no marker".
+        if args.project.is_some() || args.directory.is_some() {
+            Some(resolve_project_root(&args)?)
+        } else {
+            resolve_project_root(&args).ok()
+        }
     } else {
         Some(resolve_project_root(&args)?)
     };

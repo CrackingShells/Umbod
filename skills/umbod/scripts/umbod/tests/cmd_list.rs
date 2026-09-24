@@ -306,6 +306,19 @@ fn list_cwd_outside_any_project_marks_no_row_without_error() {
 }
 
 #[test]
+fn list_unknown_project_flag_is_notfound() {
+    // An EXPLICIT `--project` the user got wrong is a user error, exactly
+    // as on every other command — only an implicit cwd degrades to "no
+    // `(here)` marker".
+    let config_dir = tempdir().unwrap();
+    let cwd = tempdir().unwrap();
+
+    let (code, _stdout, stderr) =
+        run_umbod(config_dir.path(), cwd.path(), &["--project", "no-such-project", "list"]);
+    assert_eq!(code, 4, "unknown --project must exit E_NOTFOUND (4): {stderr}");
+}
+
+#[test]
 fn list_here_matches_through_symlink() {
     let Some((_dir, root)) = arrange_topic("symlinked-topic") else {
         eprintln!("skipping: git CLI not on PATH");

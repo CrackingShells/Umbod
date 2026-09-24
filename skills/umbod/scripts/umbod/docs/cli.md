@@ -1856,8 +1856,10 @@ consult `--directory`/`--project` (§2) — they are how those two flags'
 `--project NAME` lookup gets populated in the first place. `list`
 additionally reads (never writes) each registered project's own
 `__threads__/` and consults `--directory`/`--project`/cwd, but only to
-decide the `(here)` marker — a resolution failure there just means no
-row is marked, never a hard error (see `umbod list` below). Resolution
+decide the `(here)` marker — an explicit `--project`/`--directory`
+that fails to resolve is an error as everywhere else, while a cwd that
+is simply not a registered project just means no row is marked (see
+`umbod list` below). Resolution
 order for the registry's own location: 1. `$UMBOD_CONFIG_DIR` (test/CI
 escape hatch, taken verbatim), 2. `$XDG_CONFIG_HOME/umbod`, 3.
 `<home>/.config/umbod` — the XDG default, used even on macOS
@@ -1881,10 +1883,11 @@ Columns:
 - `project` — the registered name, with a `(here)` suffix on the one
   project the global `--project`/`--directory`/cwd resolution (§2)
   resolves to for this invocation (compared via canonicalized paths, so
-  a registered path reached through a symlink still matches). A
-  resolution failure (e.g. an unknown cwd, or `--project` naming
-  nothing registered) just means no row is marked — `list` itself never
-  errors over it.
+  a registered path reached through a symlink still matches). A cwd
+  that is not inside any registered project just means no row is
+  marked. An explicit `--project` naming nothing registered, or a
+  `--directory` that does not exist, is a user error exactly as on
+  every other command (exit 4).
 - `health` — `ok`; `missing` (the registered path no longer exists);
   `not-a-project` (the path exists but has no `__threads__/`);
   `unreadable` (`__threads__/` exists but a topic's STATUS or QUESTIONS
@@ -1916,7 +1919,9 @@ repository (orphan-cycle advisories stay in `status`/`show`).
 **Exit codes**:
 - 0: the dashboard rendered, whether or not any individual registered
   project is unhealthy.
-- Non-zero only if the registry file itself fails to load.
+- 4 (`E_NOTFOUND`): an explicit `--project`/`--directory` does not
+  resolve.
+- Otherwise non-zero only if the registry file itself fails to load.
 
 **Examples**:
 
