@@ -97,6 +97,7 @@ const SUBCOMMANDS: &[&str] = &[
     "ask",
     "inbox-ack",
     // Projects
+    "list",
     "project",
     "discover",
 ];
@@ -158,8 +159,9 @@ fn help_smoke_each_subcommand() {
 
 #[test]
 fn help_smoke_subcommand_count() {
-    // Hard fail-loud guard: 26 distinct subcommands. The binary exposes
-    // 26 (`project`/`discover` added by the Project API campaign); the
+    // Hard fail-loud guard: 27 distinct subcommands. The binary exposes
+    // 27 (`list` added by the v0.10.0 zoom-ladder campaign, joining the
+    // `project`/`discover` pair the Project API campaign added); the
     // list previously omitted `doctor`, so it under-counted at 23 and
     // never smoke-tested `umbod doctor --help` — corrected then, and
     // again here for the same reason (it under-counted at 24, never
@@ -169,7 +171,7 @@ fn help_smoke_subcommand_count() {
     // `tests/cmd_answer.rs`) is what actually proves a verb works.
     assert_eq!(
         SUBCOMMANDS.len(),
-        26,
+        27,
         "subcommand list drifted from the actual clap surface"
     );
 }
