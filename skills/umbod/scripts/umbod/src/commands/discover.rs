@@ -792,4 +792,253 @@ mod tests {
         let candidates = scan_candidates(tmp.path(), false, &registry).expect("empty dir must not error");
         assert!(candidates.is_empty(), "empty dir must yield zero candidates: {candidates:?}");
     }
+
+    // -----------------------------------------------------------------
+    // Parity oracle and suite (discover_parallel_walk leaf, Step 1)
+    // -----------------------------------------------------------------
+
+    /// Test-only oracle: a byte-for-byte copy of the pre-parallel
+    /// recursive-walk branch of `candidate_dirs` (`walkdir`, including
+    /// `strip_leading_dot_slash` and the final `sort()`), deliberately
+    /// left un-refactored so [`parity`] has a fixed point to check the
+    /// parallel walker (`candidate_dirs_recursive`) against. If a
+    /// future change to the real recursive branch is not mirrored here,
+    /// this oracle silently stops being "the v0.9.2 behavior" — that
+    /// tradeoff is accepted because the alternative (deriving the
+    /// oracle from the same code under test) would make the parity
+    /// suite unable to catch a regression in that code.
+    fn reference_candidate_dirs(path: &Path) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        let walker = WalkDir::new(path).into_iter().filter_entry(|entry| {
+            entry.depth() == 0
+                || entry
+                    .file_name()
+                    .to_str()
+                    .is_none_or(|s| !s.starts_with('.') && s != THREADS_DIR)
+        });
+        for entry in walker.filter_map(std::result::Result::ok) {
+            if entry.file_type().is_dir() {
+                dirs.push(strip_leading_dot_slash(entry.into_path()));
+            }
+        }
+        dirs.sort();
+        dirs
+    }
+
+    /// Pins `candidate_dirs_recursive` (the `ignore`-backed parallel
+    /// walk introduced by Step 2) against [`reference_candidate_dirs`]
+    /// (the retained walkdir oracle) across every `-j` value the CLI
+    /// can be asked for. Every fixture here mirrors a locked walk-
+    /// semantics rule from the campaign README's Gotchas: never prune
+    /// the root, prune dot-prefixed dirs and `__threads__` below it,
+    /// never follow a non-root symlink, skip unreadable subtrees
+    /// silently, and strip a cosmetic leading `./`.
+    mod parity {
+        use super::*;
+
+        /// `-j` values the CLI exposes; every fixture below must agree
+        /// with the oracle at all four, not just the default.
+        const JOBS: [usize; 4] = [1, 2, 4, 8];
+
+        /// Assert `candidate_dirs_recursive(root, jobs)` equals
+        /// [`reference_candidate_dirs`] for every value in [`JOBS`].
+        fn assert_parity(root: &Path) {
+            let expected = reference_candidate_dirs(root);
+            for &jobs in &JOBS {
+                let actual = candidate_dirs_recursive(root, jobs);
+                assert_eq!(
+                    actual, expected,
+                    "candidate_dirs_recursive(_, {jobs}) diverged from the walkdir oracle for {root:?}"
+                );
+            }
+        }
+
+        /// Fixture 1: a project root nested inside another project's
+        /// non-`__threads__` subdirectory — both must surface as
+        /// directories in the walk (candidate *filtering* happens one
+        /// layer up, in `scan_candidates`; this only pins the walk
+        /// itself).
+        #[test]
+        fn parity_nested_projects() {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let root = tmp.path();
+            std::fs::create_dir_all(root.join("parent/__threads__")).unwrap();
+            std::fs::create_dir_all(root.join("parent/child/__threads__")).unwrap();
+            assert_parity(root);
+        }
+
+        /// Fixture 2: `__threads__/child/__threads__` must not surface
+        /// `__threads__/child` as a walked directory.
+        #[test]
+        fn parity_threads_pruning() {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let root = tmp.path();
+            std::fs::create_dir_all(root.join("parent/__threads__/some-topic/__threads__")).unwrap();
+            assert_parity(root);
+        }
+
+        /// Fixture 3: dot-dirs below the root are pruned (`.git`,
+        /// `.venv/x/__threads__`).
+        #[test]
+        fn parity_dot_dirs_pruned() {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let root = tmp.path();
+            std::fs::create_dir_all(root.join(".git/inner")).unwrap();
+            std::fs::create_dir_all(root.join(".venv/x/__threads__")).unwrap();
+            std::fs::create_dir_all(root.join("visible")).unwrap();
+            assert_parity(root);
+        }
+
+        /// Fixture 4: the ROOT itself dot-prefixed (e.g.
+        /// `tmp/.hidden-root`) must still be walked — the dot-prune
+        /// rule only applies BELOW the root.
+        #[test]
+        fn parity_dot_root_walked() {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let hidden_root = tmp.path().join(".hidden-root");
+            std::fs::create_dir_all(hidden_root.join("child")).unwrap();
+            assert_parity(&hidden_root);
+        }
+
+        /// Fixture 5: a symlink to a directory BELOW the root is never
+        /// followed and never listed as a candidate directory itself.
+        #[test]
+        fn parity_symlink_not_followed() {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let root = tmp.path();
+            std::fs::create_dir_all(root.join("real-dir/inner")).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(root.join("real-dir"), root.join("link-to-real"))
+                .expect("symlink");
+            assert_parity(root);
+        }
+
+        /// Fixture 6: the ROOT given AS a symlink to a directory.
+        /// `walkdir` has a dedicated `follow_root_links` option
+        /// (default `true` — see `WalkDir::new`'s defaults) that always
+        /// resolves a symlinked root regardless of the (also-default
+        /// `false`) `follow_links` setting; per `ignore` 0.4.33's
+        /// `walk.rs`, the root path is likewise always resolved via
+        /// `fs::metadata` (which follows symlinks) when the walk's
+        /// initial work item is constructed (`DirEntryRaw::from_path`,
+        /// called unconditionally for every root, independent of
+        /// `WalkBuilder::follow_links`). Both walkers therefore already
+        /// agree on a symlinked root with no extra resolution code —
+        /// this test pins that agreement rather than assuming it.
+        #[test]
+        fn parity_symlink_root() {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let target = tmp.path().join("target-dir");
+            std::fs::create_dir_all(target.join("child")).unwrap();
+            let link = tmp.path().join("root-link");
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target, &link).expect("symlink");
+            assert_parity(&link);
+        }
+
+        /// Fixture 7: an unreadable subdirectory (`chmod 000`) is
+        /// skipped silently — its own entry is still listed (both
+        /// walkers list a directory before attempting to descend into
+        /// it), but nothing inside it surfaces, and siblings are still
+        /// found. Permissions are restored by a drop guard so a failed
+        /// assertion (or the tempdir's own cleanup) never leaves a
+        /// `chmod 000` directory behind.
+        #[test]
+        fn parity_unreadable_subdir_skipped() {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let root = tmp.path();
+            let locked = root.join("locked");
+            std::fs::create_dir_all(&locked).unwrap();
+            std::fs::create_dir_all(root.join("sibling")).unwrap();
+
+            struct RestorePerms(PathBuf, std::fs::Permissions);
+            impl Drop for RestorePerms {
+                fn drop(&mut self) {
+                    // Best-effort: we are potentially already on an
+                    // unwind path (a failed `assert_parity`), so a
+                    // second failure here must not panic-in-panic.
+                    let _ = std::fs::set_permissions(&self.0, self.1.clone());
+                }
+            }
+
+            #[cfg(unix)]
+            let _restore = {
+                use std::os::unix::fs::PermissionsExt;
+                let original = std::fs::metadata(&locked).unwrap().permissions();
+                std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+                    .expect("chmod 000");
+                RestorePerms(locked.clone(), original)
+            };
+
+            assert_parity(root);
+        }
+
+        /// Fixture 8: a relative root (`.` / `./sub`) — the cosmetic
+        /// `./` stripping must be identical between walkers.
+        ///
+        /// Deliberately does NOT use `tempfile::tempdir()` (an absolute
+        /// OS-temp path) as the walk root: making a *relative* path
+        /// resolve into it would need `std::env::set_current_dir`,
+        /// which mutates process-global state that `cargo test`'s
+        /// default multi-threaded runner shares across every test in
+        /// this binary — the same hazard `crate::config::ENV_GUARD`
+        /// exists to serialize for `UMBOD_CONFIG_DIR`/env-var tests, and
+        /// there is no equivalent guard for `current_dir` in this crate
+        /// (confirmed by search: no other test calls
+        /// `set_current_dir`). Chdir-ing here without one could corrupt
+        /// any concurrently-running test that resolves a relative path
+        /// against the real cwd (e.g. `crate::paths::absolutize`).
+        /// Instead this creates its fixture directly under the crate's
+        /// own — stable, never-chdir'd — working directory (under
+        /// `target/`, which is always writable and gitignored) and
+        /// passes a literal `./`-prefixed path, exercising the exact
+        /// string-prefix case `strip_leading_dot_slash` targets without
+        /// touching process-global state.
+        #[test]
+        fn parity_relative_root_stripping() {
+            let unique = format!("target/tmp-discover-relative-parity-{}", std::process::id());
+            let root_owned = PathBuf::from(&unique);
+            std::fs::create_dir_all(root_owned.join("sub/child")).expect("create fixture under target/");
+
+            struct Cleanup(PathBuf);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    let _ = std::fs::remove_dir_all(&self.0);
+                }
+            }
+            let _cleanup = Cleanup(root_owned.clone());
+
+            let dot_root = PathBuf::from(format!("./{unique}"));
+            let dot_sub_root = PathBuf::from(format!("./{unique}/sub"));
+
+            assert_parity(&dot_root);
+            assert_parity(&dot_sub_root);
+
+            // Confirm the stripping actually happened, not merely that
+            // both walkers agree on some (possibly still `./`-prefixed)
+            // path.
+            for jobs in JOBS {
+                for p in candidate_dirs_recursive(&dot_root, jobs) {
+                    assert!(
+                        !p.to_string_lossy().starts_with("./"),
+                        "leading `./` must be stripped: {p:?}"
+                    );
+                }
+            }
+        }
+
+        /// Fixture 9: a wide tree (200 sibling dirs x 3 levels) so
+        /// thread interleaving across workers actually happens for
+        /// `-j` > 1.
+        #[test]
+        fn parity_wide_tree() {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let root = tmp.path();
+            for i in 0..200 {
+                let base = root.join(format!("branch-{i:03}"));
+                std::fs::create_dir_all(base.join("level-2/level-3")).unwrap();
+            }
+            assert_parity(root);
+        }
+    }
 }
