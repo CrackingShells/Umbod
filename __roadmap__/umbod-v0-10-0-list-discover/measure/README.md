@@ -7,17 +7,17 @@ Depth 2 of the v0.10.0 campaign: runs only after both depth-1 leaves (`list_comm
 Turn "both leaves pass their own gates" into "the integrated tree is correct and the parallel default is justified by measurement".
 
 ## Pre-conditions
-- [ ] Both depth-1 leaves merged `--no-ff` into `claude/umbod-ux-updates-c8ae87` and the coordinator's seam review is done
+- [x] Both depth-1 leaves merged `--no-ff` into `claude/umbod-ux-updates-c8ae87` and the coordinator's seam review is done
 
 ## Success Gates
-- ⬜ `verify_integrated` findings all resolved or recorded as accepted risk
-- ⬜ Round-06 findings report committed with timing table and real-tree parity diff
+- ✅ `verify_integrated` findings all resolved or recorded as accepted risk
+- ✅ Round-06 findings report committed with timing table and real-tree parity diff
 
 ## Status
 ```mermaid
 graph TD
-    verify_integrated[Verify Integrated]:::planned
-    discover_parallelism_findings[Discover Parallelism Findings]:::planned
+    verify_integrated[Verify Integrated]:::done
+    discover_parallelism_findings[Discover Parallelism Findings]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -28,8 +28,8 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `verify_integrated.md` | 📄 Leaf Task | ⬜ Planned |
-| `discover_parallelism_findings.md` | 📄 Leaf Task | ⬜ Planned |
+| `verify_integrated.md` | 📄 Leaf Task | ✅ Done |
+| `discover_parallelism_findings.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

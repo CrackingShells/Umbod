@@ -2,15 +2,15 @@
 
 **Goal**: Add `umbod list` — the top rung of the `list` → `status` → `show` zoom ladder — showing every registered project's health and how many of its topics need the PI.
 **Pre-conditions**:
-- [ ] Task branch cut from the integration tip (`fb66435` or later) and baseline `cargo test --no-fail-fast` green in the task worktree
-- [ ] Campaign README Gotchas read in full — the `needs-you` definition, `health` values and the no-`build_row_view` rule are locked
+- [x] Task branch cut from the integration tip (`fb66435` or later) and baseline `cargo test --no-fail-fast` green in the task worktree
+- [x] Campaign README Gotchas read in full — the `needs-you` definition, `health` values and the no-`build_row_view` rule are locked
 **Success Gates**:
-- ⬜ `cargo test --test cmd_list` passes with at least 10 tests (0 before this leaf — the file does not exist)
-- ⬜ `cargo test --no-fail-fast` reports 0 `test result: FAILED` and 0 warnings
-- ⬜ `cargo run --example regen_docs -- --check` passes, with `docs/cli.md` containing a `### umbod list` section whose Examples block is regenerated, not hand-typed
-- ⬜ `cargo test --test help_smoke` passes with the subcommand count at 27
-- ⬜ `umbod status` and `umbod project --json` output byte-identical to v0.9.2 on the regen_docs sandbox (the regen `--check` gate proves `status`; the `cmd_project` suite proves `project --json`)
-- ⬜ No new column called `open-Qs` exists in the `list` table; `needs-you` counts each topic at most once
+- ✅ `cargo test --test cmd_list` passes with at least 10 tests (0 before this leaf — the file does not exist)
+- ✅ `cargo test --no-fail-fast` reports 0 `test result: FAILED` and 0 warnings
+- ✅ `cargo run --example regen_docs -- --check` passes, with `docs/cli.md` containing a `### umbod list` section whose Examples block is regenerated, not hand-typed
+- ✅ `cargo test --test help_smoke` passes with the subcommand count at 27
+- ✅ `umbod status` and `umbod project --json` output byte-identical to v0.9.2 on the regen_docs sandbox (the regen `--check` gate proves `status`; the `cmd_project` suite proves `project --json`)
+- ✅ No new column called `open-Qs` exists in the `list` table; `needs-you` counts each topic at most once
 **References**: [Campaign Gotchas](README.md) — locked design, `needs-you` and `health` definitions; `src/commands/project.rs` — the peer command whose shape (view struct + `to_document` + `emit_view`) this one copies
 
 ## Step 1: Write the failing `cmd_list` suite

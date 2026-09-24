@@ -2,15 +2,15 @@
 
 **Goal**: Make `umbod discover --recursive` walk the tree in parallel (`-j/--jobs`, default `min(4, CPUs)`) and show a live stderr progress line, with the candidate set byte-identical to v0.9.2's sequential walk.
 **Pre-conditions**:
-- [ ] Task branch cut from the integration tip (`fb66435` or later) and baseline `cargo test --no-fail-fast` green in the task worktree
-- [ ] Campaign README Gotchas read in full — the walk semantics, stderr-only progress and jobs default are locked
+- [x] Task branch cut from the integration tip (`fb66435` or later) and baseline `cargo test --no-fail-fast` green in the task worktree
+- [x] Campaign README Gotchas read in full — the walk semantics, stderr-only progress and jobs default are locked
 **Success Gates**:
-- ⬜ `cargo test --lib discover::tests::parity` passes with at least 8 fixture cases, each asserting the parallel walk equals the retained walkdir reference oracle for jobs ∈ {1, 2, 4, 8} (0 such tests before this leaf)
-- ⬜ `cargo test --no-fail-fast` reports 0 `test result: FAILED` and 0 warnings
-- ⬜ `umbod discover <dir> --recursive -j 0` exits 8 (`E_ARGUMENT`, raised by the handler — NOT clap, whose range rejection would exit 2 and contradict `docs/cli.md` §3's "numeric flag out of range" → 8); `-j 1` and `-j 4` produce byte-identical stdout on the e2e fixture tree
-- ⬜ With stderr redirected to a file (not a TTY), `umbod discover <dir> --recursive` writes 0 bytes to stderr; `--json` stdout parses as JSON
-- ⬜ `cargo run --example regen_docs -- --check` passes
-- ⬜ `walkdir` is still listed in `Cargo.toml` (`search_reports.rs` uses it); `ignore` is added
+- ✅ `cargo test --lib discover::tests::parity` passes with at least 8 fixture cases, each asserting the parallel walk equals the retained walkdir reference oracle for jobs ∈ {1, 2, 4, 8} (0 such tests before this leaf)
+- ✅ `cargo test --no-fail-fast` reports 0 `test result: FAILED` and 0 warnings
+- ✅ `umbod discover <dir> --recursive -j 0` exits 8 (`E_ARGUMENT`, raised by the handler — NOT clap, whose range rejection would exit 2 and contradict `docs/cli.md` §3's "numeric flag out of range" → 8); `-j 1` and `-j 4` produce byte-identical stdout on the e2e fixture tree
+- ✅ With stderr redirected to a file (not a TTY), `umbod discover <dir> --recursive` writes 0 bytes to stderr; `--json` stdout parses as JSON
+- ✅ `cargo run --example regen_docs -- --check` passes
+- ✅ `walkdir` is still listed in `Cargo.toml` (`search_reports.rs` uses it); `ignore` is added
 **References**: [Campaign Gotchas](README.md) — locked walk semantics, progress and jobs rules; [R05 v0.9.0 discover leaf](../project-api/surface/handlers/discover_command.md) — why the predicate is `is_umbod_project` and why `__threads__` is pruned; `src/commands/discover.rs:203` — `candidate_dirs`, the function being replaced
 
 ## Step 1: Retain the walkdir walk as a test oracle and write the parity suite

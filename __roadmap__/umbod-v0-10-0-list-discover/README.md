@@ -20,14 +20,14 @@ Make the cross-project level of umbod obvious (`umbod list`) and make `umbod dis
 - [x] Baseline `cargo run --example regen_docs -- --check` green ("Examples blocks already match the real capture")
 
 ## Success Gates
-- ⬜ `cargo test --no-fail-fast` reports 0 `test result: FAILED` and 0 warnings at the integration worktree crate path
-- ⬜ `cargo clippy --all-targets` adds no warning beyond the 2 pre-existing at `fb66435` (`shared/mod.rs::questions` too-many-arguments, `tests/cmd_finish_cycle.rs` suspicious_open_options) — gate corrected at level-1 close: the original "clean" was written without measuring the baseline
-- ⬜ `bash tests/e2e/07_project_discover.sh` passes, including the `list` scenario and the `-j 1` vs `-j 4` byte-identical stdout check
-- ⬜ `cargo run --example regen_docs -- --check` passes; `tests/help_smoke.rs` asserts 27 subcommands
-- ⬜ `umbod list --json | jq -e 'type == "array"'` succeeds against the PI's real registry
-- ⬜ `umbod discover ~/Documents --recursive 2>err.txt | cat` leaves `err.txt` empty (no progress bytes off-TTY)
-- ⬜ `__reports__/umbod-cli/06-discover_parallel_walk_findings_v0.md` records median wall time at `-j 1/2/4/8` vs the v0.9.2 binary, and an empty real-tree parity diff
-- ⬜ `git cliff --bumped-version --include-path "skills/umbod/**"` computes exactly `v0.10.0`
+- ✅ `cargo test --no-fail-fast` reports 0 `test result: FAILED` and 0 warnings at the integration worktree crate path (1424 passed at `ad97b00`)
+- ✅ `cargo clippy --all-targets` adds no warning beyond the 2 pre-existing at `fb66435` (`shared/mod.rs::questions` too-many-arguments, `tests/cmd_finish_cycle.rs` suspicious_open_options) — gate corrected at level-1 close: the original "clean" was written without measuring the baseline
+- ✅ `bash tests/e2e/07_project_discover.sh` passes, including the `list` scenario and the `-j 1` vs `-j 4` byte-identical stdout check
+- ✅ `cargo run --example regen_docs -- --check` passes; `tests/help_smoke.rs` asserts 27 subcommands
+- ✅ `umbod list --json | jq -e 'type == "array"'` succeeds against the PI's real registry
+- ✅ `umbod discover ~/Documents --recursive 2>err.txt | cat` leaves `err.txt` empty (no progress bytes off-TTY)
+- ✅ `__reports__/umbod-cli/06-discover_parallel_walk_findings_v0.md` records median wall time at `-j 1/2/4/8` vs the v0.9.2 binary, and an empty real-tree parity diff
+- ✅ `git cliff --bumped-version --include-path "skills/umbod/**"` computes exactly `v0.10.0` (measured at `ad97b00`); all eight `tests/e2e/0*.sh` pass
 
 ## Gotchas
 **LOCKED DESIGN — `umbod list` (decided with the PI; report a defect rather than redesign).** Human view is a table only, no `--detailed`. Columns, one row per registered project, sorted by name: `project` (with a `(here)` suffix on the project that the global `--project`/`--directory`/cwd resolves to), `health`, `open`, `needs-you`, `idle(days)`, `path`. There is deliberately NO `open-Qs` column: the PI asked for a DRY table and questions are folded into `needs-you`. Per-state breakdown lives one zoom down in `umbod --project X status`; JSON still carries `open_questions` and `by_state` for scripts.
@@ -46,6 +46,12 @@ Make the cross-project level of umbod obvious (`umbod list`) and make `umbod dis
 (3) REAL DIVERGENCE CAUGHT BY THE ORACLE, discover: `ignore` 0.4.33 builds the root entry via `fs::metadata` regardless of `follow_links`, so a symlinked root reported `is_dir()` where walkdir's did not. `candidate_dirs_recursive` excludes a symlinked root itself, matching v0.9.2; pinned by `parity_symlink_root`.
 (4) Implementer under-reported clippy (said 2 pre-existing; there was a 3rd, new, in `group_thousands`); fixed in `f540275`. `--jobs` help text trimmed of implementation rationale in `e2c94b5`.
 (5) Rebase of discover onto list conflicted only in `tests/e2e/07_project_discover.sh` (two appended blocks); resolved keeping both; re-verified: 1419 passed, 0 failed, e2e 49/49, regen `--check` green.
+**LEVEL-2 OUTCOMES (recorded at campaign close, 2026-09-24).**
+(6) VERIFIER, BROKEN, fixed in `7ef08dc`: `-j` accepted any `u16`; `-j 65535` made `ignore` spawn threads until the per-user process limit, then panicked with exit 101 outside the exit-code taxonomy. `--jobs` is now bounded `1..=64` in the handler (`MAX_JOBS`), pinned by `discover_jobs_out_of_range_is_invalid_argument`.
+(7) VERIFIER, SUSPICIOUS, fixed in `7ef08dc`: `(here)` compared the literal cwd for equality, so running `list` from `__threads__/<topic>/` marked nothing. It now marks the deepest registered ancestor-or-self; pinned by `list_marks_here_from_a_subdirectory_of_the_project` and `list_marks_only_the_deepest_enclosing_project`. Root resolution for every other command is unchanged.
+(8) All other attacks HELD, including `status`/`show`/`project --json` byte-identical to v0.9.2 and real-tree `~/Documents` parity.
+(9) MEASURED (round-06 findings): default `-j 4` is 3.2x faster than v0.9.2 on `~/Documents`; `-j 8` is 15% faster still at +50% system CPU; `-j 16` regresses; `-j 1` is 17% slower than the old sequential walk (single-code-path cost, accepted). Default kept at `min(4, CPUs)` pending PI confirmation.
+(10) The leaf `Commit` lines for `verify_integrated`/`discover_parallelism_findings` use `docs(...)` only because the dirtree grammar rejects the repo's own `rdm`/`report` types; actual commits use `rdm`/`report` per repo vocabulary. Both types are non-bumping, so semver is unaffected.
 **ANNOTATION VOCABULARY.** The crate uses Grit-style annotations: `// CAST:`, `// EXHAUSTIVE:`, `// BORROW:`, `// INDEX:`, `// EXPLICIT:`. Every new exhaustive `match` carries `// EXHAUSTIVE:`; every `as` cast carries `// CAST:`.
 
 ## Status
@@ -53,7 +59,7 @@ Make the cross-project level of umbod obvious (`umbod list`) and make `umbod dis
 graph TD
     list_command[List Command]:::done
     discover_parallel_walk[Discover Parallel Walk]:::done
-    measure[Measure And Verify]:::inprogress
+    measure[Measure And Verify]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -66,7 +72,7 @@ graph TD
 |:-----|:-----|:-------|
 | `list_command.md` | 📄 Leaf Task | ✅ Done |
 | `discover_parallel_walk.md` | 📄 Leaf Task | ✅ Done |
-| `measure/` | 📁 Directory | 🔄 In Progress |
+| `measure/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

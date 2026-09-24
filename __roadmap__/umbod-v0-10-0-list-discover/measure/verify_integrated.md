@@ -2,10 +2,10 @@
 
 **Goal**: One adversarial verifier attacks both level-1 leaves on the integrated tree, including the seam between them, and returns findings rather than an all-clear.
 **Pre-conditions**:
-- [ ] `list_command` and `discover_parallel_walk` both merged `--no-ff` into the integration branch, and the coordinator's seam review is done (quick-ref count, help_smoke 27, both e2e blocks present, combined `regen_docs --check` green)
+- [x] `list_command` and `discover_parallel_walk` both merged `--no-ff` into the integration branch, and the coordinator's seam review is done (quick-ref count, help_smoke 27, both e2e blocks present, combined `regen_docs --check` green)
 **Success Gates**:
-- ⬜ A findings list is returned in which every item carries a reproduction (command + observed vs expected), or an explicit statement of each attack below and why it failed to break the change
-- ⬜ Every CONFIRMED finding is either fixed on the integration branch (as a `fix(...)` commit) or recorded under Gotchas as accepted, with the coordinator's rationale
+- ✅ A findings list is returned in which every item carries a reproduction (command + observed vs expected), or an explicit statement of each attack below and why it failed to break the change
+- ✅ Every CONFIRMED finding is either fixed on the integration branch (as a `fix(...)` commit) or recorded under Gotchas as accepted, with the coordinator's rationale
 **References**: [Campaign Gotchas](../README.md) — the locked design the verifier checks fidelity against; [list_command](../list_command.md), [discover_parallel_walk](../discover_parallel_walk.md) — the leaf specs
 
 ## Step 1: Adversarial review of `list` and the parallel `discover`
