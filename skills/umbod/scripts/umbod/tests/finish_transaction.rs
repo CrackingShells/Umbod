@@ -211,6 +211,11 @@ fn finish_rerun_completes_missing_tag() {
     let close = find_close_commit(&repo, 0);
     assert_eq!(tag_target(&repo, 0), None, "no tag may exist after the failed run");
     assert_eq!(branch_tip(&repo, "main"), main_before, "merge-back must not have run");
+    assert_eq!(
+        read_stall_counter(&topic_of(dir.path()).root).unwrap(),
+        0,
+        "the counter is persisted only once the cycle is sealed (after the tag)"
+    );
 
     repo.find_reference("refs/tags/cycle/alpha")
         .unwrap()
@@ -224,6 +229,12 @@ fn finish_rerun_completes_missing_tag() {
 
     assert_eq!(tag_target(&repo, 0), Some(close), "tag must be created at the close commit");
     assert!(out.tagged);
+    assert_eq!(
+        read_stall_counter(&topic_of(dir.path()).root).unwrap(),
+        1,
+        "the completion run persists the counter its first run staged, once"
+    );
+    assert_eq!(out.stall_counter, 1);
     let main_after = repo.find_commit(branch_tip(&repo, "main")).unwrap();
     assert_eq!(
         main_after.parent_count(),
@@ -324,6 +335,11 @@ fn finish_retry_increments_stall_counter_once() {
         "the failure must name the close commit; got: {err:#}"
     );
     assert_eq!(tag_target(&repo, 0), None);
+    assert_eq!(
+        read_stall_counter(&topic_of(dir.path()).root).unwrap(),
+        0,
+        "a finish that did not close the cycle must not have counted it"
+    );
     fs::remove_file(&lock).unwrap();
 
     let out = run_finish_cycle(&finish_args(CycleOutcome::Open, "pi review", false), dir.path())

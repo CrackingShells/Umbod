@@ -40,14 +40,18 @@
 //!      (which chmods them read-only). No STATUS mutation is persisted
 //!      yet — that is deferred to step 4 so the stall-counter brake can
 //!      adjust the state one last time first.
-//! 4. Update the persistent stall counter ([`classify_signal`] +
-//!    [`increment_stall_counter`] / [`reset_stall_counter`]). When the
-//!    counter reaches `stall_threshold`, flip `state: Stalled`. The
+//! 4. Compute the new stall counter ([`classify_signal`] +
+//!    [`next_stall_counter`], a pure read). When it reaches
+//!    `stall_threshold`, flip `state: Stalled`. The
 //!    validated-then-brake-adjusted frontmatter from sub-step 2a and
 //!    this step is persisted to disk via [`write_status`] at the tail
 //!    of this step. (There is no separate step 3: the former monolithic
 //!    "STATUS update" is split into the 2a transition-validation and
-//!    this step-4 persistence, sandwiching the 2b file write.)
+//!    this step-4 persistence, sandwiching the 2b file write.) The
+//!    counter value is only STAGED ([`stage_stall_counter`], before the
+//!    close commit) and persisted by step 8b
+//!    ([`apply_staged_stall_counter`], once the cycle is closed), so a
+//!    failed-then-retried finish counts the cycle once.
 //! 5. Best-effort roadmap update: for each `--roadmap-refs` entry, shell
 //!    out to `dirtree-rdm.sh update <ref> done`. Failures are logged but
 //!    do not abort finish-cycle.
@@ -61,6 +65,7 @@
 //!    gate forced the agent to commit them earlier.
 //! 8. Lightweight tag `cycle/<slug>/NNN` via [`tag_cycle`] unless
 //!    `no_tag` is set.
+//!    8b. Persist the staged stall counter (see step 4).
 //! 9. Drop the flock guard.
 //!
 //! Working assumption: the PI does not co-edit while a cycle is in
@@ -97,8 +102,8 @@ use crate::git_ops::{
 use crate::identity::{agent_signature, AuthorOverride};
 use crate::integration::roadmap::{topic_has_roadmap, update_roadmap_node, RoadmapError};
 use crate::state::{
-    can_transition, classify_signal, increment_stall_counter, parse_status, reset_stall_counter,
-    write_status, ReviewCadence, SignalClass, TopicState, Trigger,
+    apply_staged_stall_counter, can_transition, classify_signal, parse_status, read_stall_counter,
+    stage_stall_counter, write_status, ReviewCadence, SignalClass, TopicState, Trigger,
 };
 use crate::topics::{load_topic, Topic};
 use crate::ux::color::ColorConfig;
@@ -419,13 +424,14 @@ pub fn run_finish_cycle_as(
     // -- 4. Stall counter ---------------------------------------------------
     let signal = classify_signal(&topic.root, &topic.slug, &loader)
         .with_context(|| format!("failed to classify PI signal for `{}`", args.topic))?;
-    let counter_now =
-        update_stall_counter(topic, args.outcome, &signal).with_context(|| {
-            format!(
-                "failed to update stall counter at `{}`",
-                topic.root.join(".umbod").join("counter").display()
-            )
-        })?;
+    // Computed here, persisted only once the cycle is closed (step 8b):
+    // a close commit that fails and is retried must not count twice.
+    let counter_now = next_stall_counter(&topic.root, args.outcome, &signal).with_context(|| {
+        format!(
+            "failed to read stall counter at `{}`",
+            topic.root.join(".umbod").join("counter").display()
+        )
+    })?;
     let stalled = if matches!(new_status.state, TopicState::Stalled) {
         true
     } else if counter_now >= new_status.stall_threshold && counter_now > 0 {
@@ -460,6 +466,20 @@ pub fn run_finish_cycle_as(
     store_cycle_hash(&repo, &topic.slug, cycle_n, &hash, &sig)
         .with_context(|| format!("failed to store cycle hash for cycle {cycle_n:03}"))?;
 
+    // -- 6b. Stage the counter ----------------------------------------------
+    //
+    // The value is staged (not applied) before the close commit so that a
+    // run that dies between the close commit and step 8b leaves it on disk
+    // for the completion run to persist (`complete_finalized_cycle`).
+    // Staging again on a retry of an unclosed cycle overwrites it with the
+    // value computed from the still-unchanged counter file.
+    stage_stall_counter(&topic.root, cycle_n, counter_now).with_context(|| {
+        format!(
+            "failed to stage stall counter under `{}`",
+            topic.root.join(".umbod").display()
+        )
+    })?;
+
     // -- 7. Final commit `chore(<slug>): close cycle-NNN` -------------------
     let commit_oid =
         commit_close_cycle(&repo, project_root, topic, cycle_n, args.roadmap_refs.as_slice(), &sig)
@@ -470,6 +490,14 @@ pub fn run_finish_cycle_as(
         tag_cycle(&repo, &topic.slug, cycle_n, commit_oid)
             .with_context(|| format!("failed to tag cycle {cycle_n:03}"))?;
     }
+
+    // -- 8b. Persist the counter --------------------------------------------
+    //
+    // The cycle is now closed (close commit, and the tag unless `--no-tag`),
+    // so it is counted: exactly once per closed cycle. A failure before
+    // this point leaves the counter file untouched.
+    apply_staged_stall_counter(&topic.root, cycle_n)
+        .with_context(|| format!("failed to persist stall counter for cycle {cycle_n:03}"))?;
 
     // -- 9. Cycle-boundary merge-back: topic → PI branch --------------------
     //
@@ -588,7 +616,6 @@ fn complete_finalized_cycle(
     let (status, _) = parse_status(&topic.status_path)
         .map_err(UmbodError::from)
         .with_context(|| format!("failed to re-read STATUS.md for topic `{}`", topic.slug))?;
-    let stall_counter = crate::state::read_stall_counter(&topic.root).unwrap_or(0);
     if args.outcome != handoff.outcome {
         eprintln!(
             "umbod: finish-cycle: cycle-{cycle_n:03} of `{slug}` is already closed with outcome \
@@ -611,11 +638,23 @@ fn complete_finalized_cycle(
         true
     };
 
+    // The counter rule: a finish stages the counter value before the close
+    // commit and persists it right after the tag (after the close commit
+    // with `--no-tag`). A staged value for this cycle that is still on disk
+    // therefore means the first run died between those steps and the cycle
+    // was never counted; persisting it now counts it once. Nothing staged
+    // means it was already persisted (or the cycle predates staging).
+    let counted = apply_staged_stall_counter(&topic.root, cycle_n)
+        .with_context(|| format!("failed to persist stall counter for cycle {cycle_n:03}"))?
+        .is_some();
+    let stall_counter = read_stall_counter(&topic.root).unwrap_or(0);
+
     let merge = merge_back_to_pi_branch_or_refuse(repo, &topic.slug, cycle_n, close, sig)?;
     // EXHAUSTIVE: the run changed nothing only when the tag already
-    // existed (or was not requested) and the merge-back had nothing to do.
+    // existed (or was not requested), no counter was persisted and the
+    // merge-back had nothing to do.
     let already_finalized = match merge {
-        MergeBack::AlreadyMerged => !tag_created,
+        MergeBack::AlreadyMerged => !tag_created && !counted,
         MergeBack::Merged => false,
     };
     Ok(FinishCycleOutput {
@@ -1179,28 +1218,28 @@ fn apply_cadence_and_outcome(
     Ok(())
 }
 
-/// Update the persistent stall counter and return the new value.
+/// The stall-counter value that closing this cycle implies. Reads the
+/// persisted counter; writes nothing (see [`stage_stall_counter`] and
+/// [`apply_staged_stall_counter`] for how it is persisted).
 ///
 /// Rules (R01 §"Stall detection"):
 /// - Outcome == Open AND the signal class is NOT resolution-shaped (see
 ///   [`SignalClass::is_resolution_shaped`] — no PI signal observed since
-///   begin-cycle, or only an ambient one) → increment.
-/// - Otherwise → reset to zero.
+///   begin-cycle, or only an ambient one) → persisted counter + 1.
+/// - Otherwise → 0.
 ///
 /// # Errors
 ///
-/// Returns [`std::io::Error`] from [`crate::state::increment_stall_counter`]
-/// or [`crate::state::reset_stall_counter`].
-fn update_stall_counter(
-    topic: &Topic,
+/// Returns [`std::io::Error`] from [`read_stall_counter`].
+fn next_stall_counter(
+    topic_root: &Path,
     outcome: CycleOutcome,
     signal: &SignalClass,
 ) -> std::io::Result<u32> {
     let no_resolution = !signal.is_resolution_shaped();
     if matches!(outcome, CycleOutcome::Open) && no_resolution {
-        increment_stall_counter(&topic.root)
+        Ok(read_stall_counter(topic_root)?.saturating_add(1))
     } else {
-        reset_stall_counter(&topic.root)?;
         Ok(0)
     }
 }
