@@ -54,11 +54,11 @@ Root of the v0.11.0 campaign, built on v0.10.0 (`ee798af`) plus the round-07 rep
 ## Status
 ```mermaid
 graph TD
-    remove_repair_and_fix[Remove Repair And Fix]:::inprogress
-    cycle_seal_guards[Cycle Seal Guards]:::inprogress
-    inbox_atomic_rewrite[Inbox Atomic Rewrite]:::inprogress
-    git_checkout_safety[Git Checkout Safety]:::inprogress
-    hardening[Hardening]:::planned
+    remove_repair_and_fix[Remove Repair And Fix]:::done
+    cycle_seal_guards[Cycle Seal Guards]:::done
+    inbox_atomic_rewrite[Inbox Atomic Rewrite]:::done
+    git_checkout_safety[Git Checkout Safety]:::done
+    hardening[Hardening]:::inprogress
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -69,11 +69,11 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `remove_repair_and_fix.md` | 📄 Leaf Task | 🔄 In Progress |
-| `cycle_seal_guards.md` | 📄 Leaf Task | 🔄 In Progress |
-| `inbox_atomic_rewrite.md` | 📄 Leaf Task | 🔄 In Progress |
-| `git_checkout_safety.md` | 📄 Leaf Task | 🔄 In Progress |
-| `hardening/` | 📁 Directory | ⬜ Planned |
+| `remove_repair_and_fix.md` | 📄 Leaf Task | ✅ Done |
+| `cycle_seal_guards.md` | 📄 Leaf Task | ✅ Done |
+| `inbox_atomic_rewrite.md` | 📄 Leaf Task | ✅ Done |
+| `git_checkout_safety.md` | 📄 Leaf Task | ✅ Done |
+| `hardening/` | 📁 Directory | 🔄 In Progress |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

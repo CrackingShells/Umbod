@@ -7,8 +7,8 @@ Level 2 of the v0.11.0 campaign. Runs after all four level-1 leaves are merged: 
 Make the cycle commands fail-closed and idempotent, add the missing detections, and stop one broken topic from bricking the others.
 
 ## Pre-conditions
-- [ ] All four level-1 leaves merged `--no-ff` into the integration branch and the level-1 verifier's findings resolved
-- [ ] `cycles::cycle_seal` and `CycleSeal` exist on the integration tip (`git grep -n "pub fn cycle_seal" -- skills/umbod/scripts/umbod/src/cycles.rs`)
+- [x] All four level-1 leaves merged `--no-ff` into the integration branch; verifier findings F2, F4, F6 fixed and merged, F1 carried into finish_cycle_transaction (see campaign README LEVEL-1 OUTCOMES)
+- [x] `cycles::cycle_seal` and `CycleSeal` exist on the integration tip (`git grep -n "pub fn cycle_seal" -- skills/umbod/scripts/umbod/src/cycles.rs`)
 
 ## Success Gates
 - ⬜ `cargo test --no-fail-fast` 0 `test result: FAILED` after the LAST level-2 merge (the gate/fixture seam only shows up combined)
@@ -23,10 +23,10 @@ Make the cycle commands fail-closed and idempotent, add the missing detections, 
 ## Status
 ```mermaid
 graph TD
-    finish_cycle_transaction[Finish Cycle Transaction]:::planned
-    begin_cycle_gates[Begin Cycle Gates]:::planned
-    validate_detections[Validate Detections]:::planned
-    per_topic_isolation[Per Topic Isolation]:::planned
+    finish_cycle_transaction[Finish Cycle Transaction]:::inprogress
+    begin_cycle_gates[Begin Cycle Gates]:::inprogress
+    validate_detections[Validate Detections]:::inprogress
+    per_topic_isolation[Per Topic Isolation]:::inprogress
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -37,10 +37,10 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `finish_cycle_transaction.md` | 📄 Leaf Task | ⬜ Planned |
-| `begin_cycle_gates.md` | 📄 Leaf Task | ⬜ Planned |
-| `validate_detections.md` | 📄 Leaf Task | ⬜ Planned |
-| `per_topic_isolation.md` | 📄 Leaf Task | ⬜ Planned |
+| `finish_cycle_transaction.md` | 📄 Leaf Task | 🔄 In Progress |
+| `begin_cycle_gates.md` | 📄 Leaf Task | 🔄 In Progress |
+| `validate_detections.md` | 📄 Leaf Task | 🔄 In Progress |
+| `per_topic_isolation.md` | 📄 Leaf Task | 🔄 In Progress |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
