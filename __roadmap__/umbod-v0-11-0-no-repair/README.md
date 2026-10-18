@@ -17,7 +17,7 @@ Root of the v0.11.0 campaign, built on v0.10.0 (`ee798af`) plus the round-07 rep
 ## Pre-conditions
 - [x] Integration branch `claude/umbod-repair-confirm-bug-51cdaa` at `cf58d7e` (v0.10.0 + round-07 reports)
 - [x] Environment contract measured 2026-10-18 at `cf58d7e`: `cargo metadata` workspace root is the worktree crate (not the `~/.claude/skills/umbod` symlink); baseline `cargo test --no-fail-fast` 1424 passed, 0 `test result: FAILED`, 0 warnings; `regen_docs -- --check` green; clippy 4 distinct pre-existing warnings
-- [ ] Coordinator-direct pre-step landed on the integration tip before L1 worktrees are cut: `commit_single_file_change` delegates to `commit_scoped` (staged-file sweep fixed)
+- [x] Coordinator-direct pre-step landed in `3e6c882` before L1 worktrees were cut: `commit_single_file_change` delegates to `commit_scoped` (staged-file sweep fixed; unit test strengthened, e2e `01_pi_lifecycle.sh` red on v0.10.0)
 
 ## Success Gates
 - ⬜ `cargo test --no-fail-fast` at the integration crate: 0 `test result: FAILED`, 0 warnings
@@ -44,10 +44,10 @@ Root of the v0.11.0 campaign, built on v0.10.0 (`ee798af`) plus the round-07 rep
 ## Status
 ```mermaid
 graph TD
-    remove_repair_and_fix[Remove Repair And Fix]:::planned
-    cycle_seal_guards[Cycle Seal Guards]:::planned
-    inbox_atomic_rewrite[Inbox Atomic Rewrite]:::planned
-    git_checkout_safety[Git Checkout Safety]:::planned
+    remove_repair_and_fix[Remove Repair And Fix]:::inprogress
+    cycle_seal_guards[Cycle Seal Guards]:::inprogress
+    inbox_atomic_rewrite[Inbox Atomic Rewrite]:::inprogress
+    git_checkout_safety[Git Checkout Safety]:::inprogress
     hardening[Hardening]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -59,10 +59,10 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `remove_repair_and_fix.md` | 📄 Leaf Task | ⬜ Planned |
-| `cycle_seal_guards.md` | 📄 Leaf Task | ⬜ Planned |
-| `inbox_atomic_rewrite.md` | 📄 Leaf Task | ⬜ Planned |
-| `git_checkout_safety.md` | 📄 Leaf Task | ⬜ Planned |
+| `remove_repair_and_fix.md` | 📄 Leaf Task | 🔄 In Progress |
+| `cycle_seal_guards.md` | 📄 Leaf Task | 🔄 In Progress |
+| `inbox_atomic_rewrite.md` | 📄 Leaf Task | 🔄 In Progress |
+| `git_checkout_safety.md` | 📄 Leaf Task | 🔄 In Progress |
 | `hardening/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
