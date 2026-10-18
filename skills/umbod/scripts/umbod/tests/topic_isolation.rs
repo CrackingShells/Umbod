@@ -32,7 +32,14 @@ use umbod::commands::llm::begin_cycle::run_begin_cycle;
 use umbod::commands::llm::diff::run_diff_to;
 use umbod::commands::llm::finish_cycle::{run_finish_cycle, FinishCycleArgs};
 use umbod::commands::llm::inbox_ack::{entry_digest, run_inbox_ack, split_entries};
+use umbod::cli::PriorityLevel;
+use umbod::commands::pi::ack::run_ack;
 use umbod::commands::pi::answer::run_answer_to;
+use umbod::commands::pi::close::run_close;
+use umbod::commands::pi::pause::run_pause;
+use umbod::commands::pi::priority::run_priority;
+use umbod::commands::pi::reopen::run_reopen;
+use umbod::commands::pi::resume::run_resume;
 use umbod::commands::pi::inbox::run_inbox_append;
 use umbod::commands::pi::next::run_next_to;
 use umbod::commands::pi::show::run_show_to;
@@ -154,7 +161,7 @@ fn ask_request<'a>(topic: Option<&'a str>, text: &'a str) -> AskRequest<'a> {
     }
 }
 
-/// Every single-slug command, run against `slug` from `root` (HEAD on
+/// Every single-slug command (LLM, PI read and PI mutation), run against `slug` from `root` (HEAD on
 /// `main`, no cycle open). Returns `(command, result)` pairs so a test can
 /// assert one exit contract over all of them.
 fn run_every_command_on(root: &Path, slug: &str) -> Vec<(&'static str, anyhow::Result<()>)> {
@@ -189,6 +196,15 @@ fn run_every_command_on(root: &Path, slug: &str) -> Vec<(&'static str, anyhow::R
         ),
         ("show", run_show_to(root, slug, OutputMode::Human, &c, &mut sink)),
         ("log", run_log_to(root, slug, None, OutputMode::Human, &c, &mut sink)),
+        ("ack", run_ack(slug, root, OutputMode::Human, &c)),
+        ("pause", run_pause(slug, root, OutputMode::Human, &c)),
+        ("resume", run_resume(slug, root, OutputMode::Human, &c)),
+        ("close", run_close(slug, root, OutputMode::Human, &c)),
+        ("reopen", run_reopen(slug, root, true, OutputMode::Human, &c)),
+        (
+            "priority",
+            run_priority(slug, root, PriorityLevel::High, OutputMode::Human, &c),
+        ),
     ]
 }
 
@@ -503,4 +519,79 @@ fn isolation_next_never_selects_broken_topic() {
     let parsed: Value = serde_json::from_slice(&buf).unwrap();
     assert!(parsed["winner"].is_null(), "a broken topic is never the winner; got: {parsed}");
     assert_eq!(parsed["trace"].as_array().unwrap().len(), 1);
+}
+
+// --- 4. a topic is addressed only by its exact directory name ----------------
+
+/// True when `dir`'s file system resolves `PROBE` to a directory created
+/// as `probe` (the macOS default). The case-variant tests only mean
+/// something there.
+fn fs_is_case_insensitive() -> bool {
+    let dir = tempdir().unwrap();
+    fs::create_dir(dir.path().join("probe")).unwrap();
+    dir.path().join("PROBE").is_dir()
+}
+
+/// HEAD, every ref name, and the porcelain status (tracked and
+/// untracked), as one comparable string.
+fn repo_fingerprint(repo: &Repository) -> String {
+    let head = repo.head().unwrap().peel_to_commit().unwrap().id();
+    let mut refs: Vec<String> = repo
+        .references()
+        .unwrap()
+        .map(|r| r.unwrap().name().unwrap().to_owned())
+        .collect();
+    refs.sort();
+    let mut opts = git2::StatusOptions::new();
+    opts.include_untracked(true).recurse_untracked_dirs(true);
+    let mut status: Vec<String> = repo
+        .statuses(Some(&mut opts))
+        .unwrap()
+        .iter()
+        .map(|e| format!("{:?} {}", e.status(), e.path().unwrap_or("?")))
+        .collect();
+    status.sort();
+    format!("head={head}\nrefs={refs:?}\nstatus={status:?}")
+}
+
+#[test]
+fn isolation_case_variant_slug_is_not_found_and_changes_nothing() {
+    if !fs_is_case_insensitive() {
+        eprintln!("skipped: case-sensitive file system, `ALPHA` cannot reach `alpha`");
+        return;
+    }
+    // `ALPHA` opens `__threads__/alpha/` on a case-insensitive file
+    // system. A command that accepted it would commit as `chore(ALPHA)`,
+    // mint `refs/umbod/snapshots/ALPHA/..` and leave a rename in the
+    // index. The name comparison of v0.10.0 answered E_NOTFOUND.
+    let (dir, _repo) = broken_sibling_project();
+    // A second handle: the first stays free of libgit2 caches.
+    let repo = Repository::open(dir.path()).unwrap();
+    for variant in ["ALPHA", "Alpha", "aLPHA"] {
+        for (command, result) in run_every_command_on(dir.path(), variant) {
+            let before_each = repo_fingerprint(&repo);
+            let err = result.expect_err(&format!("{command} on `{variant}` must fail"));
+            common::expect_not_found(&err);
+            assert_eq!(
+                repo_fingerprint(&repo),
+                before_each,
+                "{command} on `{variant}` must leave the repository untouched"
+            );
+        }
+    }
+    let after = repo_fingerprint(&repo);
+    assert!(after.contains("status=[]"), "working tree must stay clean; got: {after}");
+}
+
+#[test]
+fn isolation_case_variant_pattern_matches_nothing() {
+    if !fs_is_case_insensitive() {
+        eprintln!("skipped: case-sensitive file system");
+        return;
+    }
+    // Patterns match directory names as spelled; `ALPHA` is no match.
+    let (dir, _repo) = broken_sibling_project();
+    let err = run_ask(ask_request(Some("ALPHA"), "q?"), dir.path(), OutputMode::Human, &color())
+        .expect_err("`ALPHA` matches no directory name");
+    common::expect_not_found(&err);
 }
