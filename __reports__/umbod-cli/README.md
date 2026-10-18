@@ -33,6 +33,9 @@ Reports on the `umbod` CLI (crate at `skills/umbod/scripts/umbod/`).
 - [07-repair_retirement_and_state_damage_findings_v0.md](07-repair_retirement_and_state_damage_findings_v0.md) — **(latest)** four-angle audit of `repair` (history, damage model, code audit, ~35 injected faults): `repair` was the right tool in 0 cases; its STATUS fixer was dead from birth; its INTENT placeholder destroys a non-UTF-8 brief. The real damage is in git state, where umbod's own recovery advice deletes finalized cycles in a tagless clone. Repro corpus in [07-repro/](07-repro/).
 - [07-aggregate_invalid_rows_notice_v0.md](07-aggregate_invalid_rows_notice_v0.md) — **(latest)** deferred to v0.12.0: `status`/`questions`/`list` should render a broken topic as an `invalid` row instead of failing as a whole.
 
+### Round 08
+- [08-v0_11_0_no_repair_knowledge_transfer_v0.md](08-v0_11_0_no_repair_knowledge_transfer_v0.md) — **(latest)** retrospective of the v0.11.0 campaign: what shipped, the four verifier rounds and what they caught (including a campaign-introduced case-insensitive-FS regression), where the PI's corrections were load-bearing, and the open questions carried to v0.12.0.
+
 ## Status
 
 - Deferred follow-up captured: `wake` uncommitted-flip fragility (round 00). Tracked additionally as a macOS reminder on the **Umbod** list. Not yet scheduled into a campaign. **Superseded in part**: v0.8.1 corrected the stale `wake`/persisted-`blocked` *doc comments* in `questions.rs`/`state.rs`; the round-00 observation's underlying concern predates the wake retirement and is otherwise moot.
@@ -44,3 +47,4 @@ Reports on the `umbod` CLI (crate at `skills/umbod/scripts/umbod/`).
   Two findings beyond R03's 13 were also fixed: `docs/cli.md` §3's exit-3 cause described an INBOX/QUESTIONS race that a blocking `flock` makes impossible, and its exit-5 row presented a live cause for a code nothing in the crate constructs.
 - Round 06: one findings report measuring the v0.10.0 campaign's (`__roadmap__/umbod-v0-10-0-list-discover/`) parallel walk. `decision-required: confirm` on keeping the `min(4, CPUs)` default.
 - Round 07: one findings report + one notice. Drives the v0.11.0 campaign (`__roadmap__/umbod-v0-11-0-no-repair/`): delete `umbod repair` and `validate --fix`, no message may suggest umbod repairs state, and fix the destructive cycle-recovery paths. Supersedes round 05.
+- Round 08: campaign closed; rounds 05 and 07 resolved by v0.11.0 except the aggregate-rows notice (deferred to v0.12.0).
