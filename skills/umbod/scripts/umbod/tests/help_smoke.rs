@@ -79,7 +79,6 @@ const SUBCOMMANDS: &[&str] = &[
     "show",
     "next",
     "validate",
-    "repair",
     "log",
     "search-reports",
     "doctor",
@@ -159,21 +158,52 @@ fn help_smoke_each_subcommand() {
 
 #[test]
 fn help_smoke_subcommand_count() {
-    // Hard fail-loud guard: 27 distinct subcommands. The binary exposes
-    // 27 (`list` added by the v0.10.0 zoom-ladder campaign, joining the
-    // `project`/`discover` pair the Project API campaign added); the
-    // list previously omitted `doctor`, so it under-counted at 23 and
-    // never smoke-tested `umbod doctor --help` — corrected then, and
-    // again here for the same reason (it under-counted at 24, never
-    // smoke-testing `umbod project --help` / `umbod discover --help`).
+    // Hard fail-loud guard: 26 distinct subcommands. The binary exposes
+    // 26: v0.11.0 retired `repair` (27 -> 26), after the v0.10.0
+    // zoom-ladder campaign added `list` (joining the `project`/`discover`
+    // pair the Project API campaign added). The list once omitted
+    // `doctor` and the project pair, under-counting at 23 and 24 and
+    // never smoke-testing their `--help` -- corrected each time.
     // This count is necessary-not-sufficient: it catches a
     // dropped/duplicated clap variant, but a real mutation test (see
     // `tests/cmd_answer.rs`) is what actually proves a verb works.
     assert_eq!(
         SUBCOMMANDS.len(),
-        27,
+        26,
         "subcommand list drifted from the actual clap surface"
     );
+}
+
+/// `umbod repair` and `umbod validate --fix` were retired in v0.11.0:
+/// both must now fail at clap's parse step (exit 2, usage error on
+/// stderr), never reach a command handler (which would surface an
+/// `E_SCHEMA`-style domain error or run a fix).
+#[test]
+fn help_smoke_retired_repair_and_fix_are_clap_errors() {
+    let cases: &[(&[&str], &str)] = &[
+        (&["repair", "alpha"], "unrecognized subcommand"),
+        (&["validate", "--fix"], "unexpected argument"),
+    ];
+    for (args, needle) in cases {
+        let output = Command::new(common::umbod_bin())
+            .args(*args)
+            .output()
+            .expect("failed to spawn umbod binary");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "umbod {args:?} must exit 2 (clap usage error); stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains(needle),
+            "umbod {args:?} stderr must carry clap's `{needle}`; got: {stderr}"
+        );
+        assert!(
+            !stderr.contains("E_SCHEMA"),
+            "umbod {args:?} must fail in clap, not in a handler; got: {stderr}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
