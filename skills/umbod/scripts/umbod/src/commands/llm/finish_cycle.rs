@@ -913,10 +913,9 @@ fn realign_head_to_pi_branch(repo: &Repository, branch: &str, topic_branch: &str
 
 /// Acquire an exclusive `flock` on `<topic.root>/.umbod/cycle.lock`.
 ///
-/// Returns a guard whose `Drop` releases the lock. Mirrors the pattern
-/// in [`crate::topics::append_inbox`] — the OS handle is cloned so the
-/// guard owns an independent `File` while the caller can drop the
-/// scope-bound handle.
+/// Returns a guard whose `Drop` releases the lock. Same sidecar-lock
+/// shape as [`crate::topics::lock_inbox`]: the lock lives on a stable
+/// file under `.umbod/`, never on a file that may be replaced.
 ///
 /// # Errors
 ///
