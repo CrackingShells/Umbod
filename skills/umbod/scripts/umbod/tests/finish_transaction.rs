@@ -468,3 +468,59 @@ fn finish_on_finalized_cycle_with_missing_files_is_refused_with_facts() {
     }
 }
 
+// --- a PI ack discards a staged counter ---------------------------------------
+
+#[test]
+fn finish_completion_ignores_counter_staged_before_a_pi_ack() {
+    // per-cycle: the Open finish leaves the topic `needs-pi-review`, so
+    // `ack` takes its reset path.
+    let (dir, repo) = project_with_open_cycle_cadence(3, "per-cycle");
+    let seed = repo.head().unwrap().peel_to_commit().unwrap().id();
+    repo.reference("refs/tags/cycle/alpha", seed, false, "test: block the cycle tag")
+        .unwrap();
+    run_finish_cycle(&finish_args(CycleOutcome::Open, "pi review", false), dir.path())
+        .expect_err("the tag step must fail");
+    repo.find_reference("refs/tags/cycle/alpha").unwrap().delete().unwrap();
+
+    // The PI merges the topic into main by hand, then acknowledges.
+    let sig = git2::Signature::now("pi", "pi@invalid.local").unwrap();
+    umbod::git_ops::merge_no_ff(
+        &repo,
+        "topic/alpha",
+        "main",
+        umbod::git_ops::MergeOptions { ff_when_possible: false, commit_message_template: None },
+        &sig,
+    )
+    .unwrap()
+    .expect("clean merge");
+    repo.set_head("refs/heads/main").unwrap();
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.force();
+    repo.checkout_head(Some(&mut co)).unwrap();
+    umbod::commands::pi::ack::run_ack(SLUG, dir.path(), OutputMode::Human, &ColorConfig::disabled())
+        .expect("ack");
+    assert_eq!(read_stall_counter(&topic_of(dir.path()).root).unwrap(), 0);
+
+    let out = run_finish_cycle(&finish_args(CycleOutcome::Open, "pi review", false), dir.path())
+        .expect("completion run");
+    assert!(out.tagged);
+    assert_eq!(
+        read_stall_counter(&topic_of(dir.path()).root).unwrap(),
+        0,
+        "the PI's reset must not be undone by a value staged before it"
+    );
+    assert_eq!(out.stall_counter, 0);
+}
+
+#[test]
+fn staged_counter_for_another_cycle_is_not_applied() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    umbod::state::write_stall_counter(root, 2).unwrap();
+    umbod::state::stage_stall_counter(root, 4, 9).unwrap();
+    assert_eq!(umbod::state::apply_staged_stall_counter(root, 5).unwrap(), None);
+    assert_eq!(read_stall_counter(root).unwrap(), 2, "counter untouched");
+    assert_eq!(umbod::state::apply_staged_stall_counter(root, 4).unwrap(), Some(9));
+    assert_eq!(read_stall_counter(root).unwrap(), 9);
+}
+
