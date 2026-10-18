@@ -181,3 +181,35 @@ fn cmd_validate_threads_root_missing_maps_to_notfound() {
         .expect_err("validate must fail when __threads__/ is absent");
     common::expect_not_found(&err);
 }
+
+/// A tagged cycle whose `refs/umbod/cycle-hashes` ref is absent (a clone
+/// fetches tags, not `refs/umbod/*`) yields an advisory and exit 0: the
+/// installed hook is `exec umbod validate`, so any other exit code would
+/// block every commit in the clone.
+#[test]
+fn cmd_validate_missing_hash_ref_advisory_exits_zero() {
+    if !common::git_cli_available() {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let repo = init_repo(dir.path());
+    make_clean_topic(dir.path(), "alpha");
+    let head = repo.head().unwrap().peel_to_commit().unwrap().id();
+    umbod::git_ops::tag_cycle(&repo, "alpha", 0, head).unwrap();
+    assert!(
+        repo.find_reference("refs/umbod/cycle-hashes/alpha/000").is_err(),
+        "fixture precondition: the hash ref must be absent"
+    );
+
+    let (code, out) = run_validate_str(dir.path(), false);
+    assert_eq!(code, 0, "an advisory must not change the exit code: {out}");
+    assert!(out.contains("note:"), "{out}");
+    assert!(!out.contains("cycle-dir-hash-drift"), "{out}");
+
+    let (code, raw) = run_validate_str(dir.path(), true);
+    assert_eq!(code, 0);
+    let parsed: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(parsed["violations"], serde_json::json!([]));
+    assert_eq!(parsed["advisories"].as_array().map(Vec::len), Some(1), "{raw}");
+}

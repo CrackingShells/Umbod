@@ -705,18 +705,41 @@ coming up" and for the LLM double-checking a `no_eligible_topic` result.
 **Synopsis**: `umbod validate`
 
 **Behavior**: Walks every `__threads__/<topic>/` and runs the
-hook-side invariants — schema, INTENT-write protection, tagged-cycle
-staging guard, and the post-hoc cycle immutability digest:
+hook-side invariants — schema, topic/folder agreement, conflict markers,
+INTENT-write protection, tagged-cycle staging guard, and the post-hoc
+cycle immutability digest. Each violation carries one of these codes:
 
 - STATUS frontmatter schema (`status-frontmatter-schema`)
+- STATUS `topic` equal to its `__threads__/<slug>/` folder name
+  (`status-topic-mismatch`)
 - QUESTIONS format (`questions-malformed`)
+- QUESTIONS struck header and `*dismissed:*` tombstone agree
+  (`question-strike-drift`)
 - INTENT presence (`intent-missing`)
 - required PI files present (`missing-pi-file`)
-- cycle-dir immutability digest, post-hoc (`cycle-dir-hash-drift`)
-- **NEW**: staged paths under a *tagged* cycle dir at commit time
+- no leftover merge-conflict markers (`conflict-markers`): a line-anchored
+  `<<<<<<< `, `=======` and `>>>>>>> ` in that order, in the STATUS body
+  (below the frontmatter), INTENT.md, INBOX.md or QUESTIONS.md. Lines inside
+  fenced code blocks (``` or ~~~) are skipped, and a lone `=======` is a
+  Markdown setext underline, not a marker
+- cycle-dir immutability digest, post-hoc (`cycle-dir-hash-drift`): the
+  digest of a tagged cycle's files differs from the one stored at
+  `refs/umbod/cycle-hashes/<slug>/<NNN>`
+- staged paths under a *tagged* cycle dir at commit time
   (`tagged-cycle-staged`) — finalized cycles are immutable
-- **NEW**: INTENT.md staged on a `topic/*` branch
+- INTENT.md staged on a `topic/*` branch
   (`intent-write-on-topic`) — INTENT.md is PI-write-only
+
+**Advisories**: a fact that is not a violation is printed as a `note:`
+line under its topic and listed in the `advisories` array of the `--json`
+envelope (per report as strings, and flat at the top level as
+`{topic, message}` objects; empty arrays when there are none). Advisories
+never change the exit code, because the pre-commit hook is `umbod validate`
+and a violation would block every commit. Today there is one: a tagged
+cycle whose `refs/umbod/cycle-hashes/<slug>/<NNN>` ref is absent from this
+repository (a normal clone fetches tags, not `refs/umbod/*`); immutability
+is not checked for that cycle. An edited sealed file whose ref is present
+is still `cycle-dir-hash-drift`.
 
 `validate` is a pure detector: it reads the project and reports, and
 never writes a file.
@@ -733,19 +756,19 @@ the pre-commit hook.
 
 **Exit codes**:
 - 0: every topic is clean.
-- 1 (`E_VALIDATION`): at least one violation was reported.
+- 1 (`E_VALIDATION`): at least one violation was reported (advisories do not count).
 
 **Examples**:
 
     $ umbod validate
     umbod validate
-    crp-structure-function (8 checks)
+    crp-structure-function (10 checks)
       status: clean
 
-    demo-topic (8 checks)
+    demo-topic (10 checks)
       status: clean
 
-    demo-topic-two (8 checks)
+    demo-topic-two (10 checks)
       status: clean
 
     grant-2026-jst (1 violation(s) across 1 checks)

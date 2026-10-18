@@ -9,6 +9,7 @@ use std::path::Path;
 
 use git2::Repository;
 use tempfile::tempdir;
+use umbod::cycles::{create_cycle_dir, cycle_dir_path, write_cycle_files, FinishCycleArgs, Outcome};
 use umbod::topics::{enumerate_topics, Topic};
 use umbod::commands::pi::validate::ValidateView;
 use umbod::ux::color::ColorConfig;
@@ -66,7 +67,7 @@ fn validate_aggregator_topic_clean_when_all_files_valid() {
     let report = validate_topic(&topic, &repo, dir.path());
     assert_eq!(report.topic, "alpha");
     assert!(report.is_clean(), "report not clean: {report:?}");
-    assert_eq!(report.checks_run, 8);
+    assert_eq!(report.checks_run, 10);
     assert!(report.violations.is_empty());
 }
 
@@ -86,7 +87,7 @@ fn validate_aggregator_topic_collects_multiple_violations() {
 
     let report = validate_topic(&topic, &repo, dir.path());
     assert!(!report.is_clean());
-    assert_eq!(report.checks_run, 8);
+    assert_eq!(report.checks_run, 10);
     let codes: Vec<ViolationCode> = report.violations.iter().map(|v| v.code).collect();
     assert!(codes.contains(&ViolationCode::IntentMissing));
     assert!(codes.contains(&ViolationCode::QuestionsMalformed));
@@ -100,7 +101,7 @@ fn validate_aggregator_topic_runs_all_checks_even_when_clean() {
     let report = validate_topic(&topic, &repo, dir.path());
     // Every primitive contributed exactly one increment, regardless
     // of pass/fail outcome.
-    assert_eq!(report.checks_run, 8);
+    assert_eq!(report.checks_run, 10);
 }
 
 // --- validate_project -------------------------------------------------------
@@ -124,6 +125,16 @@ fn validate_aggregator_project_lenient_walk_for_broken_status() {
     let dir = tempdir().unwrap();
     init_repo(dir.path());
     scaffold_topic(dir.path(), "alpha");
+    // A parseable sibling whose STATUS `topic` differs from its folder:
+    // the lenient walk must still run the full check set on it. (Scaffolded
+    // before the broken topic exists, since `scaffold_topic` enumerates
+    // strictly.)
+    let gamma = scaffold_topic(dir.path(), "gamma");
+    fs::write(
+        &gamma.status_path,
+        "---\ntopic: other\nstate: active\n---\nbody\n",
+    )
+    .unwrap();
     // Plant a broken topic: directory exists, STATUS.md is garbage.
     let bad_dir = dir.path().join("__threads__").join("broken");
     fs::create_dir_all(&bad_dir).unwrap();
@@ -133,7 +144,15 @@ fn validate_aggregator_project_lenient_walk_for_broken_status() {
     fs::write(bad_dir.join("QUESTIONS.md"), "# Questions\n").unwrap();
 
     let reports = validate_project(dir.path()).unwrap();
-    assert_eq!(reports.len(), 2);
+    assert_eq!(reports.len(), 3);
+    let gamma_report = reports
+        .iter()
+        .find(|r| r.topic == "gamma")
+        .expect("gamma topic must appear");
+    let gamma_codes: Vec<ViolationCode> =
+        gamma_report.violations.iter().map(|v| v.code).collect();
+    assert_eq!(gamma_codes, vec![ViolationCode::StatusTopicMismatch]);
+    assert_eq!(gamma_report.checks_run, 10);
     let broken = reports
         .iter()
         .find(|r| r.topic == "broken")
@@ -230,4 +249,107 @@ fn validate_aggregator_llm_output_contains_violation_code() {
     assert!(text.contains("missing-pi-file"), "violation code must appear: {text}");
     assert!(text.contains("INBOX.md"), "file path must appear: {text}");
     assert!(!text.contains('\x1b'), "LLM output must be uncoloured");
+}
+
+// --- new detections through the aggregator --------------------------------
+
+/// The strict (all-STATUS-parse) path reports a `topic`/folder mismatch
+/// and a conflict-marker trio, each under its own code, in the same
+/// per-topic report; checks_run counts both new checks.
+#[test]
+fn validate_aggregator_strict_path_reports_topic_mismatch_and_conflict_markers() {
+    let dir = tempdir().unwrap();
+    init_repo(dir.path());
+    let topic = scaffold_topic(dir.path(), "alpha");
+    fs::write(
+        &topic.status_path,
+        "---\ntopic: other\nstate: active\n---\nbody\n",
+    )
+    .unwrap();
+    fs::write(
+        &topic.inbox_path,
+        "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> topic/x\n",
+    )
+    .unwrap();
+
+    let reports = validate_project(dir.path()).unwrap();
+    assert_eq!(reports.len(), 1);
+    let codes: Vec<ViolationCode> = reports[0].violations.iter().map(|v| v.code).collect();
+    assert_eq!(
+        codes,
+        vec![ViolationCode::StatusTopicMismatch, ViolationCode::ConflictMarkers],
+        "check order is part of the report contract"
+    );
+    assert_eq!(reports[0].checks_run, 10);
+    assert!(reports[0].advisories.is_empty());
+}
+
+/// Finalize cycle 0 of `topic` and tag it at an empty-tree commit,
+/// WITHOUT storing the `refs/umbod/cycle-hashes` ref (a clone fetches
+/// tags, not `refs/umbod/*`).
+fn tag_sealed_cycle_without_hash_ref(topic: &Topic, repo: &Repository) {
+    create_cycle_dir(topic, 0).unwrap();
+    fs::write(cycle_dir_path(topic, 0).join("WORKLOG.md"), "trail\n").unwrap();
+    let empty: Vec<String> = Vec::new();
+    write_cycle_files(
+        topic,
+        0,
+        FinishCycleArgs {
+            next_decision: "decide",
+            artifacts: &empty,
+            roadmap_refs: &empty,
+            outcome: Outcome::Open,
+        },
+    )
+    .unwrap();
+    let sig = repo.signature().unwrap();
+    let tree_oid = repo.treebuilder(None).unwrap().write().unwrap();
+    let tree = repo.find_tree(tree_oid).unwrap();
+    let oid = repo
+        .commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
+        .unwrap();
+    umbod::git_ops::tag_cycle(repo, &topic.slug, 0, oid).unwrap();
+}
+
+/// A missing hash ref is an advisory: the topic stays clean, and the
+/// advisory reaches the JSON envelope (per-report and flat, empty
+/// arrays when none) and the human `note:` line.
+#[test]
+fn validate_aggregator_missing_hash_ref_is_advisory_in_json_and_human() {
+    let dir = tempdir().unwrap();
+    let repo = init_repo(dir.path());
+    let topic = scaffold_topic(dir.path(), "alpha");
+    let clean_json = {
+        let reports = validate_project(dir.path()).unwrap();
+        serde_json::to_value(ValidateView::from_reports(&reports)).unwrap()
+    };
+    assert_eq!(clean_json["advisories"], serde_json::json!([]));
+    assert_eq!(clean_json["reports"][0]["advisories"], serde_json::json!([]));
+
+    tag_sealed_cycle_without_hash_ref(&topic, &repo);
+    let reports = validate_project(dir.path()).unwrap();
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0].is_clean(), "advisory is not a violation: {:?}", reports[0]);
+    assert_eq!(reports[0].advisories.len(), 1, "{:?}", reports[0].advisories);
+    assert_eq!(reports[0].checks_run, 10);
+
+    let view = ValidateView::from_reports(&reports);
+    let json = serde_json::to_value(&view).unwrap();
+    assert_eq!(json["violations"], serde_json::json!([]));
+    let flat = json["advisories"].as_array().expect("advisories array");
+    assert_eq!(flat.len(), 1);
+    assert_eq!(flat[0]["topic"], "alpha");
+    let message = flat[0]["message"].as_str().unwrap();
+    assert!(message.contains("refs/umbod/cycle-hashes/alpha/000"), "{message}");
+    assert_eq!(
+        json["reports"][0]["advisories"],
+        serde_json::json!([message]),
+        "per-report advisories carry the same text"
+    );
+
+    let color = ColorConfig::disabled();
+    let text = HumanRenderer::new(&color).render(&view.to_document());
+    assert!(text.contains("note:"), "advisory renders as a note line: {text}");
+    assert!(text.contains("refs/umbod/cycle-hashes/alpha/000"), "{text}");
+    assert!(text.contains("clean"), "topic stays clean: {text}");
 }

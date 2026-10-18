@@ -2,7 +2,10 @@
 //! pure detector.
 //!
 //! Prints the per-topic report and exits 1 iff any violation remains,
-//! 0 when every topic is clean. Nothing here writes a project file.
+//! 0 when every topic is clean. Advisories (facts that are not
+//! violations, e.g. a tagged cycle with no stored hash ref) are printed
+//! as `note:` lines and never change the exit code. Nothing here writes
+//! a project file.
 
 use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
@@ -37,6 +40,15 @@ pub struct ViolationView {
     pub message: String,
 }
 
+/// One advisory row in [`ValidateView::advisories`].
+#[derive(Debug, Clone, Serialize)]
+pub struct AdvisoryView {
+    /// Topic slug the advisory belongs to.
+    pub topic: String,
+    /// The fact, stated without a remedy.
+    pub message: String,
+}
+
 /// Per-topic report row inside [`ValidateView`].
 ///
 /// Field names and ordering match the previous `json!{…}` payload so the
@@ -49,6 +61,9 @@ pub struct ValidateReportView {
     pub checks_run: u32,
     /// All violations for this topic (empty when clean).
     pub violations: Vec<ViolationView>,
+    /// Advisory messages for this topic (empty when none); never
+    /// violations.
+    pub advisories: Vec<String>,
 }
 
 /// Top-level validate JSON envelope.
@@ -63,6 +78,9 @@ pub struct ValidateView {
     pub violations: Vec<ViolationView>,
     /// Total checks executed across all topics.
     pub checks_run: u64,
+    /// Flat list of all advisories across all topics (empty array when
+    /// none). Advisories never affect the exit code.
+    pub advisories: Vec<AdvisoryView>,
 }
 
 impl ValidateView {
@@ -88,6 +106,7 @@ impl ValidateView {
                     // CAST: `checks_run` is `u32`; no narrowing here.
                     checks_run: r.checks_run,
                     violations: viols,
+                    advisories: r.advisories.clone(),
                 }
             })
             .collect();
@@ -109,10 +128,21 @@ impl ValidateView {
             })
             .collect();
 
+        let advisories_flat: Vec<AdvisoryView> = reports
+            .iter()
+            .flat_map(|r| {
+                r.advisories.iter().map(move |message| AdvisoryView {
+                    topic: r.topic.clone(),
+                    message: message.clone(),
+                })
+            })
+            .collect();
+
         Self {
             reports: report_views,
             violations: violations_flat,
             checks_run,
+            advisories: advisories_flat,
         }
     }
 
@@ -121,6 +151,8 @@ impl ValidateView {
     /// Per-topic grouping: each topic is a `Section`; violations are lines with
     /// the code as `Field::Severity{severity:Bad}`, the file as `Field::Path`,
     /// the message as plain text; a clean topic shows a single `ok` line.
+    /// Advisories follow as `note: ...` paragraphs and never turn a clean
+    /// topic or the summary into a failure.
     #[must_use]
     pub fn to_document(&self) -> Document {
         let mut doc = Document::new(Some("umbod validate".to_owned()));
@@ -160,6 +192,10 @@ impl ValidateView {
                 }
             }
 
+            for message in &report.advisories {
+                section_blocks.push(Block::Paragraph(format!("note: {message}")));
+            }
+
             let section_title = if report.violations.is_empty() {
                 format!(
                     "{} ({} checks)",
@@ -188,13 +224,23 @@ impl ValidateView {
         } else {
             Severity::Bad
         };
-        doc.push(Block::Callout {
-            severity: summary_severity,
-            text: format!(
+        let summary = if self.advisories.is_empty() {
+            format!(
                 "{} topic(s), {} violation(s)",
                 self.reports.len(),
                 total_violations,
-            ),
+            )
+        } else {
+            format!(
+                "{} topic(s), {} violation(s), {} advisory(ies)",
+                self.reports.len(),
+                total_violations,
+                self.advisories.len(),
+            )
+        };
+        doc.push(Block::Callout {
+            severity: summary_severity,
+            text: summary,
         });
 
         doc
@@ -251,6 +297,14 @@ mod tests {
             topic: topic.to_owned(),
             violations,
             checks_run: 7,
+            advisories: Vec::new(),
+        }
+    }
+
+    fn stub_report_with_advisory(topic: &str, message: &str) -> ValidationReport {
+        ValidationReport {
+            advisories: vec![message.to_owned()],
+            ..stub_report(topic, vec![])
         }
     }
 
@@ -308,6 +362,46 @@ mod tests {
         assert!(parsed["reports"].is_array(), "must have reports array");
         assert!(parsed["violations"].is_array(), "must have violations array");
         assert!(parsed["checks_run"].is_number(), "must have checks_run");
+        assert_eq!(
+            parsed["advisories"],
+            serde_json::json!([]),
+            "advisories is an empty array when there are none"
+        );
+        assert_eq!(parsed["reports"][0]["advisories"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn validate_view_advisories_are_flat_and_per_report_and_not_violations() {
+        let reports = vec![
+            stub_report_with_advisory("alpha", "fact one"),
+            stub_report("beta", vec![]),
+        ];
+        let view = ValidateView::from_reports(&reports);
+        assert!(view.violations.is_empty(), "an advisory is not a violation");
+        assert_eq!(view.advisories.len(), 1);
+        assert_eq!(view.advisories[0].topic, "alpha");
+        assert_eq!(view.advisories[0].message, "fact one");
+        assert_eq!(view.reports[0].advisories, vec!["fact one".to_owned()]);
+        assert!(view.reports[1].advisories.is_empty());
+    }
+
+    #[test]
+    fn validate_view_advisory_renders_note_line_and_keeps_topic_clean() {
+        let reports = vec![stub_report_with_advisory("alpha", "fact one")];
+        let view = ValidateView::from_reports(&reports);
+        let doc = view.to_document();
+        let color = crate::ux::color::ColorConfig::disabled();
+        let human = HumanRenderer::new(&color).render(&doc);
+        assert!(human.contains("note: fact one"), "human: {human}");
+        assert!(human.contains("clean"), "topic stays clean: {human}");
+        assert!(human.contains("1 advisory(ies)"), "summary counts it: {human}");
+        let llm = LlmRenderer::new().render(&doc);
+        assert!(llm.contains("note: fact one"), "llm: {llm}");
+        // The summary callout stays Ok-severity: advisories never fail.
+        let Some(Block::Callout { severity, .. }) = doc.blocks.last() else {
+            panic!("summary callout must be last");
+        };
+        assert_eq!(*severity, Severity::Ok);
     }
 
     #[test]

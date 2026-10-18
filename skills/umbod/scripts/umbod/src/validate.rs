@@ -12,7 +12,10 @@
 //! - Cycle-dir immutability — delegated to
 //!   [`crate::cycles::check_cycle_immutability`] for every finalized
 //!   cycle.
+//! - STATUS.md `topic` equal to its `__threads__/<slug>/` folder name.
 //! - Required PI files present (INTENT.md, INBOX.md, QUESTIONS.md).
+//! - No leftover merge-conflict marker trio in STATUS.md (body), INTENT.md,
+//!   INBOX.md or QUESTIONS.md.
 //! - Staged paths under a tagged cycle directory, and staged INTENT.md
 //!   edits on a `topic/*` branch (index-level checks for the hook).
 //!
@@ -105,6 +108,14 @@ pub enum ViolationCode {
     /// tombstone underneath, or a tombstone is present with no struck
     /// header. See [`check_question_strike_drift`].
     QuestionStrikeDrift,
+    /// STATUS.md frontmatter `topic` differs from the name of the
+    /// `__threads__/<slug>/` folder that holds it. See
+    /// [`check_status_topic_matches_folder`].
+    StatusTopicMismatch,
+    /// A `<<<<<<< ` / `=======` / `>>>>>>> ` merge-conflict marker trio
+    /// is left in STATUS.md (body), INTENT.md, INBOX.md or QUESTIONS.md.
+    /// See [`check_conflict_markers`].
+    ConflictMarkers,
 }
 
 impl ViolationCode {
@@ -120,6 +131,8 @@ impl ViolationCode {
             Self::TaggedCycleStaged => "tagged-cycle-staged",
             Self::IntentWriteOnTopic => "intent-write-on-topic",
             Self::QuestionStrikeDrift => "question-strike-drift",
+            Self::StatusTopicMismatch => "status-topic-mismatch",
+            Self::ConflictMarkers => "conflict-markers",
         }
     }
 }
@@ -191,6 +204,205 @@ pub fn check_status_schema(topic: &Topic) -> Result<(), Vec<Violation>> {
             err.to_string(),
         )]),
     }
+}
+
+/// Verify STATUS.md's `topic` equals the folder name (`topic.slug`).
+///
+/// [`state::StatusFrontmatter`] validation is context-free (it cannot
+/// know which folder the file sits in), so the comparison lives here.
+/// STATUS.md is re-parsed from `topic.status_path` rather than read off
+/// `topic.status`, so the check sees the file as it is now on both the
+/// strict and the lenient aggregator path. A STATUS.md that fails to
+/// parse is not re-diagnosed: [`check_status_schema`] reports it.
+///
+/// # Errors
+///
+/// Returns a single [`ViolationCode::StatusTopicMismatch`] violation
+/// when the parsed `topic` differs from `topic.slug`.
+pub fn check_status_topic_matches_folder(topic: &Topic) -> Result<(), Vec<Violation>> {
+    let Ok((status, _body)) = state::parse_status(&topic.status_path) else {
+        return Ok(());
+    };
+    if status.topic == topic.slug {
+        return Ok(());
+    }
+    Err(vec![Violation::whole_file(
+        topic.status_path.clone(),
+        ViolationCode::StatusTopicMismatch,
+        format!(
+            "STATUS.md `topic` is `{declared}` but its folder is `{slug}`",
+            declared = status.topic,
+            slug = topic.slug,
+        ),
+    )])
+}
+
+/// An opening or closing code-fence run on one line: its character
+/// (`` ` `` or `~`), its length, and the text after the run.
+struct FenceRun<'a> {
+    ch: char,
+    len: usize,
+    rest: &'a str,
+}
+
+/// Parse `line` as a fence run: up to three leading spaces, then three
+/// or more identical backticks or tildes.
+fn fence_run(line: &str) -> Option<FenceRun<'_>> {
+    let trimmed = line.trim_start_matches(' ');
+    if line.len() - trimmed.len() > 3 {
+        return None;
+    }
+    let ch = trimmed.chars().next()?;
+    if ch != '`' && ch != '~' {
+        return None;
+    }
+    // BORROW: both fence characters are ASCII, so the run's char count
+    // is also its byte length and slices the line at a char boundary.
+    let len = trimmed.chars().take_while(|c| *c == ch).count();
+    if len < 3 {
+        return None;
+    }
+    Some(FenceRun {
+        ch,
+        len,
+        rest: &trimmed[len..],
+    })
+}
+
+/// Line numbers (1-based, relative to `text`) of every complete
+/// conflict-marker trio in `text`: a line starting `<<<<<<< `, then a
+/// line that is exactly `=======`, then a line starting `>>>>>>> `, in
+/// that order. Lines inside fenced code blocks are skipped (a fence
+/// closes on a run of the same character at least as long as the
+/// opener, and an unclosed fence runs to the end of the text). A lone
+/// `=======` is a setext heading underline and never matches on its
+/// own.
+fn conflict_trios(text: &str) -> Vec<(usize, usize, usize)> {
+    let mut trios = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    let mut open: Option<usize> = None;
+    let mut mid: Option<usize> = None;
+    for (idx, line) in text.lines().enumerate() {
+        let line_no = idx + 1;
+        if let Some((ch, len)) = fence {
+            if let Some(run) = fence_run(line) {
+                if run.ch == ch && run.len >= len && run.rest.trim().is_empty() {
+                    fence = None;
+                }
+            }
+            continue;
+        }
+        if let Some(run) = fence_run(line) {
+            // A backtick fence's info string may not contain a backtick
+            // (that is inline code, not a fence).
+            if run.ch == '~' || !run.rest.contains('`') {
+                fence = Some((run.ch, run.len));
+                continue;
+            }
+        }
+        if line.starts_with("<<<<<<< ") {
+            open = Some(line_no);
+            mid = None;
+        } else if line == "=======" {
+            if open.is_some() && mid.is_none() {
+                mid = Some(line_no);
+            }
+        } else if line.starts_with(">>>>>>> ") {
+            if let (Some(o), Some(m)) = (open, mid) {
+                trios.push((o, m, line_no));
+                open = None;
+                mid = None;
+            }
+        }
+    }
+    trios
+}
+
+/// Detect leftover merge-conflict markers in STATUS.md (body only),
+/// INTENT.md, INBOX.md and QUESTIONS.md of `topic`.
+///
+/// One violation per file that holds at least one complete marker trio
+/// (see [`conflict_trios`] for the matching rules); its `line` is the
+/// first opener's line in the file. STATUS.md is scanned below the
+/// closing frontmatter fence only: a marker inside the YAML makes the
+/// frontmatter unparseable, which [`check_status_schema`] reports under
+/// its own code. A file that is missing or not valid UTF-8 is skipped
+/// here — [`check_pi_files_present`], [`check_intent_present`] and the
+/// parsers report that.
+///
+/// # Errors
+///
+/// Returns one [`ViolationCode::ConflictMarkers`] violation per
+/// affected file.
+pub fn check_conflict_markers(topic: &Topic) -> Result<(), Vec<Violation>> {
+    let mut out: Vec<Violation> = Vec::new();
+
+    // STATUS.md: scan the body, remembering how many file lines the
+    // frontmatter occupies so reported lines are file-relative.
+    let status_scan = match (
+        state::parse_status(&topic.status_path),
+        fs::read_to_string(&topic.status_path),
+    ) {
+        (Ok((_fm, body)), Ok(raw)) => {
+            let body_start = raw.len().saturating_sub(body.len());
+            let lines_before = raw
+                .get(..body_start)
+                .map_or(0, |head| head.matches('\n').count());
+            Some((body, lines_before))
+        }
+        _ => None,
+    };
+    if let Some((body, lines_before)) = status_scan {
+        push_conflict_violation(&mut out, &topic.status_path, &body, lines_before);
+    }
+
+    for path in [&topic.intent_path, &topic.inbox_path, &topic.questions_path] {
+        if let Ok(raw) = fs::read_to_string(path) {
+            push_conflict_violation(&mut out, path, &raw, 0);
+        }
+    }
+
+    if out.is_empty() {
+        Ok(())
+    } else {
+        Err(out)
+    }
+}
+
+/// Scan `text` and, when it holds a conflict-marker trio, push one
+/// violation for `path`. `line_offset` is the number of file lines that
+/// precede `text` (non-zero only for STATUS.md's body).
+fn push_conflict_violation(
+    out: &mut Vec<Violation>,
+    path: &Path,
+    text: &str,
+    line_offset: usize,
+) {
+    let trios = conflict_trios(text);
+    let Some(&(open, mid, close)) = trios.first() else {
+        return;
+    };
+    let file_line = |n: usize| -> u32 {
+        // CAST: a line number past u32::MAX cannot occur in a file that
+        // fits in memory on any supported target; saturate defensively.
+        u32::try_from(n + line_offset).unwrap_or(u32::MAX)
+    };
+    let regions = if trios.len() > 1 {
+        format!("{} conflict regions; first: ", trios.len())
+    } else {
+        String::new()
+    };
+    out.push(Violation {
+        file: path.to_path_buf(),
+        line: Some(file_line(open)),
+        code: ViolationCode::ConflictMarkers,
+        message: format!(
+            "{regions}`<<<<<<<` at line {o}, `=======` at line {m}, `>>>>>>>` at line {c}",
+            o = file_line(open),
+            m = file_line(mid),
+            c = file_line(close),
+        ),
+    });
 }
 
 /// Validate QUESTIONS.md format for `topic`.
@@ -329,60 +541,110 @@ pub fn check_question_strike_drift(topic: &Topic) -> Result<(), Vec<Violation>> 
     }
 }
 
+/// Outcome of [`scan_cycle_immutability`]: the violations and the
+/// advisories one pass over a topic's tagged cycles produced.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ImmutabilityScan {
+    /// Cycles whose on-disk digest differs from the stored one, or whose
+    /// check could not run.
+    pub violations: Vec<Violation>,
+    /// Facts that are not violations (see [`ValidationReport::advisories`]).
+    pub advisories: Vec<String>,
+}
+
+/// Map a failed per-cycle immutability probe to its violation.
+fn immutability_violation(topic: &Topic, n: u32, err: CyclesError) -> Violation {
+    match err {
+        CyclesError::ImmutabilityDrift { path, message } => Violation::whole_file(
+            PathBuf::from(path),
+            ViolationCode::CycleDirHashDrift,
+            message,
+        ),
+        other => Violation::whole_file(
+            cycles::cycle_dir_path(topic, n),
+            ViolationCode::CycleDirHashDrift,
+            format!("immutability check failed: {other}"),
+        ),
+    }
+}
+
+/// Verify cycle-dir immutability for every finalized cycle of `topic`,
+/// returning violations and advisories separately.
+///
+/// Iterates `cycle/<slug>/*` tags via [`crate::git_ops::list_cycle_tags`].
+/// For each tagged cycle:
+/// - the stored hash ref `refs/umbod/cycle-hashes/<slug>/<NNN>` is
+///   absent: an advisory, never a violation. A normal clone fetches tags
+///   but not `refs/umbod/*`, and the installed pre-commit hook is
+///   `exec umbod validate`, so a violation here would block every commit
+///   in every such clone. Nothing is compared for that cycle;
+/// - the ref is present and the recomputed digest differs (or the ref is
+///   malformed, or the cycle files cannot be read): a
+///   [`ViolationCode::CycleDirHashDrift`] violation.
+///
+/// On-disk cycles that are *not* tagged are intentionally skipped here:
+/// an in-progress `cycle-NNN/` is structurally untagged until
+/// `finish-cycle` stamps it.
+///
+/// A failure to list cycle tags itself surfaces as a single violation
+/// pointing at `topic.cycles_dir` so the report stays actionable.
+#[must_use]
+pub fn scan_cycle_immutability(topic: &Topic, repo: &Repository) -> ImmutabilityScan {
+    let mut scan = ImmutabilityScan::default();
+    let tags = match crate::git_ops::list_cycle_tags(repo, &topic.slug) {
+        Ok(t) => t,
+        Err(err) => {
+            scan.violations.push(Violation::whole_file(
+                topic.cycles_dir.clone(),
+                ViolationCode::CycleDirHashDrift,
+                format!("could not enumerate cycle tags: {err}"),
+            ));
+            return scan;
+        }
+    };
+    for (n, _oid) in tags {
+        match cycles::load_cycle_hash(repo, &topic.slug, n) {
+            Ok(None) => {
+                scan.advisories.push(format!(
+                    "cycle/{slug}/{n:03} is tagged but `{ref_name}` does not exist in this \
+                     repository; immutability is not checked for it",
+                    slug = topic.slug,
+                    ref_name = cycles::cycle_hash_ref_name(&topic.slug, n),
+                ));
+                continue;
+            }
+            Ok(Some(_)) => {}
+            Err(err) => {
+                scan.violations.push(immutability_violation(topic, n, err));
+                continue;
+            }
+        }
+        if let Err(err) = cycles::check_cycle_immutability(topic, repo, n) {
+            scan.violations.push(immutability_violation(topic, n, err));
+        }
+    }
+    scan
+}
+
 /// Verify cycle-dir immutability for every finalized cycle of `topic`.
 ///
-/// Iterates `cycle/<slug>/*` tags via [`crate::git_ops::list_cycle_tags`]
-/// and calls [`cycles::check_cycle_immutability`] for each tagged
-/// cycle. A finalized cycle whose stored hash is missing or whose
-/// recomputed digest differs surfaces as
-/// [`ViolationCode::CycleDirHashDrift`].
-///
-/// On-disk cycles that are *not* tagged (orphans) are intentionally
-/// skipped here — [`cycles::detect_orphan_cycle`] covers that case.
+/// The violations half of [`scan_cycle_immutability`]; the advisories
+/// (a tagged cycle with no stored hash ref) reach the report through
+/// [`validate_topic`].
 ///
 /// # Errors
 ///
-/// Aggregates one violation per drifted cycle. A failure to list cycle
-/// tags itself surfaces as a single violation pointing at
-/// `topic.cycles_dir` so the report stays actionable.
+/// Aggregates one violation per drifted cycle (see
+/// [`scan_cycle_immutability`]).
 pub fn check_cycle_immutability(
     topic: &Topic,
     repo: &Repository,
 ) -> Result<(), Vec<Violation>> {
-    let tags = match crate::git_ops::list_cycle_tags(repo, &topic.slug) {
-        Ok(t) => t,
-        Err(err) => {
-            return Err(vec![Violation::whole_file(
-                topic.cycles_dir.clone(),
-                ViolationCode::CycleDirHashDrift,
-                format!("could not enumerate cycle tags: {err}"),
-            )]);
-        }
-    };
-    let mut out: Vec<Violation> = Vec::new();
-    for (n, _oid) in tags {
-        match cycles::check_cycle_immutability(topic, repo, n) {
-            Ok(()) => {}
-            Err(CyclesError::ImmutabilityDrift { path, message }) => {
-                out.push(Violation::whole_file(
-                    PathBuf::from(path),
-                    ViolationCode::CycleDirHashDrift,
-                    message,
-                ));
-            }
-            Err(err) => {
-                out.push(Violation::whole_file(
-                    cycles::cycle_dir_path(topic, n),
-                    ViolationCode::CycleDirHashDrift,
-                    format!("immutability check failed: {err}"),
-                ));
-            }
-        }
-    }
-    if out.is_empty() {
+    let scan = scan_cycle_immutability(topic, repo);
+    if scan.violations.is_empty() {
         Ok(())
     } else {
-        Err(out)
+        Err(scan.violations)
     }
 }
 
@@ -687,12 +949,20 @@ pub struct ValidationReport {
     /// Every violation the per-check primitives surfaced for this
     /// topic, in the order the checks ran.
     pub violations: Vec<Violation>,
-    /// Number of primitive checks executed (always 7 in the current
-    /// hook-side taxonomy: status, questions, intent, pi-files,
-    /// cycle-immutability, tagged-cycle-staged, intent-write-on-topic).
-    /// The orphan-cycle predicate was relocated to `status` /
-    /// `begin-cycle`; it does not contribute to the count here.
+    /// Number of primitive checks executed (always 10 in the current
+    /// hook-side taxonomy: status schema, status topic/folder match,
+    /// questions format, question strike drift, intent present, pi-files
+    /// present, conflict markers, cycle-immutability, tagged-cycle-staged,
+    /// intent-write-on-topic). The orphan-cycle predicate was relocated
+    /// to `status` / `begin-cycle`; it does not contribute to the count
+    /// here.
     pub checks_run: u32,
+    /// Facts about this topic that are not violations and never change
+    /// the exit code: today, a tagged cycle with no
+    /// `refs/umbod/cycle-hashes/<slug>/<NNN>` ref in this repository
+    /// (a clone fetches tags, not `refs/umbod/*`). Each entry states the
+    /// fact only.
+    pub advisories: Vec<String>,
 }
 
 impl ValidationReport {
@@ -733,13 +1003,15 @@ pub type ValidateResult<T> = std::result::Result<T, ValidateError>;
 /// Order of checks (also the order entries appear in the returned
 /// report's `violations` vec when more than one fails):
 /// 1. [`check_status_schema`]
-/// 2. [`check_questions_format`]
-/// 3. [`check_question_strike_drift`]
-/// 4. [`check_intent_present`]
-/// 5. [`check_pi_files_present`]
-/// 6. [`check_cycle_immutability`]
-/// 7. [`check_staged_paths_against_tagged_cycles`]
-/// 8. [`check_intent_write_protection`]
+/// 2. [`check_status_topic_matches_folder`]
+/// 3. [`check_questions_format`]
+/// 4. [`check_question_strike_drift`]
+/// 5. [`check_intent_present`]
+/// 6. [`check_pi_files_present`]
+/// 7. [`check_conflict_markers`]
+/// 8. [`check_cycle_immutability`]
+/// 9. [`check_staged_paths_against_tagged_cycles`]
+/// 10. [`check_intent_write_protection`]
 ///
 /// `project_root` is the path that contains `__threads__/`. The git
 /// repository handle `repo` is opened once by [`validate_project`] and
@@ -757,6 +1029,10 @@ pub type ValidateResult<T> = std::result::Result<T, ValidateError>;
 /// digest comparison: the digest catches direct-disk tampering between
 /// commits, the staged-paths check catches the bad commit at staging
 /// time. Both contribute to the hook's violation list.
+///
+/// A tagged cycle with no stored hash ref is not a violation: the
+/// immutability scan reports it in [`ValidationReport::advisories`],
+/// which never affects whether the report [`is_clean`](ValidationReport::is_clean).
 #[must_use]
 pub fn validate_topic(
     topic: &Topic,
@@ -766,29 +1042,55 @@ pub fn validate_topic(
     let mut violations: Vec<Violation> = Vec::new();
     let mut checks_run: u32 = 0;
 
-    let mut run = |result: Result<(), Vec<Violation>>, count: &mut u32| {
+    fn absorb(
+        result: Result<(), Vec<Violation>>,
+        violations: &mut Vec<Violation>,
+        count: &mut u32,
+    ) {
         *count = count.saturating_add(1);
         if let Err(mut v) = result {
             violations.append(&mut v);
         }
-    };
+    }
 
-    run(check_status_schema(topic), &mut checks_run);
-    run(check_questions_format(topic), &mut checks_run);
-    run(check_question_strike_drift(topic), &mut checks_run);
-    run(check_intent_present(topic), &mut checks_run);
-    run(check_pi_files_present(topic), &mut checks_run);
-    run(check_cycle_immutability(topic, repo), &mut checks_run);
-    run(
-        check_staged_paths_against_tagged_cycles(topic, repo),
+    absorb(check_status_schema(topic), &mut violations, &mut checks_run);
+    absorb(
+        check_status_topic_matches_folder(topic),
+        &mut violations,
         &mut checks_run,
     );
-    run(check_intent_write_protection(topic, repo), &mut checks_run);
+    absorb(check_questions_format(topic), &mut violations, &mut checks_run);
+    absorb(
+        check_question_strike_drift(topic),
+        &mut violations,
+        &mut checks_run,
+    );
+    absorb(check_intent_present(topic), &mut violations, &mut checks_run);
+    absorb(check_pi_files_present(topic), &mut violations, &mut checks_run);
+    absorb(check_conflict_markers(topic), &mut violations, &mut checks_run);
+
+    // The immutability scan is the one check that also yields advisories.
+    let scan = scan_cycle_immutability(topic, repo);
+    checks_run = checks_run.saturating_add(1);
+    violations.extend(scan.violations);
+    let advisories = scan.advisories;
+
+    absorb(
+        check_staged_paths_against_tagged_cycles(topic, repo),
+        &mut violations,
+        &mut checks_run,
+    );
+    absorb(
+        check_intent_write_protection(topic, repo),
+        &mut violations,
+        &mut checks_run,
+    );
 
     ValidationReport {
         topic: topic.slug.clone(),
         violations,
         checks_run,
+        advisories,
     }
 }
 
@@ -909,6 +1211,7 @@ fn lenient_validate(
                     topic: slug,
                     violations: vec![violation],
                     checks_run: 1,
+                    advisories: Vec::new(),
                 });
             }
         }

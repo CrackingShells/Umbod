@@ -116,7 +116,7 @@ Field meanings:
 
 | Field | Set by | Meaning |
 |-------|--------|---------|
-| `topic` | `umbod init` | Identity; by convention it matches the folder name. That equality is not checked today. |
+| `topic` | `umbod init` | Identity; it must equal the folder name. `umbod validate` reports a difference as `status-topic-mismatch`. |
 | `state` | PI override or LLM auto-update | The FSM state (§4). |
 | `priority` | PI (`umbod priority`) | Drives topic-selection ranking at `umbod next`. |
 | `review_cadence` | PI | `per-cycle` requests review after every cycle; `on-milestones` only on cycle outcomes that mark a milestone. |
@@ -343,9 +343,13 @@ writes `HANDOFF.md` and `ARTIFACTS.md` alongside it and seals all three:
 `WORKLOG.md` is sealed as authored (refusing first if it was never
 touched this cycle), `HANDOFF.md` and `ARTIFACTS.md` are written fresh.
 Once sealed, `cycles/cycle-NNN/{HANDOFF,WORKLOG,ARTIFACTS}.md` are
-read-only. The pre-commit hook checks content hashes against the
-cycle's tag (`cycle/<topic-slug>/NNN`) and rejects commits that mutate
-finalized cycle files.
+read-only. The pre-commit hook protection is keyed on tagged cycles
+(`cycle/<topic-slug>/NNN`): it rejects commits that stage paths under a
+tagged cycle directory, and `umbod validate` compares each tagged cycle's
+content hash with the one stored at
+`refs/umbod/cycle-hashes/<topic-slug>/NNN`. A tagged cycle whose hash ref
+is absent from the repository (a clone fetches tags, not `refs/umbod/*`)
+is reported as an advisory and is not hash-checked.
 
 ```mermaid
 flowchart LR
