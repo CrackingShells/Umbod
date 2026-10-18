@@ -375,8 +375,11 @@ fn cmd_finish_cycle_stall_counter_resets_on_resolution_signal_then_increments_ag
 // `detect_question_answered` fix actually closes the stall-brake hole: a
 // dismissal must never be mistaken for a resolution-shaped signal unless
 // it is PI-signed. Both tests share the same mid-stall-count fixture —
-// one open hard question, one cycle already run to bring the counter to
-// 1 — and diverge only on who dismisses it.
+// one open SOFT question, one cycle already run to bring the counter to
+// 1 — and diverge only on who dismisses it. The question is soft because
+// `begin-cycle` refuses a fresh cycle while a hard question is open; the
+// dismissal signals are priority-independent, so the property under test
+// is unchanged.
 
 #[test]
 fn agent_withdraw_does_not_reset_stall_counter() {
@@ -387,10 +390,10 @@ fn agent_withdraw_does_not_reset_stall_counter() {
     let questions_path = topic_root.join("QUESTIONS.md");
     fs::write(
         &questions_path,
-        "# Questions\n\n## Q-001 does this still block?\n*answer:*\n\n",
+        "# Questions\n\n## Q-001 does this still block?\n*priority: soft*\n*answer:*\n\n",
     )
     .unwrap();
-    common::commit_workdir(dir.path(), "test: seed open hard question");
+    common::commit_workdir(dir.path(), "test: seed open soft question");
     checkout_topic_branch(&repo, "alpha");
 
     // Cycle 0: Open + no signal → counter=1 (the mid-stall baseline).
@@ -439,10 +442,10 @@ fn pi_dismissal_resets_stall_counter() {
     let questions_path = topic_root.join("QUESTIONS.md");
     fs::write(
         &questions_path,
-        "# Questions\n\n## Q-001 does this still block?\n*answer:*\n\n",
+        "# Questions\n\n## Q-001 does this still block?\n*priority: soft*\n*answer:*\n\n",
     )
     .unwrap();
-    common::commit_workdir(dir.path(), "test: seed open hard question");
+    common::commit_workdir(dir.path(), "test: seed open soft question");
     checkout_topic_branch(&repo, "alpha");
 
     // Cycle 0: Open + no signal → counter=1 (the mid-stall baseline).

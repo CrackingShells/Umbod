@@ -24,6 +24,7 @@ use tempfile::tempdir;
 use umbod::cli::{CycleOutcome, OutputMode};
 use umbod::commands::llm::begin_cycle::run_begin_cycle;
 use umbod::commands::llm::finish_cycle::{run_finish_cycle, FinishCycleArgs};
+use umbod::commands::pi::ack::run_ack;
 use umbod::cycles::{cycle_dir_path, render_worklog_template};
 use umbod::git_ops::cycle_tag_name;
 use umbod::topics::enumerate_topics;
@@ -643,6 +644,10 @@ fn l3_gate_exempts_only_active_worklog() {
                 common::commit_workdir(dir.path(), "agent: author cycle 0 worklog");
                 let args0 = finish_args("alpha", CycleOutcome::Open, None, false);
                 run_finish_cycle(&args0, dir.path()).expect("finish cycle 0 must succeed");
+                // `per-cycle` leaves the topic in `needs-pi-review`; the PI's
+                // ack is the protocol step that makes it eligible again.
+                run_ack("alpha", dir.path(), OutputMode::Human, &ColorConfig::disabled())
+                    .expect("ack after cycle 0");
 
                 run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
                     .expect("begin-cycle alpha 1");
