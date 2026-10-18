@@ -162,10 +162,12 @@ fn begin_cycle_sync_refuses_dirty_tracked_tree() {
     let err = run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &color())
         .expect_err("begin-cycle must refuse a dirty tracked tree");
     common::expect_refused(&err);
-    assert!(
-        format!("{err:#}").contains("notes.txt"),
-        "the refusal must name the dirty path, got: {err:#}"
-    );
+    let text = format!("{err:#}");
+    assert!(text.contains("notes.txt"), "the refusal must name the dirty path, got: {text}");
+    // Facts only: no remedy and no umbod command in the refusal.
+    for remedy in ["stash", "re-run", "then run", "umbod "] {
+        assert!(!text.contains(remedy), "refusal must not prescribe `{remedy}`, got: {text}");
+    }
 
     assert_eq!(
         fs::read_to_string(dir.path().join("notes.txt")).unwrap(),

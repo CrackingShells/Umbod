@@ -172,12 +172,12 @@ pub fn create_topic_branch(repo: &Repository, slug: &str) -> GitOpsResult<()> {
     // legitimately scaffold new files before this call. The leaf spec
     // says "refuses if … working tree is dirty"; we read that as
     // "tracked changes pending", consistent with `committing-changes`.
-    if tracked_tree_is_dirty(repo)? {
-        return Err(GitOpsError::Invalid(
-            "working tree has uncommitted tracked changes; commit or stash before \
-             creating a topic branch"
-                .to_owned(),
-        ));
+    let dirty = tracked_dirty_paths(repo)?;
+    if !dirty.is_empty() {
+        return Err(GitOpsError::Invalid(format!(
+            "working tree has uncommitted tracked changes in: {}",
+            describe_paths(&dirty)
+        )));
     }
 
     // Resolve HEAD to a commit and create the branch from it.
@@ -306,8 +306,9 @@ pub fn checkout_branch(repo: &Repository, branch_name: &str) -> Result<Result<()
 ///
 /// Thin wrapper over [`checkout_branch`]: builds the `topic/<slug>`
 /// branch name, delegates the safe-checkout mechanics, and maps
-/// [`CheckoutBlock`] onto the two refusal strings below (unchanged from
-/// before this function was split out).
+/// [`CheckoutBlock`] onto the refusal strings below. Each refusal states
+/// the fact (which paths are dirty, which branch is absent, where the
+/// branch is checked out) and prescribes nothing.
 ///
 /// # Errors
 ///
@@ -318,9 +319,8 @@ pub fn checkout_branch(repo: &Repository, branch_name: &str) -> Result<Result<()
 /// deliberate carve-out [`assert_head_on_working_branch`] already made.
 ///
 /// - [`UmbodError::Refused`] when the working tree has uncommitted tracked
-///   changes (recovery: commit or stash, then re-run).
-/// - [`UmbodError::Refused`] when the `topic/<slug>` branch does not exist
-///   (recovery: run `umbod init <slug>` first).
+///   changes (the refusal lists the dirty paths).
+/// - [`UmbodError::Refused`] when the `topic/<slug>` branch does not exist.
 /// - [`UmbodError::Refused`] when `topic/<slug>` is checked out in
 ///   another worktree (the refusal names that worktree's path).
 /// - [`anyhow::Error`] for any libgit2 failure (HEAD unresolvable,
@@ -331,15 +331,18 @@ pub fn checkout_topic_branch(repo: &Repository, slug: &str) -> Result<()> {
     // EXHAUSTIVE: one refusal text per `CheckoutBlock` variant.
     match checkout_branch(repo, &branch_name)? {
         Ok(()) => Ok(()),
-        Err(CheckoutBlock::DirtyTree) => Err(UmbodError::Refused(format!(
-            "working tree has uncommitted tracked changes; commit or stash, \
-             then re-run `umbod begin-cycle {slug}`"
-        ))
-        .into()),
-        Err(CheckoutBlock::BranchMissing) => Err(UmbodError::Refused(format!(
-            "branch `{branch_name}` does not exist; run `umbod init {slug}` first"
-        ))
-        .into()),
+        Err(CheckoutBlock::DirtyTree) => {
+            let dirty = tracked_dirty_paths(repo)
+                .with_context(|| "could not read repository status for the refusal text")?;
+            Err(UmbodError::Refused(format!(
+                "working tree has uncommitted tracked changes in: {}",
+                describe_paths(&dirty)
+            ))
+            .into())
+        }
+        Err(CheckoutBlock::BranchMissing) => {
+            Err(UmbodError::Refused(format!("branch `{branch_name}` does not exist")).into())
+        }
         Err(CheckoutBlock::CheckedOutElsewhere { path }) => Err(UmbodError::Refused(format!(
             "branch `{branch_name}` is checked out in another worktree at `{}`",
             path.display()
@@ -371,9 +374,7 @@ pub fn checkout_topic_branch(repo: &Repository, slug: &str) -> Result<()> {
 /// The check reads HEAD's shorthand and compares it against the
 /// configured working branch (resolved via [`working_branch`],
 /// defaulting to `main`). Detached HEAD surfaces as `<detached>` in
-/// the diagnostic, with the same recovery hint —
-/// `git checkout <branch>` from the project root realigns either
-/// case. Mirrors
+/// the diagnostic. Mirrors
 /// [`checkout_topic_branch`] in
 /// shape; refusal carries [`UmbodError::Refused`] (`E_REFUSED`, exit
 /// code 7) so the CLI surface maps it onto the documented exit code
@@ -386,9 +387,7 @@ pub fn checkout_topic_branch(repo: &Repository, slug: &str) -> Result<()> {
 /// - [`UmbodError::Refused`] (wrapped in `anyhow::Error`) when HEAD
 ///   is detached or on any branch other than the configured working
 ///   branch (default `main`, overridable via `umbod.pi.branch`). The
-///   diagnostic names both the expected branch and the actual HEAD so
-///   the PI can choose between `git checkout <branch>` and
-///   re-invocation from the project root.
+///   diagnostic names both the expected branch and the actual HEAD.
 pub fn assert_head_on_working_branch(repo: &Repository) -> Result<()> {
     let expected = working_branch(repo);
     let head = repo
@@ -403,8 +402,7 @@ pub fn assert_head_on_working_branch(repo: &Repository) -> Result<()> {
         return Ok(());
     }
     Err(UmbodError::Refused(format!(
-        "umbod subcommand must run on `{expected}` (current: `{actual}`). \
-         Run `git checkout {expected}` from the project root and retry."
+        "umbod subcommand must run on `{expected}`; HEAD is on `{actual}`"
     ))
     .into())
 }
@@ -1571,30 +1569,33 @@ pub(crate) fn branch_checked_out_elsewhere(
 ///
 /// The text is facts only: which branch, and which paths.
 fn refuse_if_tracked_tree_dirty(repo: &Repository, branch: &str) -> Result<()> {
-    /// Cap on how many paths the refusal text lists.
-    const MAX_LISTED: usize = 20;
     let paths = tracked_dirty_paths(repo)
         .with_context(|| "could not read repository status before moving a branch")?;
     if paths.is_empty() {
         return Ok(());
     }
+    Err(UmbodError::Refused(format!(
+        "`{branch}` is checked out here and has uncommitted tracked changes in: {}",
+        describe_paths(&paths)
+    ))
+    .into())
+}
+
+/// Join `paths` with `, ` for a refusal text, listing at most 20 and
+/// counting the rest.
+fn describe_paths(paths: &[String]) -> String {
+    /// Cap on how many paths a refusal text lists.
+    const MAX_LISTED: usize = 20;
     let listed = paths
         .iter()
         .take(MAX_LISTED)
         .map(String::as_str)
         .collect::<Vec<_>>()
         .join(", ");
-    let more = paths.len().saturating_sub(MAX_LISTED);
-    let suffix = if more > 0 {
-        format!(" (and {more} more)")
-    } else {
-        String::new()
-    };
-    Err(UmbodError::Refused(format!(
-        "`{branch}` is checked out here and has uncommitted tracked changes in: \
-         {listed}{suffix}"
-    ))
-    .into())
+    match paths.len().saturating_sub(MAX_LISTED) {
+        0 => listed,
+        more => format!("{listed} (and {more} more)"),
+    }
 }
 
 /// Check `target` out into the worktree with `CheckoutBuilder::safe()`

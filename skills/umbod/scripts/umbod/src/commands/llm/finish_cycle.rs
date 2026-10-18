@@ -849,10 +849,9 @@ fn merge_back_to_pi_branch_or_refuse(
 /// `update_roadmap_best_effort`'s `dirtree-rdm` invocation and
 /// `stage_roadmap_ref_mutations`'s foreign-prefix-ref warning both warn
 /// and continue rather than fail the whole command. A blocked or failed
-/// checkout here is logged as one `umbod: warning:` line naming where
-/// HEAD was left, that the cycle is complete on `branch` regardless, the
-/// manual `git checkout` recovery, and the reason — then execution
-/// continues.
+/// checkout here is logged as one `umbod: warning:` line stating where
+/// HEAD is, which branch it was expected on, that the cycle is complete
+/// on `branch` regardless, and the reason — then execution continues.
 fn realign_head_to_pi_branch(repo: &Repository, branch: &str, topic_branch: &str) {
     // Best-effort read of HEAD's position before the checkout attempt, so
     // the success advisory can tell "HEAD moved" apart from "HEAD was
@@ -897,9 +896,16 @@ fn realign_head_to_pi_branch(repo: &Repository, branch: &str, topic_branch: &str
     // (which moves the ref), so an outer `Err` from `set_head` itself
     // means the files already match `branch` even though `HEAD` — and
     // this diagnostic — still name `topic_branch`.
+    // Report where HEAD actually is now; fall back to the branch it was
+    // on before the attempt when it cannot be read.
+    let head_now = repo
+        .head()
+        .ok()
+        .and_then(|h| h.shorthand().map(str::to_owned))
+        .unwrap_or_else(|| topic_branch.to_owned());
     eprintln!(
-        "umbod: warning: finish-cycle: HEAD left on `{topic_branch}`; the cycle is \
-         complete on `{branch}` — {reason}; run `git checkout {branch}` to realign"
+        "umbod: warning: finish-cycle: HEAD is on `{head_now}`, expected `{branch}`; the \
+         cycle is complete on `{branch}`; {reason}"
     );
 }
 
