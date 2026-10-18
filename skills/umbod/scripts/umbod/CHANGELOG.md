@@ -3,6 +3,40 @@
 All notable changes to the `umbod` skill are documented here.
 Only commits that touch `skills/umbod/` (the crate source and skill docs) are included.
 
+## [0.11.0] - 2026-10-18
+
+### Bug Fixes
+
+- *(git-ops)* Keep unrelated staged files out of PI state-change commits
+- *(inbox)* Replace INBOX.md atomically under a shared sidecar lock
+- *(git-ops)* Never discard tracked edits in the cycle sync
+- *(git-ops)* Refuse to move a branch checked out in another worktree
+- *(git-ops)* State checkout refusals as facts
+- *(umbod-cli)* State violations as facts without repair advice
+- *(cycles)* Classify finalized cycles without relying on tags
+- *(cycles)* Refuse destructive recovery on finalized cycles
+- *(cycles)* Refuse to abort a cycle while finish-cycle holds its lock
+- *(git-ops)* Refuse a colliding local file in checkout_branch
+- *(init)* State init refusals as facts
+- *(inbox)* Refuse to archive into a finalized cycle
+- *(inbox)* State unmatched ids as facts
+- *(inbox)* Refuse to acknowledge INBOX items outside a cycle
+- *(validate)* Report a missing hash ref as an advisory, not drift
+- *(topics)* Resolve a single topic without parsing its siblings
+- *(next)* List a topic with an unreadable STATUS as excluded
+- *(begin-cycle)* Refuse to start a cycle from a non-eligible state
+- *(finish-cycle)* Complete an interrupted finish on re-run
+- *(finish-cycle)* Persist the stall counter after the cycle is sealed
+- *(cycles)* Never reuse a cycle number that has a tag
+- *(topics)* Resolve a topic only by its exact directory name
+- *(finish-cycle)* Refuse a finalized cycle whose sealed files are absent
+- *(state)* Discard a staged stall counter when the counter is reset
+- *(finish-cycle)* Reclaim the index entries and temp file of an interrupted run
+
+### Features
+
+- *(umbod-cli)* [**breaking**] Remove umbod repair and validate --fix
+- *(validate)* [**breaking**] Detect topic/folder mismatch and leftover conflict markers
 ## [0.10.0] - 2026-09-24
 
 ### Bug Fixes
