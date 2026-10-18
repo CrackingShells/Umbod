@@ -22,7 +22,7 @@ use umbod::cli::{CycleOutcome, OutputMode};
 use umbod::commands::llm::begin_cycle::run_begin_cycle;
 use umbod::commands::llm::finish_cycle::{run_finish_cycle, FinishCycleArgs};
 use umbod::cycles::cycle_dir_path;
-use umbod::git_ops::{checkout_branch, merge_no_ff, MergeOptions};
+use umbod::git_ops::{checkout_branch, merge_no_ff, CheckoutBlock, MergeOptions};
 use umbod::topics::enumerate_topics;
 use umbod::ux::color::ColorConfig;
 
@@ -232,12 +232,15 @@ fn checkout_refuses_branch_checked_out_in_linked_worktree() {
     let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_and_commit(dir.path(), "alpha");
     create_topic_branch_at_main(&repo, "alpha");
-    let (_wt_owner, _wt_path) = add_linked_worktree(&repo, "worker", "topic/alpha");
+    let (_wt_owner, wt_path) = add_linked_worktree(&repo, "worker", "topic/alpha");
 
     let result = checkout_branch(&repo, "topic/alpha").expect("must not error outright");
-    assert!(
-        matches!(result, Err(_)),
-        "checkout of a branch held by a linked worktree must be blocked, got {result:?}"
+    assert_eq!(
+        result,
+        Err(CheckoutBlock::CheckedOutElsewhere {
+            path: fs::canonicalize(&wt_path).unwrap()
+        }),
+        "checkout of a branch held by a linked worktree must be blocked"
     );
     assert_eq!(
         repo.head().unwrap().shorthand(),
@@ -299,4 +302,61 @@ fn merge_no_ff_refuses_into_branch_checked_out_in_linked_worktree() {
         "merging into a branch held by a linked worktree must be refused, got {result:?}"
     );
     assert_eq!(tip(&repo, "topic/alpha"), topic_before, "the held branch must not move");
+}
+
+/// Primary-side `finish-cycle`: the worker sits in the primary worktree on
+/// `topic/alpha`, and the PI works in a linked worktree that holds `main`.
+#[test]
+fn finish_cycle_refuses_pi_branch_held_by_linked_worktree() {
+    let dir = tempdir().unwrap();
+    let repo = common::init_repo_with_main_commit(dir.path());
+    scaffold_and_commit(dir.path(), "alpha");
+    create_topic_branch_at_main(&repo, "alpha");
+    switch_to_topic(&repo, "alpha");
+    // HEAD left `main`, so a linked worktree may now hold it.
+    let (_wt_owner, wt_path) = add_linked_worktree(&repo, "pi", "main");
+
+    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &color())
+        .expect("begin-cycle in the primary worktree must succeed");
+    author_worklog(dir.path(), "alpha", 0);
+    let main_before = tip(&repo, "main");
+    let topic_before = tip(&repo, "topic/alpha");
+
+    let err = run_finish_cycle(&finish_args("alpha"), dir.path())
+        .expect_err("finish-cycle must refuse while the PI branch is held by a linked worktree");
+    common::expect_refused(&err);
+    let linked = fs::canonicalize(&wt_path).unwrap();
+    assert!(
+        format!("{err:#}").contains(&linked.display().to_string()),
+        "the refusal must name the linked worktree path `{}`, got: {err:#}",
+        linked.display()
+    );
+    let topic = enumerate_topics(dir.path())
+        .unwrap()
+        .into_iter()
+        .find(|t| t.slug == "alpha")
+        .unwrap();
+    assert!(!cycle_dir_path(&topic, 0).join("HANDOFF.md").exists());
+    assert_eq!(tip(&repo, "main"), main_before, "PI ref must not move");
+    assert_eq!(tip(&repo, "topic/alpha"), topic_before, "topic ref must not move");
+}
+
+/// A linked worktree whose directory is gone is a stale registration, not a
+/// holder: it names no usable path and must not block the branch forever.
+#[test]
+fn checkout_ignores_linked_worktree_whose_directory_is_gone() {
+    let dir = tempdir().unwrap();
+    let repo = common::init_repo_with_main_commit(dir.path());
+    scaffold_and_commit(dir.path(), "alpha");
+    create_topic_branch_at_main(&repo, "alpha");
+    let (_wt_owner, wt_path) = add_linked_worktree(&repo, "worker", "topic/alpha");
+    fs::remove_dir_all(&wt_path).unwrap();
+
+    let result = checkout_branch(&repo, "topic/alpha");
+    // libgit2 itself still refuses `set_head` for a registered worktree, so
+    // the outcome here is an outer error or success, never the typed block.
+    assert!(
+        !matches!(result, Ok(Err(CheckoutBlock::CheckedOutElsewhere { .. }))),
+        "a stale worktree registration must not be reported as a holder, got {result:?}"
+    );
 }

@@ -188,21 +188,27 @@ pub fn create_topic_branch(repo: &Repository, slug: &str) -> GitOpsResult<()> {
 
 /// Expected refusal shape from [`checkout_branch`]'s inner `Result`.
 ///
-/// Both variants are conditions the primitive detects itself before
-/// touching the working tree or `HEAD`; the caller owns the recovery
-/// hint in its user-facing wording (e.g. `checkout_topic_branch` points
-/// at `umbod begin-cycle`/`umbod init`, a future caller might point
-/// elsewhere), so the enum carries no message of its own.
-// EXHAUSTIVE: these are the only two conditions the primitive itself
+/// Every variant is a condition the primitive detects itself before
+/// touching the working tree or `HEAD`; the caller owns the user-facing
+/// wording (e.g. `checkout_topic_branch` words each variant for
+/// `begin-cycle`, `finish-cycle`'s realign words them as a warning), so
+/// the enum carries no message of its own — only the facts.
+// EXHAUSTIVE: these are the only three conditions the primitive itself
 // gates on before checkout. A new variant means a new pre-checkout
 // invariant the primitive is asked to enforce.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckoutBlock {
     /// The working tree has uncommitted tracked changes (untracked and
     /// ignored files excluded — see the dirty-tree gate below).
     DirtyTree,
     /// `branch_name` does not exist as a local branch.
     BranchMissing,
+    /// `branch_name` is the checked-out branch of another worktree of the
+    /// same repository, at `path` (see [`branch_checked_out_elsewhere`]).
+    CheckedOutElsewhere {
+        /// Working directory of the worktree that holds the branch.
+        path: PathBuf,
+    },
 }
 
 /// Switch HEAD to `branch_name`, or return `Ok(Ok(()))` if already there.
@@ -236,6 +242,8 @@ pub enum CheckoutBlock {
 ///   uncommitted tracked changes.
 /// - Inner [`Err(CheckoutBlock::BranchMissing)`] when `branch_name` does
 ///   not exist as a local branch.
+/// - Inner [`Err(CheckoutBlock::CheckedOutElsewhere)`] when another
+///   worktree of the repository has `branch_name` checked out.
 pub fn checkout_branch(repo: &Repository, branch_name: &str) -> Result<Result<(), CheckoutBlock>> {
     // No-op if HEAD is already on the target branch.
     let head = repo
@@ -248,6 +256,13 @@ pub fn checkout_branch(repo: &Repository, branch_name: &str) -> Result<Result<()
         .map_or_else(|| "<detached>".to_owned(), str::to_owned);
     if current == branch_name {
         return Ok(Ok(()));
+    }
+
+    // A branch another worktree holds must not be checked out here too:
+    // `set_head` would fail only after `checkout_tree` already rewrote
+    // this worktree.
+    if let Some(path) = branch_checked_out_elsewhere(repo, branch_name)? {
+        return Ok(Err(CheckoutBlock::CheckedOutElsewhere { path }));
     }
 
     // Gate on dirty tracked tree — same predicate as `create_topic_branch`.
@@ -306,11 +321,14 @@ pub fn checkout_branch(repo: &Repository, branch_name: &str) -> Result<Result<()
 ///   changes (recovery: commit or stash, then re-run).
 /// - [`UmbodError::Refused`] when the `topic/<slug>` branch does not exist
 ///   (recovery: run `umbod init <slug>` first).
+/// - [`UmbodError::Refused`] when `topic/<slug>` is checked out in
+///   another worktree (the refusal names that worktree's path).
 /// - [`anyhow::Error`] for any libgit2 failure (HEAD unresolvable,
 ///   checkout failure).
 pub fn checkout_topic_branch(repo: &Repository, slug: &str) -> Result<()> {
     let branch_name = format!("topic/{slug}");
 
+    // EXHAUSTIVE: one refusal text per `CheckoutBlock` variant.
     match checkout_branch(repo, &branch_name)? {
         Ok(()) => Ok(()),
         Err(CheckoutBlock::DirtyTree) => Err(UmbodError::Refused(format!(
@@ -320,6 +338,11 @@ pub fn checkout_topic_branch(repo: &Repository, slug: &str) -> Result<()> {
         .into()),
         Err(CheckoutBlock::BranchMissing) => Err(UmbodError::Refused(format!(
             "branch `{branch_name}` does not exist; run `umbod init {slug}` first"
+        ))
+        .into()),
+        Err(CheckoutBlock::CheckedOutElsewhere { path }) => Err(UmbodError::Refused(format!(
+            "branch `{branch_name}` is checked out in another worktree at `{}`",
+            path.display()
         ))
         .into()),
     }
@@ -1294,7 +1317,9 @@ pub type MergeNoFfResult = std::result::Result<MergeOutcome, MergeConflict>;
 ///
 /// # Errors
 ///
-/// - [`UmbodError::Refused`] (in the outer [`anyhow::Error`]) when HEAD
+/// - [`UmbodError::Refused`] (in the outer [`anyhow::Error`]) when
+///   `into_branch` is checked out in another worktree (the refusal names
+///   its path), or when HEAD
 ///   is on `into_branch` and the tracked tree has uncommitted changes,
 ///   or when the safe checkout of the new tree meets a conflicting local
 ///   file. The ref is unmoved in both cases.
@@ -1344,6 +1369,14 @@ pub fn merge_no_ff(
         == Some(into_branch);
     if head_on_into {
         refuse_if_tracked_tree_dirty(repo, into_branch)?;
+    } else if let Some(path) = branch_checked_out_elsewhere(repo, into_branch)? {
+        // `into` is not HEAD here, but another worktree holds it: moving
+        // the ref would leave that worktree's index and files stale.
+        return Err(UmbodError::Refused(format!(
+            "`{into_branch}` is checked out in another worktree at `{}`",
+            path.display()
+        ))
+        .into());
     }
 
     // Fast-forward path: `into` is a strict ancestor of `from` AND the
@@ -1444,6 +1477,93 @@ pub fn merge_no_ff(
     )?;
 
     Ok(Ok(MergeOutcome::MergeCommitMade { oid: commit_oid }))
+}
+
+/// Resolve the common git directory of `repo`, canonicalized.
+///
+/// For the primary worktree this is `repo.path()`; for a linked worktree
+/// `repo.path()` is `<common>/worktrees/<name>/` and the `commondir` file
+/// in it names `<common>` (relative to that directory).
+fn common_git_dir(repo: &Repository) -> Result<PathBuf> {
+    let git_dir = repo.path();
+    if !repo.is_worktree() {
+        return fs::canonicalize(git_dir)
+            .with_context(|| format!("cannot resolve git dir `{}`", git_dir.display()));
+    }
+    let raw = fs::read_to_string(git_dir.join("commondir"))
+        .with_context(|| format!("cannot read `commondir` in `{}`", git_dir.display()))?;
+    fs::canonicalize(git_dir.join(raw.trim()))
+        .with_context(|| format!("cannot resolve common git dir from `{}`", git_dir.display()))
+}
+
+/// Working directory of another worktree of `repo` that has `branch`
+/// checked out, if any.
+///
+/// libgit2 (git2 0.18) exposes no "is this branch checked out" query, so
+/// this reads the `HEAD` file of the primary worktree
+/// (`<common>/HEAD`) and of every linked worktree
+/// (`<common>/worktrees/<name>/HEAD`) and looks for a symbolic
+/// `refs/heads/<branch>`. The worktree `repo` itself is skipped, compared
+/// by canonicalized git dir (macOS `/var` vs `/private/var`). Linked
+/// worktrees whose directory no longer exists are stale registrations and
+/// are ignored; an unreadable `HEAD` or `gitdir` file is skipped, never a
+/// match. The returned path is canonicalized.
+///
+/// # Errors
+///
+/// [`anyhow::Error`] when the git directory of `repo` itself cannot be
+/// resolved.
+pub(crate) fn branch_checked_out_elsewhere(
+    repo: &Repository,
+    branch: &str,
+) -> Result<Option<PathBuf>> {
+    let wanted = format!("ref: refs/heads/{branch}");
+    let holds_branch = |head_file: &Path| -> bool {
+        fs::read_to_string(head_file).is_ok_and(|text| text.trim() == wanted)
+    };
+    let own_git_dir = fs::canonicalize(repo.path())
+        .with_context(|| format!("cannot resolve git dir `{}`", repo.path().display()))?;
+    let common = common_git_dir(repo)?;
+
+    // The primary worktree. A bare repository has no checkout to protect.
+    if common != own_git_dir && holds_branch(&common.join("HEAD")) {
+        if let Some(workdir) = Repository::open(&common)
+            .ok()
+            .and_then(|primary| primary.workdir().map(Path::to_path_buf))
+        {
+            if let Ok(workdir) = fs::canonicalize(workdir) {
+                return Ok(Some(workdir));
+            }
+        }
+    }
+
+    // Linked worktrees, in a stable order.
+    let Ok(entries) = fs::read_dir(common.join("worktrees")) else {
+        return Ok(None);
+    };
+    let mut admin_dirs: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| path.is_dir())
+        .collect();
+    admin_dirs.sort();
+    for admin in admin_dirs {
+        let Ok(admin_canon) = fs::canonicalize(&admin) else {
+            continue;
+        };
+        if admin_canon == own_git_dir || !holds_branch(&admin.join("HEAD")) {
+            continue;
+        }
+        // `gitdir` holds `<worktree>/.git`; it may be relative to `admin`.
+        let Ok(gitdir_text) = fs::read_to_string(admin.join("gitdir")) else {
+            continue;
+        };
+        let dot_git = admin.join(gitdir_text.trim());
+        let Some(workdir) = dot_git.parent().and_then(|p| fs::canonicalize(p).ok()) else {
+            continue;
+        };
+        return Ok(Some(workdir));
+    }
+    Ok(None)
 }
 
 /// Refuse (outer `Err`, [`UmbodError::Refused`]) when `repo` has uncommitted
