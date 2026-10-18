@@ -150,10 +150,19 @@ fn cmd_begin_cycle_refuses_on_orphan_without_flags() {
 
     let err = run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     let msg = err.to_string();
+    // STRENGTHENED (v0.11.0 messaging rule): the refusal states the open
+    // cycle's git facts and names no flag or command as a remedy.
     assert!(
-        msg.contains("orphan") && msg.contains("--resume") && msg.contains("--abort-prior"),
-        "expected orphan diagnostic with both flag options, got: {msg}"
+        msg.contains("cycle-000 is open")
+            && msg.contains("no close commit")
+            && msg.contains("no tag cycle/alpha/000"),
+        "expected a fact-only open-cycle diagnostic, got: {msg}"
     );
+    assert!(
+        !msg.contains("--resume") && !msg.contains("--abort-prior") && !msg.contains("orphan"),
+        "refusal must not prescribe a flag; got: {msg}"
+    );
+    common::expect_refused(&err);
 }
 
 #[test]
@@ -1183,8 +1192,8 @@ fn begin_cycle_resume_preserves_edited_worklog_and_mode() {
     let err = run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
         .unwrap_err();
     assert!(
-        err.to_string().contains("orphan"),
-        "expected the untagged cycle-000 to be detected as an orphan, got: {err}"
+        err.to_string().contains("cycle-000 is open"),
+        "expected the untagged, uncommitted cycle-000 to be reported as open, got: {err}"
     );
 
     // `--resume` takes ownership of the orphan without touching WORKLOG.md.

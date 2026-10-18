@@ -16,7 +16,7 @@ verb), see `../scripts/umbod/docs/cli.md`. For ordering rationale see
 - 3. I am consuming PI signals (INBOX-ack)
 - 4. I am done with the cycle
 - 5. I escalated and need to stop
-- 6. Crash / abort recovery
+- 6. Discarding an open cycle
 - 7. The PI ecosystem (brief awareness map)
 - See also
 
@@ -262,23 +262,26 @@ umbod finish-cycle <slug> \
 # Stop. The PI sees the escalation in `umbod status` (cycle outcome column).
 ```
 
-## 6. Crash / abort recovery
+## 6. Discarding an open cycle
 
-If a cycle was created but the work is unrecoverable (the agent crashed
-mid-cycle, the orchestrator timed out, etc.), discard the partial cycle
-directory and the snapshot ref so the next `begin-cycle` reuses the same
-slot.
+If a cycle was opened but its work is unusable (the agent crashed
+mid-cycle, the orchestrator timed out, etc.), `abort-cycle` removes the
+open cycle directory so the next `begin-cycle` reuses the same slot.
 
 ```bash
-# Refuses if the cycle is already tagged (cycle/<slug>/NNN exists) — the
-# tag is the immutability boundary; abort-cycle never violates it.
+# Removes only the directory cycles/cycle-NNN/. Refuses (exit 7) when the
+# cycle is finalized — a tag, or HANDOFF.md + ARTIFACTS.md committed with a
+# `close cycle-NNN` commit — even if the tag is absent in this clone; tags
+# are not pushed by default. The refusal states the cycle, close commit
+# and tag as facts.
 umbod abort-cycle <slug>
-# → aborted cycle-NNN (snapshot ref deleted; next begin-cycle will reuse NNN)
+# → cycle-NNN discarded (<path>)
 ```
 
-The hidden snapshot ref lives at `refs/umbod/snapshots/<slug>/<NNN>`; it is
-what `umbod diff` walks the next cycle. After abort, the next `begin-cycle`
-takes a fresh snapshot from the current PI files and proceeds normally.
+The hidden snapshot ref at `refs/umbod/snapshots/<slug>/<NNN>` is not
+touched by `abort-cycle`; it is what `umbod diff` walks the next cycle.
+The next `begin-cycle` takes a fresh snapshot from the current PI files
+and proceeds normally.
 
 ## 7. The PI ecosystem (brief awareness map)
 

@@ -6,14 +6,15 @@
 //!    clean tracked tree; refuses with `E_REFUSED` if dirty). This replaces
 //!    the former hard refusal so agents running on `main` no longer need to
 //!    manually switch branches before calling `begin-cycle`.
-//! 2. Detects orphan prior cycles via [`detect_orphan_cycle`]. Without
-//!    `--resume` or `--abort-prior` this refuses with a structured
-//!    diagnostic naming the orphan path; the LLM must pick one of the
-//!    two recovery flags.
-//! 3. With `--abort-prior`: shells out to a private abort helper that
-//!    deletes the orphan dir before continuing.
-//! 4. With `--resume`: takes ownership of the orphan dir; no fresh dir
-//!    is created. The orphan keeps its original cycle number.
+//! 2. Detects an open prior cycle via [`detect_orphan_cycle`] (no close
+//!    commit, no tag; see [`crate::cycles::cycle_seal`]). Without
+//!    `--resume` or `--abort-prior` this refuses with a fact-only
+//!    diagnostic naming the open cycle directory. A finalized cycle is
+//!    never an open cycle, whether or not its tag exists locally.
+//! 3. With `--abort-prior`: deletes the open cycle directory before
+//!    continuing. Refused for a cycle that is not open.
+//! 4. With `--resume`: continues writing into the open cycle directory;
+//!    no fresh dir is created. It keeps its original cycle number.
 //! 5. Otherwise: allocates `next_cycle_number(topic)` and creates the
 //!    `cycles/cycle-NNN/` directory.
 //! 6. Snapshots the four PI files into
@@ -22,9 +23,9 @@
 //!    consume during the cycle (the same manifest shape `umbod next`
 //!    surfaces at selection time).
 //!
-//! Refusing on orphan keeps the cycle FSM monotone: every numbered
-//! cycle on disk corresponds to either a finalized tag or an explicit
-//! recovery path. The LLM does not silently overwrite a partial cycle.
+//! Refusing on an open cycle keeps the cycle FSM monotone: every
+//! numbered cycle on disk is either finalized or explicitly continued or
+//! discarded. The LLM does not silently overwrite a partial cycle.
 //!
 //! The branch precondition is the moment misalignment actually matters:
 //! cycle artifacts about to be written go to whichever tree HEAD points
@@ -42,8 +43,8 @@ use serde::Serialize;
 use crate::cli::OutputMode;
 use crate::commits::CommitType;
 use crate::cycles::{
-    create_cycle_dir, cycle_dir_name, cycle_dir_path, detect_orphan_cycle, latest_cycle,
-    next_cycle_number, render_worklog_template,
+    create_cycle_dir, cycle_dir_name, cycle_dir_path, cycle_seal, detect_orphan_cycle, latest_cycle,
+    next_cycle_number, render_worklog_template, CycleSeal,
 };
 use crate::git_ops::{checkout_topic_branch, merge_no_ff, write_pi_snapshot, MergeOptions, MergeOutcome};
 use crate::identity::{agent_signature, AuthorOverride};
@@ -236,21 +237,21 @@ pub fn run_begin_cycle_as(
         .with_context(|| format!("orphan-cycle probe failed for topic `{topic}`"))?;
     let (cycle_n, resumed) = match (orphan, resume, abort_prior) {
         (Some(n), false, false) => {
-            // EXPLICIT: refuse with the orphan's path so the LLM sees
-            // exactly which directory needs reconciliation. The string
-            // mentions both flags so the recovery options are visible
-            // at the error site without re-reading docs.
+            // EXPLICIT: refuse with the open cycle's path and the git
+            // facts that make it open. The text states the fault only; it
+            // names no flag or command as a remedy.
             let path = cycle_dir_path(resolved, n);
             return Err(UmbodError::Refused(format!(
-                "topic `{topic}` has an orphan cycle at `{path}` (cycle-{n:03}); \
-                 pass --resume to take ownership of it, or --abort-prior to discard it",
+                "{topic} cycle-{n:03} is open: no close commit and no tag {tag} \
+                 (directory `{path}`)",
+                tag = crate::git_ops::cycle_tag_name(&resolved.slug, n),
                 path = path.display(),
             ))
             .into());
         }
         (Some(n), true, false) => (n, true),
         (Some(n), false, true) => {
-            abort_orphan_dir(resolved, n)?;
+            abort_orphan_dir(resolved, &repo, n)?;
             (next_cycle_number(resolved)?, false)
         }
         (None, true, false) => {
@@ -430,29 +431,44 @@ pub fn run_begin_cycle_as(
     Ok(())
 }
 
-/// Discard an orphan cycle directory in-place.
+/// Discard an open cycle directory in-place.
 ///
 /// Used by [`run_begin_cycle`] when the caller passed `--abort-prior`.
-/// Step 4 of the leaf will export a public `run_abort_cycle` that
-/// mirrors the same delete logic plus refuses on tagged cycles; this
-/// helper is intentionally narrower (it is called only from the
-/// orphan-recovery path, and orphan cycles are by definition untagged).
+/// Defensive: [`detect_orphan_cycle`] only reports an
+/// [`CycleSeal::Open`] cycle, but this helper re-classifies the cycle
+/// itself so that no future caller can delete a finalized one through it.
 ///
 /// # Errors
 ///
-/// Returns [`anyhow::Error`] when the cycle directory cannot be
-/// removed.
-fn abort_orphan_dir(topic: &Topic, cycle: u32) -> Result<()> {
+/// - [`UmbodError::Refused`] when the cycle is not [`CycleSeal::Open`]
+///   (the directory is left untouched).
+/// - [`anyhow::Error`] when the seal cannot be determined or the cycle
+///   directory cannot be removed.
+fn abort_orphan_dir(topic: &Topic, repo: &Repository, cycle: u32) -> Result<()> {
     let dir = cycle_dir_path(topic, cycle);
     if !dir.exists() {
         return Ok(());
     }
+    let seal = cycle_seal(topic, repo, cycle)
+        .with_context(|| format!("failed to classify cycle-{cycle:03} of `{}`", topic.slug))?;
+    // EXHAUSTIVE: only `Open` may be discarded; both sealed variants refuse.
+    match seal {
+        CycleSeal::Open => {}
+        CycleSeal::Finalized { .. } | CycleSeal::CommittedUnsealed => {
+            return Err(UmbodError::Refused(format!(
+                "{slug} cycle-{cycle:03} is not open; its directory `{path}` is not removed",
+                slug = topic.slug,
+                path = dir.display(),
+            ))
+            .into());
+        }
+    }
     // Best-effort flip back to writable so `remove_dir_all` can unlink
-    // the read-only cycle artifacts left by a partial finish-cycle.
+    // any read-only cycle artifacts.
     relax_readonly(&dir);
     fs::remove_dir_all(&dir).with_context(|| {
         format!(
-            "failed to discard orphan cycle dir `{}`",
+            "failed to discard open cycle dir `{}`",
             dir.display()
         )
     })?;
@@ -659,4 +675,72 @@ fn build_manifest_paths(topic: &Topic, current_cycle: u32) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Repo with one topic whose `cycle-000` has HANDOFF/ARTIFACTS/WORKLOG
+    /// committed in HEAD and no close commit: `CommittedUnsealed` until a
+    /// tag is planted.
+    fn committed_cycle_fixture() -> (tempfile::TempDir, Repository, Topic) {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repository::init(dir.path()).unwrap();
+        let topic_dir = dir.path().join("__threads__").join("alpha");
+        let cycle_dir = topic_dir.join("cycles").join("cycle-000");
+        fs::create_dir_all(&cycle_dir).unwrap();
+        fs::write(
+            topic_dir.join("STATUS.md"),
+            "---\ntopic: alpha\nstate: active\npriority: normal\nreview_cadence: per-cycle\n\
+             stall_threshold: 3\nescalation_reason: null\nproposed_resolution: false\n---\nbody\n",
+        )
+        .unwrap();
+        for name in ["INTENT.md", "INBOX.md", "QUESTIONS.md"] {
+            fs::write(topic_dir.join(name), "x\n").unwrap();
+        }
+        for name in ["HANDOFF.md", "ARTIFACTS.md", "WORKLOG.md"] {
+            fs::write(cycle_dir.join(name), "committed\n").unwrap();
+        }
+        let mut idx = repo.index().unwrap();
+        idx.add_all(["."].iter(), git2::IndexAddOption::DEFAULT, None).unwrap();
+        idx.write().unwrap();
+        let tree = repo.find_tree(idx.write_tree().unwrap()).unwrap();
+        let sig = git2::Signature::now("t", "t@invalid.local").unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "manual: commit cycle-000", &tree, &[])
+            .unwrap();
+        drop(tree);
+        let topic = enumerate_topics(dir.path())
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        (dir, repo, topic)
+    }
+
+    /// NEW: `abort_orphan_dir` re-classifies the cycle itself and refuses
+    /// anything that is not Open, leaving the directory untouched.
+    #[test]
+    fn abort_orphan_dir_refuses_committed_unsealed_and_finalized() {
+        let (_dir, repo, topic) = committed_cycle_fixture();
+        let handoff = cycle_dir_path(&topic, 0).join("HANDOFF.md");
+
+        // CommittedUnsealed: files in HEAD, no close commit, no tag.
+        let err = abort_orphan_dir(&topic, &repo, 0).unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<UmbodError>(),
+            Some(UmbodError::Refused(_))
+        ));
+        assert!(handoff.exists(), "refusal must leave the directory in place");
+
+        // Finalized: plant the tag at HEAD.
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        crate::git_ops::tag_cycle(&repo, "alpha", 0, head.id()).unwrap();
+        let err = abort_orphan_dir(&topic, &repo, 0).unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<UmbodError>(),
+            Some(UmbodError::Refused(_))
+        ));
+        assert!(handoff.exists(), "refusal must leave the directory in place");
+    }
 }

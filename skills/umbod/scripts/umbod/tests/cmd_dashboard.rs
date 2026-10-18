@@ -507,13 +507,16 @@ fn cmd_status_surfaces_orphan_cycle_advisory() {
     finalize_cycle_without_tag(dir.path(), "orphaned", 0);
 
     let buf = run_status_to_string(dir.path(), false, false, true);
+    // No HEAD commit exists, so nothing is committed: the cycle is open.
+    // STRENGTHENED: the advisory is the exact fact-only sentence and names
+    // no flag or command.
     assert!(
-        buf.contains("orphaned") && buf.contains("cycle-000"),
-        "expected an orphan-cycle advisory naming the topic and cycle; got: {buf}"
+        buf.contains("orphaned cycle-000 is open: no close commit and no tag cycle/orphaned/000"),
+        "expected the fact-only open-cycle advisory; got: {buf}"
     );
     assert!(
-        buf.contains("begin-cycle --resume") || buf.contains("--abort-prior"),
-        "expected the advisory to point at the recovery path; got: {buf}"
+        !buf.contains("--resume") && !buf.contains("--abort-prior") && !buf.contains("unsealed"),
+        "advisory must not prescribe a flag; got: {buf}"
     );
 }
 
@@ -534,9 +537,11 @@ fn cmd_status_no_orphan_advisory_when_latest_cycle_is_tagged() {
     umbod::git_ops::tag_cycle(&repo, "clean", 0, oid).unwrap();
 
     let buf = run_status_to_string(dir.path(), false, false, true);
+    // STRENGTHENED: the old `!contains("unsealed cycle")` was vacuous once
+    // the wording changed. A tagged cycle yields no cycle advisory at all.
     assert!(
-        !buf.contains("unsealed cycle"),
-        "no orphan advisory expected once the cycle is tagged; got: {buf}"
+        !buf.contains("clean cycle-000 is") && !buf.contains("is open") && !buf.contains("is absent"),
+        "no cycle advisory expected once the cycle is tagged; got: {buf}"
     );
 }
 

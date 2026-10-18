@@ -553,11 +553,13 @@ fn pre_tag_orphan_engaged(repo: &Repository, topic: &Topic, cycle_n: u32) -> Res
 /// 1. **Untracked `HANDOFF.md` / `ARTIFACTS.md`.**
 ///    [`crate::cycles::FINISH_SYNTHESIZED_FILES`] are only ever written
 ///    by `write_cycle_files` and only ever committed by the
-///    close-commit that stamps the cycle tag — by construction a
-///    pre-tag orphan means that commit never happened, so any copy on
-///    disk is an untracked crash artifact. For each present: relax its
-///    read-only bit, unlink it, and log the removal (no silent
-///    deletion — the agent should know a stale artifact was cleared).
+///    close-commit that stamps the cycle tag — so a copy on disk that
+///    HEAD's tree does not contain is an untracked crash artifact. For
+///    each such file: relax its read-only bit, unlink it, and log the
+///    removal (no silent deletion — the agent should know a stale
+///    artifact was cleared). A file whose blob IS in HEAD's tree is
+///    committed history (e.g. a finalized cycle whose tag is absent in
+///    this clone) and is never unlinked; it is left in place and logged.
 ///    The cycle directory itself is kept (mirrors
 ///    [`create_cycle_dir`][cd]'s contract that the dir pre-exists for
 ///    [`write_cycle_files`]).
@@ -600,6 +602,27 @@ fn reclaim_pre_tag_orphan(repo: &Repository, topic: &Topic, cycle_n: u32) -> Res
         if !path.exists() {
             continue;
         }
+        // A file whose blob is in HEAD's tree is committed history, not a
+        // crash artifact: leave it alone. Unlinking it would delete a
+        // finalized cycle's record from the working tree (a clone made
+        // without tags reaches this point for a finished cycle).
+        let rel = crate::cycles::cycle_rel_path(topic, repo, cycle_n, name).ok_or_else(|| {
+            anyhow!(
+                "cannot place `{}` under the repository workdir; \
+                 not unlinking it without knowing whether HEAD tracks it",
+                path.display()
+            )
+        })?;
+        let tracked = crate::cycles::read_head_blob(repo, &rel)
+            .with_context(|| format!("failed to look up `{}` in HEAD's tree", rel.display()))?
+            .is_some();
+        if tracked {
+            eprintln!(
+                "umbod: finish-cycle: `{}` is committed in HEAD; left in place",
+                path.display()
+            );
+            continue;
+        }
         relax_readonly_file(&path)
             .with_context(|| format!("failed to relax read-only bit on `{}`", path.display()))?;
         fs::remove_file(&path)
@@ -622,7 +645,8 @@ fn reclaim_pre_tag_orphan(repo: &Repository, topic: &Topic, cycle_n: u32) -> Res
     }
 
     let status_rel = format!("__threads__/{}/STATUS.md", topic.slug);
-    let head_status_bytes = read_head_blob(repo, &status_rel)?;
+    let head_status_bytes = crate::cycles::read_head_blob(repo, Path::new(&status_rel))
+        .with_context(|| format!("failed to read `{status_rel}` at HEAD for pre-tag orphan reclaim"))?;
     let working_status_bytes = fs::read(&topic.status_path).with_context(|| {
         format!(
             "failed to read working-tree STATUS.md at `{}`",
@@ -660,32 +684,6 @@ fn relax_readonly_file(path: &Path) -> std::io::Result<()> {
     #[allow(clippy::permissions_set_readonly_false)]
     perms.set_readonly(false);
     fs::set_permissions(path, perms)
-}
-
-/// Read the bytes of `rel_path` as recorded in HEAD's committed tree,
-/// or `None` if HEAD has no such blob (e.g. the file did not exist at
-/// HEAD).
-///
-/// # Errors
-///
-/// Returns [`anyhow::Error`] for any libgit2 failure other than the
-/// blob simply not existing at `rel_path`.
-fn read_head_blob(repo: &Repository, rel_path: &str) -> Result<Option<Vec<u8>>> {
-    let head_tree = repo
-        .head()
-        .context("failed to resolve HEAD for pre-tag orphan reclaim")?
-        .peel_to_tree()
-        .context("failed to peel HEAD to a tree for pre-tag orphan reclaim")?;
-    let Ok(entry) = head_tree.get_path(Path::new(rel_path)) else {
-        return Ok(None);
-    };
-    let object = entry
-        .to_object(repo)
-        .with_context(|| format!("failed to load blob for `{rel_path}` at HEAD"))?;
-    let blob = object
-        .as_blob()
-        .ok_or_else(|| anyhow!("`{rel_path}` at HEAD is not a blob"))?;
-    Ok(Some(blob.content().to_vec()))
 }
 
 /// Re-run mode: skip L3 gate / close commit / tag and retry the
