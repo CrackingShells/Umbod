@@ -111,7 +111,7 @@ mod tests {
 
     #[test]
     fn envelope_line_cross_topic_omits_topic_field() {
-        let line = JsonRenderer::envelope_line("validate", None, json!({ "fixed": 0 }));
+        let line = JsonRenderer::envelope_line("validate", None, json!({ "violations": 0 }));
         assert!(!line.contains("\"topic\""), "cross-topic envelope must not have topic field");
     }
 

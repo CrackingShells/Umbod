@@ -13,7 +13,7 @@ The `cliff.toml` at the crate root encodes the following bump policy:
 | `feat` | inside `skills/umbod/**` | minor |
 | `fix` / `perf` | inside `skills/umbod/**` | patch |
 | `refactor` | inside `skills/umbod/**` | patch |
-| `feat!` / `BREAKING CHANGE:` footer | inside skill path | major |
+| `feat!` / `BREAKING CHANGE:` footer | inside skill path | minor while the version is below 1.0 (`breaking_always_bump_major = false` in `cliff.toml`); major from 1.0 |
 | `report`, `rdm`, `design` | anywhere | none (skip) |
 | `chore`, `docs`, `style`, `test`, `build`, `ci` | anywhere | none (skip) |
 | `feat` | outside `skills/umbod/**` | none (path filter) |

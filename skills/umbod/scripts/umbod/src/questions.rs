@@ -890,8 +890,7 @@ pub fn next_q_id(path: &Path) -> QuestionsResult<String> {
 ///
 /// - [`QuestionsError::Io`] for any I/O failure.
 /// - Any [`QuestionsError`] from the strict parser when computing
-///   `next_q_id` (i.e. caller cannot append to a malformed file
-///   without first repairing it).
+///   `next_q_id` (i.e. a malformed file cannot be appended to).
 pub fn append_question(
     path: &Path,
     prompt: &str,

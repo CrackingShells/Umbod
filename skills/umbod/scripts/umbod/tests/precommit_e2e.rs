@@ -331,7 +331,7 @@ fn bad_status_blocks_commit_then_restored_status_passes() {
 // on a `topic/<slug>` branch. An *open* `cycles/cycle-NNN/` directory
 // (the working state of a cycle between `begin-cycle` and `finish-cycle`)
 // is structurally untagged until `finish-cycle` stamps `cycle/<slug>/N`,
-// so the old `check_orphan_cycles` invariant — "every on-disk cycle dir
+// so the old validate-time orphan-cycle invariant — "every on-disk cycle dir
 // must have its tag" — fired on every legitimate mid-cycle commit and
 // forced `--no-verify`. The check was relocated to `umbod wake` (one-line
 // advisory) and `umbod begin-cycle` (refuse-on-orphan-without-resume);
@@ -573,6 +573,16 @@ fn staging_modification_to_tagged_cycle_rejects() {
             || combined.contains("cycle-000"),
         "diagnostic should name the offending path; got: {combined}"
     );
+    // Messaging rule: the fact names the sealing tag and prescribes no
+    // git command.
+    assert!(
+        combined.contains("cycle/test-topic/000"),
+        "diagnostic should name the tag that seals the cycle; got: {combined}"
+    );
+    assert!(
+        !combined.contains("git restore"),
+        "diagnostic must not prescribe a remedy; got: {combined}"
+    );
 }
 
 #[test]
@@ -685,6 +695,16 @@ fn staging_intent_modification_on_topic_branch_rejects() {
     assert!(
         combined.contains("PI-write-only"),
         "diagnostic should name the rule; got: {combined}"
+    );
+    // Messaging rule: state the fact (staged on a topic branch), name no
+    // umbod command as a remedy.
+    assert!(
+        combined.contains("topic/test-topic"),
+        "diagnostic should name the topic branch; got: {combined}"
+    );
+    assert!(
+        !combined.contains("umbod ack") && !combined.contains("umbod ask"),
+        "diagnostic must not prescribe a umbod command; got: {combined}"
     );
 }
 

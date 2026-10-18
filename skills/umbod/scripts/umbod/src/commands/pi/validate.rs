@@ -1,24 +1,19 @@
-//! `umbod validate [--fix --confirm]` — wire the validation aggregator
-//! and the constrained `--fix` repair surface into the CLI.
+//! `umbod validate` — wire the validation aggregator into the CLI as a
+//! pure detector.
 //!
-//! Behaviour matrix (per the leaf spec / R01 §"--fix is intentionally
-//! narrow"):
-//!
-//! | `fix` | `confirm` | Behaviour                                         | Exit |
-//! |-------|-----------|---------------------------------------------------|------|
-//! | false | *         | Print report; exit 1 iff any violations remain.   | 0/1  |
-//! | true  | false     | Print dry-run plan (no writes); exit 0.           | 0    |
-//! | true  | true      | Apply fixes, print summary; exit 0.               | 0    |
+//! Prints the per-topic report and exits 1 iff any violation remains,
+//! 0 when every topic is clean. Nothing here writes a project file.
 
 use std::path::{Path, PathBuf};
-use anyhow::{anyhow, Context as _, Result};
+use anyhow::{Context as _, Result};
 use serde::Serialize;
 
 use crate::cli::OutputMode;
 use crate::ux::color::ColorConfig;
+use crate::ux::error::UmbodError;
 use crate::ux::render::doc::{Block, Document, Field, Severity};
 use crate::ux::render::emit_view;
-use crate::validate::{fix_violations, validate_project, FixSummary, ValidationReport};
+use crate::validate::{validate_project, ValidationReport};
 
 // ---------------------------------------------------------------------------
 // Typed view structs — single source of truth for all three output modes
@@ -42,7 +37,7 @@ pub struct ViolationView {
     pub message: String,
 }
 
-/// Per-topic report row inside [`ValidateNoFixView`].
+/// Per-topic report row inside [`ValidateView`].
 ///
 /// Field names and ordering match the previous `json!{…}` payload so the
 /// JSON schema is byte-stable.
@@ -56,13 +51,12 @@ pub struct ValidateReportView {
     pub violations: Vec<ViolationView>,
 }
 
-/// Top-level no-fix validate JSON envelope.
+/// Top-level validate JSON envelope.
 ///
-/// Matches the shape produced by the previous `render_no_fix_json` helper
-/// byte-for-byte (key order is fixed by `serde_json::to_string_pretty` which
-/// follows struct field order).
+/// Key order is fixed by `serde_json::to_string_pretty`, which follows
+/// struct field order.
 #[derive(Debug, Clone, Serialize)]
-pub struct ValidateNoFixView {
+pub struct ValidateView {
     /// Per-topic report rows (back-compat with existing consumers).
     pub reports: Vec<ValidateReportView>,
     /// Flat list of all violations across all topics.
@@ -71,8 +65,8 @@ pub struct ValidateNoFixView {
     pub checks_run: u64,
 }
 
-impl ValidateNoFixView {
-    /// Build a [`ValidateNoFixView`] from the aggregated reports slice.
+impl ValidateView {
+    /// Build a [`ValidateView`] from the aggregated reports slice.
     #[must_use]
     pub fn from_reports(reports: &[ValidationReport]) -> Self {
         let report_views: Vec<ValidateReportView> = reports
@@ -207,244 +201,36 @@ impl ValidateNoFixView {
     }
 }
 
-/// One fix-applied row inside [`ValidateFixView`].
-///
-/// Field names and ordering match the previous `json!{…}` payload so the
-/// JSON schema is byte-stable.
-#[derive(Debug, Clone, Serialize)]
-pub struct FixAppliedView {
-    /// Violation code that triggered the fix.
-    pub code: String,
-    /// Absolute path of the file that was (or would be) written.
-    pub file: String,
-    /// Short description of the change.
-    pub change: String,
-}
-
-/// One fix-skipped row inside [`ValidateFixView`].
-///
-/// Field names and ordering match the previous `json!{…}` payload.
-#[derive(Debug, Clone, Serialize)]
-pub struct FixSkippedView {
-    /// Violation code that was declined.
-    pub code: String,
-    /// Absolute path of the file that was not modified.
-    pub file: String,
-    /// Reason the fixer chose not to act.
-    pub reason: String,
-}
-
-/// Per-topic report row inside [`ValidateFixView`] (same inner shape as
-/// [`ValidateReportView`] but violations carry no `topic` field — matches the
-/// previous `render_fix_summary_json` shape).
-#[derive(Debug, Clone, Serialize)]
-pub struct FixReportView {
-    /// Topic slug.
-    pub topic: String,
-    /// Number of primitive checks executed.
-    pub checks_run: u32,
-    /// Violations found for this topic.
-    pub violations: Vec<FixViolationView>,
-}
-
-/// Violation row inside [`FixReportView`] — no `topic` field (matches the
-/// previous `render_fix_summary_json` inner shape exactly).
-#[derive(Debug, Clone, Serialize)]
-pub struct FixViolationView {
-    /// Stable kebab-case violation code.
-    pub code: String,
-    /// Absolute path of the offending file.
-    pub file: String,
-    /// 1-based line number, `null` when absent.
-    pub line: Option<u32>,
-    /// Human-readable diagnostic message.
-    pub message: String,
-}
-
-/// Top-level fix-summary JSON envelope.
-///
-/// Matches the shape produced by the previous `render_fix_summary_json`
-/// helper byte-for-byte.
-#[derive(Debug, Clone, Serialize)]
-pub struct ValidateFixView {
-    /// Per-topic validation reports (violations found before fixing).
-    pub reports: Vec<FixReportView>,
-    /// Fixes applied (or planned in dry-run).
-    pub fixes_applied: Vec<FixAppliedView>,
-    /// Violations that were skipped (never auto-fixed).
-    pub fixes_skipped: Vec<FixSkippedView>,
-    /// `true` iff `--confirm` was NOT passed.
-    pub dry_run: bool,
-}
-
-impl ValidateFixView {
-    /// Build a [`ValidateFixView`] from reports and the fix summary.
-    #[must_use]
-    pub fn from_reports_and_summary(
-        reports: &[ValidationReport],
-        summary: &FixSummary,
-    ) -> Self {
-        let report_views: Vec<FixReportView> = reports
-            .iter()
-            .map(|r| {
-                let viols: Vec<FixViolationView> = r
-                    .violations
-                    .iter()
-                    .map(|v| FixViolationView {
-                        code: v.code.as_str().to_owned(),
-                        file: v.file.display().to_string(),
-                        line: v.line,
-                        message: v.message.clone(),
-                    })
-                    .collect();
-                FixReportView {
-                    topic: r.topic.clone(),
-                    checks_run: r.checks_run,
-                    violations: viols,
-                }
-            })
-            .collect();
-
-        let applied: Vec<FixAppliedView> = summary
-            .fixes_applied
-            .iter()
-            .map(|f| FixAppliedView {
-                code: f.code.as_str().to_owned(),
-                file: f.file.display().to_string(),
-                change: f.change.clone(),
-            })
-            .collect();
-
-        let skipped: Vec<FixSkippedView> = summary
-            .fixes_skipped
-            .iter()
-            .map(|s| FixSkippedView {
-                code: s.code.as_str().to_owned(),
-                file: s.file.display().to_string(),
-                reason: s.reason.clone(),
-            })
-            .collect();
-
-        Self {
-            reports: report_views,
-            fixes_applied: applied,
-            fixes_skipped: skipped,
-            dry_run: summary.dry_run,
-        }
-    }
-
-    /// Derive the presentation [`Document`] for human/LLM rendering.
-    ///
-    /// Dry-run shows the plan (applied=`Severity::Ok` word, skipped=`Severity::Warn`);
-    /// live mode shows applied fixes with `Severity::Ok` and skipped with
-    /// `Severity::Warn`.
-    #[must_use]
-    pub fn to_document(&self) -> Document {
-        let mut doc = Document::new(Some("umbod validate --fix".to_owned()));
-
-        if self.dry_run {
-            doc.push(Block::Callout {
-                severity: Severity::Warn,
-                text: "dry-run — pass --confirm to apply".to_owned(),
-            });
-        }
-
-        if !self.fixes_applied.is_empty() {
-            let verb = if self.dry_run { "would fix" } else { "fixed" };
-            let applied_blocks: Vec<Block> = self
-                .fixes_applied
-                .iter()
-                .map(|f| {
-                    Block::KeyValues(vec![
-                        (
-                            verb.to_owned(),
-                            Field::Severity {
-                                text: f.code.clone(),
-                                severity: Severity::Ok,
-                            },
-                        ),
-                        ("file".to_owned(), Field::Path(PathBuf::from(&f.file))),
-                        ("change".to_owned(), Field::Plain(f.change.clone())),
-                    ])
-                })
-                .collect();
-            doc.push(Block::Section {
-                title: format!("Applied ({} fix(es))", self.fixes_applied.len()),
-                blocks: applied_blocks,
-                accent: None,
-            });
-        }
-
-        if !self.fixes_skipped.is_empty() {
-            let skipped_blocks: Vec<Block> = self
-                .fixes_skipped
-                .iter()
-                .map(|s| {
-                    Block::KeyValues(vec![
-                        (
-                            "skip".to_owned(),
-                            Field::Severity {
-                                text: s.code.clone(),
-                                severity: Severity::Warn,
-                            },
-                        ),
-                        ("file".to_owned(), Field::Path(PathBuf::from(&s.file))),
-                        ("reason".to_owned(), Field::Plain(s.reason.clone())),
-                    ])
-                })
-                .collect();
-            doc.push(Block::Section {
-                title: format!("Skipped ({} violation(s))", self.fixes_skipped.len()),
-                blocks: skipped_blocks,
-                accent: None,
-            });
-        }
-
-        if self.fixes_applied.is_empty() && self.fixes_skipped.is_empty() {
-            doc.push(Block::Empty("nothing to fix".to_owned()));
-        }
-
-        doc
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Public entry points
 // ---------------------------------------------------------------------------
 
-/// Full-featured implementation accepting an explicit [`OutputMode`] and
-/// [`ColorConfig`]. Used by the CLI dispatcher (via [`run_validate`]) and
-/// future tests that want to exercise LLM output.
+/// Run the validation aggregator over `project_root`, render the report
+/// to `out` in `mode`, and return the process exit code: `0` when every
+/// topic is clean, `1` when any violation remains.
 ///
 /// # Errors
 ///
-/// See [`run_validate`].
+/// Returns an error when topic enumeration or the repository probe
+/// fails (a missing `__threads__/` surfaces as [`UmbodError::NotFound`]),
+/// or when the report cannot be written to `out`.
 pub fn run_validate_to_with_mode<W: std::io::Write>(
     project_root: &Path,
-    fix: bool,
-    confirm: bool,
     mode: OutputMode,
     color: &ColorConfig,
     out: &mut W,
 ) -> Result<i32> {
+    // Typed mapping first (`ValidateError` -> `UmbodError`, e.g. a missing
+    // `__threads__/` is E_NOTFOUND/4), then the "validation failed"
+    // framing as context.
     let reports = validate_project(project_root)
+        .map_err(UmbodError::from)
         .with_context(|| format!("validation failed at `{}`", project_root.display()))?;
 
-    if !fix {
-        // Pure report; no fix path.
-        let view = ValidateNoFixView::from_reports(&reports);
-        emit_view(&view, || view.to_document(), mode, color, out)?;
-        let any_violations = reports.iter().any(|r| !r.is_clean());
-        return Ok(if any_violations { 1 } else { 0 });
-    }
-
-    // Fix path: dry-run unless `--confirm`.
-    let summary = fix_violations(&reports, confirm)
-        .map_err(|e| anyhow!("fix planning failed: {e}"))?;
-
-    let view = ValidateFixView::from_reports_and_summary(&reports, &summary);
+    let view = ValidateView::from_reports(&reports);
     emit_view(&view, || view.to_document(), mode, color, out)?;
-    Ok(0)
+    let any_violations = reports.iter().any(|r| !r.is_clean());
+    Ok(if any_violations { 1 } else { 0 })
 }
 
 // ===========================================================================
@@ -457,7 +243,7 @@ mod tests {
     use crate::ux::render::doc::RETIRED_GLYPHS;
     use crate::ux::render::human::HumanRenderer;
     use crate::ux::render::llm::LlmRenderer;
-    use crate::validate::{FixApplied, FixSkipped, ValidationReport, Violation, ViolationCode};
+    use crate::validate::{ValidationReport, Violation, ViolationCode};
     use std::path::PathBuf;
 
     fn stub_report(topic: &str, violations: Vec<Violation>) -> ValidationReport {
@@ -477,12 +263,12 @@ mod tests {
         }
     }
 
-    // --- ValidateNoFixView ---
+    // --- ValidateView ---
 
     #[test]
-    fn no_fix_view_clean_report_has_zero_violations() {
+    fn validate_view_clean_report_has_zero_violations() {
         let reports = vec![stub_report("alpha", vec![])];
-        let view = ValidateNoFixView::from_reports(&reports);
+        let view = ValidateView::from_reports(&reports);
         assert_eq!(view.reports.len(), 1);
         assert_eq!(view.reports[0].topic, "alpha");
         assert_eq!(view.reports[0].checks_run, 7);
@@ -492,10 +278,10 @@ mod tests {
     }
 
     #[test]
-    fn no_fix_view_violation_fields_preserved() {
+    fn validate_view_violation_fields_preserved() {
         let v = stub_violation(ViolationCode::MissingPiFile, "/tmp/INBOX.md");
         let reports = vec![stub_report("alpha", vec![v])];
-        let view = ValidateNoFixView::from_reports(&reports);
+        let view = ValidateView::from_reports(&reports);
         assert_eq!(view.violations.len(), 1);
         assert_eq!(view.violations[0].code, "missing-pi-file");
         assert_eq!(view.violations[0].topic, "alpha");
@@ -504,19 +290,19 @@ mod tests {
     }
 
     #[test]
-    fn no_fix_view_checks_run_sums_across_reports() {
+    fn validate_view_checks_run_sums_across_reports() {
         let reports = vec![
             stub_report("alpha", vec![]),
             stub_report("beta", vec![]),
         ];
-        let view = ValidateNoFixView::from_reports(&reports);
+        let view = ValidateView::from_reports(&reports);
         assert_eq!(view.checks_run, 14);
     }
 
     #[test]
-    fn no_fix_view_json_has_required_keys() {
+    fn validate_view_json_has_required_keys() {
         let reports = vec![stub_report("alpha", vec![])];
-        let view = ValidateNoFixView::from_reports(&reports);
+        let view = ValidateView::from_reports(&reports);
         let json = serde_json::to_string_pretty(&view).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert!(parsed["reports"].is_array(), "must have reports array");
@@ -525,13 +311,13 @@ mod tests {
     }
 
     #[test]
-    fn no_fix_view_to_document_has_section_per_topic() {
+    fn validate_view_to_document_has_section_per_topic() {
         let v = stub_violation(ViolationCode::MissingPiFile, "/tmp/INBOX.md");
         let reports = vec![
             stub_report("alpha", vec![v]),
             stub_report("beta", vec![]),
         ];
-        let view = ValidateNoFixView::from_reports(&reports);
+        let view = ValidateView::from_reports(&reports);
         let doc = view.to_document();
         let section_count = doc
             .blocks
@@ -542,9 +328,9 @@ mod tests {
     }
 
     #[test]
-    fn no_fix_view_to_document_clean_topic_has_ok_severity() {
+    fn validate_view_to_document_clean_topic_has_ok_severity() {
         let reports = vec![stub_report("alpha", vec![])];
-        let view = ValidateNoFixView::from_reports(&reports);
+        let view = ValidateView::from_reports(&reports);
         let doc = view.to_document();
         // The first section must contain a KeyValues with Severity::Ok.
         if let Some(Block::Section { blocks, .. }) = doc.blocks.first() {
@@ -570,10 +356,10 @@ mod tests {
     }
 
     #[test]
-    fn no_fix_view_to_document_violation_has_bad_severity() {
+    fn validate_view_to_document_violation_has_bad_severity() {
         let v = stub_violation(ViolationCode::MissingPiFile, "/tmp/INBOX.md");
         let reports = vec![stub_report("alpha", vec![v])];
-        let view = ValidateNoFixView::from_reports(&reports);
+        let view = ValidateView::from_reports(&reports);
         let doc = view.to_document();
         if let Some(Block::Section { blocks, .. }) = doc.blocks.first() {
             let has_bad = blocks.iter().any(|b| {
@@ -597,165 +383,13 @@ mod tests {
         }
     }
 
-    // --- ValidateFixView ---
-
-    #[test]
-    fn fix_view_dry_run_true_when_confirm_false() {
-        let reports = vec![stub_report("alpha", vec![])];
-        let summary = FixSummary {
-            fixes_applied: vec![],
-            fixes_skipped: vec![],
-            dry_run: true,
-        };
-        let view = ValidateFixView::from_reports_and_summary(&reports, &summary);
-        assert!(view.dry_run);
-    }
-
-    #[test]
-    fn fix_view_applied_and_skipped_fields_preserved() {
-        let reports = vec![stub_report("alpha", vec![])];
-        let summary = FixSummary {
-            fixes_applied: vec![FixApplied {
-                file: PathBuf::from("/tmp/INBOX.md"),
-                code: ViolationCode::MissingPiFile,
-                change: "created".to_owned(),
-            }],
-            fixes_skipped: vec![FixSkipped {
-                file: PathBuf::from("/tmp/INTENT.md"),
-                code: ViolationCode::IntentMissing,
-                reason: "PI-authored".to_owned(),
-            }],
-            dry_run: false,
-        };
-        let view = ValidateFixView::from_reports_and_summary(&reports, &summary);
-        assert_eq!(view.fixes_applied.len(), 1);
-        assert_eq!(view.fixes_applied[0].code, "missing-pi-file");
-        assert_eq!(view.fixes_skipped.len(), 1);
-        assert_eq!(view.fixes_skipped[0].code, "intent-missing");
-    }
-
-    #[test]
-    fn fix_view_json_has_required_keys() {
-        let reports = vec![stub_report("alpha", vec![])];
-        let summary = FixSummary {
-            fixes_applied: vec![],
-            fixes_skipped: vec![],
-            dry_run: true,
-        };
-        let view = ValidateFixView::from_reports_and_summary(&reports, &summary);
-        let json = serde_json::to_string_pretty(&view).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert!(parsed["reports"].is_array());
-        assert!(parsed["fixes_applied"].is_array());
-        assert!(parsed["fixes_skipped"].is_array());
-        assert!(parsed["dry_run"].is_boolean());
-    }
-
-    #[test]
-    fn fix_view_to_document_dry_run_has_warn_callout() {
-        let reports = vec![stub_report("alpha", vec![])];
-        let summary = FixSummary {
-            fixes_applied: vec![],
-            fixes_skipped: vec![],
-            dry_run: true,
-        };
-        let view = ValidateFixView::from_reports_and_summary(&reports, &summary);
-        let doc = view.to_document();
-        let has_warn = doc.blocks.iter().any(|b| {
-            matches!(
-                b,
-                Block::Callout {
-                    severity: Severity::Warn,
-                    ..
-                }
-            )
-        });
-        assert!(has_warn, "dry-run must emit a Warn callout");
-    }
-
-    #[test]
-    fn fix_view_to_document_applied_has_ok_severity() {
-        let reports = vec![stub_report("alpha", vec![])];
-        let summary = FixSummary {
-            fixes_applied: vec![FixApplied {
-                file: PathBuf::from("/tmp/INBOX.md"),
-                code: ViolationCode::MissingPiFile,
-                change: "created".to_owned(),
-            }],
-            fixes_skipped: vec![],
-            dry_run: false,
-        };
-        let view = ValidateFixView::from_reports_and_summary(&reports, &summary);
-        let doc = view.to_document();
-        let has_ok = doc.blocks.iter().any(|b| {
-            if let Block::Section { blocks, .. } = b {
-                blocks.iter().any(|inner| {
-                    if let Block::KeyValues(pairs) = inner {
-                        pairs.iter().any(|(_, f)| {
-                            matches!(
-                                f,
-                                Field::Severity {
-                                    severity: Severity::Ok,
-                                    ..
-                                }
-                            )
-                        })
-                    } else {
-                        false
-                    }
-                })
-            } else {
-                false
-            }
-        });
-        assert!(has_ok, "applied fix must have Severity::Ok field");
-    }
-
-    #[test]
-    fn fix_view_to_document_skipped_has_warn_severity() {
-        let reports = vec![stub_report("alpha", vec![])];
-        let summary = FixSummary {
-            fixes_applied: vec![],
-            fixes_skipped: vec![FixSkipped {
-                file: PathBuf::from("/tmp/INTENT.md"),
-                code: ViolationCode::IntentMissing,
-                reason: "PI-authored".to_owned(),
-            }],
-            dry_run: false,
-        };
-        let view = ValidateFixView::from_reports_and_summary(&reports, &summary);
-        let doc = view.to_document();
-        let has_warn = doc.blocks.iter().any(|b| {
-            if let Block::Section { blocks, .. } = b {
-                blocks.iter().any(|inner| {
-                    if let Block::KeyValues(pairs) = inner {
-                        pairs.iter().any(|(_, f)| {
-                            matches!(
-                                f,
-                                Field::Severity {
-                                    severity: Severity::Warn,
-                                    ..
-                                }
-                            )
-                        })
-                    } else {
-                        false
-                    }
-                })
-            } else {
-                false
-            }
-        });
-        assert!(has_warn, "skipped fix must have Severity::Warn field");
-    }
-
     // --- LLM output ---
 
     #[test]
-    fn no_fix_view_llm_output_is_uncoloured() {
+    fn validate_view_llm_output_is_uncoloured() {
         let v = stub_violation(ViolationCode::MissingPiFile, "/tmp/INBOX.md");
         let reports = vec![stub_report("alpha", vec![v])];
-        let view = ValidateNoFixView::from_reports(&reports);
+        let view = ValidateView::from_reports(&reports);
         let doc = view.to_document();
         let out = LlmRenderer::new().render(&doc);
         assert!(
@@ -765,27 +399,10 @@ mod tests {
     }
 
     #[test]
-    fn fix_view_llm_output_is_uncoloured() {
-        let reports = vec![stub_report("alpha", vec![])];
-        let summary = FixSummary {
-            fixes_applied: vec![],
-            fixes_skipped: vec![],
-            dry_run: true,
-        };
-        let view = ValidateFixView::from_reports_and_summary(&reports, &summary);
-        let doc = view.to_document();
-        let out = LlmRenderer::new().render(&doc);
-        assert!(
-            !out.contains('\x1b'),
-            "LLM output must have no ANSI escapes; got: {out:?}"
-        );
-    }
-
-    #[test]
-    fn no_fix_view_llm_output_contains_topic_and_code() {
+    fn validate_view_llm_output_contains_topic_and_code() {
         let v = stub_violation(ViolationCode::MissingPiFile, "/tmp/INBOX.md");
         let reports = vec![stub_report("alpha", vec![v])];
-        let view = ValidateNoFixView::from_reports(&reports);
+        let view = ValidateView::from_reports(&reports);
         let doc = view.to_document();
         let out = LlmRenderer::new().render(&doc);
         assert!(out.contains("alpha"), "LLM output must contain topic slug");
@@ -795,33 +412,13 @@ mod tests {
         );
     }
 
-    #[test]
-    fn fix_view_llm_output_contains_dry_run_and_no_retired_glyph() {
-        let reports = vec![stub_report("alpha", vec![])];
-        let summary = FixSummary {
-            fixes_applied: vec![],
-            fixes_skipped: vec![],
-            dry_run: true,
-        };
-        let view = ValidateFixView::from_reports_and_summary(&reports, &summary);
-        let doc = view.to_document();
-        let out = LlmRenderer::new().render(&doc);
-        assert!(out.contains("dry-run"), "LLM output must mention dry-run");
-        for &glyph in RETIRED_GLYPHS {
-            assert!(
-                !out.contains(glyph),
-                "retired glyph `{glyph}` must not appear"
-            );
-        }
-    }
-
     // --- No retired glyphs in human output ---
 
     #[test]
-    fn no_fix_view_human_no_retired_glyph() {
+    fn validate_view_human_no_retired_glyph() {
         let v = stub_violation(ViolationCode::MissingPiFile, "/tmp/INBOX.md");
         let reports = vec![stub_report("alpha", vec![v])];
-        let view = ValidateNoFixView::from_reports(&reports);
+        let view = ValidateView::from_reports(&reports);
         let doc = view.to_document();
         let color = crate::ux::color::ColorConfig::disabled();
         let out = HumanRenderer::new(&color).render(&doc);
@@ -833,27 +430,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn fix_view_human_no_retired_glyph() {
-        let reports = vec![stub_report("alpha", vec![])];
-        let summary = FixSummary {
-            fixes_applied: vec![FixApplied {
-                file: PathBuf::from("/tmp/INBOX.md"),
-                code: ViolationCode::MissingPiFile,
-                change: "created".to_owned(),
-            }],
-            fixes_skipped: vec![],
-            dry_run: false,
-        };
-        let view = ValidateFixView::from_reports_and_summary(&reports, &summary);
-        let doc = view.to_document();
-        let color = crate::ux::color::ColorConfig::disabled();
-        let out = HumanRenderer::new(&color).render(&doc);
-        for &glyph in RETIRED_GLYPHS {
-            assert!(
-                !out.contains(glyph),
-                "retired glyph `{glyph}` must not appear in human output"
-            );
-        }
-    }
 }

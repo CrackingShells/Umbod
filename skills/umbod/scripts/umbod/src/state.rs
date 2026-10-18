@@ -245,7 +245,8 @@ const fn default_stall_threshold() -> u32 {
 /// on demand from cycle-dir mtimes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusFrontmatter {
-    /// Topic slug — must equal the parent directory name under `__threads__/`.
+    /// Topic slug. By convention it equals the parent directory name
+    /// under `__threads__/`; that equality is not checked today.
     pub topic: String,
     /// Current FSM state.
     pub state: TopicState,
@@ -304,7 +305,8 @@ pub enum StatusError {
         source: serde_yaml::Error,
     },
     /// Frontmatter parsed but failed schema validation (e.g. empty topic,
-    /// `topic` mismatch with parent dir, threshold out of range).
+    /// threshold out of range). The `topic` field is not compared with
+    /// the parent directory name.
     #[error("invalid STATUS schema in {path}: {message}")]
     Schema {
         /// Path with the schema violation.

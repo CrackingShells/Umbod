@@ -57,8 +57,7 @@ pub enum UmbodError {
     #[error("{0}")]
     Refused(String),
 
-    /// Validation surfaced unrepaired violations under `umbod validate`
-    /// (no `--fix`).
+    /// `umbod validate` reported at least one violation.
     #[error("{0}")]
     ValidationFailed(String),
 
