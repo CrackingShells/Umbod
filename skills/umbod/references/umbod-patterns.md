@@ -305,8 +305,7 @@ canonical detail see `../scripts/umbod/docs/cli.md`.
 | `umbod show <slug>` | Shared | Full topic detail (state, last cycle, open Qs, branch, recent commits). The agent reads this during the manifest step (§1); the PI reads it during review. |
 | `umbod questions` | Shared | Cross-topic question dashboard, read-only. Bare invocation shows the digest (per-topic open Qs + next_decision). Any of `-t`/`-i`/`--status`/`--show` switches to a filtered flat table; `--full` renders reading cards. |
 | `umbod answer -t <t> -i <Q-NNN> "..."` | PI | Writes the answer atomically (auto-signs `— PI, <date>`); `--replace` overwrites, `--add` appends a line below. `--dismiss` writes a tombstone (reason optional, auto-fills); `--clear` removes it (or the answer) again. The PI-facing counterpart to the agent's `umbod ask --revise`/`--withdraw`. |
-| `umbod validate [--fix]` | PI | Sanity-check or repair every topic. |
-| `umbod repair <slug>` | PI | Repair one topic's STATUS frontmatter. |
+| `umbod validate` | PI | Read-only sanity check of every topic; exits 1 and lists the violations when any are found. |
 | `umbod log <slug> [--cycle N]` | Shared | Render a cycle's WORKLOG/HANDOFF without filesystem nav. |
 | `umbod search-reports <query>` | Shared | Scan `__reports__/`. |
 | `umbod project [<name>] [--add/--remove/--rename/--reassign] [--confirm]` | PI | CRUD on the cross-project registry (`~/.config/umbod/projects.toml`) so `--project <name>` (see below) can find a project by name instead of a path. Dry-run by default; `--confirm` applies. |

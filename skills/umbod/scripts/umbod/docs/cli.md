@@ -38,7 +38,7 @@ branch is `dev` rather than `main`. This mirrors the `umbod.agent.*`
 per-repo pattern for agent identity. The setting governs:
 
 - **PI HEAD gate**: `ack`, `inbox`, `pause`, `resume`, `reopen`, `close`,
-  `priority`, `repair`, and `answer` all require HEAD to be on the PI
+  `priority`, and `answer` all require HEAD to be on the PI
   working branch; invoking from a `topic/<slug>` worktree is refused.
   `umbod questions` is read-only and carries no such gate — it may be run
   from either branch.
@@ -54,7 +54,7 @@ per-repo pattern for agent identity. The setting governs:
 - 2. Global flags
 - 3. Exit codes
 - 4. PI lifecycle (`init`, `pause`, `resume`, `reopen`, `close`, `priority`)
-- 5. PI read (`status`, `show`, `next`, `validate`, `repair`, `log`, `search-reports`)
+- 5. PI read (`status`, `show`, `next`, `validate`, `log`, `search-reports`)
 - 6. PI signaling (`ack`, `inbox`, `questions`, `answer`)
 - 7. LLM cycle (`diff`, `begin-cycle`, `finish-cycle`, `abort-cycle`) —
   preceded by `next` (§5), the selection step
@@ -63,7 +63,7 @@ per-repo pattern for agent identity. The setting governs:
 
 ## 1. Quick reference
 
-Twenty-seven commands. The audience tag is the *primary* caller; commands
+Twenty-six commands. The audience tag is the *primary* caller; commands
 tagged Shared are intended to be useful to both.
 
 | Command | Audience | Purpose |
@@ -78,8 +78,7 @@ tagged Shared are intended to be useful to both.
 | `status` | PI | Per-topic dashboard of one project ("morning-coffee command"; zoom in: `show <topic>`). |
 | `show` | PI | Full STATUS, latest cycle outcome, open Qs, recent commits — the innermost rung of `list` → `status` → `show`. |
 | `next` | Shared | Read-only topic-selection step; names the topic the LLM should pass to `begin-cycle`. |
-| `validate` | Shared | Validate every topic; with `--fix --confirm` repair. |
-| `repair` | PI | Last-resort schema repair for a single topic. |
+| `validate` | Shared | Validate every topic (read-only; exit 1 on violations). |
 | `log` | Shared | Render a cycle's WORKLOG/HANDOFF without filesystem dives. |
 | `search-reports` | Shared | Free-text search over `__reports__/`, with filters. |
 | `ack` | PI | "Reviewed, looks good" — sets `needs-pi-review → pi-reviewed`; consumed to `active` at next `begin-cycle`. |
@@ -167,7 +166,7 @@ contract and will not be silently renamed.
 | Exit | Stable code | Variant | Typical cause |
 |------|-------------|---------|---------------|
 | 0 | — | — | Success. |
-| 1 | `E_VALIDATION` | `ValidationFailed` | `umbod validate` surfaced unrepaired violations (no `--fix`). |
+| 1 | `E_VALIDATION` | `ValidationFailed` | `umbod validate` reported at least one violation. |
 | 2 | `E_SCHEMA` | `SchemaInvalid` | STATUS / INTENT / HANDOFF frontmatter failed schema validation. |
 | 3 | `E_CONFLICT` | `Conflict` | A libgit2 ref-update or cycle-boundary merge raced (`begin-cycle`, `finish-cycle`), or a project name already exists. Not INBOX/QUESTIONS: those take a blocking `flock`, so a racing writer waits rather than being rejected. |
 | 4 | `E_NOTFOUND` | `NotFound` | Topic / cycle / file the caller named does not exist. |
@@ -182,9 +181,8 @@ reachable almost everywhere rather than being specific to one verb:
 
 - **`E_SCHEMA` (2)** is returned by any command that reads a topic's frontmatter
   when that file is malformed — every lifecycle verb, and the read and cycle
-  commands. `umbod validate` and `umbod repair` are the deliberate exceptions:
-  both treat malformed frontmatter as a *reportable violation* rather than a read
-  failure — `validate` exits 1, and `repair` prints a plan and exits 0.
+  commands. `umbod validate` is the deliberate exception: it treats malformed
+  frontmatter as a *reportable violation* rather than a read failure and exits 1.
 - **`E_INTERNAL` (15)** is the catch-all for unexpected failures anywhere.
 
 **Exit 2 is shared, and the two senses are not distinguishable from the code
@@ -698,11 +696,11 @@ coming up" and for the LLM double-checking a `no_eligible_topic` result.
 **See also**: `../../../references/cycle-protocol.md` §2 (Step 0), `../../../references/folder-spec.md` §4
 (the eligibility predicate), `umbod begin-cycle` (§7, the next step in the cycle).
 
-### `umbod validate` — validate or repair every topic
+### `umbod validate` — validate every topic
 
 **Audience**: Shared
 
-**Synopsis**: `umbod validate [--fix --confirm]`
+**Synopsis**: `umbod validate`
 
 **Behavior**: Walks every `__threads__/<topic>/` and runs the
 hook-side invariants — schema, INTENT-write protection, tagged-cycle
@@ -714,35 +712,26 @@ staging guard, and the post-hoc cycle immutability digest:
 - required PI files present (`missing-pi-file`)
 - cycle-dir immutability digest, post-hoc (`cycle-dir-hash-drift`)
 - **NEW**: staged paths under a *tagged* cycle dir at commit time
-  (`tagged-cycle-staged`) — finalized cycles are append-only
+  (`tagged-cycle-staged`) — finalized cycles are immutable
 - **NEW**: INTENT.md staged on a `topic/*` branch
-  (`intent-write-on-topic`) — INTENT.md is PI-write-only; mutate via
-  `umbod ack` on the PI working branch, or escalate via `umbod ask`
+  (`intent-write-on-topic`) — INTENT.md is PI-write-only
 
-Read-only by default. With `--fix --confirm` performs *narrow*
-schema-level repairs: missing `*answer:*` line, drifted `topic` field,
-malformed YAML key order. Refuses anything that requires judgement.
+`validate` is a pure detector: it reads the project and reports, and
+never writes a file.
 
 The orphan-cycle predicate (`cycle-NNN/` on disk with no
-`cycle/<slug>/<NNN>` tag) is **no longer enforced by the hook** — the
-hook used to reject every legitimate mid-cycle commit because an open
-cycle dir is structurally untagged between `begin-cycle` and
-`finish-cycle`. Detection happens at `umbod status` (one-line advisory,
-§5) and at `umbod begin-cycle` (refuse-to-overwrite path); recovery from an
-interrupted finalize uses `umbod begin-cycle --resume` or `umbod
-abort-cycle`. Branch alignment is also *not* checked here — that
-precondition lives in `umbod begin-cycle` (the moment misalignment
-matters), so PI commits from the PI working branch no longer trip the pre-commit hook.
-
-**Flags**:
-- `--fix`: apply schema-level repairs (requires `--confirm`).
-- `--confirm`: acknowledgement gate paired with `--fix`.
+`cycle/<slug>/<NNN>` tag) is **not a validate check and not enforced by
+the hook**: an open cycle dir is structurally untagged between
+`begin-cycle` and `finish-cycle`, so the hook would reject every
+legitimate mid-cycle commit. It is detected at `umbod status` (one-line
+advisory, §5) and at `umbod begin-cycle` (refuse-to-overwrite path).
+Branch alignment is also *not* checked here — that precondition lives in
+`umbod begin-cycle`, so PI commits from the PI working branch do not trip
+the pre-commit hook.
 
 **Exit codes**:
-- 0: clean (or all repairs applied).
-- 1 (`E_VALIDATION`): unrepaired violations remain (no `--fix`, or
-  violations outside the repair scope).
-  (`--fix` without `--confirm` is a dry-run: it prints the plan and exits 0.)
+- 0: every topic is clean.
+- 1 (`E_VALIDATION`): at least one violation was reported.
 
 **Examples**:
 
@@ -764,41 +753,7 @@ matters), so PI commits from the PI working branch no longer trip the pre-commit
 
     error: 4 topic(s), 1 violation(s)
 
-**See also**: `umbod repair` (per-topic), `../../../references/folder-spec.md` §3 (schema).
-
-### `umbod repair` — repair a single topic
-
-**Audience**: PI
-
-**Synopsis**: `umbod repair <topic> [--confirm]`
-
-**Behavior**: Last-resort, per-topic schema repair. Runs the same narrow
-fixes as `validate --fix` but scoped to one topic. Dry-run by default —
-prints the planned changes. `--confirm` applies them. Must run on the PI
-working branch (default `main`; see `umbod.pi.branch`); invoking from a
-`topic/<slug>` worktree is refused.
-
-**Flags**:
-- `--confirm`: apply the repair (without it, prints the plan and exits 0).
-
-**Exit codes**:
-- 0: dry-run printed, or repair applied.
-- 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): invoked off the PI working branch.
-  ("Nothing to repair" and "violation outside repair scope" are not refusals:
-  both print a plan or an advisory and exit 0.)
-
-**Examples**:
-
-    $ umbod repair grant-2026-jst
-    umbod repair grant-2026-jst
-    warn: dry-run repair for `grant-2026-jst` (1 action(s)). Pass --confirm to apply.
-    Actions
-      would: status-frontmatter-schema
-      file: __threads__/grant-2026-jst/STATUS.md
-      change: re-emit STATUS frontmatter with safe defaults for missing optional fields
-
-**See also**: `umbod validate`, `../../../references/folder-spec.md` §3.
+**See also**: `../../../references/folder-spec.md` §3 (schema).
 
 ### `umbod log` — render a cycle's WORKLOG/HANDOFF
 
@@ -1302,8 +1257,8 @@ alongside the transition, not instead of it.
   supplied alongside `--clear` — pure arg-shape checks run before any
   I/O.
 - 2 (`E_SCHEMA`): `QUESTIONS.md` is malformed (missing `*answer:*`
-  line, duplicate id, …). Run `umbod validate <t>` then `umbod repair
-  <t>`.
+  line, duplicate id, …); the message names the file and the parser's
+  fault.
 - 6 (`E_IO`): I/O failure writing `QUESTIONS.md`.
 
 **Examples**:

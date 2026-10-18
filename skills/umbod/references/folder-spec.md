@@ -116,7 +116,7 @@ Field meanings:
 
 | Field | Set by | Meaning |
 |-------|--------|---------|
-| `topic` | `umbod init` | Identity; must match folder name. `umbod validate` flags drift. |
+| `topic` | `umbod init` | Identity; by convention it matches the folder name. That equality is not checked today. |
 | `state` | PI override or LLM auto-update | The FSM state (§4). |
 | `priority` | PI (`umbod priority`) | Drives topic-selection ranking at `umbod next`. |
 | `review_cadence` | PI | `per-cycle` requests review after every cycle; `on-milestones` only on cycle outcomes that mark a milestone. |
