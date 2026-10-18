@@ -82,7 +82,11 @@ fn commit_empty_tree(repo: &Repository) -> git2::Oid {
     let sig = repo.signature().unwrap();
     let tree_oid = repo.treebuilder(None).unwrap().write().unwrap();
     let tree = repo.find_tree(tree_oid).unwrap();
-    repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
+    // Chain onto the current tip when there is one, so the helper can be
+    // called repeatedly (one tag per sealed cycle).
+    let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+    let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+    repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &parents)
         .unwrap()
 }
 
