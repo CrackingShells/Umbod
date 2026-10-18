@@ -1,7 +1,7 @@
 //! Integration tests for the PI branch-alignment precondition.
 //!
 //! Every mutating PI subcommand (`ack`, `inbox`, `pause`, `resume`,
-//! `reopen`, `close`, `priority`, `repair`) edits one of the four
+//! `reopen`, `close`, `priority`) edits one of the four
 //! protocol-canonical PI files (STATUS / INTENT / INBOX / QUESTIONS)
 //! that live under `__threads__/<slug>/` on `main`. Invoking any of
 //! these while `HEAD` points at a `topic/<slug>` branch would either
@@ -34,7 +34,6 @@ use umbod::commands::pi::pause::run_pause;
 use umbod::commands::pi::priority::run_priority;
 use umbod::commands::pi::reopen::run_reopen;
 use umbod::cli::OutputMode;
-use umbod::commands::pi::repair::run_repair_to_with_mode;
 use umbod::cycles::cycle_dir_path;
 use umbod::topics::enumerate_topics;
 use umbod::ux::color::ColorConfig;
@@ -158,19 +157,6 @@ fn pi_priority_refuses_on_topic_branch() {
     let err = run_priority(TOPIC, &wt, PriorityLevel::High, OutputMode::Human, &ColorConfig::disabled())
         .expect_err("priority must refuse off main");
     assert_refused_on_main(&err, "priority");
-}
-
-#[test]
-fn pi_repair_refuses_on_topic_branch() {
-    let Some((_dir, wt)) = setup_topic_on_branch(TOPIC) else { return };
-    // Drive `run_repair_to_with_mode` rather than spawning a binary so the
-    // test does not depend on global stdout. `--confirm == true` ensures the
-    // branch-alignment refusal fires before any dry-run early return.
-    let color = ColorConfig::disabled();
-    let mut sink: Vec<u8> = Vec::new();
-    let err = run_repair_to_with_mode(&wt, TOPIC, true, OutputMode::Human, &color, &mut sink)
-        .expect_err("repair must refuse off main");
-    assert_refused_on_main(&err, "repair");
 }
 
 // ---------------------------------------------------------------------------

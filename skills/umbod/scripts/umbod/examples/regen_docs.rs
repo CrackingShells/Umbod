@@ -63,7 +63,7 @@
 //!   capture).
 //! - **No network, no `dirtree-rdm` dependency.** Every fixture
 //!   (`README.md`, the `__reports__/…` artifact, the corrupted
-//!   `STATUS.md` used for the `validate`/`repair` example) is a file
+//!   `STATUS.md` used for the `validate` example) is a file
 //!   this generator writes itself with `std::fs`. `finish-cycle` is
 //!   never invoked with `--roadmap-refs`, so the `dirtree-rdm`
 //!   integration is never exercised.
@@ -1016,7 +1016,7 @@ fn build_examples(bin: &Path) -> Result<BTreeMap<&'static str, Vec<String>>> {
     // exit 15, for the ENTIRE command). `validate` is the one exception —
     // it is built to enumerate and report per-topic violations rather
     // than bail out — so the corruption below is scoped tightly around
-    // just the validate/repair capture and reverted immediately after.
+    // just the validate capture and reverted immediately after.
     let status = sb.run_ok(&["status"]);
     let mut b = Block::default();
     b.stdout("status", &n(&sb, &status.stdout));
@@ -1035,7 +1035,7 @@ fn build_examples(bin: &Path) -> Result<BTreeMap<&'static str, Vec<String>>> {
     b.stdout("next --explain", &n(&sb, &next_explain.stdout));
     out.insert("next", b.records);
 
-    // --- validate / repair: a real, currently-implemented schema
+    // --- validate: a real, currently-implemented schema
     //     violation (`StatusFrontmatterSchema`, "`stall_threshold` must
     //     be >= 1") — NOT the topic-field-mismatch check the previous
     //     hand-written doc described, which does not exist in
@@ -1051,7 +1051,7 @@ fn build_examples(bin: &Path) -> Result<BTreeMap<&'static str, Vec<String>>> {
     sb.write_file(status_path, &corrupted)?;
     sb.commit_paths(
         &[status_path],
-        "fixture: corrupt grant-2026-jst stall_threshold for validate/repair demo",
+        "fixture: corrupt grant-2026-jst stall_threshold for validate demo",
     )?;
     sb.settle();
 
@@ -1060,15 +1060,10 @@ fn build_examples(bin: &Path) -> Result<BTreeMap<&'static str, Vec<String>>> {
     b.stdout("validate", &n(&sb, &validate.stdout));
     out.insert("validate", b.records);
 
-    let repair = sb.run_ok(&["repair", "grant-2026-jst"]);
-    let mut b = Block::default();
-    b.stdout("repair grant-2026-jst", &n(&sb, &repair.stdout));
-    out.insert("repair", b.records);
-
     sb.write_file(status_path, &clean_status)?;
     sb.commit_paths(
         &[status_path],
-        "fixture: revert grant-2026-jst stall_threshold after validate/repair demo",
+        "fixture: revert grant-2026-jst stall_threshold after validate demo",
     )?;
     sb.settle();
 

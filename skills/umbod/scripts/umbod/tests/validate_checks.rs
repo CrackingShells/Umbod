@@ -16,7 +16,7 @@ use umbod::cycles::{
 use umbod::topics::{enumerate_topics, Topic};
 use umbod::validate::{
     check_cycle_immutability, check_intent_present, check_intent_write_protection,
-    check_orphan_cycles, check_pi_files_present, check_question_strike_drift,
+    check_pi_files_present, check_question_strike_drift,
     check_questions_format, check_status_schema, ViolationCode,
 };
 
@@ -28,7 +28,7 @@ fn write_status_md(topic_dir: &Path, slug: &str) {
 }
 
 /// NOT moved to `tests/common`: byte-identical to the copies in
-/// `validate_aggregator.rs` and `validate_fix.rs` (a 3-way match). `cycle_immutability.rs`/`handoff_io.rs`
+/// `validate_aggregator.rs` (a 2-way match). `cycle_immutability.rs`/`handoff_io.rs`
 /// differ only in `INTENT.md` seed text and `cycle_lifecycle.rs`
 /// differs further still (delegates to a `write_status_md` helper) —
 /// since the `scaffold_topic` family as a whole is not byte-identical,
@@ -235,28 +235,6 @@ fn validate_checks_strike_drift_does_not_flag_legit_strike_content() {
         check_question_strike_drift(&topic).is_ok(),
         "an inner ~~…~~ that does not wrap the whole prompt must not be flagged",
     );
-}
-
-// --- check_orphan_cycles ----------------------------------------------------
-
-#[test]
-fn validate_checks_orphan_cycles_passes_when_no_cycles() {
-    let dir = tempdir().unwrap();
-    let topic = scaffold_topic(dir.path(), "alpha");
-    let repo = init_repo(dir.path());
-    assert!(check_orphan_cycles(&topic, &repo).is_ok());
-}
-
-#[test]
-fn validate_checks_orphan_cycles_flags_finalized_dir_without_tag() {
-    let dir = tempdir().unwrap();
-    let topic = scaffold_topic(dir.path(), "alpha");
-    let repo = init_repo(dir.path());
-    finalize_cycle(&topic, 0);
-    // Tag intentionally omitted → orphan.
-    let v = check_orphan_cycles(&topic, &repo).expect_err("orphan must surface");
-    assert_eq!(v.len(), 1);
-    assert_eq!(v[0].code, ViolationCode::OrphanCycleDir);
 }
 
 // Branch alignment was a seventh primitive here pre-relocation. It now

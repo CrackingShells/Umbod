@@ -331,7 +331,7 @@ fn bad_status_blocks_commit_then_restored_status_passes() {
 // on a `topic/<slug>` branch. An *open* `cycles/cycle-NNN/` directory
 // (the working state of a cycle between `begin-cycle` and `finish-cycle`)
 // is structurally untagged until `finish-cycle` stamps `cycle/<slug>/N`,
-// so the old `check_orphan_cycles` invariant — "every on-disk cycle dir
+// so the old validate-time orphan-cycle invariant — "every on-disk cycle dir
 // must have its tag" — fired on every legitimate mid-cycle commit and
 // forced `--no-verify`. The check was relocated to `umbod wake` (one-line
 // advisory) and `umbod begin-cycle` (refuse-on-orphan-without-resume);

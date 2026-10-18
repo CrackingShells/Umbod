@@ -361,25 +361,9 @@ pub enum Command {
         explain: bool,
     },
 
-    /// Validate every topic; with `--fix --confirm` repair narrow schema issues.
-    #[command(next_help_heading = "PI read", about = "[PI/Shared] Validate or repair topics")]
-    Validate {
-        /// Apply schema-level repairs (requires `--confirm`).
-        #[arg(long)]
-        fix: bool,
-        /// Acknowledgement gate paired with `--fix`.
-        #[arg(long)]
-        confirm: bool,
-    },
-
-    /// Last-resort schema repair for a single topic. Dry-run unless `--confirm`.
-    #[command(next_help_heading = "PI read", about = "[PI] Repair a single topic")]
-    Repair {
-        topic: String,
-        /// Acknowledgement gate; without it `repair` only prints the plan.
-        #[arg(long)]
-        confirm: bool,
-    },
+    /// Validate every topic (read-only; exits 1 on violations).
+    #[command(next_help_heading = "PI read", about = "[PI/Shared] Validate topics")]
+    Validate,
 
     /// Render WORKLOG/HANDOFF for a cycle without filesystem navigation.
     #[command(next_help_heading = "PI read", about = "[Shared] Render cycle WORKLOG/HANDOFF")]

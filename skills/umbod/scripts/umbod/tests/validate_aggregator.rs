@@ -10,7 +10,7 @@ use std::path::Path;
 use git2::Repository;
 use tempfile::tempdir;
 use umbod::topics::{enumerate_topics, Topic};
-use umbod::commands::pi::validate::ValidateNoFixView;
+use umbod::commands::pi::validate::ValidateView;
 use umbod::ux::color::ColorConfig;
 use umbod::ux::render::doc::RETIRED_GLYPHS;
 use umbod::ux::render::human::HumanRenderer;
@@ -25,7 +25,7 @@ fn write_status_md(topic_dir: &Path, slug: &str) {
 }
 
 /// NOT moved to `tests/common`: byte-identical to the copies in
-/// `validate_checks.rs` and `validate_fix.rs` (a 3-way match). `cycle_immutability.rs`/`handoff_io.rs`
+/// `validate_checks.rs` (a 2-way match). `cycle_immutability.rs`/`handoff_io.rs`
 /// differ only in `INTENT.md` seed text and `cycle_lifecycle.rs`
 /// differs further still (delegates to a `write_status_md` helper) —
 /// since the `scaffold_topic` family as a whole is not byte-identical,
@@ -160,7 +160,7 @@ fn validate_aggregator_project_fails_when_threads_root_missing() {
     assert!(msg.contains("__threads__") || msg.contains("topic enumeration"));
 }
 
-// --- human rendering (via ValidateNoFixView) --------------------------------
+// --- human rendering (via ValidateView) --------------------------------
 
 #[test]
 fn validate_aggregator_human_marks_clean_topic() {
@@ -168,7 +168,7 @@ fn validate_aggregator_human_marks_clean_topic() {
     init_repo(dir.path());
     scaffold_topic(dir.path(), "alpha");
     let reports = validate_project(dir.path()).unwrap();
-    let view = ValidateNoFixView::from_reports(&reports);
+    let view = ValidateView::from_reports(&reports);
     let doc = view.to_document();
     let color = ColorConfig::disabled();
     let text = HumanRenderer::new(&color).render(&doc);
@@ -190,7 +190,7 @@ fn validate_aggregator_human_lists_each_violation() {
     fs::remove_file(&topic.questions_path).unwrap();
 
     let reports = validate_project(dir.path()).unwrap();
-    let view = ValidateNoFixView::from_reports(&reports);
+    let view = ValidateView::from_reports(&reports);
     let doc = view.to_document();
     let color = ColorConfig::disabled();
     let text = HumanRenderer::new(&color).render(&doc);
@@ -202,7 +202,7 @@ fn validate_aggregator_human_lists_each_violation() {
     assert!(!text.contains('\x1b'), "no ANSI escapes with disabled color");
 }
 
-// --- LLM rendering (via ValidateNoFixView) ----------------------------------
+// --- LLM rendering (via ValidateView) ----------------------------------
 
 #[test]
 fn validate_aggregator_llm_output_has_required_keys() {
@@ -210,7 +210,7 @@ fn validate_aggregator_llm_output_has_required_keys() {
     init_repo(dir.path());
     scaffold_topic(dir.path(), "alpha");
     let reports = validate_project(dir.path()).unwrap();
-    let view = ValidateNoFixView::from_reports(&reports);
+    let view = ValidateView::from_reports(&reports);
     let doc = view.to_document();
     let text = LlmRenderer::new().render(&doc);
     assert!(text.contains("alpha"), "topic slug must appear: {text}");
@@ -224,7 +224,7 @@ fn validate_aggregator_llm_output_contains_violation_code() {
     let topic = scaffold_topic(dir.path(), "alpha");
     fs::remove_file(&topic.inbox_path).unwrap();
     let reports = validate_project(dir.path()).unwrap();
-    let view = ValidateNoFixView::from_reports(&reports);
+    let view = ValidateView::from_reports(&reports);
     let doc = view.to_document();
     let text = LlmRenderer::new().render(&doc);
     assert!(text.contains("missing-pi-file"), "violation code must appear: {text}");
