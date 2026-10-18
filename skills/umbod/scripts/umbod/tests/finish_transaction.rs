@@ -524,3 +524,67 @@ fn staged_counter_for_another_cycle_is_not_applied() {
     assert_eq!(read_stall_counter(root).unwrap(), 9);
 }
 
+// --- an interrupted Open transaction is reclaimed whole -----------------------
+
+/// Write HANDOFF.md / ARTIFACTS.md as a killed finish would have left them.
+fn plant_killed_after_write(dir: &Path) {
+    write_cycle_files(
+        &topic_of(dir),
+        0,
+        WriteArgs {
+            next_decision: "killed run",
+            artifacts: &[],
+            roadmap_refs: &[],
+            outcome: Outcome::Open,
+        },
+    )
+    .expect("write cycle files");
+}
+
+/// As [`plant_killed_after_write`], and `HANDOFF.md` / `ARTIFACTS.md` are
+/// staged in the index (killed during close-commit staging).
+fn plant_killed_during_staging(dir: &Path, repo: &Repository) {
+    plant_killed_after_write(dir);
+    let mut index = repo.index().unwrap();
+    // The handle's cached index predates the fixture's commits.
+    index.read(true).unwrap();
+    for name in ["HANDOFF.md", "ARTIFACTS.md"] {
+        index
+            .add_path(&Path::new("__threads__").join(SLUG).join("cycles/cycle-000").join(name))
+            .unwrap();
+    }
+    // ... and so is the STATUS.md the killed run had already rewritten.
+    let topic = topic_of(dir);
+    let (mut fm, body) = parse_status(&topic.status_path).unwrap();
+    fm.state = TopicState::NeedsPiReview;
+    umbod::state::write_status(&topic.status_path, &fm, &body).unwrap();
+    index
+        .add_path(&Path::new("__threads__").join(SLUG).join("STATUS.md"))
+        .unwrap();
+    index.write().unwrap();
+}
+
+#[test]
+fn finish_reclaims_index_entries_of_unlinked_orphans() {
+    let (dir, repo) = project_with_open_cycle(3);
+    plant_killed_during_staging(dir.path(), &repo);
+
+    let out = run_finish_cycle(&finish_args(CycleOutcome::Open, "pi review", false), dir.path())
+        .expect("the interrupted transaction must be reclaimed, not wedge the L3 gate");
+    assert!(out.tagged);
+    common::assert_repo_clean_untracked(&repo, "finish-cycle after a kill during staging");
+}
+
+#[test]
+fn finish_reclaims_stale_status_tmp() {
+    let (dir, repo) = project_with_open_cycle(3);
+    plant_killed_after_write(dir.path());
+    // A kill during the STATUS write leaves the atomic writer's temp file.
+    let tmp = topic_of(dir.path()).root.join(".STATUS.md.tmp");
+    fs::write(&tmp, "half written").unwrap();
+
+    run_finish_cycle(&finish_args(CycleOutcome::Open, "pi review", false), dir.path())
+        .expect("a stale STATUS temp file must not wedge the L3 gate");
+    assert!(!tmp.exists(), "the stale temp file must be removed");
+    common::assert_repo_clean_untracked(&repo, "finish-cycle after a kill during the STATUS write");
+}
