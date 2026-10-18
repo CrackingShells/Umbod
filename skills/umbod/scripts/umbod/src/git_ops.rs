@@ -1585,7 +1585,7 @@ fn refuse_if_tracked_tree_dirty(repo: &Repository, branch: &str) -> Result<()> {
 
 /// Join `paths` with `, ` for a refusal text, listing at most 20 and
 /// counting the rest.
-fn describe_paths(paths: &[String]) -> String {
+pub(crate) fn describe_paths(paths: &[String]) -> String {
     /// Cap on how many paths a refusal text lists.
     const MAX_LISTED: usize = 20;
     let listed = paths
