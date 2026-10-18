@@ -38,7 +38,7 @@ branch is `dev` rather than `main`. This mirrors the `umbod.agent.*`
 per-repo pattern for agent identity. The setting governs:
 
 - **PI HEAD gate**: `ack`, `inbox`, `pause`, `resume`, `reopen`, `close`,
-  `priority`, `repair`, and `answer` all require HEAD to be on the PI
+  `priority`, and `answer` all require HEAD to be on the PI
   working branch; invoking from a `topic/<slug>` worktree is refused.
   `umbod questions` is read-only and carries no such gate — it may be run
   from either branch.
@@ -54,7 +54,7 @@ per-repo pattern for agent identity. The setting governs:
 - 2. Global flags
 - 3. Exit codes
 - 4. PI lifecycle (`init`, `pause`, `resume`, `reopen`, `close`, `priority`)
-- 5. PI read (`status`, `show`, `next`, `validate`, `repair`, `log`, `search-reports`)
+- 5. PI read (`status`, `show`, `next`, `validate`, `log`, `search-reports`)
 - 6. PI signaling (`ack`, `inbox`, `questions`, `answer`)
 - 7. LLM cycle (`diff`, `begin-cycle`, `finish-cycle`, `abort-cycle`) —
   preceded by `next` (§5), the selection step
@@ -63,7 +63,7 @@ per-repo pattern for agent identity. The setting governs:
 
 ## 1. Quick reference
 
-Twenty-seven commands. The audience tag is the *primary* caller; commands
+Twenty-six commands. The audience tag is the *primary* caller; commands
 tagged Shared are intended to be useful to both.
 
 | Command | Audience | Purpose |
@@ -78,8 +78,7 @@ tagged Shared are intended to be useful to both.
 | `status` | PI | Per-topic dashboard of one project ("morning-coffee command"; zoom in: `show <topic>`). |
 | `show` | PI | Full STATUS, latest cycle outcome, open Qs, recent commits — the innermost rung of `list` → `status` → `show`. |
 | `next` | Shared | Read-only topic-selection step; names the topic the LLM should pass to `begin-cycle`. |
-| `validate` | Shared | Validate every topic; with `--fix --confirm` repair. |
-| `repair` | PI | Last-resort schema repair for a single topic. |
+| `validate` | Shared | Validate every topic (read-only; exit 1 on violations). |
 | `log` | Shared | Render a cycle's WORKLOG/HANDOFF without filesystem dives. |
 | `search-reports` | Shared | Free-text search over `__reports__/`, with filters. |
 | `ack` | PI | "Reviewed, looks good" — sets `needs-pi-review → pi-reviewed`; consumed to `active` at next `begin-cycle`. |
@@ -167,7 +166,7 @@ contract and will not be silently renamed.
 | Exit | Stable code | Variant | Typical cause |
 |------|-------------|---------|---------------|
 | 0 | — | — | Success. |
-| 1 | `E_VALIDATION` | `ValidationFailed` | `umbod validate` surfaced unrepaired violations (no `--fix`). |
+| 1 | `E_VALIDATION` | `ValidationFailed` | `umbod validate` reported at least one violation. |
 | 2 | `E_SCHEMA` | `SchemaInvalid` | STATUS / INTENT / HANDOFF frontmatter failed schema validation. |
 | 3 | `E_CONFLICT` | `Conflict` | A libgit2 ref-update or cycle-boundary merge raced (`begin-cycle`, `finish-cycle`), or a project name already exists. Not INBOX/QUESTIONS: those take a blocking `flock`, so a racing writer waits rather than being rejected. |
 | 4 | `E_NOTFOUND` | `NotFound` | Topic / cycle / file the caller named does not exist. |
@@ -182,9 +181,8 @@ reachable almost everywhere rather than being specific to one verb:
 
 - **`E_SCHEMA` (2)** is returned by any command that reads a topic's frontmatter
   when that file is malformed — every lifecycle verb, and the read and cycle
-  commands. `umbod validate` and `umbod repair` are the deliberate exceptions:
-  both treat malformed frontmatter as a *reportable violation* rather than a read
-  failure — `validate` exits 1, and `repair` prints a plan and exits 0.
+  commands. `umbod validate` is the deliberate exception: it treats malformed
+  frontmatter as a *reportable violation* rather than a read failure and exits 1.
 - **`E_INTERNAL` (15)** is the catch-all for unexpected failures anywhere.
 
 **Exit 2 is shared, and the two senses are not distinguishable from the code
@@ -279,7 +277,7 @@ directly and use whatever Conventional Commits type fits the change
 > consolidated those into the categorical taxonomy above:
 > `umbod next` returning no eligible topic exits 0 with an explicit
 > `no_eligible_topic` payload (it is not a failure); `begin-cycle`
-> orphan-without-resume fires `E_REFUSED` (7). Branch on the stable code, not the exact
+> open-cycle-without-flag fires `E_REFUSED` (7). Branch on the stable code, not the exact
 > integer, to insulate against future re-numbering inside the reserved
 > band.
 
@@ -520,12 +518,14 @@ number, mtime of last PI signal, and the stall counter. The
 "morning-coffee command" — the one a PI runs to plan the day. Computed
 live from filesystem ground truth; no caches.
 
-Also prints one **orphan-cycle advisory** line per topic whose latest
-on-disk `cycle-NNN/` has no matching `cycle/<slug>/<NNN>` tag (an
-interrupted `finish-cycle`); recover with `umbod begin-cycle --resume`
-or `umbod abort-cycle`. This advisory used to be printed by the now-removed
-`wake` command; it is now surfaced here since `status` is the dashboard
-a PI actually runs to see what needs attention.
+Also prints one **cycle advisory** line per topic whose latest on-disk
+`cycle-NNN/` is open (no close commit, no `cycle/<slug>/<NNN>` tag) or is
+finalized but lacks its tag. The line states git facts only: the cycle,
+the close commit's short OID, the tag name, and that tags are not pushed
+by default (a clone made without tags has none). A finalized cycle is
+never reported as open. This advisory used to be printed by the
+now-removed `wake` command; it is now surfaced here since `status` is
+the dashboard a PI actually runs to see what needs attention.
 
 **Flags**:
 - `--detailed`: include the full STATUS frontmatter for each topic.
@@ -671,6 +671,14 @@ carries a fixed, PI-facing reason:
   exclude a topic.
 - `paused` / `stalled` / `closed` → excluded with their own PI-facing
   reasons (`` state paused (run `umbod resume`) ``, etc.).
+- a topic whose `STATUS.md` cannot be read (missing, no frontmatter,
+  invalid YAML or schema) → excluded, never the winner, reason
+  `STATUS.md unreadable (<path>): <parser diagnostic>`. It does not stop
+  `next` from choosing among the healthy topics, and `next` still exits 0.
+  The topic shows in the `--explain` trace with state `invalid` and
+  priority `unknown`; the `--json --explain` row keeps the same keys as
+  any other candidate (`excluded_reason` carries the text above). Without
+  `--explain` the broken topic is not mentioned.
 
 With `--explain`, prints the full ranking trace: every candidate's
 state and priority, plus either its selection rationale or its
@@ -683,7 +691,9 @@ coming up" and for the LLM double-checking a `no_eligible_topic` result.
 **Exit codes**:
 - 0: a topic was chosen, or no topic was eligible (`no_eligible_topic`
   payload). Both are legal terminal states — the LLM exits cleanly on
-  the latter rather than treating it as a failure.
+  the latter rather than treating it as a failure. A topic with an
+  unreadable `STATUS.md` does not change this.
+- 4: `__threads__/` is absent.
 
 **Examples**:
 
@@ -698,63 +708,77 @@ coming up" and for the LLM double-checking a `no_eligible_topic` result.
 **See also**: `../../../references/cycle-protocol.md` §2 (Step 0), `../../../references/folder-spec.md` §4
 (the eligibility predicate), `umbod begin-cycle` (§7, the next step in the cycle).
 
-### `umbod validate` — validate or repair every topic
+### `umbod validate` — validate every topic
 
 **Audience**: Shared
 
-**Synopsis**: `umbod validate [--fix --confirm]`
+**Synopsis**: `umbod validate`
 
 **Behavior**: Walks every `__threads__/<topic>/` and runs the
-hook-side invariants — schema, INTENT-write protection, tagged-cycle
-staging guard, and the post-hoc cycle immutability digest:
+hook-side invariants — schema, topic/folder agreement, conflict markers,
+INTENT-write protection, tagged-cycle staging guard, and the post-hoc
+cycle immutability digest. Each violation carries one of these codes:
 
 - STATUS frontmatter schema (`status-frontmatter-schema`)
+- STATUS `topic` equal to its `__threads__/<slug>/` folder name
+  (`status-topic-mismatch`)
 - QUESTIONS format (`questions-malformed`)
+- QUESTIONS struck header and `*dismissed:*` tombstone agree
+  (`question-strike-drift`)
 - INTENT presence (`intent-missing`)
 - required PI files present (`missing-pi-file`)
-- cycle-dir immutability digest, post-hoc (`cycle-dir-hash-drift`)
-- **NEW**: staged paths under a *tagged* cycle dir at commit time
-  (`tagged-cycle-staged`) — finalized cycles are append-only
-- **NEW**: INTENT.md staged on a `topic/*` branch
-  (`intent-write-on-topic`) — INTENT.md is PI-write-only; mutate via
-  `umbod ack` on the PI working branch, or escalate via `umbod ask`
+- no leftover merge-conflict markers (`conflict-markers`): a line-anchored
+  `<<<<<<< `, `=======` and `>>>>>>> ` in that order, in the STATUS body
+  (below the frontmatter), INTENT.md, INBOX.md or QUESTIONS.md. Lines inside
+  fenced code blocks (``` or ~~~) are skipped, and a lone `=======` is a
+  Markdown setext underline, not a marker
+- cycle-dir immutability digest, post-hoc (`cycle-dir-hash-drift`): the
+  digest of a tagged cycle's files differs from the one stored at
+  `refs/umbod/cycle-hashes/<slug>/<NNN>`
+- staged paths under a *tagged* cycle dir at commit time
+  (`tagged-cycle-staged`) — finalized cycles are immutable
+- INTENT.md staged on a `topic/*` branch
+  (`intent-write-on-topic`) — INTENT.md is PI-write-only
 
-Read-only by default. With `--fix --confirm` performs *narrow*
-schema-level repairs: missing `*answer:*` line, drifted `topic` field,
-malformed YAML key order. Refuses anything that requires judgement.
+**Advisories**: a fact that is not a violation is printed as a `note:`
+line under its topic and listed in the `advisories` array of the `--json`
+envelope (per report as strings, and flat at the top level as
+`{topic, message}` objects; empty arrays when there are none). Advisories
+never change the exit code, because the pre-commit hook is `umbod validate`
+and a violation would block every commit. Today there is one: a tagged
+cycle whose `refs/umbod/cycle-hashes/<slug>/<NNN>` ref is absent from this
+repository (a normal clone fetches tags, not `refs/umbod/*`); immutability
+is not checked for that cycle. An edited sealed file whose ref is present
+is still `cycle-dir-hash-drift`.
+
+`validate` is a pure detector: it reads the project and reports, and
+never writes a file.
 
 The orphan-cycle predicate (`cycle-NNN/` on disk with no
-`cycle/<slug>/<NNN>` tag) is **no longer enforced by the hook** — the
-hook used to reject every legitimate mid-cycle commit because an open
-cycle dir is structurally untagged between `begin-cycle` and
-`finish-cycle`. Detection happens at `umbod status` (one-line advisory,
-§5) and at `umbod begin-cycle` (refuse-to-overwrite path); recovery from an
-interrupted finalize uses `umbod begin-cycle --resume` or `umbod
-abort-cycle`. Branch alignment is also *not* checked here — that
-precondition lives in `umbod begin-cycle` (the moment misalignment
-matters), so PI commits from the PI working branch no longer trip the pre-commit hook.
-
-**Flags**:
-- `--fix`: apply schema-level repairs (requires `--confirm`).
-- `--confirm`: acknowledgement gate paired with `--fix`.
+`cycle/<slug>/<NNN>` tag) is **not a validate check and not enforced by
+the hook**: an open cycle dir is structurally untagged between
+`begin-cycle` and `finish-cycle`, so the hook would reject every
+legitimate mid-cycle commit. It is detected at `umbod status` (one-line
+advisory, §5) and at `umbod begin-cycle` (refuse-to-overwrite path).
+Branch alignment is also *not* checked here — that precondition lives in
+`umbod begin-cycle`, so PI commits from the PI working branch do not trip
+the pre-commit hook.
 
 **Exit codes**:
-- 0: clean (or all repairs applied).
-- 1 (`E_VALIDATION`): unrepaired violations remain (no `--fix`, or
-  violations outside the repair scope).
-  (`--fix` without `--confirm` is a dry-run: it prints the plan and exits 0.)
+- 0: every topic is clean.
+- 1 (`E_VALIDATION`): at least one violation was reported (advisories do not count).
 
 **Examples**:
 
     $ umbod validate
     umbod validate
-    crp-structure-function (8 checks)
+    crp-structure-function (10 checks)
       status: clean
 
-    demo-topic (8 checks)
+    demo-topic (10 checks)
       status: clean
 
-    demo-topic-two (8 checks)
+    demo-topic-two (10 checks)
       status: clean
 
     grant-2026-jst (1 violation(s) across 1 checks)
@@ -764,41 +788,7 @@ matters), so PI commits from the PI working branch no longer trip the pre-commit
 
     error: 4 topic(s), 1 violation(s)
 
-**See also**: `umbod repair` (per-topic), `../../../references/folder-spec.md` §3 (schema).
-
-### `umbod repair` — repair a single topic
-
-**Audience**: PI
-
-**Synopsis**: `umbod repair <topic> [--confirm]`
-
-**Behavior**: Last-resort, per-topic schema repair. Runs the same narrow
-fixes as `validate --fix` but scoped to one topic. Dry-run by default —
-prints the planned changes. `--confirm` applies them. Must run on the PI
-working branch (default `main`; see `umbod.pi.branch`); invoking from a
-`topic/<slug>` worktree is refused.
-
-**Flags**:
-- `--confirm`: apply the repair (without it, prints the plan and exits 0).
-
-**Exit codes**:
-- 0: dry-run printed, or repair applied.
-- 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): invoked off the PI working branch.
-  ("Nothing to repair" and "violation outside repair scope" are not refusals:
-  both print a plan or an advisory and exit 0.)
-
-**Examples**:
-
-    $ umbod repair grant-2026-jst
-    umbod repair grant-2026-jst
-    warn: dry-run repair for `grant-2026-jst` (1 action(s)). Pass --confirm to apply.
-    Actions
-      would: status-frontmatter-schema
-      file: __threads__/grant-2026-jst/STATUS.md
-      change: re-emit STATUS frontmatter with safe defaults for missing optional fields
-
-**See also**: `umbod validate`, `../../../references/folder-spec.md` §3.
+**See also**: `../../../references/folder-spec.md` §3 (schema).
 
 ### `umbod log` — render a cycle's WORKLOG/HANDOFF
 
@@ -1302,8 +1292,8 @@ alongside the transition, not instead of it.
   supplied alongside `--clear` — pure arg-shape checks run before any
   I/O.
 - 2 (`E_SCHEMA`): `QUESTIONS.md` is malformed (missing `*answer:*`
-  line, duplicate id, …). Run `umbod validate <t>` then `umbod repair
-  <t>`.
+  line, duplicate id, …); the message names the file and the parser's
+  fault.
 - 6 (`E_IO`): I/O failure writing `QUESTIONS.md`.
 
 **Examples**:
@@ -1344,7 +1334,7 @@ useful to both sides. This section covers the remaining steps the LLM
 drives after `next` has named a topic: `diff` (inspect PI edits since
 the last cycle), `begin-cycle` (open the cycle and check out
 `topic/<slug>`), `finish-cycle` (atomic close), and `abort-cycle`
-(crash recovery). There is no longer a dedicated command that combines
+(discard an open cycle). There is no longer a dedicated command that combines
 selection with a manifest print — `umbod next` selects (read-only) and
 `umbod begin-cycle` prints the manifest paths once the cycle actually
 opens (see below).
@@ -1440,25 +1430,45 @@ content-hashed, not mtime-based).
 **Synopsis**: `umbod begin-cycle <topic> [--resume] [--abort-prior]`
 
 **Behavior**: Step 2 of the cycle script. Checks out `topic/<slug>` if
-HEAD is not already there (refusing only if the tracked working tree is
-dirty), then runs the cycle-boundary merge sync as before: merges the PI working branch into
+HEAD is not already there (refusing if the tracked working tree is
+dirty or `topic/<slug>` is checked out in another worktree), then runs the cycle-boundary merge sync as before: merges the PI working branch into
 `topic/<slug>` via the shared `--no-ff` helper (`git_ops::merge_no_ff`)
 with the fast-forward path enabled, so PI activity that landed on the PI
 working branch since the last cycle is visible to the worker as soon as
 the cycle opens. Fast-forwards and merge commits emit a one-line stderr
 advisory; a no-op (PI working branch unchanged) continues silently; a true content conflict
 refuses with `E_CONFLICT` and a diagnostic naming the offending paths
-plus the recovery hint to resolve manually then re-run. Auto-checks
-the open-Q hard-block (refuses to start if any Q has an empty
-`*answer:*` block); captures the live PI files into
+(neither branch is moved). When HEAD is already on `topic/<slug>` and the
+sync would rewrite the working tree, the sync refuses with `E_REFUSED` if the
+tracked tree has uncommitted changes; the new tree is checked out before the
+branch ref moves, so uncommitted tracked edits are never overwritten. A
+fresh cycle is gated on the same eligibility `umbod next` applies: the
+topic's STATUS, re-read after the checkout and sync, must be `active` or
+`pi-reviewed`, and no hard question may be open (a `*priority: hard*`
+question, or a legacy one without a priority line, with an empty
+`*answer:*` block; open soft questions never refuse). A topic in
+`needs-pi-review`, `paused`, `stalled`, `closed` or legacy `blocked`, or
+one with open hard questions, is refused with `E_REFUSED`; the diagnostic
+names the state, or the open hard-question ids, and nothing else. The gate
+runs before any cycle directory, WORKLOG, snapshot ref or STATUS write, and
+before `--abort-prior` discards an open cycle, but after the checkout and
+sync, which may already have happened. `--resume` of an open cycle is not
+gated, so a cycle left behind by an interrupted `finish-cycle`, or one in
+which `umbod ask --hard` raised a hard question, can still be continued.
+The step then captures the live PI files into
 `refs/umbod/snapshots/<topic>/<NNN>`; creates `cycles/cycle-NNN/`;
 records the cycle's start. If the topic was `pi-reviewed` (the PI ran
 `umbod ack`), begin-cycle consumes that input and flips the state back to
 `active` — the snapshot baseline records the `pi-reviewed` STATUS, and the
 flip to `active` is committed immediately (`chore(<slug>): consume pi-reviewed`)
 so it survives a `git checkout -- STATUS.md`. If a prior cycle dir exists without a tag
-(orphan from a crash), refuses unless `--resume` (continue writing
-into it) or `--abort-prior` (delete and start fresh) is passed.
+(open: no close commit and no tag), refuses unless `--resume` (continue
+writing into it) or `--abort-prior` (delete it and start fresh) is
+passed. A finalized cycle is never open: a cycle with a tag, or with
+HANDOFF.md and ARTIFACTS.md committed alongside a `close cycle-NNN`
+commit, is left untouched even when its tag is absent (tags are not
+pushed by default). With no open cycle, `--resume` and `--abort-prior`
+are no-ops and a fresh cycle opens.
 
 Finally, prints the cycle number, the `topic/<slug>` branch, the cycle
 dir, and the **manifest paths** — the four PI files, in read order —
@@ -1467,20 +1477,24 @@ the now-removed `wake` command used to emit at selection time; it now
 happens here, at cycle-open time, once a topic is actually committed to.
 
 **Flags**:
-- `--resume`: resume a partially-written prior cycle instead of starting fresh.
-- `--abort-prior`: discard the prior cycle dir before starting (crash recovery).
+- `--resume`: continue writing into the open cycle directory instead of starting fresh; skips the eligibility gate.
+- `--abort-prior`: delete the open cycle directory before starting; refused for finalized cycles.
 
 **Exit codes**:
 - 0: cycle opened.
 - 3 (`E_CONFLICT`): the cycle-boundary PI-working-branch-into-topic sync
   produced a content conflict the helper could not auto-resolve. Diagnostic
-  on stderr names the offending paths; resolve manually on `topic/<slug>`
-  then re-run `umbod begin-cycle`.
+  on stderr names the offending paths; neither branch is moved.
 - 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): the tracked working tree is dirty (commit or stash
-  changes, then re-run) and the auto-checkout of `topic/<slug>` could not
-  proceed; or an orphan cycle was detected without
-  `--resume`/`--abort-prior`.
+- 7 (`E_REFUSED`): the tracked working tree has uncommitted changes, either
+  when switching to `topic/<slug>` or, with HEAD already on it, when the
+  PI-branch sync would rewrite tracked files (the diagnostic lists the dirty
+  paths; nothing is moved or overwritten); `topic/<slug>` does not exist;
+  `topic/<slug>` is checked out in another worktree (the diagnostic names
+  that worktree's path); an open cycle was detected without
+  `--resume`/`--abort-prior`; or a fresh cycle was refused by the
+  eligibility gate (topic not `active`/`pi-reviewed`, or open hard
+  questions).
 
 **Examples**:
 
@@ -1516,8 +1530,7 @@ transaction: **L3 honesty-contract gate** (refuses on any untraced,
 non-gitignored file in the working tree — see Exit codes below); refuses
 if `cycles/cycle-NNN/WORKLOG.md` — created writable by `begin-cycle` and
 edited in place by the agent through the cycle — was never authored;
-drift check (content-hash of PI files against the snapshot captured at
-`begin-cycle`); seals `WORKLOG.md` (read-only + hash) and writes
+seals `WORKLOG.md` (read-only + hash) and writes
 `cycles/cycle-NNN/{HANDOFF, ARTIFACTS}.md`; updates `STATUS.md` per the
 cadence policy
 (`per-cycle` → `needs-pi-review`, `on-milestones` → stay `active`);
@@ -1532,25 +1545,45 @@ as one inspectable merge commit. As its final step, finish-cycle then
 checks the PI working branch back out — best-effort: a dirty tracked
 working tree, a branch that fails to resolve, or a failed checkout for
 any other reason is not treated as a command failure. Instead finish-cycle
-emits one `umbod: warning:` line naming the branch HEAD was left on and
-still exits 0, because the cycle is already complete by that point (the
+emits one `umbod: warning:` line stating where HEAD is and which branch it
+was expected on, and still exits 0, because the cycle is already complete by that point (the
 close commit, tag, and merge-back have all landed). The LLM does not stage
 the boundary commit by hand — but it MUST commit its own intra-cycle
 work before invoking this command (the L3 gate refuses otherwise).
 The agent must also dispatch the verifier sub-agent (per
 `../../../references/verifier-mandate.md`) before invoking.
 
-**Re-run semantic** (conflict recovery). When the topic-to-PI-working-branch
-merge-back step refuses on a content conflict the helper cannot
-auto-resolve, the close commit + cycle tag remain on
-`topic/<slug>` but the PI working branch is untouched. HEAD is untouched too: it stays on `topic/<slug>` exactly where
-`begin-cycle` left it, since the realignment described above only runs on
-a successful merge-back and this path is not one. After the PI resolves
-the conflict on the PI working branch (typically by a manual merge of
-`topic/<slug>` with hand-picked content), re-running `umbod finish-cycle`
-with the same arguments detects the prior close commit + tag and skips the
-L3 gate, the close commit, the tag — jumping straight to the merge-back
-retry. The cycle tag pointer is never re-stamped.
+**Repeated runs.** `finish-cycle` takes the per-topic cycle lock first,
+then classifies the latest cycle from git facts (tag, committed
+`HANDOFF.md`/`ARTIFACTS.md`, close commit, cycle hash ref) — never from the
+tag alone, since a clone made without tags has no tag for a finished cycle.
+Only an open cycle is written. A cycle that is already finalized is never
+rewritten: `HANDOFF.md`, `ARTIFACTS.md` and `WORKLOG.md` stay byte- and
+mode-identical, `STATUS.md` is not read for rewriting, and the L3 gate is not
+run. A second `finish-cycle` on it performs only what the first run left
+undone, in the first run's order: it creates `cycle/<topic>/NNN` at the
+close commit when the tag is missing (unless `--no-tag`), persists the
+stall-counter value the first run staged but had not yet written, and
+merges the close commit into the PI working branch (a no-op when that
+branch already contains it). The close commit is merged by OID, so the
+`topic/<slug>` branch need not exist. The outcome, state and `tagged` it
+reports are read from `HANDOFF.md`, `STATUS.md` and the tag lookup, not from
+`--outcome` or `--no-tag`; a differing `--outcome` is noted on stderr and not
+applied. When nothing was left to do the output says `already finalized`
+and the JSON `already_finalized` field is `true`. A cycle whose
+`HANDOFF.md`/`ARTIFACTS.md` are committed with no close commit, tag or hash
+ref, or whose verdict rests on a hash ref or a dangling tag without a close
+commit, is refused with exit 7 and left untouched.
+
+The stall counter is persisted only after the cycle is closed (after the
+tag, or after the close commit with `--no-tag`): it is staged in
+`.umbod/counter.pending` before the close commit, so a failed close commit
+that is run again counts the cycle once.
+
+After a merge-back conflict the close commit and cycle tag remain on
+`topic/<slug>`, the PI working branch is untouched, and HEAD stays on
+`topic/<slug>` exactly where `begin-cycle` left it, since the realignment
+described above only runs on a successful merge-back.
 
 **Flags**:
 - `--outcome <…>`: required; one of `open`, `proposed-resolution`,
@@ -1567,32 +1600,35 @@ retry. The cycle tag pointer is never re-stamped.
   ref's directory up to `__roadmap__/<topic>/`. Refs outside
   `__roadmap__/<slug>/` are recorded but not staged (stderr warning).
 - `--escalation-reason <text>`: required when `--outcome escalated`; rejected otherwise.
-- `--no-tag`: skip the `cycle/<topic>/NNN` tag (rare; for crash recovery only).
+- `--no-tag`: skip stamping the `cycle/<topic>/NNN` tag (rare).
 
 **Exit codes**:
-- 0: cycle finalized; tag pushed (unless `--no-tag`); merge-back to
+- 0: cycle finalized; tag created (unless `--no-tag`); merge-back to
   the PI working branch committed (or was a no-op when the PI working
   branch already saw the cycle); HEAD checked back out onto the PI
   working branch, best-effort — a blocked or failed checkout only
-  emits a stderr warning naming where HEAD was left, it does not
-  change this exit code.
+  emits a stderr warning stating where HEAD is and which branch it was
+  expected on, it does not change this exit code.
 - 3 (`E_CONFLICT`): the boundary commit raced another writer, OR the
   cycle-boundary topic-back-to-PI-working-branch merge-back refused on a
   content conflict. In the latter case the close commit + cycle tag remain
   on `topic/<slug>` and the PI working branch is untouched; the diagnostic
-  names the offending paths and instructs the PI to resolve on the PI
-  working branch manually then re-run `umbod finish-cycle` to complete the
-  merge — re-run safety skips the L3 gate / close commit / tag steps when
-  both the close commit AND tag for cycle-NNN are already present.
-- 4 (`E_NOTFOUND`): topic / cycle not found.
+  names the conflicting paths, the close commit OID and the PI working
+  branch tip OID.
+- 4 (`E_NOTFOUND`): topic not found, or no cycle directory exists for it.
 - 7 (`E_REFUSED`): outcome inconsistent with state (e.g.
   `--outcome escalated` without `--escalation-reason`; pre-commit hook
-  refused), OR the L3 honesty-contract gate refused on untraced
+  refused), OR the PI working branch is checked out in another worktree
+  (the diagnostic names that worktree's path; checked before anything is
+  written, on a re-run too, so no `HANDOFF.md`/`ARTIFACTS.md` is created
+  and no ref moves), OR the L3 honesty-contract gate refused on untraced
   working-tree state (diagnostic on stderr names up to 10 offending
   paths; only gitignored paths are exempt), OR `cycles/cycle-NNN/WORKLOG.md`
   is unauthored — still byte-identical to the `begin-cycle` template, or
-  empty/whitespace-only. Author the cycle's narrative in place before
-  re-running.
+  empty/whitespace-only, OR the latest cycle is committed-unsealed (its
+  `HANDOFF.md`/`ARTIFACTS.md` are in HEAD, with no close commit, tag or hash
+  ref) or finalized with no close commit to complete from (the diagnostic
+  states which, and names the absent tag).
 - 2 (argument parser): unknown `--outcome` value or malformed flag set. Rejected
   before any handler runs, so this is not `E_SCHEMA` despite sharing the exit code —
   see §3.
@@ -1617,20 +1653,24 @@ retry. The cycle tag pointer is never re-stamped.
 
 **Synopsis**: `umbod abort-cycle <topic>`
 
-**Behavior**: Crash-recovery escape hatch. Removes
-`cycles/cycle-NNN/` and the snapshot ref
-`refs/umbod/snapshots/<topic>/<NNN>` for the most recent unsealed cycle.
-Refuses if the cycle is already tagged (immutability is preserved). The
-next `begin-cycle` will reuse the same NNN.
+**Behavior**: Removes `cycles/cycle-NNN/` for the most recent cycle when
+it is open (no close commit, no tag). Only the directory is removed; the
+snapshot ref `refs/umbod/snapshots/<topic>/<NNN>` is not touched.
+Refuses when the cycle is finalized or committed-unsealed — judged from
+git facts, not from the tag alone, so a finished cycle in a clone made
+without tags is refused too. The refusal names the cycle, the close
+commit and the tag. The next `begin-cycle` reuses the same NNN.
 
 **Flags**: none.
 
 **Exit codes**:
 - 0: aborted.
 - 4 (`E_NOTFOUND`): topic not found.
-  (No unsealed cycle is not an error: `abort-cycle` reports it and exits 0.)
-- 7 (`E_REFUSED`): the cycle is already tagged
-  (`cycle/<topic>/NNN` exists) — refuse rather than violate immutability.
+  (No cycle directory is not an error: `abort-cycle` reports it and exits 0.)
+- 7 (`E_REFUSED`): the cycle is finalized (its tag exists, or its
+  HANDOFF.md and ARTIFACTS.md are committed with a close commit) or
+  committed-unsealed (committed with no close commit) — refuse rather
+  than violate immutability.
 
 **Examples**:
 

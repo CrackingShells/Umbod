@@ -331,7 +331,7 @@ fn bad_status_blocks_commit_then_restored_status_passes() {
 // on a `topic/<slug>` branch. An *open* `cycles/cycle-NNN/` directory
 // (the working state of a cycle between `begin-cycle` and `finish-cycle`)
 // is structurally untagged until `finish-cycle` stamps `cycle/<slug>/N`,
-// so the old `check_orphan_cycles` invariant — "every on-disk cycle dir
+// so the old validate-time orphan-cycle invariant — "every on-disk cycle dir
 // must have its tag" — fired on every legitimate mid-cycle commit and
 // forced `--no-verify`. The check was relocated to `umbod wake` (one-line
 // advisory) and `umbod begin-cycle` (refuse-on-orphan-without-resume);
@@ -573,6 +573,16 @@ fn staging_modification_to_tagged_cycle_rejects() {
             || combined.contains("cycle-000"),
         "diagnostic should name the offending path; got: {combined}"
     );
+    // Messaging rule: the fact names the sealing tag and prescribes no
+    // git command.
+    assert!(
+        combined.contains("cycle/test-topic/000"),
+        "diagnostic should name the tag that seals the cycle; got: {combined}"
+    );
+    assert!(
+        !combined.contains("git restore"),
+        "diagnostic must not prescribe a remedy; got: {combined}"
+    );
 }
 
 #[test]
@@ -685,6 +695,16 @@ fn staging_intent_modification_on_topic_branch_rejects() {
     assert!(
         combined.contains("PI-write-only"),
         "diagnostic should name the rule; got: {combined}"
+    );
+    // Messaging rule: state the fact (staged on a topic branch), name no
+    // umbod command as a remedy.
+    assert!(
+        combined.contains("topic/test-topic"),
+        "diagnostic should name the topic branch; got: {combined}"
+    );
+    assert!(
+        !combined.contains("umbod ack") && !combined.contains("umbod ask"),
+        "diagnostic must not prescribe a umbod command; got: {combined}"
     );
 }
 
@@ -850,4 +870,85 @@ fn staging_other_topic_intent_from_topic_branch_rejects() {
         combined.contains("other-topic"),
         "diagnostic should mention the cross-topic slug; got: {combined}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// validate_detections: a clone without `refs/umbod/*` must not be blocked
+// by the hook (advisory, not violation), while the two new fault shapes
+// (topic/folder mismatch, leftover conflict markers) are.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn missing_hash_ref_does_not_block_commit() {
+    let (_project_dir, wt, shim) = setup_initialised("test-topic");
+    seal_cycle(&wt, &shim, "test-topic", 0);
+    // A clone fetches tags but not `refs/umbod/*`: drop the hash ref.
+    let repo = Repository::open(&wt).expect("open repo");
+    repo.find_reference("refs/umbod/cycle-hashes/test-topic/000")
+        .expect("seal_cycle stored the hash ref")
+        .delete()
+        .expect("delete hash ref");
+    drop(repo);
+
+    let inbox = wt.join("__threads__").join("test-topic").join("INBOX.md");
+    let mut body = fs::read_to_string(&inbox).unwrap_or_default();
+    body.push_str("\nllm: commit in a clone without refs/umbod\n");
+    fs::write(&inbox, body).unwrap();
+    let add = run_git(&wt, &shim, &["add", "__threads__/test-topic/INBOX.md"]);
+    assert!(add.status.success());
+    let commit = run_git(&wt, &shim, &["commit", "-m", "test: clone without hash refs"]);
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&commit.stdout),
+        String::from_utf8_lossy(&commit.stderr),
+    );
+    assert!(
+        commit.status.success(),
+        "a missing hash ref must not block the commit; got: {combined}"
+    );
+    assert!(
+        !combined.contains("cycle-dir-hash-drift"),
+        "must not be reported as drift; got: {combined}"
+    );
+}
+
+#[test]
+fn conflict_markers_and_topic_mismatch_block_commit() {
+    let (_project_dir, wt, shim) = setup_initialised("test-topic");
+    let topic_dir = wt.join("__threads__").join("test-topic");
+
+    let inbox = topic_dir.join("INBOX.md");
+    let mut body = fs::read_to_string(&inbox).unwrap_or_default();
+    body.push_str("<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> main\n");
+    fs::write(&inbox, body).unwrap();
+    let add = run_git(&wt, &shim, &["add", "__threads__/test-topic/INBOX.md"]);
+    assert!(add.status.success());
+    let commit = run_git(&wt, &shim, &["commit", "-m", "should fail: markers"]);
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&commit.stdout),
+        String::from_utf8_lossy(&commit.stderr),
+    );
+    assert!(!commit.status.success(), "markers must block: {combined}");
+    assert!(combined.contains("conflict-markers"), "{combined}");
+
+    // Drop the marker edit from the index and the worktree, then
+    // introduce the mismatch.
+    let reset_inbox = run_git(&wt, &shim, &["checkout", "HEAD", "--", "__threads__/test-topic/INBOX.md"]);
+    assert!(reset_inbox.status.success());
+    let status = topic_dir.join("STATUS.md");
+    let original = fs::read_to_string(&status).unwrap();
+    let mismatched = original.replace("topic: test-topic", "topic: other-topic");
+    assert_ne!(original, mismatched, "replacement must change content");
+    fs::write(&status, mismatched).unwrap();
+    let add = run_git(&wt, &shim, &["add", "__threads__/test-topic/STATUS.md"]);
+    assert!(add.status.success());
+    let commit = run_git(&wt, &shim, &["commit", "-m", "should fail: topic"]);
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&commit.stdout),
+        String::from_utf8_lossy(&commit.stderr),
+    );
+    assert!(!commit.status.success(), "mismatch must block: {combined}");
+    assert!(combined.contains("status-topic-mismatch"), "{combined}");
 }

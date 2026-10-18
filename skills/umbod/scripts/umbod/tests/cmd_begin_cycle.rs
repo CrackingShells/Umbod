@@ -150,10 +150,19 @@ fn cmd_begin_cycle_refuses_on_orphan_without_flags() {
 
     let err = run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     let msg = err.to_string();
+    // STRENGTHENED (v0.11.0 messaging rule): the refusal states the open
+    // cycle's git facts and names no flag or command as a remedy.
     assert!(
-        msg.contains("orphan") && msg.contains("--resume") && msg.contains("--abort-prior"),
-        "expected orphan diagnostic with both flag options, got: {msg}"
+        msg.contains("cycle-000 is open")
+            && msg.contains("no close commit")
+            && msg.contains("no tag cycle/alpha/000"),
+        "expected a fact-only open-cycle diagnostic, got: {msg}"
     );
+    assert!(
+        !msg.contains("--resume") && !msg.contains("--abort-prior") && !msg.contains("orphan"),
+        "refusal must not prescribe a flag; got: {msg}"
+    );
+    common::expect_refused(&err);
 }
 
 #[test]
@@ -232,12 +241,13 @@ fn cmd_begin_cycle_topic_not_found_errors() {
     assert!(err.to_string().contains("ghost"));
 }
 
-// --- paused / closed safety net (begin-cycle should not refuse here per
-// design — the FSM guard lives upstream of LLM cycle commands. We assert the
-// command does not block paused topics so future state-aware refusal can be
-// added with a clearly-failing test.)
+// --- paused: the fresh-cycle gate refuses ----------------------------------
+// `begin-cycle` starts a cycle only from `active` / `pi-reviewed` (the same
+// eligibility `umbod next` applies). The per-state matrix lives in
+// `tests/begin_gates.rs`; this keeps the original paused fixture as the
+// inverted pin.
 #[test]
-fn cmd_begin_cycle_proceeds_on_paused_topic() {
+fn cmd_begin_cycle_refuses_paused_topic() {
     let dir = tempdir().unwrap();
     let repo = common::init_repo_with_main_commit(dir.path());
     scaffold_topic_in_main(dir.path(), "alpha");
@@ -245,14 +255,22 @@ fn cmd_begin_cycle_proceeds_on_paused_topic() {
     let path = dir.path().join("__threads__").join("alpha").join("STATUS.md");
     let content = fs::read_to_string(&path).unwrap();
     let modified = content.replace("state: active", "state: paused");
-    fs::write(&path, modified).unwrap();
+    fs::write(&path, &modified).unwrap();
     checkout_topic_branch(&repo, "alpha");
 
-    // The leaf spec doesn't require begin-cycle to refuse paused; the
-    // guard happens upstream at wake-time. begin-cycle proceeds.
-    run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
-        .expect("begin-cycle must not gate on paused state");
-    let _ = TopicState::Paused;
+    let err = run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
+        .expect_err("begin-cycle must refuse a paused topic");
+    common::expect_refused(&err);
+    assert!(err.to_string().contains("paused"), "got: {err}");
+
+    let topic = enumerate_topics(dir.path())
+        .unwrap()
+        .into_iter()
+        .find(|t| t.slug == "alpha")
+        .unwrap();
+    assert_eq!(topic.status.state, TopicState::Paused);
+    assert_eq!(latest_cycle(&topic).unwrap(), None, "no cycle may be created");
+    assert_eq!(fs::read_to_string(&path).unwrap(), modified, "STATUS.md must be unchanged");
 }
 
 #[test]
@@ -1183,8 +1201,8 @@ fn begin_cycle_resume_preserves_edited_worklog_and_mode() {
     let err = run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &ColorConfig::disabled())
         .unwrap_err();
     assert!(
-        err.to_string().contains("orphan"),
-        "expected the untagged cycle-000 to be detected as an orphan, got: {err}"
+        err.to_string().contains("cycle-000 is open"),
+        "expected the untagged, uncommitted cycle-000 to be reported as open, got: {err}"
     );
 
     // `--resume` takes ownership of the orphan without touching WORKLOG.md.

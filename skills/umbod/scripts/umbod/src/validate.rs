@@ -1,24 +1,23 @@
-//! Schema-level validation and narrow `--fix` repair surface.
+//! Schema-level validation: the read-only detector behind `umbod validate`.
 //!
 //! Powers `umbod validate` and the pre-commit hook installed by `umbod
-//! init`. This module is the convergence point for the six pure
-//! content/filesystem invariants the design plan (R01) requires —
-//! every check answers "is the project well-formed?" without consulting
-//! the current branch or cwd:
+//! init`. Every check answers "is the project well-formed?" and only
+//! reports:
 //!
 //! - STATUS.md frontmatter schema correctness — delegated to
 //!   [`crate::state::parse_status`].
 //! - QUESTIONS.md format parseability — delegated to
-//!   [`crate::questions::parse_questions`].
-//! - No orphan cycle directory (a `cycle-NNN/` on disk whose
-//!   `cycle/<slug>/<NNN>` lightweight tag is missing) — delegated to
-//!   [`crate::cycles::detect_orphan_cycle`].
+//!   [`crate::questions::parse_questions`] — and agreement between a
+//!   question's struck header and its `*dismissed:*` tombstone.
 //! - Cycle-dir immutability — delegated to
 //!   [`crate::cycles::check_cycle_immutability`] for every finalized
 //!   cycle.
-//! - Required PI files present (INTENT.md, INBOX.md, QUESTIONS.md). The
-//!   loud one is INTENT.md — the protocol forbids auto-creating a brief
-//!   on the PI's behalf.
+//! - STATUS.md `topic` equal to its `__threads__/<slug>/` folder name.
+//! - Required PI files present (INTENT.md, INBOX.md, QUESTIONS.md).
+//! - No leftover merge-conflict marker trio in STATUS.md (body), INTENT.md,
+//!   INBOX.md or QUESTIONS.md.
+//! - Staged paths under a tagged cycle directory, and staged INTENT.md
+//!   edits on a `topic/*` branch (index-level checks for the hook).
 //!
 //! Branch alignment used to be a seventh invariant here, but it is the
 //! only role-sensitive check ("are you running from the right cwd?")
@@ -27,30 +26,23 @@
 //! as a precondition — the moment the agent declares intent to write
 //! cycle artifacts.
 //!
-//! The orphan-cycle check ([`check_orphan_cycles`]) was relocated the
-//! same way: it remains a useful predicate (consumed by
-//! [`crate::commands::llm::begin_cycle::run_begin_cycle`] for the
+//! The orphan-cycle predicate ([`crate::cycles::detect_orphan_cycle`])
+//! is not a validate check: it is consumed by
+//! [`crate::commands::llm::begin_cycle::run_begin_cycle`] on its
 //! refuse-on-orphan path and by [`crate::commands::pi::status`] as a
-//! one-line advisory), but the *pre-commit hook* no longer fires it.
-//! The hook used to reject every mid-cycle commit on `topic/<slug>`
-//! because an in-progress `cycle-NNN/` directory is structurally
-//! untagged until `finish-cycle` stamps it — the hook treated the
-//! legitimate working state as a violation, forcing `--no-verify`.
-//! Detection still happens (via `umbod status`); recovery still
-//! happens (via `begin-cycle --resume` / `abort-cycle`); only the
-//! hook-level block was removed.
+//! one-line advisory. The *pre-commit hook* never fires it, because an
+//! in-progress `cycle-NNN/` directory is structurally untagged until
+//! `finish-cycle` stamps it — treating that legitimate working state as
+//! a violation would force `--no-verify` on every mid-cycle commit.
 //!
-//! The `--fix` design contract is **intentionally narrow** (R01 §"--fix
-//! is intentionally narrow"): only schema-level repairs that re-emit
-//! safe defaults or recreate empty files are auto-applied. Semantic
-//! content (a corrupt `state` enum value, an ambiguous question) is
-//! reported, never guessed.
+//! Every check here only detects. Nothing in this module writes a
+//! project file; a violation is reported as a fact about a file and
+//! left for the PI to resolve.
 //!
-//! Step 1 lives below. Step 2 adds the [`validate_topic`] /
-//! [`validate_project`] aggregator; Step 3 adds the constrained `--fix`.
-//! Human/LLM rendering is handled by the view types in
-//! `commands::pi::validate` and `commands::pi::repair` via the shared
-//! `Document`→renderer pipeline.
+//! Step 1 holds the per-invariant primitives; Step 2 adds the
+//! [`validate_topic`] / [`validate_project`] aggregator. Human/LLM
+//! rendering is handled by the view types in `commands::pi::validate`
+//! via the shared `Document`->renderer pipeline.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -76,12 +68,10 @@ use crate::topics::{enumerate_topics, Topic, TopicsError};
 ///
 /// Each variant maps one-to-one to an invariant in R01 §"Validation".
 /// Adding a variant is a protocol-visible change because the pre-commit
-/// hook treats every code as a hard fail until it is explicitly
-/// classified as auto-fixable in [`fix_violations`] (Step 3).
+/// hook treats every code as a hard fail.
 // EXHAUSTIVE: the validation taxonomy is closed by design. Any new
-// invariant requires a new code, a new check function, and a decision
-// in `fix_violations` about whether the code is auto-repairable —
-// callers must therefore match exhaustively.
+// invariant requires a new code and a new check function — callers
+// must therefore match exhaustively.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ViolationCode {
     /// STATUS.md frontmatter failed schema validation (missing field,
@@ -90,20 +80,14 @@ pub enum ViolationCode {
     /// QUESTIONS.md violates the standardized format (missing
     /// `*answer:*` block, duplicate Q-ID, malformed Q-NNN header, …).
     QuestionsMalformed,
-    /// `cycles/cycle-NNN/` exists on disk but the matching
-    /// `cycle/<slug>/<NNN>` tag is missing — `finish-cycle` was
-    /// interrupted between writing artifacts and stamping the tag.
-    OrphanCycleDir,
     /// A finalized cycle directory's contents drifted from the digest
     /// stored at `refs/umbod/cycle-hashes/<slug>/<NNN>`.
     CycleDirHashDrift,
     /// A required PI-owned file (INBOX.md or QUESTIONS.md) is missing.
-    /// INTENT.md is intentionally split out as [`Self::IntentMissing`]
-    /// so the auto-fixer can recreate the safe-to-recreate files
-    /// without ever ghost-writing a missing brief.
+    /// INTENT.md is split out as [`Self::IntentMissing`] because the
+    /// brief is authored by the PI, never synthesised.
     MissingPiFile,
-    /// INTENT.md is absent or empty. Never auto-fixed: the PI authors
-    /// the brief, the LLM never invents one.
+    /// INTENT.md is absent or empty.
     IntentMissing,
     /// A path under a *tagged* cycle directory
     /// (`__threads__/<slug>/cycles/cycle-NNN/`) is present in the git
@@ -116,17 +100,22 @@ pub enum ViolationCode {
     TaggedCycleStaged,
     /// `__threads__/<slug>/INTENT.md` is staged on a `topic/*` branch.
     /// INTENT is PI-write-only per the role asymmetry (`folder-spec.md`
-    /// §2): the LLM mutates intent only via `umbod ack` on `main` or by
-    /// escalating through `umbod ask`. Direct edits from a worker
-    /// branch would silently overwrite the brief and corrupt the
-    /// resolution-shaped signal trail.
+    /// §2). A direct edit from a worker branch would silently overwrite
+    /// the brief and corrupt the resolution-shaped signal trail.
     IntentWriteOnTopic,
     /// A question's `~~…~~` header strike and its `*dismissed:*`
     /// tombstone disagree: either the header is struck with no
     /// tombstone underneath, or a tombstone is present with no struck
-    /// header. Detection-only — see [`check_question_strike_drift`];
-    /// `fix_violations` never rewrites QUESTIONS.md semantic content.
+    /// header. See [`check_question_strike_drift`].
     QuestionStrikeDrift,
+    /// STATUS.md frontmatter `topic` differs from the name of the
+    /// `__threads__/<slug>/` folder that holds it. See
+    /// [`check_status_topic_matches_folder`].
+    StatusTopicMismatch,
+    /// A `<<<<<<< ` / `=======` / `>>>>>>> ` merge-conflict marker trio
+    /// is left in STATUS.md (body), INTENT.md, INBOX.md or QUESTIONS.md.
+    /// See [`check_conflict_markers`].
+    ConflictMarkers,
 }
 
 impl ViolationCode {
@@ -136,13 +125,14 @@ impl ViolationCode {
         match self {
             Self::StatusFrontmatterSchema => "status-frontmatter-schema",
             Self::QuestionsMalformed => "questions-malformed",
-            Self::OrphanCycleDir => "orphan-cycle-dir",
             Self::CycleDirHashDrift => "cycle-dir-hash-drift",
             Self::MissingPiFile => "missing-pi-file",
             Self::IntentMissing => "intent-missing",
             Self::TaggedCycleStaged => "tagged-cycle-staged",
             Self::IntentWriteOnTopic => "intent-write-on-topic",
             Self::QuestionStrikeDrift => "question-strike-drift",
+            Self::StatusTopicMismatch => "status-topic-mismatch",
+            Self::ConflictMarkers => "conflict-markers",
         }
     }
 }
@@ -214,6 +204,205 @@ pub fn check_status_schema(topic: &Topic) -> Result<(), Vec<Violation>> {
             err.to_string(),
         )]),
     }
+}
+
+/// Verify STATUS.md's `topic` equals the folder name (`topic.slug`).
+///
+/// [`state::StatusFrontmatter`] validation is context-free (it cannot
+/// know which folder the file sits in), so the comparison lives here.
+/// STATUS.md is re-parsed from `topic.status_path` rather than read off
+/// `topic.status`, so the check sees the file as it is now on both the
+/// strict and the lenient aggregator path. A STATUS.md that fails to
+/// parse is not re-diagnosed: [`check_status_schema`] reports it.
+///
+/// # Errors
+///
+/// Returns a single [`ViolationCode::StatusTopicMismatch`] violation
+/// when the parsed `topic` differs from `topic.slug`.
+pub fn check_status_topic_matches_folder(topic: &Topic) -> Result<(), Vec<Violation>> {
+    let Ok((status, _body)) = state::parse_status(&topic.status_path) else {
+        return Ok(());
+    };
+    if status.topic == topic.slug {
+        return Ok(());
+    }
+    Err(vec![Violation::whole_file(
+        topic.status_path.clone(),
+        ViolationCode::StatusTopicMismatch,
+        format!(
+            "STATUS.md `topic` is `{declared}` but its folder is `{slug}`",
+            declared = status.topic,
+            slug = topic.slug,
+        ),
+    )])
+}
+
+/// An opening or closing code-fence run on one line: its character
+/// (`` ` `` or `~`), its length, and the text after the run.
+struct FenceRun<'a> {
+    ch: char,
+    len: usize,
+    rest: &'a str,
+}
+
+/// Parse `line` as a fence run: up to three leading spaces, then three
+/// or more identical backticks or tildes.
+fn fence_run(line: &str) -> Option<FenceRun<'_>> {
+    let trimmed = line.trim_start_matches(' ');
+    if line.len() - trimmed.len() > 3 {
+        return None;
+    }
+    let ch = trimmed.chars().next()?;
+    if ch != '`' && ch != '~' {
+        return None;
+    }
+    // BORROW: both fence characters are ASCII, so the run's char count
+    // is also its byte length and slices the line at a char boundary.
+    let len = trimmed.chars().take_while(|c| *c == ch).count();
+    if len < 3 {
+        return None;
+    }
+    Some(FenceRun {
+        ch,
+        len,
+        rest: &trimmed[len..],
+    })
+}
+
+/// Line numbers (1-based, relative to `text`) of every complete
+/// conflict-marker trio in `text`: a line starting `<<<<<<< `, then a
+/// line that is exactly `=======`, then a line starting `>>>>>>> `, in
+/// that order. Lines inside fenced code blocks are skipped (a fence
+/// closes on a run of the same character at least as long as the
+/// opener, and an unclosed fence runs to the end of the text). A lone
+/// `=======` is a setext heading underline and never matches on its
+/// own.
+fn conflict_trios(text: &str) -> Vec<(usize, usize, usize)> {
+    let mut trios = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    let mut open: Option<usize> = None;
+    let mut mid: Option<usize> = None;
+    for (idx, line) in text.lines().enumerate() {
+        let line_no = idx + 1;
+        if let Some((ch, len)) = fence {
+            if let Some(run) = fence_run(line) {
+                if run.ch == ch && run.len >= len && run.rest.trim().is_empty() {
+                    fence = None;
+                }
+            }
+            continue;
+        }
+        if let Some(run) = fence_run(line) {
+            // A backtick fence's info string may not contain a backtick
+            // (that is inline code, not a fence).
+            if run.ch == '~' || !run.rest.contains('`') {
+                fence = Some((run.ch, run.len));
+                continue;
+            }
+        }
+        if line.starts_with("<<<<<<< ") {
+            open = Some(line_no);
+            mid = None;
+        } else if line == "=======" {
+            if open.is_some() && mid.is_none() {
+                mid = Some(line_no);
+            }
+        } else if line.starts_with(">>>>>>> ") {
+            if let (Some(o), Some(m)) = (open, mid) {
+                trios.push((o, m, line_no));
+                open = None;
+                mid = None;
+            }
+        }
+    }
+    trios
+}
+
+/// Detect leftover merge-conflict markers in STATUS.md (body only),
+/// INTENT.md, INBOX.md and QUESTIONS.md of `topic`.
+///
+/// One violation per file that holds at least one complete marker trio
+/// (see [`conflict_trios`] for the matching rules); its `line` is the
+/// first opener's line in the file. STATUS.md is scanned below the
+/// closing frontmatter fence only: a marker inside the YAML makes the
+/// frontmatter unparseable, which [`check_status_schema`] reports under
+/// its own code. A file that is missing or not valid UTF-8 is skipped
+/// here — [`check_pi_files_present`], [`check_intent_present`] and the
+/// parsers report that.
+///
+/// # Errors
+///
+/// Returns one [`ViolationCode::ConflictMarkers`] violation per
+/// affected file.
+pub fn check_conflict_markers(topic: &Topic) -> Result<(), Vec<Violation>> {
+    let mut out: Vec<Violation> = Vec::new();
+
+    // STATUS.md: scan the body, remembering how many file lines the
+    // frontmatter occupies so reported lines are file-relative.
+    let status_scan = match (
+        state::parse_status(&topic.status_path),
+        fs::read_to_string(&topic.status_path),
+    ) {
+        (Ok((_fm, body)), Ok(raw)) => {
+            let body_start = raw.len().saturating_sub(body.len());
+            let lines_before = raw
+                .get(..body_start)
+                .map_or(0, |head| head.matches('\n').count());
+            Some((body, lines_before))
+        }
+        _ => None,
+    };
+    if let Some((body, lines_before)) = status_scan {
+        push_conflict_violation(&mut out, &topic.status_path, &body, lines_before);
+    }
+
+    for path in [&topic.intent_path, &topic.inbox_path, &topic.questions_path] {
+        if let Ok(raw) = fs::read_to_string(path) {
+            push_conflict_violation(&mut out, path, &raw, 0);
+        }
+    }
+
+    if out.is_empty() {
+        Ok(())
+    } else {
+        Err(out)
+    }
+}
+
+/// Scan `text` and, when it holds a conflict-marker trio, push one
+/// violation for `path`. `line_offset` is the number of file lines that
+/// precede `text` (non-zero only for STATUS.md's body).
+fn push_conflict_violation(
+    out: &mut Vec<Violation>,
+    path: &Path,
+    text: &str,
+    line_offset: usize,
+) {
+    let trios = conflict_trios(text);
+    let Some(&(open, mid, close)) = trios.first() else {
+        return;
+    };
+    let file_line = |n: usize| -> u32 {
+        // CAST: a line number past u32::MAX cannot occur in a file that
+        // fits in memory on any supported target; saturate defensively.
+        u32::try_from(n + line_offset).unwrap_or(u32::MAX)
+    };
+    let regions = if trios.len() > 1 {
+        format!("{} conflict regions; first: ", trios.len())
+    } else {
+        String::new()
+    };
+    out.push(Violation {
+        file: path.to_path_buf(),
+        line: Some(file_line(open)),
+        code: ViolationCode::ConflictMarkers,
+        message: format!(
+            "{regions}`<<<<<<<` at line {o}, `=======` at line {m}, `>>>>>>>` at line {c}",
+            o = file_line(open),
+            m = file_line(mid),
+            c = file_line(close),
+        ),
+    });
 }
 
 /// Validate QUESTIONS.md format for `topic`.
@@ -292,11 +481,8 @@ fn raw_question_headers(raw: &str) -> Vec<(String, bool)> {
 ///   (the strike is stripped away on read whenever it matches a
 ///   tombstone), so [`raw_question_headers`] re-scans the file text.
 ///
-/// Detection-only: [`fix_violations`] never rewrites QUESTIONS.md
-/// semantic content (the standing "QUESTIONS content is never
-/// auto-rewritten" policy — see [`fix_violations`]'s doc comment), so
-/// this check has no corresponding auto-fix arm; `--fix` always routes
-/// this code to `fixes_skipped`.
+/// Detection-only: no umbod command rewrites QUESTIONS.md semantic
+/// content on its own.
 ///
 /// A `QUESTIONS.md` that fails strict parsing is not re-diagnosed here
 /// — [`check_questions_format`] already reports that failure, and both
@@ -355,96 +541,110 @@ pub fn check_question_strike_drift(topic: &Topic) -> Result<(), Vec<Violation>> 
     }
 }
 
-/// Detect an orphan cycle directory for `topic` against `repo`.
-///
-/// Wraps [`cycles::detect_orphan_cycle`] and surfaces the orphan as a
-/// [`ViolationCode::OrphanCycleDir`] violation pointing at
-/// `cycles/cycle-NNN/`.
-///
-/// # Errors
-///
-/// Returns a single [`Violation`] vec when the latest on-disk cycle
-/// lacks its `cycle/<slug>/<N>` tag, **or** when the underlying
-/// detector raises a [`cycles::CyclesError`] (which itself indicates
-/// the integrity check could not run — surfaced as the same violation
-/// so the report stays actionable).
-pub fn check_orphan_cycles(topic: &Topic, repo: &Repository) -> Result<(), Vec<Violation>> {
-    match cycles::detect_orphan_cycle(topic, repo) {
-        Ok(None) => Ok(()),
-        Ok(Some(n)) => {
-            let cycle_dir = cycles::cycle_dir_path(topic, n);
-            Err(vec![Violation::whole_file(
-                cycle_dir,
-                ViolationCode::OrphanCycleDir,
-                format!(
-                    "cycle-{n:03} on disk has no `cycle/{slug}/{n:03}` tag — \
-                     `umbod finish-cycle` was interrupted; run `umbod abort-cycle` to recover",
-                    slug = topic.slug,
-                ),
-            )])
-        }
-        Err(err) => Err(vec![Violation::whole_file(
-            topic.cycles_dir.clone(),
-            ViolationCode::OrphanCycleDir,
-            format!("orphan-cycle detector failed: {err}"),
-        )]),
+/// Outcome of [`scan_cycle_immutability`]: the violations and the
+/// advisories one pass over a topic's tagged cycles produced.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ImmutabilityScan {
+    /// Cycles whose on-disk digest differs from the stored one, or whose
+    /// check could not run.
+    pub violations: Vec<Violation>,
+    /// Facts that are not violations (see [`ValidationReport::advisories`]).
+    pub advisories: Vec<String>,
+}
+
+/// Map a failed per-cycle immutability probe to its violation.
+fn immutability_violation(topic: &Topic, n: u32, err: CyclesError) -> Violation {
+    match err {
+        CyclesError::ImmutabilityDrift { path, message } => Violation::whole_file(
+            PathBuf::from(path),
+            ViolationCode::CycleDirHashDrift,
+            message,
+        ),
+        other => Violation::whole_file(
+            cycles::cycle_dir_path(topic, n),
+            ViolationCode::CycleDirHashDrift,
+            format!("immutability check failed: {other}"),
+        ),
     }
+}
+
+/// Verify cycle-dir immutability for every finalized cycle of `topic`,
+/// returning violations and advisories separately.
+///
+/// Iterates `cycle/<slug>/*` tags via [`crate::git_ops::list_cycle_tags`].
+/// For each tagged cycle:
+/// - the stored hash ref `refs/umbod/cycle-hashes/<slug>/<NNN>` is
+///   absent: an advisory, never a violation. A normal clone fetches tags
+///   but not `refs/umbod/*`, and the installed pre-commit hook is
+///   `exec umbod validate`, so a violation here would block every commit
+///   in every such clone. Nothing is compared for that cycle;
+/// - the ref is present and the recomputed digest differs (or the ref is
+///   malformed, or the cycle files cannot be read): a
+///   [`ViolationCode::CycleDirHashDrift`] violation.
+///
+/// On-disk cycles that are *not* tagged are intentionally skipped here:
+/// an in-progress `cycle-NNN/` is structurally untagged until
+/// `finish-cycle` stamps it.
+///
+/// A failure to list cycle tags itself surfaces as a single violation
+/// pointing at `topic.cycles_dir` so the report stays actionable.
+#[must_use]
+pub fn scan_cycle_immutability(topic: &Topic, repo: &Repository) -> ImmutabilityScan {
+    let mut scan = ImmutabilityScan::default();
+    let tags = match crate::git_ops::list_cycle_tags(repo, &topic.slug) {
+        Ok(t) => t,
+        Err(err) => {
+            scan.violations.push(Violation::whole_file(
+                topic.cycles_dir.clone(),
+                ViolationCode::CycleDirHashDrift,
+                format!("could not enumerate cycle tags: {err}"),
+            ));
+            return scan;
+        }
+    };
+    for (n, _oid) in tags {
+        match cycles::load_cycle_hash(repo, &topic.slug, n) {
+            Ok(None) => {
+                scan.advisories.push(format!(
+                    "cycle/{slug}/{n:03} is tagged but `{ref_name}` does not exist in this \
+                     repository; immutability is not checked for it",
+                    slug = topic.slug,
+                    ref_name = cycles::cycle_hash_ref_name(&topic.slug, n),
+                ));
+                continue;
+            }
+            Ok(Some(_)) => {}
+            Err(err) => {
+                scan.violations.push(immutability_violation(topic, n, err));
+                continue;
+            }
+        }
+        if let Err(err) = cycles::check_cycle_immutability(topic, repo, n) {
+            scan.violations.push(immutability_violation(topic, n, err));
+        }
+    }
+    scan
 }
 
 /// Verify cycle-dir immutability for every finalized cycle of `topic`.
 ///
-/// Iterates `cycle/<slug>/*` tags via [`crate::git_ops::list_cycle_tags`]
-/// and calls [`cycles::check_cycle_immutability`] for each tagged
-/// cycle. A finalized cycle whose stored hash is missing or whose
-/// recomputed digest differs surfaces as
-/// [`ViolationCode::CycleDirHashDrift`].
-///
-/// On-disk cycles that are *not* tagged (orphans) are intentionally
-/// skipped here — that case is covered by [`check_orphan_cycles`].
+/// The violations half of [`scan_cycle_immutability`]; the advisories
+/// (a tagged cycle with no stored hash ref) reach the report through
+/// [`validate_topic`].
 ///
 /// # Errors
 ///
-/// Aggregates one violation per drifted cycle. A failure to list cycle
-/// tags itself surfaces as a single violation pointing at
-/// `topic.cycles_dir` so the report stays actionable.
+/// Aggregates one violation per drifted cycle (see
+/// [`scan_cycle_immutability`]).
 pub fn check_cycle_immutability(
     topic: &Topic,
     repo: &Repository,
 ) -> Result<(), Vec<Violation>> {
-    let tags = match crate::git_ops::list_cycle_tags(repo, &topic.slug) {
-        Ok(t) => t,
-        Err(err) => {
-            return Err(vec![Violation::whole_file(
-                topic.cycles_dir.clone(),
-                ViolationCode::CycleDirHashDrift,
-                format!("could not enumerate cycle tags: {err}"),
-            )]);
-        }
-    };
-    let mut out: Vec<Violation> = Vec::new();
-    for (n, _oid) in tags {
-        match cycles::check_cycle_immutability(topic, repo, n) {
-            Ok(()) => {}
-            Err(CyclesError::ImmutabilityDrift { path, message }) => {
-                out.push(Violation::whole_file(
-                    PathBuf::from(path),
-                    ViolationCode::CycleDirHashDrift,
-                    message,
-                ));
-            }
-            Err(err) => {
-                out.push(Violation::whole_file(
-                    cycles::cycle_dir_path(topic, n),
-                    ViolationCode::CycleDirHashDrift,
-                    format!("immutability check failed: {err}"),
-                ));
-            }
-        }
-    }
-    if out.is_empty() {
+    let scan = scan_cycle_immutability(topic, repo);
+    if scan.violations.is_empty() {
         Ok(())
     } else {
-        Err(out)
+        Err(scan.violations)
     }
 }
 
@@ -497,8 +697,7 @@ fn staged_paths_changed_from_head(repo: &Repository) -> Vec<String> {
 /// index *delta against HEAD* (paths that this commit would actually
 /// record) looking for entries beginning with any such prefix. Each
 /// match surfaces as a [`ViolationCode::TaggedCycleStaged`] violation
-/// naming the offending workdir path so the contributor can
-/// `git restore --staged <path>` and proceed.
+/// naming the offending workdir path and the tag that seals its cycle.
 ///
 /// The check is additive with respect to
 /// [`check_cycle_immutability`] — that one runs the post-hoc digest
@@ -542,12 +741,15 @@ pub fn check_staged_paths_against_tagged_cycles(
     // Derive the canonical workdir-relative prefixes. The delta uses
     // forward-slash paths regardless of host OS, so the prefix uses
     // forward slashes literally.
-    let prefixes: Vec<String> = tags
+    let prefixes: Vec<(u32, String)> = tags
         .iter()
         .map(|(n, _oid)| {
-            format!(
-                "__threads__/{slug}/cycles/cycle-{n:03}/",
-                slug = topic.slug,
+            (
+                *n,
+                format!(
+                    "__threads__/{slug}/cycles/cycle-{n:03}/",
+                    slug = topic.slug,
+                ),
             )
         })
         .collect();
@@ -556,9 +758,13 @@ pub fn check_staged_paths_against_tagged_cycles(
     let workdir = repo.workdir();
     let mut out: Vec<Violation> = Vec::new();
     for path_str in &staged_paths {
-        if !prefixes.iter().any(|p| path_str.starts_with(p.as_str())) {
+        let Some(sealed_n) = prefixes
+            .iter()
+            .find(|(_, p)| path_str.starts_with(p.as_str()))
+            .map(|(n, _)| *n)
+        else {
             continue;
-        }
+        };
         let file_path = workdir
             .map(|w| w.join(path_str))
             .unwrap_or_else(|| PathBuf::from(path_str));
@@ -566,9 +772,10 @@ pub fn check_staged_paths_against_tagged_cycles(
             file_path,
             ViolationCode::TaggedCycleStaged,
             format!(
-                "`{path_str}` is staged under a tagged (immutable) cycle dir; \
-                 unstage with `git restore --staged {path_str}` — finalized \
-                 cycles are append-only per protocol"
+                "`{path_str}` is staged under cycle-{sealed_n:03}, which is sealed \
+                 by tag `cycle/{slug}/{sealed_n:03}`; finalized cycles are \
+                 immutable per protocol",
+                slug = topic.slug,
             ),
         ));
     }
@@ -646,9 +853,8 @@ pub fn check_intent_write_protection(
             topic.intent_path.clone(),
             ViolationCode::IntentWriteOnTopic,
             format!(
-                "`{path_str}` staged from `topic/{head_slug}`: INTENT.md is \
-                 PI-write-only; mutate via umbod ack on main, or escalate \
-                 via umbod ask"
+                "`{path_str}` is staged on `topic/{head_slug}`; INTENT.md is \
+                 PI-write-only"
             ),
         ));
     }
@@ -661,9 +867,8 @@ pub fn check_intent_write_protection(
 
 /// Verify INTENT.md is present and non-empty.
 ///
-/// INTENT.md is the PI-authored brief. The protocol explicitly forbids
-/// the auto-fixer from inventing one — a missing INTENT signals the
-/// project was not initialised properly and the PI must intervene.
+/// INTENT.md is the PI-authored brief; a missing or empty INTENT.md is
+/// reported as a fact about the file, never filled in.
 ///
 /// # Errors
 ///
@@ -694,10 +899,9 @@ pub fn check_intent_present(topic: &Topic) -> Result<(), Vec<Violation>> {
 
 /// Verify INBOX.md and QUESTIONS.md exist (empty is fine).
 ///
-/// These files are auto-fixable: a missing INBOX.md or QUESTIONS.md
-/// surfaces as [`ViolationCode::MissingPiFile`] which the Step 3
-/// fixer recreates with the canonical header. INTENT.md is excluded
-/// here (see [`check_intent_present`]).
+/// A missing INBOX.md or QUESTIONS.md surfaces as
+/// [`ViolationCode::MissingPiFile`]. INTENT.md is excluded here (see
+/// [`check_intent_present`]).
 ///
 /// # Errors
 ///
@@ -714,7 +918,7 @@ pub fn check_pi_files_present(topic: &Topic) -> Result<(), Vec<Violation>> {
             out.push(Violation::whole_file(
                 path.clone(),
                 ViolationCode::MissingPiFile,
-                format!("{label} is missing; will be recreated by `umbod validate --fix`"),
+                format!("{label} is missing"),
             ));
         }
     }
@@ -745,12 +949,20 @@ pub struct ValidationReport {
     /// Every violation the per-check primitives surfaced for this
     /// topic, in the order the checks ran.
     pub violations: Vec<Violation>,
-    /// Number of primitive checks executed (always 7 in the current
-    /// hook-side taxonomy: status, questions, intent, pi-files,
-    /// cycle-immutability, tagged-cycle-staged, intent-write-on-topic).
-    /// The orphan-cycle predicate was relocated to `status` /
-    /// `begin-cycle`; it does not contribute to the count here.
+    /// Number of primitive checks executed (always 10 in the current
+    /// hook-side taxonomy: status schema, status topic/folder match,
+    /// questions format, question strike drift, intent present, pi-files
+    /// present, conflict markers, cycle-immutability, tagged-cycle-staged,
+    /// intent-write-on-topic). The orphan-cycle predicate was relocated
+    /// to `status` / `begin-cycle`; it does not contribute to the count
+    /// here.
     pub checks_run: u32,
+    /// Facts about this topic that are not violations and never change
+    /// the exit code: today, a tagged cycle with no
+    /// `refs/umbod/cycle-hashes/<slug>/<NNN>` ref in this repository
+    /// (a clone fetches tags, not `refs/umbod/*`). Each entry states the
+    /// fact only.
+    pub advisories: Vec<String>,
 }
 
 impl ValidationReport {
@@ -791,30 +1003,36 @@ pub type ValidateResult<T> = std::result::Result<T, ValidateError>;
 /// Order of checks (also the order entries appear in the returned
 /// report's `violations` vec when more than one fails):
 /// 1. [`check_status_schema`]
-/// 2. [`check_questions_format`]
-/// 3. [`check_question_strike_drift`]
-/// 4. [`check_intent_present`]
-/// 5. [`check_pi_files_present`]
-/// 6. [`check_cycle_immutability`]
-/// 7. [`check_staged_paths_against_tagged_cycles`]
-/// 8. [`check_intent_write_protection`]
+/// 2. [`check_status_topic_matches_folder`]
+/// 3. [`check_questions_format`]
+/// 4. [`check_question_strike_drift`]
+/// 5. [`check_intent_present`]
+/// 6. [`check_pi_files_present`]
+/// 7. [`check_conflict_markers`]
+/// 8. [`check_cycle_immutability`]
+/// 9. [`check_staged_paths_against_tagged_cycles`]
+/// 10. [`check_intent_write_protection`]
 ///
 /// `project_root` is the path that contains `__threads__/`. The git
 /// repository handle `repo` is opened once by [`validate_project`] and
 /// reused across topics; the cycle-immutability and staged-paths
 /// primitives consult it.
 ///
-/// [`check_orphan_cycles`] is intentionally **not** wired in here. The
-/// hook ran this in every commit and rejected the structural in-progress
-/// state of every open cycle (`cycle-NNN/` exists, tag not yet stamped),
-/// forcing `--no-verify`. Detection remains available — `begin-cycle`
-/// uses it to refuse the resume path, and `status` surfaces a one-line
-/// advisory.
+/// The orphan-cycle predicate ([`cycles::detect_orphan_cycle`]) is
+/// intentionally **not** wired in here. Run on every commit it would
+/// reject the structural in-progress state of every open cycle
+/// (`cycle-NNN/` exists, tag not yet stamped), forcing `--no-verify`.
+/// `begin-cycle` uses it to refuse the resume path, and `status`
+/// surfaces a one-line advisory.
 ///
 /// The staged-paths check is *additive* to the post-hoc immutability
 /// digest comparison: the digest catches direct-disk tampering between
 /// commits, the staged-paths check catches the bad commit at staging
 /// time. Both contribute to the hook's violation list.
+///
+/// A tagged cycle with no stored hash ref is not a violation: the
+/// immutability scan reports it in [`ValidationReport::advisories`],
+/// which never affects whether the report [`is_clean`](ValidationReport::is_clean).
 #[must_use]
 pub fn validate_topic(
     topic: &Topic,
@@ -824,29 +1042,55 @@ pub fn validate_topic(
     let mut violations: Vec<Violation> = Vec::new();
     let mut checks_run: u32 = 0;
 
-    let mut run = |result: Result<(), Vec<Violation>>, count: &mut u32| {
+    fn absorb(
+        result: Result<(), Vec<Violation>>,
+        violations: &mut Vec<Violation>,
+        count: &mut u32,
+    ) {
         *count = count.saturating_add(1);
         if let Err(mut v) = result {
             violations.append(&mut v);
         }
-    };
+    }
 
-    run(check_status_schema(topic), &mut checks_run);
-    run(check_questions_format(topic), &mut checks_run);
-    run(check_question_strike_drift(topic), &mut checks_run);
-    run(check_intent_present(topic), &mut checks_run);
-    run(check_pi_files_present(topic), &mut checks_run);
-    run(check_cycle_immutability(topic, repo), &mut checks_run);
-    run(
-        check_staged_paths_against_tagged_cycles(topic, repo),
+    absorb(check_status_schema(topic), &mut violations, &mut checks_run);
+    absorb(
+        check_status_topic_matches_folder(topic),
+        &mut violations,
         &mut checks_run,
     );
-    run(check_intent_write_protection(topic, repo), &mut checks_run);
+    absorb(check_questions_format(topic), &mut violations, &mut checks_run);
+    absorb(
+        check_question_strike_drift(topic),
+        &mut violations,
+        &mut checks_run,
+    );
+    absorb(check_intent_present(topic), &mut violations, &mut checks_run);
+    absorb(check_pi_files_present(topic), &mut violations, &mut checks_run);
+    absorb(check_conflict_markers(topic), &mut violations, &mut checks_run);
+
+    // The immutability scan is the one check that also yields advisories.
+    let scan = scan_cycle_immutability(topic, repo);
+    checks_run = checks_run.saturating_add(1);
+    violations.extend(scan.violations);
+    let advisories = scan.advisories;
+
+    absorb(
+        check_staged_paths_against_tagged_cycles(topic, repo),
+        &mut violations,
+        &mut checks_run,
+    );
+    absorb(
+        check_intent_write_protection(topic, repo),
+        &mut violations,
+        &mut checks_run,
+    );
 
     ValidationReport {
         topic: topic.slug.clone(),
         violations,
         checks_run,
+        advisories,
     }
 }
 
@@ -888,7 +1132,11 @@ pub fn validate_project(project_root: &Path) -> ValidateResult<Vec<ValidationRep
         }
         // STATUS parse failed for at least one topic → fall back to
         // lenient walk and record per-topic violations.
-        Err(TopicsError::StatusParse(_) | TopicsError::Io { .. }) => {
+        Err(
+            TopicsError::StatusParse(_)
+            | TopicsError::Io { .. }
+            | TopicsError::TopicNotFound { .. },
+        ) => {
             lenient_validate(&repo, project_root)
         }
     }
@@ -967,462 +1215,10 @@ fn lenient_validate(
                     topic: slug,
                     violations: vec![violation],
                     checks_run: 1,
+                    advisories: Vec::new(),
                 });
             }
         }
     }
     Ok(out)
-}
-
-// ===========================================================================
-// Step 3: constrained `--fix`
-// ===========================================================================
-
-/// One auto-fix the [`fix_violations`] dry-run plan or live-write
-/// pass produced.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FixApplied {
-    /// File the fix wrote (or, in dry-run, would write).
-    pub file: PathBuf,
-    /// Violation code that triggered the fix.
-    pub code: ViolationCode,
-    /// Short description of the change ("inserted missing
-    /// `stall_threshold: 3`", "recreated empty INBOX.md", …).
-    pub change: String,
-}
-
-/// One violation the fixer chose not to repair, with rationale.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FixSkipped {
-    /// File the violation applied to.
-    pub file: PathBuf,
-    /// Violation code that the fixer declined.
-    pub code: ViolationCode,
-    /// Why the fix was skipped — typically "code is never auto-fixed
-    /// per protocol" or "schema-level repair would require guessing
-    /// semantic content".
-    pub reason: String,
-}
-
-/// Diff plan / live-fix summary returned by [`fix_violations`].
-///
-/// In dry-run mode (`confirm == false`), `fixes_applied` describes the
-/// changes the live mode would make and `dry_run` is `true`. In live
-/// mode, `fixes_applied` describes the changes that were written and
-/// `dry_run` is `false`. `fixes_skipped` is identical in both modes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FixSummary {
-    /// Fixes that landed (or in dry-run, would land).
-    pub fixes_applied: Vec<FixApplied>,
-    /// Violations the fixer left untouched, with rationale.
-    pub fixes_skipped: Vec<FixSkipped>,
-    /// `true` iff `confirm == false` was passed.
-    pub dry_run: bool,
-}
-
-/// Apply the narrow subset of schema-level repairs.
-///
-/// Auto-fixable codes (per R01 §"--fix is intentionally narrow"):
-/// - [`ViolationCode::StatusFrontmatterSchema`] when the cause is a
-///   missing optional field (`priority`, `review_cadence`,
-///   `stall_threshold`). Repair: re-emit the YAML with the safe
-///   default for the missing field. **Never** repaired: missing
-///   `topic`/`state`, invalid `state` enum value (would require
-///   guessing).
-/// - [`ViolationCode::MissingPiFile`] for INBOX.md / QUESTIONS.md.
-///   Repair: create the file with the canonical header
-///   (`# Inbox\n` / `# Questions\n`).
-///
-/// Never auto-fixed (always recorded in `fixes_skipped`):
-/// - [`ViolationCode::QuestionsMalformed`] — semantic content.
-/// - [`ViolationCode::IntentMissing`] — PI authors the brief.
-/// - [`ViolationCode::OrphanCycleDir`] — `umbod abort-cycle` recovery path.
-/// - [`ViolationCode::CycleDirHashDrift`] — drift demands PI audit.
-///
-/// Behaviour:
-/// 1. Iterate every violation across every report.
-/// 2. For auto-fixable codes, compute the would-be repair (`FixApplied`
-///    entry).
-/// 3. If `confirm == false`, return without writing. The summary is
-///    the dry-run plan the CLI prints to stderr before requesting
-///    `--confirm`.
-/// 4. If `confirm == true`, apply each fix (write the file).
-///
-/// # Errors
-///
-/// Returns [`std::io::Error`] for any I/O failure during the live
-/// write pass. Dry-run mode never raises an `Err` — it touches no
-/// filesystem.
-pub fn fix_violations(
-    reports: &[ValidationReport],
-    confirm: bool,
-) -> std::io::Result<FixSummary> {
-    let mut applied: Vec<FixApplied> = Vec::new();
-    let mut skipped: Vec<FixSkipped> = Vec::new();
-
-    for report in reports {
-        for v in &report.violations {
-            match v.code {
-                ViolationCode::StatusFrontmatterSchema => {
-                    match plan_status_fix(&v.file) {
-                        Ok(Some(plan)) => applied.push(plan),
-                        Ok(None) => skipped.push(FixSkipped {
-                            file: v.file.clone(),
-                            code: v.code,
-                            reason:
-                                "STATUS schema breakage requires PI input (missing topic/state \
-                                 or invalid state enum value); never auto-fixed"
-                                    .to_owned(),
-                        }),
-                        Err(e) => skipped.push(FixSkipped {
-                            file: v.file.clone(),
-                            code: v.code,
-                            reason: format!("could not plan STATUS repair: {e}"),
-                        }),
-                    }
-                }
-                ViolationCode::MissingPiFile => {
-                    let label = v
-                        .file
-                        .file_name()
-                        // BORROW: file_name returns Option<&OsStr>; we
-                        // only need a UTF-8 view to choose the header.
-                        .and_then(|os| os.to_str())
-                        .unwrap_or("");
-                    if let Some(header) = canonical_header_for(label) {
-                        applied.push(FixApplied {
-                            file: v.file.clone(),
-                            code: v.code,
-                            change: format!(
-                                "create {label} with canonical header `{header_label}`",
-                                header_label = header.trim_end(),
-                            ),
-                        });
-                    } else {
-                        skipped.push(FixSkipped {
-                            file: v.file.clone(),
-                            code: v.code,
-                            reason: format!(
-                                "missing PI file `{label}` is not auto-creatable \
-                                 (only INBOX.md and QUESTIONS.md are)"
-                            ),
-                        });
-                    }
-                }
-                // Codes the protocol declares non-auto-fixable.
-                ViolationCode::QuestionsMalformed => skipped.push(FixSkipped {
-                    file: v.file.clone(),
-                    code: v.code,
-                    reason: "QUESTIONS semantic content is never auto-rewritten".to_owned(),
-                }),
-                ViolationCode::IntentMissing => skipped.push(FixSkipped {
-                    file: v.file.clone(),
-                    code: v.code,
-                    reason: "INTENT.md is PI-authored; the LLM never invents a brief".to_owned(),
-                }),
-                ViolationCode::OrphanCycleDir => skipped.push(FixSkipped {
-                    file: v.file.clone(),
-                    code: v.code,
-                    reason:
-                        "orphan cycle dir requires `umbod abort-cycle` recovery; never \
-                         auto-fixed"
-                            .to_owned(),
-                }),
-                ViolationCode::CycleDirHashDrift => skipped.push(FixSkipped {
-                    file: v.file.clone(),
-                    code: v.code,
-                    reason:
-                        "cycle-dir drift demands PI audit; auto-rewriting would mask \
-                         tampering"
-                            .to_owned(),
-                }),
-                ViolationCode::TaggedCycleStaged => skipped.push(FixSkipped {
-                    file: v.file.clone(),
-                    code: v.code,
-                    reason:
-                        "staged path under a tagged cycle dir; unstage with \
-                         `git restore --staged <path>` — finalized cycles are \
-                         append-only"
-                            .to_owned(),
-                }),
-                ViolationCode::IntentWriteOnTopic => skipped.push(FixSkipped {
-                    file: v.file.clone(),
-                    code: v.code,
-                    reason:
-                        "INTENT.md is PI-write-only; unstage and mutate via \
-                         `umbod ack` on main, or escalate via `umbod ask`"
-                            .to_owned(),
-                }),
-                ViolationCode::QuestionStrikeDrift => skipped.push(FixSkipped {
-                    file: v.file.clone(),
-                    code: v.code,
-                    reason: "QUESTIONS semantic content is never auto-rewritten; fix the \
-                             strike or the tombstone by hand"
-                        .to_owned(),
-                }),
-            }
-        }
-    }
-
-    let dry_run = !confirm;
-    if confirm {
-        for fix in &applied {
-            apply_fix(fix)?;
-        }
-    }
-    Ok(FixSummary {
-        fixes_applied: applied,
-        fixes_skipped: skipped,
-        dry_run,
-    })
-}
-
-/// Canonical header for an auto-recreatable PI file.
-///
-/// Returns `None` for filenames that are not in the auto-fix
-/// allow-list (INBOX.md, QUESTIONS.md).
-fn canonical_header_for(file_name: &str) -> Option<&'static str> {
-    match file_name {
-        "INBOX.md" => Some("# Inbox\n"),
-        "QUESTIONS.md" => Some("# Questions\n"),
-        _ => None,
-    }
-}
-
-/// Plan a STATUS.md repair, returning the would-be [`FixApplied`] when
-/// the breakage is auto-fixable, or `None` when it requires PI input.
-///
-/// Auto-fixable shape: file exists, has a YAML frontmatter, parses as
-/// a `serde_yaml::Mapping`, has a non-empty `topic` and a `state`
-/// value that round-trips through [`state::StatusFrontmatter`] once
-/// the optional fields have been defaulted.
-///
-/// Non-auto-fixable shapes (return `None`):
-/// - file missing or has no `---` fence;
-/// - YAML cannot be parsed even as a `Mapping`;
-/// - `topic` field absent or empty;
-/// - `state` field absent or contains an invalid enum value.
-fn plan_status_fix(path: &Path) -> std::io::Result<Option<FixApplied>> {
-    let raw = match fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
-
-    // Frame: `---\n<yaml>\n---\n<body>`. Identical framing rules as
-    // `state::parse_status_str`; we cannot reuse that parser because
-    // it raises typed errors before we get the `Mapping` view.
-    let after_open = match raw
-        .strip_prefix("---\n")
-        .or_else(|| raw.strip_prefix("---\r\n"))
-    {
-        Some(s) => s,
-        None => return Ok(None),
-    };
-    let close_idx = match find_closing_fence(after_open) {
-        Some(i) => i,
-        None => return Ok(None),
-    };
-    // INDEX: `close_idx` is produced by `find_closing_fence` which
-    // walks `after_open` line-by-line; it is a valid UTF-8 boundary
-    // inside the same string slice.
-    let yaml_src = &after_open[..close_idx];
-
-    let value: serde_yaml::Value = match serde_yaml::from_str(yaml_src) {
-        Ok(v) => v,
-        Err(_) => return Ok(None),
-    };
-    let serde_yaml::Value::Mapping(map) = value else {
-        return Ok(None);
-    };
-
-    // Required fields the fixer will not synthesise.
-    let topic_ok = map
-        .get(serde_yaml::Value::String("topic".to_owned()))
-        .and_then(serde_yaml::Value::as_str)
-        .is_some_and(|s| !s.trim().is_empty());
-    let state_value =
-        match map.get(serde_yaml::Value::String("state".to_owned())) {
-            Some(serde_yaml::Value::String(s)) => s.clone(),
-            _ => return Ok(None),
-        };
-    if !topic_ok {
-        return Ok(None);
-    }
-
-    // Whether the `state` string round-trips through TopicState. If it
-    // doesn't, refuse to fix — guessing the intended state is exactly
-    // the protocol-forbidden case.
-    let state_str = state_value.as_str();
-    let state_ok = matches!(
-        state_str,
-        "active"
-            | "needs-pi-review"
-            | "pi-reviewed"
-            | "blocked"
-            | "paused"
-            | "stalled"
-            | "closed"
-    );
-    if !state_ok {
-        return Ok(None);
-    }
-
-    // Identify which optional fields are missing — those drive the
-    // describe-the-change line.
-    let mut missing: Vec<&str> = Vec::new();
-    for k in ["priority", "review_cadence", "stall_threshold"] {
-        if !map.contains_key(serde_yaml::Value::String(k.to_owned())) {
-            missing.push(k);
-        }
-    }
-
-    // If nothing is missing, the failure was a quoting/indentation
-    // issue (or some other non-schema-level YAML breakage). Re-emit
-    // unconditionally — that *is* the auto-fix for those cases.
-    let change = if missing.is_empty() {
-        "re-emit YAML frontmatter with serde_yaml canonical formatting".to_owned()
-    } else {
-        format!(
-            "insert default(s) for: {}",
-            missing.join(", "),
-        )
-    };
-    Ok(Some(FixApplied {
-        file: path.to_path_buf(),
-        code: ViolationCode::StatusFrontmatterSchema,
-        change,
-    }))
-}
-
-/// Apply one [`FixApplied`] to disk.
-///
-/// Dispatches by code: STATUS frontmatter → re-emit via
-/// [`state::write_status`] with defaults filled in; missing PI file →
-/// create with canonical header.
-fn apply_fix(fix: &FixApplied) -> std::io::Result<()> {
-    match fix.code {
-        ViolationCode::StatusFrontmatterSchema => apply_status_fix(&fix.file),
-        ViolationCode::MissingPiFile => {
-            let label = fix
-                .file
-                .file_name()
-                .and_then(|os| os.to_str())
-                .unwrap_or("");
-            let Some(header) = canonical_header_for(label) else {
-                // Should not happen — `plan_status_fix`'s sibling for
-                // this branch already excluded non-allow-listed files
-                // — but handle defensively.
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("not auto-creatable: {label}"),
-                ));
-            };
-            if let Some(parent) = fix.file.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(&fix.file, header)?;
-            Ok(())
-        }
-        // Any other code reaching here is a logic bug in
-        // `fix_violations`'s allow-list.
-        _ => Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!(
-                "code `{}` is not auto-fixable; should have been routed to skipped",
-                fix.code.as_str(),
-            ),
-        )),
-    }
-}
-
-/// Re-read STATUS.md as a `Mapping`, fill in missing optional fields
-/// with safe defaults, deserialise as [`state::StatusFrontmatter`],
-/// and re-write atomically via [`state::write_status`].
-fn apply_status_fix(path: &Path) -> std::io::Result<()> {
-    let raw = fs::read_to_string(path)?;
-    let after_open = raw
-        .strip_prefix("---\n")
-        .or_else(|| raw.strip_prefix("---\r\n"))
-        .ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "STATUS.md missing leading `---` fence",
-            )
-        })?;
-    let close_idx = find_closing_fence(after_open).ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "STATUS.md unterminated frontmatter",
-        )
-    })?;
-    // INDEX: `close_idx` produced by `find_closing_fence`; valid UTF-8
-    // boundary in the same string slice (see `plan_status_fix`).
-    let yaml_src = &after_open[..close_idx];
-    let after_close = &after_open[close_idx..];
-    let body = after_close
-        .strip_prefix("---\n")
-        .or_else(|| after_close.strip_prefix("---\r\n"))
-        .or_else(|| after_close.strip_prefix("---"))
-        .unwrap_or(after_close);
-
-    let mut value: serde_yaml::Value = serde_yaml::from_str(yaml_src)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
-    let serde_yaml::Value::Mapping(ref mut map) = value else {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "STATUS.md frontmatter is not a YAML mapping",
-        ));
-    };
-
-    // Insert safe defaults for the optional fields if absent. Spelling
-    // matches `state::StatusFrontmatter` field names verbatim.
-    let defaults: [(&str, serde_yaml::Value); 3] = [
-        (
-            "priority",
-            serde_yaml::Value::String("normal".to_owned()),
-        ),
-        (
-            "review_cadence",
-            serde_yaml::Value::String("per-cycle".to_owned()),
-        ),
-        (
-            "stall_threshold",
-            serde_yaml::Value::Number(serde_yaml::Number::from(3u32)),
-        ),
-    ];
-    for (k, default) in defaults {
-        let key = serde_yaml::Value::String(k.to_owned());
-        if !map.contains_key(&key) {
-            map.insert(key, default);
-        }
-    }
-
-    // Now deserialise as the typed schema; if this fails, the
-    // breakage was beyond schema-level repair — surface as IO error.
-    let fm: state::StatusFrontmatter = serde_yaml::from_value(value)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
-
-    state::write_status(path, &fm, body)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
-}
-
-/// Locate the next line consisting solely of `---` (LF or CRLF).
-/// Mirrors the helper in `state.rs`/`cycles.rs` so this module does
-/// not need to expose the parser internals.
-fn find_closing_fence(s: &str) -> Option<usize> {
-    let mut offset = 0usize;
-    for line in s.split_inclusive('\n') {
-        let trimmed = line.strip_suffix('\n').unwrap_or(line);
-        let trimmed = trimmed.strip_suffix('\r').unwrap_or(trimmed);
-        if trimmed == "---" {
-            return Some(offset);
-        }
-        offset += line.len();
-    }
-    let tail = &s[offset..];
-    if tail == "---" {
-        return Some(offset);
-    }
-    None
 }

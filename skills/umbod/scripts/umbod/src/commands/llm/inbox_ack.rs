@@ -45,18 +45,23 @@
 //!
 //! ## Concurrency
 //!
-//! Acquires an exclusive `flock` on `INBOX.md` for the entire ack:
-//! read → verify → archive → truncate-and-rewrite → release. A
-//! concurrent [`crate::topics::append_inbox`] blocks on the same
-//! `flock`; once we release, the appender writes its entry to the
-//! filtered INBOX (which now contains only the kept entries plus,
-//! shortly, the new one). Hashes the appender produced before
-//! blocking remain valid against the *new* INBOX because we never
-//! touched the kept entries' bytes.
+//! Takes the per-topic sidecar lock (`<topic_root>/.umbod/inbox.lock`,
+//! [`crate::topics::lock_inbox`]) for the entire ack:
+//! read → verify → archive → replace INBOX.md by temp-file + rename →
+//! release. A concurrent [`crate::topics::append_inbox`] blocks on the
+//! same lock; once we release, the appender opens the (new) INBOX.md
+//! and appends after the kept entries. The lock sits on a sidecar
+//! rather than on INBOX.md because INBOX.md is swapped by rename: an
+//! appender blocked on the old inode's `flock` would wake up holding an
+//! unlinked file and lose its entry. Because the swap is a rename, a
+//! crash mid-ack leaves either the old INBOX.md or the new one, never a
+//! truncated one. Hashes the appender produced before blocking remain
+//! valid against the *new* INBOX because we never touched the kept
+//! entries' bytes.
 //!
 //! ## Audit-trail commit
 //!
-//! After the flock-protected ack completes with `acked > 0`, the
+//! After the lock-protected ack completes with `acked > 0`, the
 //! handler opens the project repository and creates a single
 //! `chore(<slug>): consume <N> inbox item(s) for cycle-NNN` commit via
 //! libgit2. The commit's tree is built by overlaying just the two
@@ -77,7 +82,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+use std::io::Write as _;
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
@@ -87,9 +92,12 @@ use sha2::{Digest as _, Sha256};
 
 use crate::cli::OutputMode;
 use crate::commits::CommitType;
-use crate::cycles::{cycle_dir_path, latest_cycle, next_cycle_number};
+use crate::cycles::{
+    cycle_dir_path, cycle_seal, latest_cycle, short_oid, CycleSeal,
+};
+use crate::git_ops::cycle_tag_name;
 use crate::identity::AuthorOverride;
-use crate::topics::{enumerate_topics, Topic};
+use crate::topics::{load_topic, lock_inbox, Topic};
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
@@ -158,9 +166,12 @@ pub fn run_inbox_ack(
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] when:
-/// - topic enumeration fails (e.g. `__threads__/` missing or a sibling
-///   `STATUS.md` is malformed);
-/// - `topic` does not match any enumerated slug;
+/// - `__threads__/` is missing, or `topic`'s own `STATUS.md` is
+///   malformed (a sibling's is never read);
+/// - `topic` does not name a topic directory;
+/// - the topic's latest cycle is finalized or committed-unsealed
+///   (`project_root` is a git repository): [`UmbodError::Refused`],
+///   with nothing written;
 /// - `INBOX.md` cannot be opened, locked, read, or rewritten;
 /// - any element of `items` does not match the normalized digest of a
 ///   current INBOX entry — the handler refuses with a structured
@@ -180,14 +191,14 @@ pub fn run_inbox_ack_as(
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
-    let resolved = crate::commands::shared::find_topic(&topics, topic)?;
+    let loaded = load_topic(project_root, topic).map_err(UmbodError::from)?;
+    let resolved = &loaded;
 
-    // Resolve the archive cycle dir BEFORE acquiring the flock so we
+    // Resolve the archive cycle dir BEFORE acquiring the lock so we
     // do not hold the lock across cycles dir creation. The cycle
     // number is monotone — once chosen, the directory is stable for
     // the duration of the ack.
-    let (cycle_n, archive_path) = resolve_archive_target(resolved)
+    let (cycle_n, archive_path) = resolve_archive_target(resolved, project_root)
         .with_context(|| format!("failed to resolve archive cycle dir for topic `{topic}`"))?;
 
     let acked = ack_under_lock(resolved, items, &archive_path)
@@ -411,34 +422,87 @@ pub fn split_entries(inbox: &str) -> Vec<String> {
 ///
 /// Mid-cycle (the natural case): use `latest_cycle(topic)` because
 /// `begin-cycle` has already created `cycles/cycle-NNN/` for the
-/// in-progress cycle.
+/// in-progress cycle. When `project_root` is a git repository that
+/// cycle must be [`CycleSeal::Open`]: `inbox-ack` is an in-cycle command
+/// and a sealed cycle directory is never written to. The check runs
+/// before anything touches the filesystem.
 ///
-/// Defensive (no cycles on disk yet): use `next_cycle_number(topic)`
-/// — the slot the upcoming `begin-cycle` will create — and create
-/// the directory now so the archive write succeeds.
-fn resolve_archive_target(topic: &Topic) -> Result<(u32, std::path::PathBuf)> {
-    let cycle_n = match latest_cycle(topic)? {
-        Some(n) => n,
-        None => next_cycle_number(topic)?,
+/// No cycles on disk: refused. A `cycle-NNN/` created by an ack would
+/// be an open orphan that blocks the next `begin-cycle`.
+///
+/// # Errors
+///
+/// [`UmbodError::Refused`] when the topic has no cycle directory, or
+/// when the latest cycle is finalized or committed-unsealed; any [`crate::cycles::cycle_seal`] failure is
+/// propagated rather than read as `Open`.
+fn resolve_archive_target(
+    topic: &Topic,
+    project_root: &Path,
+) -> Result<(u32, std::path::PathBuf)> {
+    let Some(cycle_n) = latest_cycle(topic)? else {
+        return Err(UmbodError::Refused(format!(
+            "topic `{}` has no cycle directory; INBOX.md was not modified",
+            topic.slug
+        ))
+        .into());
     };
+    if let Ok(repo) = Repository::open(project_root) {
+        let n = cycle_n;
+        // A bare repository has no workdir to classify against (and the
+        // audit-trail commit could not be built); refuse before any write,
+        // as the commit step itself would.
+        if repo.workdir().is_none() {
+            return Err(UmbodError::Refused(
+                "repository has no workdir; cannot commit inbox-ack".to_owned(),
+            )
+            .into());
+        }
+        let slug = &topic.slug;
+        let seal = cycle_seal(topic, &repo, n)
+            .with_context(|| format!("failed to classify cycle-{n:03} of `{slug}`"))?;
+        let tag = cycle_tag_name(slug, n);
+        // EXHAUSTIVE: only `Open` may host the archive; both sealed
+        // variants refuse before any write.
+        match seal {
+            CycleSeal::Open => {}
+            CycleSeal::Finalized { tagged, close_commit } => {
+                let close = close_commit.map_or_else(
+                    || "no close commit found".to_owned(),
+                    |oid| format!("close commit {}", short_oid(oid)),
+                );
+                let tag_state = if tagged { "exists" } else { "is absent" };
+                return Err(UmbodError::Refused(format!(
+                    "topic `{slug}` has no open cycle; cycle-{n:03} is finalized ({close}; \
+                     tag {tag} {tag_state}); INBOX.md and the cycle directory were not modified",
+                ))
+                .into());
+            }
+            CycleSeal::CommittedUnsealed => {
+                return Err(UmbodError::Refused(format!(
+                    "topic `{slug}` has no open cycle; cycle-{n:03} has HANDOFF.md and \
+                     ARTIFACTS.md committed in HEAD but no close commit (tag {tag} is absent); \
+                     INBOX.md and the cycle directory were not modified",
+                ))
+                .into());
+            }
+        }
+    }
     let cycle_dir = cycle_dir_path(topic, cycle_n);
-    fs::create_dir_all(&cycle_dir).with_context(|| {
-        format!(
-            "failed to create cycle dir `{}` for INBOX archive",
-            cycle_dir.display()
-        )
-    })?;
     Ok((cycle_n, cycle_dir.join("INBOX-consumed.md")))
 }
 
-/// Core flock-protected ack: read, verify, archive, rewrite.
+/// Core lock-protected ack: read, verify, archive, replace.
 ///
 /// Returns the number of entries acked on success. INBOX is left
-/// untouched on every error path (we only call `set_len(0)` after the
-/// archive write succeeds).
+/// untouched on every error path: the archive is appended first and
+/// INBOX.md is replaced last, by temp-file + rename, so a crash can
+/// never leave a truncated INBOX.
+///
+/// The whole read-modify-write runs under [`lock_inbox`], the sidecar
+/// lock every INBOX writer shares. It is NOT a flock on INBOX.md: that
+/// file is swapped by rename here, and an appender blocked on the old
+/// inode would wake up and append to an unlinked file.
 fn ack_under_lock(topic: &Topic, items: &[String], archive_path: &Path) -> Result<usize> {
-    use fs2::FileExt as _;
-
     // Empty `items` is a no-op short-circuit — no need to acquire the
     // lock or touch the archive file.
     if items.is_empty() {
@@ -446,38 +510,19 @@ fn ack_under_lock(topic: &Topic, items: &[String], archive_path: &Path) -> Resul
     }
 
     let inbox_path = &topic.inbox_path;
-    let mut file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(inbox_path)
-        .with_context(|| format!("failed to open INBOX `{}`", inbox_path.display()))?;
-    file.lock_exclusive()
-        .with_context(|| format!("failed to flock INBOX `{}`", inbox_path.display()))?;
+    let _lock = lock_inbox(topic)
+        .with_context(|| format!("failed to lock INBOX for `{}`", inbox_path.display()))?;
 
-    // Guard releases the flock on every exit path. We clone the OS
-    // handle so the guard owns its own `File` while the rest of the
-    // function continues using `file` mutably for I/O. `unlock` on
-    // either handle releases the same advisory lock.
-    let lock_handle = file
-        .try_clone()
-        .with_context(|| format!("failed to clone handle for `{}`", inbox_path.display()))?;
-    struct LockGuard(fs::File);
-    impl Drop for LockGuard {
-        fn drop(&mut self) {
-            // Ignore failures — already on the unwind path.
-            let _ = fs2::FileExt::unlock(&self.0);
+    // Read entire current content under the lock. A missing INBOX.md
+    // reads as empty (every requested item is then unmatched).
+    let content = match fs::read_to_string(inbox_path) {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            return Err(anyhow::Error::new(e)
+                .context(format!("failed to read INBOX `{}`", inbox_path.display())));
         }
-    }
-    let _guard = LockGuard(lock_handle);
-
-    // Read entire current content under the lock.
-    file.seek(SeekFrom::Start(0))
-        .with_context(|| format!("failed to seek INBOX `{}`", inbox_path.display()))?;
-    let mut content = String::new();
-    file.read_to_string(&mut content)
-        .with_context(|| format!("failed to read INBOX `{}`", inbox_path.display()))?;
+    };
 
     // Hash every current entry once.
     let entries = split_entries(&content);
@@ -498,7 +543,7 @@ fn ack_under_lock(topic: &Topic, items: &[String], archive_path: &Path) -> Resul
     if !unmatched.is_empty() {
         return Err(UmbodError::NotFound(format!(
             "{count} INBOX item id(s) did not match any current entry: {ids}; \
-             INBOX left untouched. Re-read INBOX to obtain fresh ids.",
+             INBOX.md was not modified.",
             count = unmatched.len(),
             ids = unmatched.join(", "),
         ))
@@ -525,19 +570,12 @@ fn ack_under_lock(topic: &Topic, items: &[String], archive_path: &Path) -> Resul
     append_archive(archive_path, &archived)
         .with_context(|| format!("failed to write archive `{}`", archive_path.display()))?;
 
-    // Rewrite INBOX in-place under the same flock. Truncate +
-    // seek-to-zero + write keeps the inode stable so concurrent
-    // appenders blocked on `flock` find the same file when they
-    // wake.
+    // Replace INBOX by temp-file + rename under the same lock. Appenders
+    // wait on the sidecar lock, not on this inode, so they re-open the
+    // new INBOX.md when they wake.
     let new_content = render_inbox(&kept);
-    file.set_len(0)
-        .with_context(|| format!("failed to truncate INBOX `{}`", inbox_path.display()))?;
-    file.seek(SeekFrom::Start(0))
-        .with_context(|| format!("failed to rewind INBOX `{}`", inbox_path.display()))?;
-    file.write_all(new_content.as_bytes())
-        .with_context(|| format!("failed to write INBOX `{}`", inbox_path.display()))?;
-    file.sync_data()
-        .with_context(|| format!("failed to sync INBOX `{}`", inbox_path.display()))?;
+    crate::fs_util::write_atomic(inbox_path, new_content.as_bytes())
+        .with_context(|| format!("failed to replace INBOX `{}`", inbox_path.display()))?;
     Ok(archived.len())
 }
 

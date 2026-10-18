@@ -19,7 +19,7 @@
 //!    agent-withdraw-is-open-only policy at this handler instead.
 //!
 //! `-t/--topic` is optional in all three modes: [`resolve_topic`]
-//! resolves an explicit pattern via [`resolve_topic_pattern`], or (when
+//! resolves an explicit pattern via [`resolve_topic_pattern_in_project`], or (when
 //! absent) infers the topic from a `topic/<slug>` HEAD checkout via
 //! [`topic_slug_from_head`]. Inference never guesses silently — a HEAD
 //! that is not on a `topic/*` branch is a hard error demanding `-t`.
@@ -39,12 +39,12 @@ use crate::cli::OutputMode;
 use crate::commands::shared::{map_questions_error, mutation_summary_parts};
 use crate::cycles::latest_cycle;
 use crate::git_ops::topic_slug_from_head;
-use crate::matcher::{canonicalize_q_id, resolve_topic_pattern};
+use crate::matcher::{canonicalize_q_id, resolve_topic_pattern_in_project};
 use crate::questions::{
     append_question, apply_mutation, parse_questions, DismissActor, Mutation, MutationContext,
     MutationOutcome, QuestionPriority,
 };
-use crate::topics::{enumerate_topics, Topic};
+use crate::topics::{load_topic, Topic, TopicsError};
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
@@ -120,8 +120,8 @@ pub struct AskMutationOutput {
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] when:
-/// - topic enumeration fails (e.g. `__threads__/` missing or a sibling
-///   `STATUS.md` is malformed);
+/// - `__threads__/` is missing, or the resolved topic's own `STATUS.md`
+///   is malformed (a non-matching sibling's is never read);
 /// - `req.topic` does not resolve to exactly one topic
 ///   ([`crate::matcher::TopicMatchError::NoMatch`] /
 ///   [`crate::matcher::TopicMatchError::Ambiguous`]);
@@ -141,8 +141,8 @@ pub fn run_ask(
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
-    let topic = resolve_topic(&topics, req.topic, project_root)?;
+    let loaded = resolve_topic(req.topic, project_root)?;
+    let topic = &loaded;
 
     if req.revise || req.withdraw {
         run_mutation(&req, topic, mode, color)
@@ -153,21 +153,17 @@ pub fn run_ask(
 
 /// Resolve the target topic for `umbod ask`.
 ///
-/// - `topic_arg = Some(pattern)`: resolved via [`resolve_topic_pattern`]
+/// - `topic_arg = Some(pattern)`: resolved via [`resolve_topic_pattern_in_project`]
 ///   (exact slug, glob, or substring; ambiguity lists every candidate).
 /// - `topic_arg = None`: inferred from HEAD via [`topic_slug_from_head`].
 ///   A repo that cannot be opened folds into the same outcome as a
 ///   detached/non-topic HEAD — either way the caller must pass `-t`
 ///   explicitly. This function never guesses a topic; every path either
 ///   resolves to exactly one topic or returns an error.
-fn resolve_topic<'a>(
-    topics: &'a [Topic],
-    topic_arg: Option<&str>,
-    project_root: &Path,
-) -> Result<&'a Topic> {
+fn resolve_topic(topic_arg: Option<&str>, project_root: &Path) -> Result<Topic> {
     match topic_arg {
         Some(pattern) => {
-            resolve_topic_pattern(topics, pattern).map_err(|e| UmbodError::from(e).into())
+            resolve_topic_pattern_in_project(project_root, pattern).map_err(Into::into)
         }
         None => {
             let inferred = Repository::open(project_root)
@@ -180,11 +176,12 @@ fn resolve_topic<'a>(
                 )
                 .into());
             };
-            topics.iter().find(|t| t.slug == slug).ok_or_else(|| {
-                UmbodError::NotFound(format!(
+            load_topic(project_root, &slug).map_err(|e| match e {
+                TopicsError::TopicNotFound { .. } => UmbodError::NotFound(format!(
                     "HEAD is on `topic/{slug}` but no topic `{slug}` exists under __threads__/"
                 ))
-                .into()
+                .into(),
+                other => UmbodError::from(other).into(),
             })
         }
     }

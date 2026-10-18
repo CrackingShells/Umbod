@@ -361,25 +361,9 @@ pub enum Command {
         explain: bool,
     },
 
-    /// Validate every topic; with `--fix --confirm` repair narrow schema issues.
-    #[command(next_help_heading = "PI read", about = "[PI/Shared] Validate or repair topics")]
-    Validate {
-        /// Apply schema-level repairs (requires `--confirm`).
-        #[arg(long)]
-        fix: bool,
-        /// Acknowledgement gate paired with `--fix`.
-        #[arg(long)]
-        confirm: bool,
-    },
-
-    /// Last-resort schema repair for a single topic. Dry-run unless `--confirm`.
-    #[command(next_help_heading = "PI read", about = "[PI] Repair a single topic")]
-    Repair {
-        topic: String,
-        /// Acknowledgement gate; without it `repair` only prints the plan.
-        #[arg(long)]
-        confirm: bool,
-    },
+    /// Validate every topic (read-only; exits 1 on violations).
+    #[command(next_help_heading = "PI read", about = "[PI/Shared] Validate topics")]
+    Validate,
 
     /// Render WORKLOG/HANDOFF for a cycle without filesystem navigation.
     #[command(next_help_heading = "PI read", about = "[Shared] Render cycle WORKLOG/HANDOFF")]
@@ -554,10 +538,10 @@ pub enum Command {
     #[command(next_help_heading = "LLM cycle", about = "[LLM] Begin a cycle")]
     BeginCycle {
         topic: String,
-        /// Resume a partially-written prior cycle instead of starting fresh.
+        /// Continue writing into the open cycle directory instead of starting fresh.
         #[arg(long)]
         resume: bool,
-        /// Discard the prior cycle dir before starting (crash recovery).
+        /// Delete the open cycle directory before starting; refused for finalized cycles.
         #[arg(long)]
         abort_prior: bool,
         /// Override the commit author as "Name <email>" (default: git umbod.agent.*).
@@ -584,7 +568,7 @@ pub enum Command {
         /// Required when `--outcome escalated`; free-text rationale.
         #[arg(long)]
         escalation_reason: Option<String>,
-        /// Skip the cycle/<topic>/NNN tag (rare; use only for crash recovery).
+        /// Skip stamping the cycle/<topic>/NNN tag (rare).
         #[arg(long)]
         no_tag: bool,
         /// Override the commit author as "Name <email>" (default: git umbod.agent.*).
@@ -593,7 +577,7 @@ pub enum Command {
     },
 
     /// Discard a partially-written cycle directory before tagging.
-    #[command(next_help_heading = "LLM cycle", about = "[LLM] Crash-recovery cycle abort")]
+    #[command(next_help_heading = "LLM cycle", about = "[LLM] Discard an open cycle directory")]
     AbortCycle { topic: String },
 
     // ----- LLM signaling -----

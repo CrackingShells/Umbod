@@ -375,8 +375,11 @@ fn cmd_finish_cycle_stall_counter_resets_on_resolution_signal_then_increments_ag
 // `detect_question_answered` fix actually closes the stall-brake hole: a
 // dismissal must never be mistaken for a resolution-shaped signal unless
 // it is PI-signed. Both tests share the same mid-stall-count fixture —
-// one open hard question, one cycle already run to bring the counter to
-// 1 — and diverge only on who dismisses it.
+// one open SOFT question, one cycle already run to bring the counter to
+// 1 — and diverge only on who dismisses it. The question is soft because
+// `begin-cycle` refuses a fresh cycle while a hard question is open; the
+// dismissal signals are priority-independent, so the property under test
+// is unchanged.
 
 #[test]
 fn agent_withdraw_does_not_reset_stall_counter() {
@@ -387,10 +390,10 @@ fn agent_withdraw_does_not_reset_stall_counter() {
     let questions_path = topic_root.join("QUESTIONS.md");
     fs::write(
         &questions_path,
-        "# Questions\n\n## Q-001 does this still block?\n*answer:*\n\n",
+        "# Questions\n\n## Q-001 does this still block?\n*priority: soft*\n*answer:*\n\n",
     )
     .unwrap();
-    common::commit_workdir(dir.path(), "test: seed open hard question");
+    common::commit_workdir(dir.path(), "test: seed open soft question");
     checkout_topic_branch(&repo, "alpha");
 
     // Cycle 0: Open + no signal → counter=1 (the mid-stall baseline).
@@ -439,10 +442,10 @@ fn pi_dismissal_resets_stall_counter() {
     let questions_path = topic_root.join("QUESTIONS.md");
     fs::write(
         &questions_path,
-        "# Questions\n\n## Q-001 does this still block?\n*answer:*\n\n",
+        "# Questions\n\n## Q-001 does this still block?\n*priority: soft*\n*answer:*\n\n",
     )
     .unwrap();
-    common::commit_workdir(dir.path(), "test: seed open hard question");
+    common::commit_workdir(dir.path(), "test: seed open soft question");
     checkout_topic_branch(&repo, "alpha");
 
     // Cycle 0: Open + no signal → counter=1 (the mid-stall baseline).
@@ -740,6 +743,11 @@ fn finish_cycle_refuses_with_uncommitted_files() {
     assert!(
         msg.contains("data/foo.txt"),
         "expected offending path in diagnostic, got: {msg}"
+    );
+    // STRENGTHENED: facts only (the untraced paths), no instruction.
+    assert!(
+        !msg.contains("commit them") && !msg.contains("before finish-cycle"),
+        "L3 refusal must not prescribe a remedy; got: {msg}"
     );
 }
 
@@ -1049,6 +1057,28 @@ fn finish_cycle_refuses_on_merge_conflict_and_preserves_topic_state() {
         repo.find_reference(&tag_ref).is_ok(),
         "cycle tag must remain on topic after conflict refusal"
     );
+
+    // STRENGTHENED: both commit OIDs, and no remedy.
+    let close_oid = repo
+        .find_reference(&tag_ref)
+        .unwrap()
+        .peel_to_commit()
+        .unwrap()
+        .id();
+    assert!(
+        msg.contains(&close_oid.to_string()),
+        "diagnostic must name the close commit {close_oid}; got: {msg}"
+    );
+    assert!(
+        msg.contains(&main_before.to_string()),
+        "diagnostic must name the PI branch tip {main_before}; got: {msg}"
+    );
+    for remedy in ["Resolve", "manually", "re-run", "umbod finish-cycle"] {
+        assert!(
+            !msg.contains(remedy),
+            "conflict diagnostic must not prescribe `{remedy}`; got: {msg}"
+        );
+    }
 
     // main has NOT moved.
     let main_after = main_tip(&repo);
@@ -1580,6 +1610,12 @@ fn cmd_finish_cycle_no_cycle_directory_is_not_found() {
     let args = finish_args("alpha", CycleOutcome::Open, None, false);
     let err = run_finish_cycle(&args, dir.path()).unwrap_err();
     common::expect_not_found(&err);
+    // STRENGTHENED: the fact, not an instruction.
+    let msg = err.to_string();
+    assert!(
+        msg.contains("no cycle directory exists for topic `alpha`") && !msg.contains("begin-cycle"),
+        "expected a fact-only message; got: {msg}"
+    );
 }
 
 /// Missing/unreadable `STATUS.md` surfaces as `NotFound` via the

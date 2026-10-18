@@ -8,10 +8,13 @@
 //!    (non-gitignored) file in the working tree, EXCEPT the active
 //!    cycle's own `WORKLOG.md` (see [`assert_clean_working_tree`]),
 //!    which the agent authors in place and is not required to commit
-//!    before finish-cycle. The gate fires before any other side effect
-//!    so the agent sees the refuse even if the cycle would otherwise
-//!    succeed.
-//! 1. Acquire the per-topic exclusive flock.
+//!    before finish-cycle. The gate runs after the lock and seal check of
+//!    step 1 (which write nothing) and before any other side effect, so
+//!    the agent sees the refuse even if the cycle would otherwise succeed.
+//! 1. Acquire the per-topic exclusive flock, then classify the cycle with
+//!    [`cycle_seal`]. A `Finalized` cycle skips everything below except the
+//!    tag and the merge-back ([`complete_finalized_cycle`]); a
+//!    `CommittedUnsealed` one is refused; only an `Open` cycle continues.
 //! 2. Three inline sub-steps, ordered to close an atomicity gap:
 //!    - **2a — validate the STATUS transition** ([`parse_status`] +
 //!      [`apply_cadence_and_outcome`], routed through
@@ -37,14 +40,18 @@
 //!      (which chmods them read-only). No STATUS mutation is persisted
 //!      yet — that is deferred to step 4 so the stall-counter brake can
 //!      adjust the state one last time first.
-//! 4. Update the persistent stall counter ([`classify_signal`] +
-//!    [`increment_stall_counter`] / [`reset_stall_counter`]). When the
-//!    counter reaches `stall_threshold`, flip `state: Stalled`. The
+//! 4. Compute the new stall counter ([`classify_signal`] +
+//!    [`next_stall_counter`], a pure read). When it reaches
+//!    `stall_threshold`, flip `state: Stalled`. The
 //!    validated-then-brake-adjusted frontmatter from sub-step 2a and
 //!    this step is persisted to disk via [`write_status`] at the tail
 //!    of this step. (There is no separate step 3: the former monolithic
 //!    "STATUS update" is split into the 2a transition-validation and
-//!    this step-4 persistence, sandwiching the 2b file write.)
+//!    this step-4 persistence, sandwiching the 2b file write.) The
+//!    counter value is only STAGED ([`stage_stall_counter`], before the
+//!    close commit) and persisted by step 8b
+//!    ([`apply_staged_stall_counter`], once the cycle is closed), so a
+//!    failed-then-retried finish counts the cycle once.
 //! 5. Best-effort roadmap update: for each `--roadmap-refs` entry, shell
 //!    out to `dirtree-rdm.sh update <ref> done`. Failures are logged but
 //!    do not abort finish-cycle.
@@ -55,9 +62,10 @@
 //!    scratch index contains only the immutable cycle-dir triple plus
 //!    `STATUS.md`; `--artifacts` paths are recorded into `ARTIFACTS.md`
 //!    as the cycle's pointer list but are NOT auto-staged — the L3
-//!    gate forced the agent to commit them earlier.
+//!    gate requires them to be traced before finish-cycle runs.
 //! 8. Lightweight tag `cycle/<slug>/NNN` via [`tag_cycle`] unless
 //!    `no_tag` is set.
+//!    8b. Persist the staged stall counter (see step 4).
 //! 9. Drop the flock guard.
 //!
 //! Working assumption: the PI does not co-edit while a cycle is in
@@ -77,26 +85,27 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{anyhow, Context as _, Result};
-use git2::Repository;
+use git2::{Oid, Repository};
 use serde::Serialize;
 
 use crate::cli::{CycleOutcome, OutputMode};
 use crate::commits::{format_message, CommitType};
 use crate::cycles::{
-    cycle_dir_path, compute_cycle_dir_hash, latest_cycle, store_cycle_hash, worklog_is_unauthored,
-    write_cycle_files, FinishCycleArgs as LibFinishCycleArgs,
+    cycle_dir_path, compute_cycle_dir_hash, cycle_seal, latest_cycle, short_oid, store_cycle_hash,
+    validate_handoff, worklog_is_unauthored, write_cycle_files, CycleSeal,
+    FinishCycleArgs as LibFinishCycleArgs,
 };
 use crate::git_ops::{
-    checkout_branch, cycle_tag_name, merge_no_ff, tag_cycle, CheckoutBlock, GitSnapshotLoader,
-    MergeOptions, MergeOutcome,
+    branch_checked_out_elsewhere, checkout_branch, cycle_tag_name, merge_no_ff, tag_cycle,
+    CheckoutBlock, GitSnapshotLoader, MergeOptions, MergeOutcome,
 };
 use crate::identity::{agent_signature, AuthorOverride};
 use crate::integration::roadmap::{topic_has_roadmap, update_roadmap_node, RoadmapError};
 use crate::state::{
-    can_transition, classify_signal, increment_stall_counter, parse_status, reset_stall_counter,
-    write_status, ReviewCadence, SignalClass, TopicState, Trigger,
+    apply_staged_stall_counter, can_transition, classify_signal, parse_status, read_stall_counter,
+    stage_stall_counter, write_status, ReviewCadence, SignalClass, TopicState, Trigger,
 };
-use crate::topics::{enumerate_topics, Topic};
+use crate::topics::{load_topic, Topic};
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
@@ -124,7 +133,9 @@ pub struct FinishCycleArgs {
     pub roadmap_refs: Vec<String>,
     /// Required when `outcome == Escalated`; surfaces in STATUS.
     pub escalation_reason: Option<String>,
-    /// Skip the lightweight cycle tag (rare; crash-recovery only).
+    /// Skip the lightweight cycle tag (rare). The cycle is still closed and
+    /// merged back; a later `finish-cycle` without this flag creates the
+    /// tag at the close commit.
     pub no_tag: bool,
 }
 
@@ -144,9 +155,13 @@ pub struct FinishCycleOutput {
     /// `true` iff the topic flipped to `Stalled` because the counter
     /// reached `stall_threshold` during this finish-cycle.
     pub stalled: bool,
-    /// `true` iff the lightweight cycle tag was created (i.e. `no_tag`
-    /// was `false`).
+    /// `true` iff the lightweight cycle tag `cycle/<slug>/NNN` exists
+    /// after this run (a tag lookup, not an echo of `no_tag`).
     pub tagged: bool,
+    /// `true` iff the cycle was already fully finalized before this run
+    /// (tag present, merge-back done, nothing left to persist) and this
+    /// invocation changed nothing.
+    pub already_finalized: bool,
 }
 
 /// Run the `umbod finish-cycle` command end-to-end (no author override).
@@ -180,16 +195,27 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
 /// - resolving the agent commit signature fails (bad git config or
 ///   `author` override contains an invalid name/email);
 /// - no cycle has been opened (begin-cycle was never run);
+/// - acquiring the per-topic flock fails (the lock is taken before the
+///   cycle is classified);
+/// - the cycle is [`CycleSeal::CommittedUnsealed`], or finalized with no
+///   close commit — surfaces as [`UmbodError::Refused`];
 /// - the L3 honesty-contract gate refuses on an untraced working tree
 ///   — surfaces as [`UmbodError::Refused`] (`E_REFUSED`, exit 7); see
 ///   [`assert_clean_working_tree`];
-/// - acquiring the per-topic flock fails;
 /// - any of the cycle-file writes, STATUS write, immutability-hash
 ///   store, final commit, or tag-creation steps fails;
 /// - the topic→PI-branch merge-back conflicts — surfaces as
-///   [`UmbodError::Conflict`] (`E_CONFLICT`, exit 3); re-run after
-///   resolving on the configured PI working branch (`umbod.pi.branch`,
-///   default `main`).
+///   [`UmbodError::Conflict`] (`E_CONFLICT`, exit 3). The close commit
+///   and tag remain on the topic branch.
+///
+/// # Repeated runs
+///
+/// A cycle that is already finalized (see [`cycle_seal`]) is never
+/// rewritten: a run completes only what the earlier one left undone —
+/// the cycle tag, the merge-back — and reports the outcome, state and
+/// `tagged` it reads from disk. On a fully finalized cycle it changes
+/// nothing and says so ([`FinishCycleOutput::already_finalized`]). See
+/// [`complete_finalized_cycle`].
 #[allow(clippy::too_many_lines)]
 pub fn run_finish_cycle_as(
     args: &FinishCycleArgs,
@@ -203,8 +229,8 @@ pub fn run_finish_cycle_as(
         .into());
     }
 
-    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
-    let topic = crate::commands::shared::find_topic(&topics, &args.topic)?;
+    let loaded = load_topic(project_root, &args.topic).map_err(UmbodError::from)?;
+    let topic = &loaded;
 
     let repo = Repository::open(project_root).with_context(|| {
         format!(
@@ -212,6 +238,25 @@ pub fn run_finish_cycle_as(
             project_root.display()
         )
     })?;
+
+    // -- Preflight: the PI branch must not be held by another worktree -----
+    //
+    // The merge-back moves the PI branch ref. When another worktree has
+    // that branch checked out, the move leaves that worktree's index and
+    // files stale (and the realign checkout fails after the cycle is
+    // already closed). Refuse here, before any write — a refusal after
+    // `write_cycle_files` would leave a half-finished cycle. Covers the
+    // completion path below too, which also moves the PI branch.
+    let pi_branch = crate::git_ops::working_branch(&repo);
+    if let Some(held_at) = branch_checked_out_elsewhere(&repo, &pi_branch)? {
+        return Err(UmbodError::Refused(format!(
+            "finish-cycle merges `topic/{slug}` into `{pi_branch}`, which is checked out \
+             in another worktree at `{path}`",
+            slug = topic.slug,
+            path = held_at.display(),
+        ))
+        .into());
+    }
 
     // Resolve the agent identity once — shared across hash, close-commit,
     // and merge-back so all cycle-path commits share the same attribution.
@@ -224,36 +269,49 @@ pub fn run_finish_cycle_as(
         .with_context(|| format!("failed to enumerate cycles for `{}`", args.topic))?
         .ok_or_else(|| {
             UmbodError::NotFound(format!(
-                "no cycle directory found for topic `{}`; run `umbod begin-cycle` first",
+                "no cycle directory exists for topic `{}`",
                 args.topic
             ))
         })?;
 
-    // -- Re-run safety -----------------------------------------------------
+    // -- 1. Per-topic exclusive flock ---------------------------------------
     //
-    // If a prior `umbod finish-cycle` invocation got as far as creating
-    // the close commit AND stamping the cycle tag (`cycle/<slug>/NNN`),
-    // but failed during the topic→PI-branch merge-back (typically a
-    // real conflict the PI must resolve on the PI working branch), the
-    // cycle on topic is already final. Re-running this command after
-    // the PI resolves the conflict on the PI working branch must
-    // complete the merge-back WITHOUT re-doing the L3 gate, the close
-    // commit, or the tag — those steps would
-    // either refuse on the now-clean tree (the gate sees nothing) or
-    // duplicate a tag the repo refuses to recreate.
+    // Taken BEFORE the cycle is classified: the seal verdict below decides
+    // whether this run completes a transaction a previous run started or
+    // opens a new one, and two concurrent runs must not both read the same
+    // "unfinished" verdict. Every branch below is serialized by this lock.
+    let lock_guard = acquire_cycle_lock(topic)?;
+
+    // -- Seal: what does git say about this cycle? -----------------------------
     //
-    // The detection predicate is exact:
-    //
-    //   close_commit_for_cycle_NNN_exists  AND  cycle_tag_NNN_exists
-    //
-    // Both conditions must hold. Tag without close commit is an
-    // impossible state (`tag_cycle` plants the tag at the close commit
-    // OID). Close commit without tag is the in-flight-but-not-yet-tagged
-    // state of a freshly interrupted prior run, NOT re-run mode — the
-    // proper recovery there is a retry of the tag step, which today
-    // requires deleting the partial on-disk state by hand.
-    if re_run_safety_engaged(&repo, &topic.slug, cycle_n)? {
-        return resume_merge_back_after_conflict(&repo, topic, cycle_n, args.outcome, author);
+    // The verdict comes from git facts (tag, committed HANDOFF/ARTIFACTS,
+    // close commit, hash ref), not from the tag alone: in a clone made
+    // without tags a finished cycle has no tag either. It is read before
+    // anything that writes — reclaim, `write_cycle_files`, STATUS — so that
+    // only an `Open` cycle can ever be rewritten.
+    let seal = cycle_seal(topic, &repo, cycle_n)
+        .with_context(|| format!("failed to classify cycle-{cycle_n:03} of `{}`", topic.slug))?;
+    // EXHAUSTIVE: `Open` is the only variant that falls through to the
+    // write path; a finalized cycle is completed (tag + merge-back) and a
+    // committed-but-unsealed one is refused.
+    match seal {
+        CycleSeal::Open => {}
+        CycleSeal::Finalized {
+            tagged,
+            close_commit,
+        } => {
+            return complete_finalized_cycle(&repo, topic, cycle_n, tagged, close_commit, args, &sig);
+        }
+        CycleSeal::CommittedUnsealed => {
+            return Err(UmbodError::Refused(format!(
+                "cycle-{cycle_n:03} of topic `{slug}` has HANDOFF.md and ARTIFACTS.md committed \
+                 in HEAD, but no close commit, no tag `{tag}` and no cycle hash ref; \
+                 finish-cycle leaves it untouched",
+                slug = topic.slug,
+                tag = cycle_tag_name(&topic.slug, cycle_n),
+            ))
+            .into());
+        }
     }
 
     // -- Pre-tag orphan reclaim ----------------------------------------------
@@ -264,24 +322,14 @@ pub fn run_finish_cycle_as(
     // that reaches `write_cycle_files` and then crashes (or refuses,
     // e.g. on an illegal transition surfaced by a later cycle-N retry)
     // leaves a "pre-tag orphan": the cycle-dir files exist and are
-    // read-only, but no close commit / tag was ever stamped. Left
-    // alone, this poisons every retry — the L3 gate below refuses on
-    // the now-untraced files, and their read-only bits block a plain
-    // overwrite.
+    // read-only, but no close commit was ever made. Left alone, this
+    // poisons every retry — the L3 gate below refuses on the now-untraced
+    // files, and their read-only bits block a plain overwrite.
     //
-    // `pre_tag_orphan_engaged` is mutually exclusive with
-    // `re_run_safety_engaged` by construction: the former requires the
-    // tag to be ABSENT, the latter requires it to be PRESENT (and we
-    // already returned above when it was engaged).
+    // Reached only for an `Open` cycle (the seal match above returned for
+    // every other verdict), so reclaim can never touch a cycle whose
+    // HANDOFF/ARTIFACTS are committed.
     if pre_tag_orphan_engaged(&repo, topic, cycle_n)? {
-        // Invariant: reclaim is never reached when re-run safety is
-        // engaged. Guaranteed upstream without a re-check here — the
-        // line-246 early return already exits when `re_run_safety_engaged`
-        // is true, and `pre_tag_orphan_engaged` itself returns `false`
-        // unless `!re_run_safety_engaged`. A `debug_assert!` would only
-        // re-run the same git ref lookup for a condition that cannot
-        // hold; `finish_cycle_does_not_reclaim_tagged_cycle` covers the
-        // exclusion behaviorally.
         reclaim_pre_tag_orphan(&repo, topic, cycle_n)
             .with_context(|| format!("failed to reclaim pre-tag orphan for cycle {cycle_n:03}"))?;
     }
@@ -312,9 +360,6 @@ pub fn run_finish_cycle_as(
         cyc = crate::cycles::cycle_dir_name(cycle_n),
     );
     assert_clean_working_tree(&repo, Some(active_worklog_rel.as_str()))?;
-
-    // -- 1. Per-topic exclusive flock ---------------------------------------
-    let _lock_guard = acquire_cycle_lock(topic)?;
 
     // -- 2a. Validate the STATUS transition BEFORE writing any cycle file --
     //
@@ -379,13 +424,14 @@ pub fn run_finish_cycle_as(
     // -- 4. Stall counter ---------------------------------------------------
     let signal = classify_signal(&topic.root, &topic.slug, &loader)
         .with_context(|| format!("failed to classify PI signal for `{}`", args.topic))?;
-    let counter_now =
-        update_stall_counter(topic, args.outcome, &signal).with_context(|| {
-            format!(
-                "failed to update stall counter at `{}`",
-                topic.root.join(".umbod").join("counter").display()
-            )
-        })?;
+    // Computed here, persisted only once the cycle is closed (step 8b):
+    // a close commit that fails and is retried must not count twice.
+    let counter_now = next_stall_counter(&topic.root, args.outcome, &signal).with_context(|| {
+        format!(
+            "failed to read stall counter at `{}`",
+            topic.root.join(".umbod").join("counter").display()
+        )
+    })?;
     let stalled = if matches!(new_status.state, TopicState::Stalled) {
         true
     } else if counter_now >= new_status.stall_threshold && counter_now > 0 {
@@ -420,17 +466,38 @@ pub fn run_finish_cycle_as(
     store_cycle_hash(&repo, &topic.slug, cycle_n, &hash, &sig)
         .with_context(|| format!("failed to store cycle hash for cycle {cycle_n:03}"))?;
 
+    // -- 6b. Stage the counter ----------------------------------------------
+    //
+    // The value is staged (not applied) before the close commit so that a
+    // run that dies between the close commit and step 8b leaves it on disk
+    // for the completion run to persist (`complete_finalized_cycle`).
+    // Staging again on a retry of an unclosed cycle overwrites it with the
+    // value computed from the still-unchanged counter file.
+    stage_stall_counter(&topic.root, cycle_n, counter_now).with_context(|| {
+        format!(
+            "failed to stage stall counter under `{}`",
+            topic.root.join(".umbod").display()
+        )
+    })?;
+
     // -- 7. Final commit `chore(<slug>): close cycle-NNN` -------------------
     let commit_oid =
         commit_close_cycle(&repo, project_root, topic, cycle_n, args.roadmap_refs.as_slice(), &sig)
             .with_context(|| format!("failed to commit close of cycle {cycle_n:03}"))?;
 
     // -- 8. Lightweight tag `cycle/<slug>/NNN` ------------------------------
-    let tagged = !args.no_tag;
-    if tagged {
+    if !args.no_tag {
         tag_cycle(&repo, &topic.slug, cycle_n, commit_oid)
             .with_context(|| format!("failed to tag cycle {cycle_n:03}"))?;
     }
+
+    // -- 8b. Persist the counter --------------------------------------------
+    //
+    // The cycle is now closed (close commit, and the tag unless `--no-tag`),
+    // so it is counted: exactly once per closed cycle. A failure before
+    // this point leaves the counter file untouched.
+    apply_staged_stall_counter(&topic.root, cycle_n)
+        .with_context(|| format!("failed to persist stall counter for cycle {cycle_n:03}"))?;
 
     // -- 9. Cycle-boundary merge-back: topic → PI branch --------------------
     //
@@ -445,13 +512,12 @@ pub fn run_finish_cycle_as(
     // signal the PI inspects in that branch's log.
     //
     // Conflict → return `UmbodError::Conflict`. The close commit + tag
-    // remain on topic; the merge is not retried until the PI resolves
-    // on the PI branch and re-runs `umbod finish-cycle`. Re-run safety
-    // is engaged at the top of this function.
-    merge_back_to_pi_branch_or_refuse(&repo, &topic.slug, cycle_n, &sig)?;
+    // remain on topic; a later `finish-cycle` finds the cycle finalized
+    // (see the seal match above) and retries only the merge-back.
+    merge_back_to_pi_branch_or_refuse(&repo, &topic.slug, cycle_n, commit_oid, &sig)?;
 
-    // -- 10. Drop flock guard (implicit at function exit) -------------------
-    drop(_lock_guard);
+    // -- 10. Drop flock guard -----------------------------------------------
+    drop(lock_guard);
 
     Ok(FinishCycleOutput {
         topic: topic.slug.clone(),
@@ -460,45 +526,180 @@ pub fn run_finish_cycle_as(
         state: new_status.state,
         stall_counter: counter_now,
         stalled,
-        tagged,
+        tagged: cycle_tag_exists(&repo, &topic.slug, cycle_n),
+        already_finalized: false,
     })
 }
 
-/// Return `true` when both the close commit AND the cycle tag for
-/// `(slug, cycle)` already exist — the exact re-run-safety predicate.
-///
-/// The cycle tag is `cycle/<slug>/NNN` (lightweight, planted by
-/// [`tag_cycle`] at the close commit). When the tag exists it
-/// necessarily points at the close commit, so checking tag existence
-/// alone is sufficient — we read both signals here to keep the
-/// predicate self-documenting and to flag a future shape change loudly
-/// (if someone introduces an annotated tag step, the close-commit
-/// check has to land here too).
-fn re_run_safety_engaged(repo: &Repository, slug: &str, cycle: u32) -> Result<bool> {
-    let tag_name = cycle_tag_name(slug, cycle);
-    let tag_ref_path = format!("refs/tags/{tag_name}");
-    let tag_ref = match repo.find_reference(&tag_ref_path) {
-        Ok(r) => r,
-        Err(_) => return Ok(false),
-    };
-    // A tag without an underlying close-commit OID is a corrupted
-    // state we have never produced — but probe explicitly to keep the
-    // predicate honest.
-    let close_commit_oid = tag_ref.peel_to_commit().ok().map(|c| c.id());
-    Ok(close_commit_oid.is_some())
+/// Return `true` when the lightweight tag `cycle/<slug>/NNN` exists.
+fn cycle_tag_exists(repo: &Repository, slug: &str, cycle: u32) -> bool {
+    repo.find_reference(&format!("refs/tags/{}", cycle_tag_name(slug, cycle)))
+        .is_ok()
 }
 
-/// Return `true` when cycle `cycle_n` of `topic` is a pre-tag orphan:
-/// the cycle tag/close-commit pair is absent (i.e.
-/// [`re_run_safety_engaged`] is `false`) but `HANDOFF.md` or
-/// `ARTIFACTS.md` already exists in the cycle directory.
+/// The kebab-case label of a cycle outcome, as HANDOFF.md spells it.
+fn outcome_label(outcome: CycleOutcome) -> &'static str {
+    // EXHAUSTIVE: every outcome has a HANDOFF.md spelling.
+    match outcome {
+        CycleOutcome::Open => "open",
+        CycleOutcome::ProposedResolution => "proposed-resolution",
+        CycleOutcome::BlockedOnQuestions => "blocked-on-questions",
+        CycleOutcome::Escalated => "escalated",
+    }
+}
+
+/// Complete the transaction of a cycle that `finish-cycle` already closed.
 ///
-/// This is the exact complement of `re_run_safety_engaged` restricted
-/// to the "some cycle-dir file already exists" sub-case: a prior
-/// `write_cycle_files` call landed on disk but the run never reached
-/// the close commit / tag. Mutually exclusive with
-/// [`re_run_safety_engaged`] by construction — the tag cannot exist in
-/// both branches at once.
+/// Reached from [`run_finish_cycle_as`] under the cycle lock when
+/// [`cycle_seal`] says the cycle is [`CycleSeal::Finalized`]: its
+/// HANDOFF/ARTIFACTS are committed in a close commit (tagged or not).
+/// Whatever stopped the earlier run — a failed tag step, a merge-back
+/// conflict the PI has since resolved — this finishes only what is
+/// missing, in the order the first run would have:
+///
+/// 1. create `cycle/<slug>/NNN` at the close commit (skipped with
+///    `--no-tag`, or when the tag already exists);
+/// 2. merge the close commit into the PI branch (a no-op when the PI
+///    branch already contains it).
+///
+/// It never calls `write_cycle_files`, never reclaims, never touches
+/// STATUS.md: the cycle's files are sealed history. The outcome, state,
+/// stall counter and `tagged` it reports are read from HANDOFF.md,
+/// STATUS.md, the counter file and the tag lookup — the arguments of
+/// this invocation (`--outcome`, `--next-decision`, ...) describe the
+/// cycle only while it is being closed, and are ignored here.
+///
+/// STATUS.md and the counter are read BEFORE the merge-back: the
+/// merge-back realigns HEAD (and the working tree) onto the PI branch on
+/// success, whose STATUS.md copy need not carry the closed cycle's
+/// update (a PI conflict resolution is hand-written).
+///
+/// # Errors
+///
+/// - [`UmbodError::Refused`] when the verdict is `Finalized` but no close
+///   commit was found (only a hash ref or a dangling tag vouches for it);
+/// - [`UmbodError::Conflict`] when the merge-back conflicts;
+/// - [`anyhow::Error`] for an unreadable HANDOFF.md / STATUS.md, a failed
+///   tag creation, or a libgit2 failure.
+fn complete_finalized_cycle(
+    repo: &Repository,
+    topic: &Topic,
+    cycle_n: u32,
+    tagged: bool,
+    close_commit: Option<Oid>,
+    args: &FinishCycleArgs,
+    sig: &git2::Signature<'_>,
+) -> Result<FinishCycleOutput> {
+    let tag = cycle_tag_name(&topic.slug, cycle_n);
+    let Some(close) = close_commit else {
+        let why = if tagged {
+            format!("tag `{tag}` exists but does not point at a commit")
+        } else {
+            format!(
+                "its cycle hash ref exists, no close commit `chore({slug}): close cycle-{cycle_n:03}` \
+                 is reachable from HEAD, and tag `{tag}` is absent",
+                slug = topic.slug
+            )
+        };
+        return Err(UmbodError::Refused(format!(
+            "cycle-{cycle_n:03} of topic `{slug}` is finalized, but {why}; \
+             finish-cycle leaves it untouched",
+            slug = topic.slug
+        ))
+        .into());
+    };
+
+    // The sealed files must be on disk: they are what the outcome is read
+    // from, and completion never writes them. A finalized cycle whose
+    // directory was deleted from the working tree is refused, untouched.
+    let cycle_dir = cycle_dir_path(topic, cycle_n);
+    let absent: Vec<&str> = crate::cycles::FINISH_SYNTHESIZED_FILES
+        .iter()
+        .copied()
+        .filter(|name| !cycle_dir.join(name).is_file())
+        .collect();
+    if !absent.is_empty() {
+        return Err(UmbodError::Refused(format!(
+            "cycle-{cycle_n:03} of topic `{slug}` is finalized (close commit {close}; tag `{tag}` \
+             {tag_state}), but {files} {verb} absent from `{dir}`; finish-cycle writes nothing",
+            slug = topic.slug,
+            tag_state = if tagged { "exists" } else { "is absent" },
+            files = absent.join(" and "),
+            verb = if absent.len() == 1 { "is" } else { "are" },
+            dir = cycle_dir.display(),
+        ))
+        .into());
+    }
+
+    // Values that describe the closed cycle, from disk.
+    let handoff_path = cycle_dir_path(topic, cycle_n).join("HANDOFF.md");
+    let handoff = validate_handoff(&handoff_path)
+        .with_context(|| format!("failed to read HANDOFF.md at `{}`", handoff_path.display()))?;
+    let (status, _) = parse_status(&topic.status_path)
+        .map_err(UmbodError::from)
+        .with_context(|| format!("failed to re-read STATUS.md for topic `{}`", topic.slug))?;
+    if args.outcome != handoff.outcome {
+        eprintln!(
+            "umbod: finish-cycle: cycle-{cycle_n:03} of `{slug}` is already closed with outcome \
+             `{recorded}` (HANDOFF.md); `--outcome {given}` is not applied",
+            slug = topic.slug,
+            recorded = outcome_label(handoff.outcome),
+            given = outcome_label(args.outcome),
+        );
+    }
+
+    let tag_created = if tagged || args.no_tag {
+        false
+    } else {
+        tag_cycle(repo, &topic.slug, cycle_n, close)
+            .with_context(|| format!("failed to tag cycle {cycle_n:03}"))?;
+        eprintln!(
+            "umbod: finish-cycle: created tag `{tag}` at close commit {}",
+            short_oid(close)
+        );
+        true
+    };
+
+    // The counter rule: a finish stages the counter value before the close
+    // commit and persists it right after the tag (after the close commit
+    // with `--no-tag`). A staged value for this cycle that is still on disk
+    // therefore means the first run died between those steps and the cycle
+    // was never counted; persisting it now counts it once. Nothing staged
+    // means it was already persisted (or the cycle predates staging).
+    let counted = apply_staged_stall_counter(&topic.root, cycle_n)
+        .with_context(|| format!("failed to persist stall counter for cycle {cycle_n:03}"))?
+        .is_some();
+    let stall_counter = read_stall_counter(&topic.root).unwrap_or(0);
+
+    let merge = merge_back_to_pi_branch_or_refuse(repo, &topic.slug, cycle_n, close, sig)?;
+    // EXHAUSTIVE: the run changed nothing only when the tag already
+    // existed (or was not requested), no counter was persisted and the
+    // merge-back had nothing to do.
+    let already_finalized = match merge {
+        MergeBack::AlreadyMerged => !tag_created && !counted,
+        MergeBack::Merged => false,
+    };
+    Ok(FinishCycleOutput {
+        topic: topic.slug.clone(),
+        cycle: cycle_n,
+        outcome: handoff.outcome,
+        state: status.state,
+        stall_counter,
+        stalled: matches!(status.state, TopicState::Stalled),
+        tagged: cycle_tag_exists(repo, &topic.slug, cycle_n),
+        already_finalized,
+    })
+}
+
+/// Return `true` when cycle `cycle_n` of `topic` shows the crash
+/// artifact of a run that started its write path but never made the
+/// close commit: `HANDOFF.md` or `ARTIFACTS.md` exists in the cycle
+/// directory or has an index entry, or the STATUS writer's temp file
+/// `.STATUS.md.tmp` is left in the topic directory.
+///
+/// Only meaningful for a cycle [`cycle_seal`] classified as
+/// [`CycleSeal::Open`] (the caller's contract): for a finalized cycle
+/// those same files are committed history, not orphans.
 ///
 /// Deliberately narrower than "any of [`crate::cycles::CYCLE_FILES`]
 /// exists": `begin-cycle` now plants a writable WORKLOG.md template in
@@ -513,17 +714,29 @@ fn re_run_safety_engaged(repo: &Repository, slug: &str, cycle: u32) -> Result<bo
 ///
 /// # Errors
 ///
-/// Propagates [`anyhow::Error`] from [`re_run_safety_engaged`] (a
-/// libgit2 lookup failure).
+/// Propagates [`anyhow::Error`] from reading the index.
 fn pre_tag_orphan_engaged(repo: &Repository, topic: &Topic, cycle_n: u32) -> Result<bool> {
-    if re_run_safety_engaged(repo, &topic.slug, cycle_n)? {
-        return Ok(false);
-    }
     let cycle_dir = cycle_dir_path(topic, cycle_n);
-    let any_finish_cycle_file_exists = crate::cycles::FINISH_SYNTHESIZED_FILES
+    if crate::cycles::FINISH_SYNTHESIZED_FILES
         .iter()
-        .any(|name| cycle_dir.join(name).exists());
-    Ok(any_finish_cycle_file_exists)
+        .any(|name| cycle_dir.join(name).exists())
+        || status_tmp_path(topic).exists()
+    {
+        return Ok(true);
+    }
+    let index = repo.index().context("failed to read the git index")?;
+    Ok(crate::cycles::FINISH_SYNTHESIZED_FILES.iter().any(|name| {
+        crate::cycles::cycle_rel_path(topic, repo, cycle_n, name)
+            .is_some_and(|rel| index.get_path(&rel, 0).is_some())
+    }))
+}
+
+/// The temp file `state::write_status` leaves beside STATUS.md when it
+/// is killed between creating it and renaming it into place.
+fn status_tmp_path(topic: &Topic) -> std::path::PathBuf {
+    topic
+        .status_path
+        .with_file_name(".STATUS.md.tmp")
 }
 
 /// Reclaim a pre-tag orphan cycle dir so `finish-cycle` can retry
@@ -534,11 +747,13 @@ fn pre_tag_orphan_engaged(repo: &Repository, topic: &Topic, cycle_n: u32) -> Res
 /// 1. **Untracked `HANDOFF.md` / `ARTIFACTS.md`.**
 ///    [`crate::cycles::FINISH_SYNTHESIZED_FILES`] are only ever written
 ///    by `write_cycle_files` and only ever committed by the
-///    close-commit that stamps the cycle tag — by construction a
-///    pre-tag orphan means that commit never happened, so any copy on
-///    disk is an untracked crash artifact. For each present: relax its
-///    read-only bit, unlink it, and log the removal (no silent
-///    deletion — the agent should know a stale artifact was cleared).
+///    close-commit that stamps the cycle tag — so a copy on disk that
+///    HEAD's tree does not contain is an untracked crash artifact. For
+///    each such file: relax its read-only bit, unlink it, and log the
+///    removal (no silent deletion — the agent should know a stale
+///    artifact was cleared). A file whose blob IS in HEAD's tree is
+///    committed history (e.g. a finalized cycle whose tag is absent in
+///    this clone) and is never unlinked; it is left in place and logged.
 ///    The cycle directory itself is kept (mirrors
 ///    [`create_cycle_dir`][cd]'s contract that the dir pre-exists for
 ///    [`write_cycle_files`]).
@@ -576,8 +791,51 @@ fn pre_tag_orphan_engaged(repo: &Repository, topic: &Topic, cycle_n: u32) -> Res
 fn reclaim_pre_tag_orphan(repo: &Repository, topic: &Topic, cycle_n: u32) -> Result<()> {
     let cycle_dir = cycle_dir_path(topic, cycle_n);
 
+    // Index entries of the paths unlinked below, removed with them: a run
+    // killed while staging the close commit leaves `HANDOFF.md` /
+    // `ARTIFACTS.md` added to the index, and an entry whose file is gone
+    // would trip the L3 gate just like the file did.
+    let mut index = repo.index().context("failed to read the git index for reclaim")?;
+    index
+        .read(true)
+        .context("failed to refresh the git index for reclaim")?;
+    let mut index_changed = false;
+
     for name in crate::cycles::FINISH_SYNTHESIZED_FILES {
         let path = cycle_dir.join(name);
+        // A file whose blob is in HEAD's tree is committed history, not a
+        // crash artifact: leave it alone. Unlinking it would delete a
+        // finalized cycle's record from the working tree (a clone made
+        // without tags reaches this point for a finished cycle).
+        let rel = crate::cycles::cycle_rel_path(topic, repo, cycle_n, name).ok_or_else(|| {
+            anyhow!(
+                "cannot place `{}` under the repository workdir; \
+                 not unlinking it without knowing whether HEAD tracks it",
+                path.display()
+            )
+        })?;
+        let tracked = crate::cycles::read_head_blob(repo, &rel)
+            .with_context(|| format!("failed to look up `{}` in HEAD's tree", rel.display()))?
+            .is_some();
+        if tracked {
+            if path.exists() {
+                eprintln!(
+                    "umbod: finish-cycle: `{}` is committed in HEAD; left in place",
+                    path.display()
+                );
+            }
+            continue;
+        }
+        if index.get_path(&rel, 0).is_some() {
+            index
+                .remove_path(&rel)
+                .with_context(|| format!("failed to unstage `{}`", rel.display()))?;
+            index_changed = true;
+            eprintln!(
+                "umbod: finish-cycle: reclaimed pre-tag orphan — unstaged `{}`",
+                rel.display()
+            );
+        }
         if !path.exists() {
             continue;
         }
@@ -589,6 +847,28 @@ fn reclaim_pre_tag_orphan(repo: &Repository, topic: &Topic, cycle_n: u32) -> Res
             "umbod: finish-cycle: reclaimed pre-tag orphan — removed stale `{}`",
             path.display()
         );
+    }
+    if index_changed {
+        index.write().context("failed to write the git index after reclaim")?;
+    }
+
+    // The STATUS writer's own temp file, when a run was killed mid-write.
+    // Removed only when HEAD does not track it.
+    let status_tmp = status_tmp_path(topic);
+    if status_tmp.exists() {
+        let tmp_rel = format!("__threads__/{}/.STATUS.md.tmp", topic.slug);
+        let tracked = crate::cycles::read_head_blob(repo, Path::new(&tmp_rel))
+            .with_context(|| format!("failed to look up `{tmp_rel}` in HEAD's tree"))?
+            .is_some();
+        if !tracked {
+            fs::remove_file(&status_tmp).with_context(|| {
+                format!("failed to remove stale `{}`", status_tmp.display())
+            })?;
+            eprintln!(
+                "umbod: finish-cycle: reclaimed pre-tag orphan — removed stale `{}`",
+                status_tmp.display()
+            );
+        }
     }
 
     // WORKLOG.md is never unlinked or restored: it is authored by the
@@ -603,7 +883,8 @@ fn reclaim_pre_tag_orphan(repo: &Repository, topic: &Topic, cycle_n: u32) -> Res
     }
 
     let status_rel = format!("__threads__/{}/STATUS.md", topic.slug);
-    let head_status_bytes = read_head_blob(repo, &status_rel)?;
+    let head_status_bytes = crate::cycles::read_head_blob(repo, Path::new(&status_rel))
+        .with_context(|| format!("failed to read `{status_rel}` at HEAD for pre-tag orphan reclaim"))?;
     let working_status_bytes = fs::read(&topic.status_path).with_context(|| {
         format!(
             "failed to read working-tree STATUS.md at `{}`",
@@ -643,86 +924,28 @@ fn relax_readonly_file(path: &Path) -> std::io::Result<()> {
     fs::set_permissions(path, perms)
 }
 
-/// Read the bytes of `rel_path` as recorded in HEAD's committed tree,
-/// or `None` if HEAD has no such blob (e.g. the file did not exist at
-/// HEAD).
-///
-/// # Errors
-///
-/// Returns [`anyhow::Error`] for any libgit2 failure other than the
-/// blob simply not existing at `rel_path`.
-fn read_head_blob(repo: &Repository, rel_path: &str) -> Result<Option<Vec<u8>>> {
-    let head_tree = repo
-        .head()
-        .context("failed to resolve HEAD for pre-tag orphan reclaim")?
-        .peel_to_tree()
-        .context("failed to peel HEAD to a tree for pre-tag orphan reclaim")?;
-    let Ok(entry) = head_tree.get_path(Path::new(rel_path)) else {
-        return Ok(None);
-    };
-    let object = entry
-        .to_object(repo)
-        .with_context(|| format!("failed to load blob for `{rel_path}` at HEAD"))?;
-    let blob = object
-        .as_blob()
-        .ok_or_else(|| anyhow!("`{rel_path}` at HEAD is not a blob"))?;
-    Ok(Some(blob.content().to_vec()))
+/// What the merge-back did to the PI branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MergeBack {
+    /// The PI branch moved: a merge commit (or fast-forward) was made.
+    Merged,
+    /// The PI branch already contained the close commit; nothing moved.
+    AlreadyMerged,
 }
 
-/// Re-run mode: skip L3 gate / close commit / tag and retry the
-/// `topic/<slug>` → PI-branch merge-back.
-///
-/// The cycle is already final on topic (close commit + tag stamped by
-/// the prior run); only the merge-back remained, and it bailed on a
-/// conflict the PI has since resolved on the PI branch. We rebuild
-/// `FinishCycleOutput` by reading the persisted STATUS frontmatter +
-/// stall counter so the return type stays intact across both the
-/// fresh and the resumed code path.
-fn resume_merge_back_after_conflict(
-    repo: &Repository,
-    topic: &Topic,
-    cycle: u32,
-    outcome: CycleOutcome,
-    author: Option<&AuthorOverride>,
-) -> Result<FinishCycleOutput> {
-    let sig = agent_signature(repo, author)
-        .with_context(|| "finish-cycle (resume): failed to resolve agent commit signature")?;
-    // Read topic's STATUS.md and the stall counter BEFORE the merge-back:
-    // `parse_status` is a plain filesystem read of whatever HEAD's
-    // worktree currently holds, and the merge-back below now realigns
-    // HEAD (and the working tree) onto the PI branch on every success
-    // arm. Reading after that call would return the PI branch's copy of
-    // STATUS.md instead of topic's — and the two are not guaranteed to
-    // agree here, since this whole function only runs after the PI
-    // resolved a merge conflict by hand on the PI branch, and that manual
-    // resolution is not guaranteed to carry topic's close-cycle STATUS
-    // update. Reading first preserves the pre-realignment read source.
-    let (status, _) = parse_status(&topic.status_path)
-        .map_err(UmbodError::from)
-        .with_context(|| format!("failed to re-read STATUS.md for topic `{}`", topic.slug))?;
-    let stall_counter = crate::state::read_stall_counter(&topic.root).unwrap_or(0);
-    merge_back_to_pi_branch_or_refuse(repo, &topic.slug, cycle, &sig)?;
-    let stalled = matches!(status.state, TopicState::Stalled);
-    Ok(FinishCycleOutput {
-        topic: topic.slug.clone(),
-        cycle,
-        outcome,
-        state: status.state,
-        stall_counter,
-        stalled,
-        tagged: true,
-    })
-}
-
-/// Call [`merge_no_ff`] with `topic/<slug>` → PI-branch discipline and
+/// Call [`merge_no_ff`] with close-commit → PI-branch discipline and
 /// map outcomes to the finish-cycle UX.
+///
+/// `close` is the cycle's close commit. It is merged by OID rather than
+/// through the `topic/<slug>` ref: the two coincide while the cycle is
+/// being closed, and a completion run (tagless clone, ref deleted) must
+/// not depend on that branch existing.
 ///
 /// Successful merges (FF — impossible here since `ff_when_possible`
 /// is false, MergeCommitMade, NoOp) emit a one-line stderr advisory,
 /// realign HEAD onto the PI branch (see [`realign_head_to_pi_branch`]),
-/// then return `Ok(())`. Conflicts wrap a [`UmbodError::Conflict`]
-/// diagnostic naming the offending paths and the recovery hint
-/// (resolve on the PI branch, re-run `umbod finish-cycle`).
+/// then return which of [`MergeBack`] happened. Conflicts wrap a
+/// [`UmbodError::Conflict`] diagnostic naming the offending paths.
 ///
 /// `sig` is forwarded to [`merge_no_ff`] as both the author and
 /// committer on any merge commit produced.
@@ -736,8 +959,9 @@ fn merge_back_to_pi_branch_or_refuse(
     repo: &Repository,
     slug: &str,
     cycle: u32,
+    close: Oid,
     sig: &git2::Signature<'_>,
-) -> Result<()> {
+) -> Result<MergeBack> {
     // Resolve the configured PI branch once — used as the merge TARGET
     // and in every advisory/diagnostic below.
     let branch = crate::git_ops::working_branch(repo);
@@ -745,7 +969,7 @@ fn merge_back_to_pi_branch_or_refuse(
     let template = format!("Merge {topic_branch} into {branch} (close cycle-{cycle:03})");
     match merge_no_ff(
         repo,
-        &topic_branch,
+        &close.to_string(),
         &branch,
         MergeOptions {
             ff_when_possible: false,
@@ -764,14 +988,14 @@ fn merge_back_to_pi_branch_or_refuse(
                  (unexpected — ff was not requested)"
             );
             realign_head_to_pi_branch(repo, &branch, &topic_branch);
-            Ok(())
+            Ok(MergeBack::Merged)
         }
         Ok(MergeOutcome::MergeCommitMade { oid }) => {
             eprintln!(
                 "umbod: finish-cycle: merged `{topic_branch}` into `{branch}` ({oid})"
             );
             realign_head_to_pi_branch(repo, &branch, &topic_branch);
-            Ok(())
+            Ok(MergeBack::Merged)
         }
         Ok(MergeOutcome::NoOp) => {
             // The PI branch is already a descendant of topic — typical
@@ -784,7 +1008,7 @@ fn merge_back_to_pi_branch_or_refuse(
             // `topic_branch` — the same misalignment as the other two
             // arms.
             realign_head_to_pi_branch(repo, &branch, &topic_branch);
-            Ok(())
+            Ok(MergeBack::AlreadyMerged)
         }
         Err(conflict) => {
             let paths_joined = conflict
@@ -793,11 +1017,17 @@ fn merge_back_to_pi_branch_or_refuse(
                 .map(|p| p.display().to_string())
                 .collect::<Vec<_>>()
                 .join(", ");
+            // Both sides of the conflict, as OIDs: the close commit being
+            // merged and the PI branch tip it was merged into.
+            let tip = repo
+                .find_reference(&format!("refs/heads/{branch}"))
+                .ok()
+                .and_then(|r| r.peel_to_commit().ok())
+                .map_or_else(|| "unresolvable".to_owned(), |c| c.id().to_string());
             Err(UmbodError::Conflict(format!(
-                "finish-cycle: merge of `{topic_branch}` into `{branch}` conflicts on \
-                 {paths_joined}; close commit + tag remain on `{topic_branch}`. \
-                 Resolve on `{branch}` manually, then re-run `umbod finish-cycle` to \
-                 complete the merge"
+                "finish-cycle: merge of close commit {close} (`{topic_branch}`) into \
+                 `{branch}` at {tip} conflicts on {paths_joined}; the close commit stays \
+                 on `{topic_branch}`"
             ))
             .into())
         }
@@ -830,10 +1060,9 @@ fn merge_back_to_pi_branch_or_refuse(
 /// `update_roadmap_best_effort`'s `dirtree-rdm` invocation and
 /// `stage_roadmap_ref_mutations`'s foreign-prefix-ref warning both warn
 /// and continue rather than fail the whole command. A blocked or failed
-/// checkout here is logged as one `umbod: warning:` line naming where
-/// HEAD was left, that the cycle is complete on `branch` regardless, the
-/// manual `git checkout` recovery, and the reason — then execution
-/// continues.
+/// checkout here is logged as one `umbod: warning:` line stating where
+/// HEAD is, which branch it was expected on, that the cycle is complete
+/// on `branch` regardless, and the reason — then execution continues.
 fn realign_head_to_pi_branch(repo: &Repository, branch: &str, topic_branch: &str) {
     // Best-effort read of HEAD's position before the checkout attempt, so
     // the success advisory can tell "HEAD moved" apart from "HEAD was
@@ -847,6 +1076,8 @@ fn realign_head_to_pi_branch(repo: &Repository, branch: &str, topic_branch: &str
         .and_then(|h| h.shorthand().map(str::to_owned))
         .is_some_and(|current| current == branch);
 
+    // EXHAUSTIVE: every `CheckoutBlock` variant must be worded as a warning
+    // reason; a new variant is a new way for the realign to be blocked.
     let reason = match checkout_branch(repo, branch) {
         Ok(Ok(())) => {
             if already_on_branch {
@@ -862,6 +1093,9 @@ fn realign_head_to_pi_branch(repo: &Repository, branch: &str, topic_branch: &str
         Ok(Err(CheckoutBlock::BranchMissing)) => {
             format!("`{branch}` does not exist as a local branch (unexpected)")
         }
+        Ok(Err(CheckoutBlock::CheckedOutElsewhere { path })) => {
+            format!("`{branch}` is checked out in another worktree at `{}`", path.display())
+        }
         Err(err) => format!("realigning failed ({err})"),
     };
     // The HEAD *ref* is still on `topic_branch` on every path into this
@@ -873,9 +1107,16 @@ fn realign_head_to_pi_branch(repo: &Repository, branch: &str, topic_branch: &str
     // (which moves the ref), so an outer `Err` from `set_head` itself
     // means the files already match `branch` even though `HEAD` — and
     // this diagnostic — still name `topic_branch`.
+    // Report where HEAD actually is now; fall back to the branch it was
+    // on before the attempt when it cannot be read.
+    let head_now = repo
+        .head()
+        .ok()
+        .and_then(|h| h.shorthand().map(str::to_owned))
+        .unwrap_or_else(|| topic_branch.to_owned());
     eprintln!(
-        "umbod: warning: finish-cycle: HEAD left on `{topic_branch}`; the cycle is \
-         complete on `{branch}` — {reason}; run `git checkout {branch}` to realign"
+        "umbod: warning: finish-cycle: HEAD is on `{head_now}`, expected `{branch}`; the \
+         cycle is complete on `{branch}`; {reason}"
     );
 }
 
@@ -885,47 +1126,24 @@ fn realign_head_to_pi_branch(repo: &Repository, branch: &str, topic_branch: &str
 
 /// Acquire an exclusive `flock` on `<topic.root>/.umbod/cycle.lock`.
 ///
-/// Returns a guard whose `Drop` releases the lock. Mirrors the pattern
-/// in [`crate::topics::append_inbox`] — the OS handle is cloned so the
-/// guard owns an independent `File` while the caller can drop the
-/// scope-bound handle.
+/// Thin wrapper over [`crate::cycles::try_lock_cycle`] (shared with
+/// `abort-cycle` and `begin-cycle --abort-prior`) that keeps this
+/// command's refusal text. The guard's `Drop` releases the lock.
 ///
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] for any open / lock failure (most often
 /// "another process holds the lock"; the design treats this as a refuse
 /// rather than block-and-retry).
-fn acquire_cycle_lock(topic: &Topic) -> Result<LockGuard> {
-    use fs2::FileExt as _;
-
-    let umbod_dir = topic.root.join(".umbod");
-    fs::create_dir_all(&umbod_dir)
-        .with_context(|| format!("failed to create `{}`", umbod_dir.display()))?;
-    let path = umbod_dir.join("cycle.lock");
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&path)
-        .with_context(|| format!("failed to open lock file `{}`", path.display()))?;
-    file.try_lock_exclusive().map_err(|e| {
-        UmbodError::Refused(format!(
-            "failed to acquire per-topic flock at `{}`: {e}; another `umbod` process is running",
-            path.display()
+fn acquire_cycle_lock(topic: &Topic) -> Result<crate::cycles::CycleLockGuard> {
+    match crate::cycles::try_lock_cycle(topic) {
+        Ok(guard) => Ok(guard),
+        Err(crate::cycles::CyclesError::LockHeld { path, source }) => Err(UmbodError::Refused(format!(
+            "failed to acquire per-topic flock at `{path}`: {source}; another `umbod` process is running"
         ))
-    })?;
-    Ok(LockGuard(file))
-}
-
-/// RAII guard releasing the per-topic flock on drop.
-struct LockGuard(fs::File);
-
-impl Drop for LockGuard {
-    fn drop(&mut self) {
-        // Ignore failure: we are already on the unwind path and the OS
-        // releases the lock when the process exits anyway.
-        let _ = fs2::FileExt::unlock(&self.0);
+        .into()),
+        Err(other) => Err(anyhow::Error::new(other)
+            .context(format!("failed to open lock file under `{}`", topic.root.display()))),
     }
 }
 
@@ -1007,16 +1225,14 @@ const MAX_REFUSAL_PATHS: usize = 10;
 /// Format: one-line header, indented bullet list of paths (up to
 /// [`MAX_REFUSAL_PATHS`]), trailing `(... N more)` if truncated, then a
 /// short reminder that gitignored paths are exempt. The diagnostic
-/// deliberately names no commit mechanism and no skill: this CLI is
-/// self-contained and states the requirement (commit them), not how —
-/// smart agents will reach for whatever commit-message discipline is
-/// configured for the workspace.
+/// states the fact (these paths are untraced) and names no remedy, no
+/// commit mechanism and no skill.
 ///
 /// Separated from [`assert_clean_working_tree`] so tests can pin the
 /// wording without rebuilding a libgit2 repo.
 fn format_l3_refusal(offenders: &[String]) -> String {
     let mut out = String::new();
-    out.push_str("working tree has untraced files; commit them before finish-cycle:\n");
+    out.push_str("working tree has untraced files:\n");
     for path in offenders.iter().take(MAX_REFUSAL_PATHS) {
         out.push_str("    ");
         out.push_str(path);
@@ -1094,28 +1310,28 @@ fn apply_cadence_and_outcome(
     Ok(())
 }
 
-/// Update the persistent stall counter and return the new value.
+/// The stall-counter value that closing this cycle implies. Reads the
+/// persisted counter; writes nothing (see [`stage_stall_counter`] and
+/// [`apply_staged_stall_counter`] for how it is persisted).
 ///
 /// Rules (R01 §"Stall detection"):
 /// - Outcome == Open AND the signal class is NOT resolution-shaped (see
 ///   [`SignalClass::is_resolution_shaped`] — no PI signal observed since
-///   begin-cycle, or only an ambient one) → increment.
-/// - Otherwise → reset to zero.
+///   begin-cycle, or only an ambient one) → persisted counter + 1.
+/// - Otherwise → 0.
 ///
 /// # Errors
 ///
-/// Returns [`std::io::Error`] from [`crate::state::increment_stall_counter`]
-/// or [`crate::state::reset_stall_counter`].
-fn update_stall_counter(
-    topic: &Topic,
+/// Returns [`std::io::Error`] from [`read_stall_counter`].
+fn next_stall_counter(
+    topic_root: &Path,
     outcome: CycleOutcome,
     signal: &SignalClass,
 ) -> std::io::Result<u32> {
     let no_resolution = !signal.is_resolution_shaped();
     if matches!(outcome, CycleOutcome::Open) && no_resolution {
-        increment_stall_counter(&topic.root)
+        Ok(read_stall_counter(topic_root)?.saturating_add(1))
     } else {
-        reset_stall_counter(&topic.root)?;
         Ok(0)
     }
 }
@@ -1201,7 +1417,7 @@ fn log_roadmap_warning(err: &RoadmapError, node: &str, status: &str) {
 ///    cycle.
 ///
 /// `--artifacts` paths are NOT staged here: the L3 honesty-contract
-/// gate forced the agent to commit them earlier in the cycle, and
+/// gate requires them to be traced before this function runs, and
 /// `ARTIFACTS.md` (in the cycle dir staged above) records them as
 /// pointers. The asymmetry vs `--roadmap-refs` is intentional: the
 /// agent owns artifact production (so the agent commits); `dirtree-rdm`
@@ -1485,8 +1701,13 @@ pub fn run_and_print_as(
         println!("{s}");
     } else {
         let verb_object = format!("finish-cycle topic {t}", t = out.topic);
+        let finalized = if out.already_finalized {
+            " already finalized"
+        } else {
+            ""
+        };
         let details_human = format!(
-            "cycle-{cycle:03} outcome={outcome:?} state={state}",
+            "cycle-{cycle:03}{finalized} outcome={outcome:?} state={state}",
             cycle = out.cycle,
             outcome = out.outcome,
             state = out.state,
@@ -1505,7 +1726,7 @@ pub fn run_and_print_as(
                 details_cap: None,
             }),
         );
-        if out.stalled {
+        if out.stalled && !out.already_finalized {
             println!(
                 "  ! stall counter reached threshold; topic flipped to stalled"
             );

@@ -40,7 +40,7 @@ fn write_status_md(topic_dir: &Path, slug: &str, state: TopicState) {
 }
 
 /// NOT moved to `tests/common`: unlike `validate_aggregator.rs`'s /
-/// `validate_checks.rs`'s / `validate_fix.rs`'s byte-identical trio,
+/// `validate_checks.rs`'s byte-identical pair,
 /// this copy delegates to a local `write_status_md(&topic_dir, slug,
 /// TopicState::Active)` helper and uses a different `.expect(...)`
 /// message — a real divergence, not a cosmetic one, so it stays put.

@@ -26,7 +26,6 @@ pub mod next;
 pub mod pause;
 pub mod priority;
 pub mod reopen;
-pub mod repair;
 pub mod resume;
 pub mod search_reports;
 pub mod show;
@@ -153,36 +152,23 @@ pub fn next(root: &Path, explain: bool, mode: OutputMode, color: &ColorConfig) -
     next::run_next(root, explain, mode, color)
 }
 
-/// `umbod validate [--fix --confirm]` shim — see
-/// [`validate::run_validate_to_with_mode`].
+/// `umbod validate` shim — see [`validate::run_validate_to_with_mode`].
 ///
-/// In no-fix mode with violations, [`process::exit(1)`] is called after the
-/// report is flushed to stdout.
+/// With violations, [`process::exit(1)`] is called after the report is
+/// flushed to stdout.
 ///
 /// # Errors
 ///
 /// Propagates any error from [`validate::run_validate_to_with_mode`].
-pub fn validate(root: &Path, fix: bool, confirm: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> {
+pub fn validate(root: &Path, mode: OutputMode, color: &ColorConfig) -> Result<()> {
     use std::io::Write as _;
     let mut stdout = std::io::stdout();
-    let exit_code =
-        validate::run_validate_to_with_mode(root, fix, confirm, mode, color, &mut stdout)?;
+    let exit_code = validate::run_validate_to_with_mode(root, mode, color, &mut stdout)?;
     if exit_code != 0 {
         let _ = stdout.flush();
         std::process::exit(exit_code);
     }
     Ok(())
-}
-
-/// `umbod repair <topic> [--confirm]` shim — see
-/// [`repair::run_repair_to_with_mode`].
-///
-/// # Errors
-///
-/// Propagates any error from [`repair::run_repair_to_with_mode`].
-pub fn repair(root: &Path, topic: &str, confirm: bool, mode: OutputMode, color: &ColorConfig) -> Result<()> {
-    let mut stdout = std::io::stdout();
-    repair::run_repair_to_with_mode(root, topic, confirm, mode, color, &mut stdout)
 }
 
 /// `umbod ack <topic>` shim — see [`ack::run_ack`].

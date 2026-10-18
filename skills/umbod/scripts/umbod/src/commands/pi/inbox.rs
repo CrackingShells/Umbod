@@ -1,5 +1,5 @@
 //! `umbod inbox <topic> --append <text> [--re-cycle N]` —
-//! `flock`-protected append to `INBOX.md`.
+//! append to `INBOX.md` under the shared per-topic INBOX lock.
 //!
 //! ## Entry shape
 //!
@@ -33,10 +33,14 @@
 //! ## Concurrency
 //!
 //! The actual write goes through [`crate::topics::append_inbox`], which
-//! holds an exclusive `flock` on the file for the duration of the
-//! append. Two concurrent invocations therefore serialise: each one
-//! sees a complete prior file, appends its block in full, and releases
-//! the lock — so neither can interleave bytes with the other.
+//! holds the exclusive sidecar lock `<topic_root>/.umbod/inbox.lock`
+//! for the duration of the append. `inbox-ack` and every other INBOX.md
+//! writer take the same lock, and it sits on a sidecar rather than on
+//! INBOX.md because `inbox-ack` replaces INBOX.md by rename. Two
+//! concurrent invocations therefore serialise: each one sees a complete
+//! prior file, appends its block in full, and releases the lock — so
+//! neither can interleave bytes with the other, and an append racing an
+//! ack lands in the replacement file.
 
 use std::path::Path;
 
@@ -46,7 +50,7 @@ use serde_json::json;
 
 use crate::cli::OutputMode;
 use crate::git_ops::open_repo_on_working_branch;
-use crate::topics::{append_inbox, enumerate_topics};
+use crate::topics::{append_inbox, load_topic};
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
@@ -56,8 +60,7 @@ use crate::ux::json::{render_summary, SummaryArgs};
 ///
 /// `worktree_root` is the per-topic worktree (`<project>/.umbod/
 /// worktrees/<topic>/`) — same convention as the other PI signaling
-/// handlers. The handler resolves the topic via [`enumerate_topics`]
-/// and [`crate::commands::shared::find_topic`] to obtain a
+/// handlers. The handler resolves the topic via [`load_topic`] to obtain a
 /// [`crate::topics::Topic`] (and therefore the canonical INBOX path),
 /// formats the entry as documented in the module header, and delegates
 /// the write to [`append_inbox`].
@@ -65,9 +68,9 @@ use crate::ux::json::{render_summary, SummaryArgs};
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] when:
-/// - topic enumeration fails (e.g. `__threads__/` missing or a sibling
-///   `STATUS.md` is malformed);
-/// - `topic` does not match any enumerated slug;
+/// - `__threads__/` is missing, or `topic`'s own `STATUS.md` is
+///   malformed (a sibling's is never read);
+/// - `topic` does not name a topic directory;
 /// - [`append_inbox`] fails (lock acquisition, write, or `sync_data`).
 pub fn run_inbox_append(
     topic: &str,
@@ -81,8 +84,8 @@ pub fn run_inbox_append(
     // any I/O so a misplaced invocation never partially mutates state.
     open_repo_on_working_branch(worktree_root)?;
 
-    let topics = enumerate_topics(worktree_root).map_err(UmbodError::from)?;
-    let resolved = crate::commands::shared::find_topic(&topics, topic)?;
+    let loaded = load_topic(worktree_root, topic).map_err(UmbodError::from)?;
+    let resolved = &loaded;
 
     let entry = build_entry(text, re_cycle);
     append_inbox(resolved, &entry)

@@ -190,14 +190,7 @@ fn ux_json_validate_emits_violations_and_checks_run() {
     make_topic(dir.path(), "alpha", TopicState::Active);
     let mut buf: Vec<u8> = Vec::new();
     let color = ColorConfig::disabled();
-    let _exit = run_validate_to_with_mode(
-        dir.path(),
-        false,
-        false,
-        OutputMode::Json,
-        &color,
-        &mut buf,
-    )
+    let _exit = run_validate_to_with_mode(dir.path(), OutputMode::Json, &color, &mut buf)
     .expect("validate succeeds (no I/O failure)");
     let v = json_from_bytes(&buf);
     assert!(

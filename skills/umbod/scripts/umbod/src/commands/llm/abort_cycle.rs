@@ -1,14 +1,17 @@
-//! `umbod abort-cycle <topic>` — discard a partial cycle directory.
+//! `umbod abort-cycle <topic>` — discard an open cycle directory.
 //!
-//! Step 4 of the cmd-llm-cycle leaf. Crash-recovery handler for the
-//! case where `begin-cycle` ran (so `cycles/cycle-NNN/` exists) but
-//! `finish-cycle` never reached the lightweight-tag step.
+//! Step 4 of the cmd-llm-cycle leaf. Removes `cycles/cycle-NNN/` for a
+//! cycle that `begin-cycle` opened and `finish-cycle` never finished.
 //!
-//! Refusal contract:
-//! - If the latest cycle already has its `cycle/<slug>/N` tag, the
-//!   cycle is finalized and immutable; abort refuses with a typed
-//!   error. The replay-from-git invariant rules out reaching back into
-//!   a finalized cycle.
+//! Refusal contract (tag-independent, see [`crate::cycles::cycle_seal`]):
+//! - If the latest cycle is [`CycleSeal::Finalized`] (its tag exists, or
+//!   its HANDOFF.md / ARTIFACTS.md are committed with a close commit or
+//!   hash ref) or [`CycleSeal::CommittedUnsealed`], abort refuses with
+//!   [`UmbodError::Refused`] (exit 7). The message states the cycle, the
+//!   close commit and the tag as facts and names no command. The
+//!   replay-from-git invariant rules out reaching back into a finalized
+//!   cycle, and a missing tag (tags are not pushed by default) proves
+//!   nothing about whether a cycle was finished.
 //! - If no cycle directory exists at all, abort succeeds as a no-op.
 //!
 //! The cycle dir is deleted with `fs::remove_dir_all` after a
@@ -26,9 +29,12 @@ use git2::Repository;
 use serde::Serialize;
 
 use crate::cli::OutputMode;
-use crate::cycles::{cycle_dir_path, latest_cycle};
-use crate::git_ops::list_cycle_tags;
-use crate::topics::enumerate_topics;
+use crate::cycles::{
+    cycle_dir_path, cycle_seal, latest_cycle, short_oid, try_lock_cycle, CycleLockGuard, CycleSeal, CyclesError,
+};
+use crate::topics::Topic;
+use crate::git_ops::cycle_tag_name;
+use crate::topics::load_topic;
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
@@ -56,12 +62,13 @@ pub struct AbortCycleOutput {
 /// Returns [`anyhow::Error`] when:
 /// - the topic is not present under `__threads__/`;
 /// - opening the git repository fails;
-/// - the latest cycle has its lightweight tag (cycle is finalized;
-///   refuse rather than corrupt the replay-from-git invariant);
+/// - the latest cycle is finalized or committed-unsealed (refused with
+///   [`UmbodError::Refused`] rather than corrupting the replay-from-git
+///   invariant);
 /// - `fs::remove_dir_all` fails for any non-permission reason.
 pub fn run_abort_cycle(project_root: &Path, topic_slug: &str) -> Result<AbortCycleOutput> {
-    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
-    let topic = crate::commands::shared::find_topic(&topics, topic_slug)?;
+    let loaded = load_topic(project_root, topic_slug).map_err(UmbodError::from)?;
+    let topic = &loaded;
 
     let repo = Repository::open(project_root).with_context(|| {
         format!(
@@ -81,16 +88,41 @@ pub fn run_abort_cycle(project_root: &Path, topic_slug: &str) -> Result<AbortCyc
         });
     };
 
-    // Refuse if this cycle is finalized (has its lightweight tag).
-    let tags = list_cycle_tags(&repo, &topic.slug)
-        .with_context(|| format!("failed to enumerate cycle tags for `{topic_slug}`"))?;
-    let is_tagged = tags.iter().any(|(n, _)| *n == cycle_n);
-    if is_tagged {
-        return Err(UmbodError::Refused(format!(
-            "cycle `cycle-{cycle_n:03}` for topic `{topic_slug}` is already finalized \
-             (tag `cycle/{topic_slug}/{cycle_n:03}` exists); refusing to abort a tagged cycle",
-        ))
-        .into());
+    // Take the per-topic cycle lock before classifying or deleting: a
+    // finish-cycle that is mid-flight holds it, and its cycle still
+    // classifies as Open (files written, not yet committed).
+    let _lock = lock_cycle_or_refuse(topic, cycle_n)?;
+
+    // Refuse unless the cycle is genuinely Open. The verdict is derived
+    // from git facts, not from the tag alone: in a clone made without
+    // tags a finished cycle has no tag either.
+    let tag = cycle_tag_name(&topic.slug, cycle_n);
+    let seal = cycle_seal(topic, &repo, cycle_n)
+        .with_context(|| format!("failed to classify cycle-{cycle_n:03} of `{topic_slug}`"))?;
+    // EXHAUSTIVE: only `Open` falls through to deletion; both sealed
+    // variants refuse.
+    match seal {
+        CycleSeal::Open => {}
+        CycleSeal::Finalized { tagged, close_commit } => {
+            let close = close_commit.map_or_else(
+                || "no close commit found".to_owned(),
+                |oid| format!("close commit {}", short_oid(oid)),
+            );
+            let tag_state = if tagged { "exists" } else { "is absent" };
+            return Err(UmbodError::Refused(format!(
+                "cycle-{cycle_n:03} of topic `{topic_slug}` is finalized ({close}; \
+                 tag {tag} {tag_state}); its directory is not removed",
+            ))
+            .into());
+        }
+        CycleSeal::CommittedUnsealed => {
+            return Err(UmbodError::Refused(format!(
+                "cycle-{cycle_n:03} of topic `{topic_slug}` has HANDOFF.md and ARTIFACTS.md \
+                 committed in HEAD but no close commit (tag {tag} is absent); \
+                 its directory is not removed",
+            ))
+            .into());
+        }
     }
 
     let target = cycle_dir_path(topic, cycle_n);
@@ -121,6 +153,30 @@ pub fn run_abort_cycle(project_root: &Path, topic_slug: &str) -> Result<AbortCyc
         cycle: Some(cycle_n),
         removed_path: Some(target),
     })
+}
+
+/// Take the cycle lock without blocking, or refuse with a fact-only
+/// message naming the lock file and stating the cycle was not touched.
+///
+/// Shared with `begin-cycle --abort-prior`.
+///
+/// # Errors
+///
+/// - [`UmbodError::Refused`] when another process holds the lock.
+/// - [`anyhow::Error`] when the lock file cannot be opened.
+pub(crate) fn lock_cycle_or_refuse(topic: &Topic, cycle_n: u32) -> Result<CycleLockGuard> {
+    match try_lock_cycle(topic) {
+        Ok(guard) => Ok(guard),
+        // EXHAUSTIVE: LockHeld is the refusal; every other variant is an
+        // unexpected failure to open the lock and propagates unchanged.
+        Err(CyclesError::LockHeld { path, .. }) => Err(UmbodError::Refused(format!(
+            "cycle lock {path} is held by another umbod process; \
+             cycle-{cycle_n:03} was not touched"
+        ))
+        .into()),
+        Err(other) => Err(anyhow::Error::new(other)
+            .context(format!("failed to take the cycle lock for `{}`", topic.slug))),
+    }
 }
 
 /// Walk `dir` recursively and clear the read-only bit on every regular

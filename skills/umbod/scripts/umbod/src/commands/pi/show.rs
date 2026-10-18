@@ -26,7 +26,7 @@ use crate::commands::llm::inbox_ack::{
 use crate::cycles::{cycle_dir_path, latest_cycle};
 use crate::questions::{count_open, parse_questions, Question};
 use crate::state::{Priority, ReviewCadence, TopicState};
-use crate::topics::{enumerate_topics, Topic};
+use crate::topics::{load_topic, Topic};
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::render::doc::{Block, Document, Field};
@@ -356,14 +356,15 @@ impl ShowView {
 
 /// Run `umbod show <topic>` against `project_root`, writing to stdout.
 ///
-/// Looks up `topic_slug` via [`enumerate_topics`] and aggregates the
+/// Looks up `topic_slug` via [`load_topic`] and aggregates the
 /// per-topic artifacts. The resolved `mode` and `color` are threaded
 /// through from the CLI shim so all three output modes are supported.
 ///
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] when:
-/// - topic enumeration fails (e.g. `__threads__/` missing);
+/// - `__threads__/` is missing, or `topic_slug`'s own `STATUS.md` is
+///   malformed (a sibling's is never read);
 /// - `topic_slug` does not match any topic on disk;
 /// - QUESTIONS.md fails to parse strictly.
 pub fn run_show(
@@ -385,7 +386,8 @@ pub fn run_show(
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] when:
-/// - topic enumeration fails (e.g. `__threads__/` missing);
+/// - `__threads__/` is missing, or `topic_slug`'s own `STATUS.md` is
+///   malformed (a sibling's is never read);
 /// - `topic_slug` does not match any topic on disk;
 /// - QUESTIONS.md fails to parse strictly;
 /// - writing to `out` fails.
@@ -434,8 +436,8 @@ fn build_show_view(project_root: &Path, topic_slug: &str) -> Result<ShowView> {
     // EXPLICIT: `.map_err(UmbodError::from)` — a bare `?` here would
     // resolve anyhow's blanket `From<E> for anyhow::Error` and silently
     // preserve the untyped E_INTERNAL/15 fallback.
-    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
-    let topic = crate::commands::shared::find_topic(&topics, topic_slug)?;
+    let loaded = load_topic(project_root, topic_slug).map_err(UmbodError::from)?;
+    let topic = &loaded;
 
     let intent_body = fs::read_to_string(&topic.intent_path).unwrap_or_default();
     // Read INBOX as best-effort: a missing or unreadable file degrades

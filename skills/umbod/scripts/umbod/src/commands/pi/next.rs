@@ -27,7 +27,7 @@ use crate::cli::OutputMode;
 use crate::cycles::last_cycle_mtime as cycles_last_cycle_mtime;
 use crate::selection::topic_eligibility;
 use crate::state::{Priority, TopicState};
-use crate::topics::{enumerate_topics, select_next_topic, CycleClock, Topic};
+use crate::topics::{enumerate_topics_lenient, select_next_topic, BrokenTopic, CycleClock, Topic};
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::render::doc::{Block, Document, Field};
@@ -48,9 +48,11 @@ use crate::ux::render::llm::LlmRenderer;
 pub struct NextCandidateView {
     /// Topic slug.
     pub topic: String,
-    /// FSM state as persisted in `STATUS.md` (kebab-case).
+    /// FSM state as persisted in `STATUS.md` (kebab-case); `"invalid"`
+    /// when the topic's `STATUS.md` cannot be read.
     pub state_before: String,
-    /// Priority label (`"high"` / `"normal"` / `"low"`).
+    /// Priority label (`"high"` / `"normal"` / `"low"`); `"unknown"`
+    /// when the topic's `STATUS.md` cannot be read.
     pub priority: String,
     /// `true` when no cycle directory exists for this topic yet.
     pub first_cycle: bool,
@@ -165,11 +167,19 @@ impl NextView {
 #[derive(Debug, Clone)]
 struct CandidateTrace {
     slug: String,
-    state_before: TopicState,
-    priority: Priority,
+    /// `TopicState` label, or [`UNREADABLE_STATE`].
+    state_before: String,
+    /// `Priority` label, or [`UNREADABLE_PRIORITY`].
+    priority: String,
     is_first_cycle: bool,
     excluded_reason: Option<String>,
 }
+
+/// `state_before` label for a topic whose `STATUS.md` cannot be read.
+const UNREADABLE_STATE: &str = "invalid";
+
+/// `priority` label for a topic whose `STATUS.md` cannot be read.
+const UNREADABLE_PRIORITY: &str = "unknown";
 
 // ---------------------------------------------------------------------------
 // Public entry points
@@ -203,7 +213,9 @@ pub fn run_next(
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] when:
-/// - topic enumeration fails (e.g. `__threads__/` missing);
+/// - `__threads__/` is missing or cannot be listed (a topic whose
+///   `STATUS.md` is unreadable is NOT an error: it is listed as
+///   excluded, see [`build_broken_trace`]);
 /// - writing to `out` fails.
 pub fn run_next_to<W: std::io::Write>(
     project_root: &Path,
@@ -221,9 +233,13 @@ pub fn run_next_to<W: std::io::Write>(
     // permission failure mid-walk maps to IoError. No separate
     // topic-not-found branch is added — there is no named topic to
     // miss.
-    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
+    let (topics, broken) = enumerate_topics_lenient(project_root).map_err(UmbodError::from)?;
 
-    let traces: Vec<CandidateTrace> = topics.iter().map(build_trace).collect();
+    // A topic with an unreadable STATUS.md is a candidate that is
+    // always excluded, never the winner: it only joins the trace.
+    let mut traces: Vec<CandidateTrace> = topics.iter().map(build_trace).collect();
+    traces.extend(broken.iter().map(build_broken_trace));
+    traces.sort_by(|a, b| a.slug.cmp(&b.slug));
 
     // The winner is computed by the same shared, single-sourced ranking
     // pipeline as [`pick_winner`] below (`selection::select_ranked` via
@@ -265,10 +281,29 @@ fn build_trace(topic: &Topic) -> CandidateTrace {
 
     CandidateTrace {
         slug: topic.slug.clone(),
-        state_before: topic.status.state,
-        priority: topic.status.priority,
+        state_before: format!("{}", topic.status.state),
+        priority: priority_str(topic.status.priority).to_owned(),
         is_first_cycle: topic.is_first_cycle(),
         excluded_reason,
+    }
+}
+
+/// Build the [`CandidateTrace`] of a topic whose `STATUS.md` cannot be
+/// read: always excluded, with the file and the parser's diagnostic as
+/// the reason. State and priority are the [`UNREADABLE_STATE`] /
+/// [`UNREADABLE_PRIORITY`] labels because there is no parsed value to
+/// show.
+fn build_broken_trace(broken: &BrokenTopic) -> CandidateTrace {
+    CandidateTrace {
+        slug: broken.slug.clone(),
+        state_before: UNREADABLE_STATE.to_owned(),
+        priority: UNREADABLE_PRIORITY.to_owned(),
+        is_first_cycle: broken.is_first_cycle(),
+        excluded_reason: Some(format!(
+            "STATUS.md unreadable ({path}): {error}",
+            path = broken.status_path.display(),
+            error = broken.error,
+        )),
     }
 }
 
@@ -317,8 +352,8 @@ fn build_next_view(traces: &[CandidateTrace], winner: Option<&str>, explain: boo
             .iter()
             .map(|t| NextCandidateView {
                 topic: t.slug.clone(),
-                state_before: format!("{}", t.state_before),
-                priority: priority_str(t.priority).to_owned(),
+                state_before: t.state_before.clone(),
+                priority: t.priority.clone(),
                 first_cycle: t.is_first_cycle,
                 excluded_reason: t.excluded_reason.clone(),
             })
@@ -351,7 +386,7 @@ mod tests {
     use crate::ux::error::UmbodError;
     use crate::ux::render::doc::{Block, RETIRED_GLYPHS};
 
-    /// `next.rs`'s `enumerate_topics` call must map a missing
+    /// `next.rs`'s `enumerate_topics_lenient` call must map a missing
     /// `__threads__/` to the documented E_NOTFOUND/4, not the generic
     /// E_INTERNAL/15 fallback that a bare `.with_context(...)?` (which
     /// resolves anyhow's blanket `From`) produces today.

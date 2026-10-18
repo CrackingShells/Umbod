@@ -8,12 +8,23 @@
 //! This module exposes:
 //! - [`Topic`] — typed descriptor of one topic on disk.
 //! - [`enumerate_topics`] — depth-1 walk of `__threads__/*/` returning every
-//!   topic with parsed [`crate::state::StatusFrontmatter`].
+//!   topic with parsed [`crate::state::StatusFrontmatter`]. Strict: one
+//!   unparsable `STATUS.md` fails the whole walk.
+//! - [`enumerate_topics_lenient`] — the same walk, but a topic whose
+//!   `STATUS.md` cannot be read is reported as a [`BrokenTopic`] instead
+//!   of aborting the walk.
+//! - [`load_topic`] — resolve ONE slug and parse only that topic's
+//!   `STATUS.md`, so a broken sibling cannot affect a command that names
+//!   a different topic.
 //! - [`read_intent`] / [`read_inbox`] — plain-text reads.
-//! - [`append_inbox`] — `flock`-protected atomic append (R01 §"INBOX
+//! - [`lock_inbox`] — the one per-topic advisory lock every INBOX.md
+//!   writer takes (a sidecar file, so it survives INBOX.md being
+//!   replaced by rename).
+//! - [`append_inbox`] — append under [`lock_inbox`] (R01 §"INBOX
 //!   semantics" — every mutator under a per-topic advisory lock).
-//! - [`clear_inbox`] — atomic truncate, optionally archiving the old
-//!   contents to a path under the cycle directory.
+//! - [`clear_inbox`] — read-and-clear under [`lock_inbox`], optionally
+//!   archiving the old contents to a path under the cycle directory;
+//!   INBOX.md is replaced by rename, never truncated in place.
 //! - [`select_next_topic`] — pure ranking function for `umbod next` (Step 3).
 //!
 //! `_errands/` is treated as a normal topic per the design plan: nothing in
@@ -91,19 +102,63 @@ impl Topic {
     /// fresh topics a tiebreak bump within their priority tier.
     #[must_use]
     pub fn is_first_cycle(&self) -> bool {
-        let Ok(entries) = fs::read_dir(&self.cycles_dir) else {
-            return true;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            // BORROW: `name` is an `OsString`; we only read it to test the
-            // `cycle-` prefix and never store the borrow.
-            let Some(s) = name.to_str() else { continue };
-            if s.starts_with("cycle-") {
-                return false;
-            }
+        cycles_dir_is_empty(&self.cycles_dir)
+    }
+}
+
+/// `true` iff `cycles_dir` either does not exist or contains no
+/// `cycle-NNN/` entry. Shared by [`Topic::is_first_cycle`] and
+/// [`BrokenTopic::is_first_cycle`] so both read the directory the same
+/// way.
+fn cycles_dir_is_empty(cycles_dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(cycles_dir) else {
+        return true;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        // BORROW: `name` is an `OsString`; we only read it to test the
+        // `cycle-` prefix and never store the borrow.
+        let Some(s) = name.to_str() else { continue };
+        if s.starts_with("cycle-") {
+            return false;
         }
-        true
+    }
+    true
+}
+
+/// A topic directory whose `STATUS.md` could not be read, parsed or
+/// validated. Reported by [`enumerate_topics_lenient`] instead of
+/// aborting the walk.
+#[derive(Debug)]
+pub struct BrokenTopic {
+    /// Directory name under `__threads__/`.
+    pub slug: String,
+    /// `<root>/STATUS.md` — the file that failed.
+    pub status_path: PathBuf,
+    /// The parser's diagnostic, verbatim (`StatusError`'s `Display`).
+    pub error: String,
+    /// The typed failure, kept so a caller that must fail on this topic
+    /// reports the same exit category the strict walk always did.
+    cause: StatusError,
+}
+
+impl BrokenTopic {
+    /// The typed failure as the [`TopicsError`] the strict walk returns
+    /// for this topic. Consumes `self`.
+    #[must_use]
+    pub fn into_error(self) -> TopicsError {
+        TopicsError::StatusParse(self.cause)
+    }
+
+    /// Same predicate as [`Topic::is_first_cycle`], read from this
+    /// topic's `cycles/` directory (a sibling of its `STATUS.md`).
+    #[must_use]
+    pub fn is_first_cycle(&self) -> bool {
+        let cycles_dir = self
+            .status_path
+            .parent()
+            .map_or_else(|| PathBuf::from("cycles"), |root| root.join("cycles"));
+        cycles_dir_is_empty(&cycles_dir)
     }
 }
 
@@ -135,6 +190,14 @@ pub enum TopicsError {
     /// Parsing or validating a STATUS.md failed during enumeration.
     #[error(transparent)]
     StatusParse(#[from] StatusError),
+    /// [`load_topic`] found no topic directory named `slug` under
+    /// `__threads__/` (including a slug that is not a single path
+    /// component, which can never name one).
+    #[error("topic `{slug}` not found under __threads__/")]
+    TopicNotFound {
+        /// The slug that was asked for, verbatim.
+        slug: String,
+    },
 }
 
 /// Result alias for fallible operations in this module.
@@ -171,9 +234,35 @@ fn io_err(path: &Path, source: std::io::Error) -> TopicsError {
 /// - [`TopicsError::Io`] for any other read failure.
 /// - [`TopicsError::StatusParse`] if a topic's `STATUS.md` is missing,
 ///   malformed, or fails schema validation. Enumeration is *strict*:
-///   one bad topic fails the whole call. Callers that need partial
-///   results should call [`crate::state::parse_status`] per directory.
+///   one bad topic fails the whole call, with the first bad topic in
+///   slug order. Callers that need partial results use
+///   [`enumerate_topics_lenient`]; callers that name one topic use
+///   [`load_topic`].
 pub fn enumerate_topics(project_root: &Path) -> TopicsResult<Vec<Topic>> {
+    let (topics, broken) = enumerate_topics_lenient(project_root)?;
+    // `broken` is in slug order, so the first entry is the topic the
+    // old strict walk stopped at.
+    match broken.into_iter().next() {
+        Some(first) => Err(first.into_error()),
+        None => Ok(topics),
+    }
+}
+
+/// Like [`enumerate_topics`], but a topic whose `STATUS.md` cannot be
+/// read, parsed or validated is returned as a [`BrokenTopic`] instead of
+/// aborting the walk.
+///
+/// Both vectors are sorted by slug. Every directory at depth 1 that
+/// [`enumerate_topics`] would visit lands in exactly one of them.
+///
+/// # Errors
+///
+/// - [`TopicsError::ThreadsRootMissing`] if `<project_root>/__threads__/`
+///   is absent.
+/// - [`TopicsError::Io`] if `__threads__/` itself cannot be listed.
+pub fn enumerate_topics_lenient(
+    project_root: &Path,
+) -> TopicsResult<(Vec<Topic>, Vec<BrokenTopic>)> {
     let threads_root = project_root.join(THREADS_DIR);
     if !threads_root.is_dir() {
         return Err(TopicsError::ThreadsRootMissing {
@@ -202,11 +291,25 @@ pub fn enumerate_topics(project_root: &Path) -> TopicsResult<Vec<Topic>> {
     }
     slugs.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let mut out: Vec<Topic> = Vec::with_capacity(slugs.len());
+    let mut topics: Vec<Topic> = Vec::with_capacity(slugs.len());
+    let mut broken: Vec<BrokenTopic> = Vec::new();
     for (slug, root) in slugs {
-        let status_path = root.join("STATUS.md");
-        let (status, _body) = state::parse_status(&status_path)?;
-        out.push(Topic {
+        match topic_from_dir(slug, root) {
+            Ok(topic) => topics.push(topic),
+            Err(b) => broken.push(b),
+        }
+    }
+    Ok((topics, broken))
+}
+
+/// Parse `<root>/STATUS.md` and build the [`Topic`] for directory `root`,
+/// or describe why it cannot be built. The one place a `Topic` is
+/// constructed from disk, so the strict, lenient and single-slug paths
+/// cannot diverge.
+fn topic_from_dir(slug: String, root: PathBuf) -> Result<Topic, BrokenTopic> {
+    let status_path = root.join("STATUS.md");
+    match state::parse_status(&status_path) {
+        Ok((status, _body)) => Ok(Topic {
             slug,
             intent_path: root.join("INTENT.md"),
             inbox_path: root.join("INBOX.md"),
@@ -215,9 +318,101 @@ pub fn enumerate_topics(project_root: &Path) -> TopicsResult<Vec<Topic>> {
             cycles_dir: root.join("cycles"),
             root,
             status,
+        }),
+        Err(cause) => Err(BrokenTopic {
+            slug,
+            error: cause.to_string(),
+            status_path,
+            cause,
+        }),
+    }
+}
+
+/// Resolve exactly one topic by slug and parse only its `STATUS.md`.
+///
+/// This is how a command that names one topic finds it. Unlike
+/// [`enumerate_topics`] it never opens a sibling's `STATUS.md`, so a
+/// broken sibling cannot fail the command.
+///
+/// `slug` is matched against directory entry names exactly as
+/// [`enumerate_topics`] lists them: byte-equal to the entry's name (so
+/// `ALPHA` never reaches `alpha`, even on a case-insensitive file
+/// system), a real directory (a symlink is not followed), not hidden,
+/// directly under `__threads__/`. Nothing outside
+/// `__threads__/` is ever read: a slug that is not a single path
+/// component (`../alpha`, `a/b`, `..`, an empty string) can never name a
+/// topic and is rejected as not found before any filesystem access.
+///
+/// Deliberately NOT gated on [`crate::matcher::SLUG_PATTERN`]: that
+/// alphabet governs slugs `umbod init` mints, while `enumerate_topics`
+/// has always listed any directory, including `_errands/` — a pattern
+/// gate would make an existing topic unaddressable and change the exit
+/// of a malformed slug from `E_NOTFOUND` to `E_ARGUMENT`.
+///
+/// # Errors
+///
+/// - [`TopicsError::ThreadsRootMissing`] if `<project_root>/__threads__/`
+///   is absent.
+/// - [`TopicsError::TopicNotFound`] if `slug` names no topic directory.
+/// - [`TopicsError::Io`] if `__threads__/` cannot be listed.
+/// - [`TopicsError::StatusParse`] if this topic's `STATUS.md` is
+///   missing, malformed, or fails schema validation.
+pub fn load_topic(project_root: &Path, slug: &str) -> TopicsResult<Topic> {
+    let threads_root = project_root.join(THREADS_DIR);
+    if !threads_root.is_dir() {
+        return Err(TopicsError::ThreadsRootMissing {
+            project_root: project_root.display().to_string(),
         });
     }
-    Ok(out)
+    let not_found = || TopicsError::TopicNotFound {
+        slug: slug.to_owned(),
+    };
+    if !is_single_component(slug) || slug.starts_with('.') {
+        return Err(not_found());
+    }
+    // The slug must equal a directory ENTRY NAME byte for byte, exactly
+    // as the walk lists it. Opening `<threads>/<slug>` and asking the
+    // file system is not enough: a case-insensitive file system (the
+    // macOS default) opens `alpha/` for `ALPHA`, and the command would
+    // then act on `alpha` under another name.
+    let entries = fs::read_dir(&threads_root).map_err(|source| io_err(&threads_root, source))?;
+    let mut root: Option<PathBuf> = None;
+    for entry in entries {
+        let entry = entry.map_err(|source| io_err(&threads_root, source))?;
+        if entry.file_name() != std::ffi::OsStr::new(slug) {
+            continue;
+        }
+        // `DirEntry::file_type` does not follow a symlink, like the walk.
+        let file_type = entry
+            .file_type()
+            .map_err(|source| io_err(&entry.path(), source))?;
+        if file_type.is_dir() {
+            root = Some(entry.path());
+        }
+        break;
+    }
+    let Some(root) = root else {
+        return Err(not_found());
+    };
+    topic_from_dir(slug.to_owned(), root).map_err(BrokenTopic::into_error)
+}
+
+/// `true` iff `slug` is one normal path component: non-empty, no
+/// separator, not `.` or `..`, no NUL. Joining such a string onto
+/// `__threads__/` cannot leave it.
+fn is_single_component(slug: &str) -> bool {
+    use std::path::Component;
+    if slug.contains('\0') {
+        return false;
+    }
+    let mut components = Path::new(slug).components();
+    // EXHAUSTIVE: only a lone `Normal` component equal to `slug` is safe;
+    // `RootDir`/`Prefix`/`CurDir`/`ParentDir` and multi-component paths
+    // all fall to `false`.
+    matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(c)), None) if c == std::ffi::OsStr::new(slug)
+    )
 }
 
 /// Read `INTENT.md` for `topic` as UTF-8.
@@ -240,15 +435,63 @@ pub fn read_inbox(topic: &Topic) -> TopicsResult<String> {
     fs::read_to_string(&topic.inbox_path).map_err(|source| io_err(&topic.inbox_path, source))
 }
 
-/// Atomically append `entry` to `topic`'s INBOX.md under an exclusive
-/// `flock` (R01 §"INBOX semantics" — every mutator runs under a
-/// per-topic advisory lock so concurrent `umbod inbox` invocations cannot
-/// corrupt the file).
+/// File name of the INBOX sidecar lock under `<topic_root>/.umbod/`.
+const INBOX_LOCK_FILE: &str = "inbox.lock";
+
+/// RAII guard for the per-topic INBOX lock. Dropping it releases the
+/// advisory lock; the lock file itself is never removed (a stable
+/// inode is the whole point).
+#[derive(Debug)]
+pub(crate) struct InboxLock(fs::File);
+
+impl Drop for InboxLock {
+    fn drop(&mut self) {
+        // Ignore failure: we may already be on the unwind path, and the
+        // OS releases the lock when the handle closes anyway.
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
+}
+
+/// Block until this process holds the exclusive INBOX lock for `topic`.
+///
+/// The lock lives on a sidecar file, `<topic.root>/.umbod/inbox.lock`
+/// (`.umbod/` is gitignored by `umbod init`), NOT on INBOX.md itself.
+/// INBOX.md is replaced by rename on ack/clear; a writer blocked on the
+/// flock of the OLD INBOX.md inode would wake up holding an unlinked
+/// file and silently lose its entry. Every INBOX.md writer
+/// ([`append_inbox`], [`clear_inbox`], and `inbox-ack`) must therefore
+/// take this one lock for the whole read-modify-write.
+///
+/// # Errors
+///
+/// Returns [`TopicsError::Io`] if `.umbod/` cannot be created or the
+/// lock file cannot be opened or locked.
+pub(crate) fn lock_inbox(topic: &Topic) -> TopicsResult<InboxLock> {
+    use fs2::FileExt as _;
+
+    let dir = topic.root.join(".umbod");
+    fs::create_dir_all(&dir).map_err(|source| io_err(&dir, source))?;
+    let path = dir.join(INBOX_LOCK_FILE);
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|source| io_err(&path, source))?;
+    file.lock_exclusive()
+        .map_err(|source| io_err(&path, source))?;
+    Ok(InboxLock(file))
+}
+
+/// Append `entry` to `topic`'s INBOX.md under the per-topic INBOX lock
+/// (R01 §"INBOX semantics" — every mutator runs under a per-topic
+/// advisory lock so concurrent `umbod inbox` invocations and an
+/// `inbox-ack` cannot corrupt or lose entries).
 ///
 /// Behaviour:
-/// 1. Open (or create) INBOX.md with `read | write | create | append`.
-/// 2. Acquire an exclusive `flock` via the `fs2` crate. The lock is
-///    released when the file handle is dropped at end of scope.
+/// 1. Acquire [`lock_inbox`] (sidecar lock, released on drop).
+/// 2. Open (or create) INBOX.md with `read | write | create`.
 /// 3. Ensure the existing content ends with `\n` so the appended entry
 ///    starts on its own line. (Empty file is left untouched.)
 /// 4. Write `entry`. If `entry` does not already end with `\n`, a single
@@ -259,9 +502,8 @@ pub fn read_inbox(topic: &Topic) -> TopicsResult<String> {
 ///
 /// Returns [`TopicsError::Io`] for any open/lock/write failure.
 pub fn append_inbox(topic: &Topic, entry: &str) -> TopicsResult<()> {
-    use fs2::FileExt as _;
-
     let path = &topic.inbox_path;
+    let _lock = lock_inbox(topic)?;
     let mut file = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -269,26 +511,6 @@ pub fn append_inbox(topic: &Topic, entry: &str) -> TopicsResult<()> {
         .truncate(false)
         .open(path)
         .map_err(|source| io_err(path, source))?;
-    file.lock_exclusive()
-        .map_err(|source| io_err(path, source))?;
-
-    // Guard releases the lock on drop, even on the unwind path. We
-    // clone the OS handle so the guard holds an independent owned
-    // `File` while the rest of the function continues to use `file`
-    // mutably for I/O. `unlock` on either handle releases the same
-    // advisory lock; using a clone ensures the guard does not borrow
-    // `file`.
-    let lock_handle = file
-        .try_clone()
-        .map_err(|source| io_err(path, source))?;
-    struct LockGuard(fs::File);
-    impl Drop for LockGuard {
-        fn drop(&mut self) {
-            // Ignore failures — we are already on the unwind path.
-            let _ = fs2::FileExt::unlock(&self.0);
-        }
-    }
-    let _guard = LockGuard(lock_handle);
 
     // Determine whether we need a leading newline before our entry.
     file.seek(SeekFrom::End(0))
@@ -328,60 +550,36 @@ pub fn append_inbox(topic: &Topic, entry: &str) -> TopicsResult<()> {
     Ok(())
 }
 
-/// Atomically read-and-clear `topic`'s INBOX.md, returning the prior
-/// contents.
+/// Read-and-clear `topic`'s INBOX.md, returning the prior contents.
 ///
 /// If `archived_to` is `Some(path)`, the prior contents are written to
-/// `path` (atomically: temp + rename) before INBOX.md is truncated. The
-/// archive write occurs *under the same flock* as the truncate, so a
+/// `path` (atomically: temp + rename) before INBOX.md is replaced. The
+/// archive write and the clear both happen under [`lock_inbox`], so a
 /// concurrent `append_inbox` cannot interleave between archive and
 /// clear.
 ///
 /// Behaviour:
-/// 1. Open INBOX.md (creating it empty if absent — clearing a missing
-///    INBOX is a no-op that returns `""`).
-/// 2. Acquire exclusive `flock`.
-/// 3. Read the entire content into memory.
-/// 4. If `archived_to` is `Some`, write content to that path
+/// 1. Acquire [`lock_inbox`].
+/// 2. Read the entire INBOX.md into memory (a missing file reads as
+///    `""`).
+/// 3. If `archived_to` is `Some`, write content to that path
 ///    (creating parent directories as needed) atomically.
-/// 5. Truncate INBOX.md to zero bytes.
-/// 6. `sync_data`; lock released on guard drop.
+/// 4. Replace INBOX.md with an empty file by temp + rename, so a crash
+///    can never leave it half-written. The lock is released on drop.
 ///
 /// # Errors
 ///
-/// Returns [`TopicsError::Io`] for any open/lock/read/write/truncate
-/// failure, or for failure creating the parent of `archived_to`.
+/// Returns [`TopicsError::Io`] for any lock/read/write/rename failure,
+/// or for failure creating the parent of `archived_to`.
 pub fn clear_inbox(topic: &Topic, archived_to: Option<&Path>) -> TopicsResult<String> {
-    use fs2::FileExt as _;
-
     let path = &topic.inbox_path;
-    let mut file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
-        .map_err(|source| io_err(path, source))?;
-    file.lock_exclusive()
-        .map_err(|source| io_err(path, source))?;
+    let _lock = lock_inbox(topic)?;
 
-    // See `append_inbox` for the clone-based guard rationale.
-    let lock_handle = file
-        .try_clone()
-        .map_err(|source| io_err(path, source))?;
-    struct LockGuard(fs::File);
-    impl Drop for LockGuard {
-        fn drop(&mut self) {
-            let _ = fs2::FileExt::unlock(&self.0);
-        }
-    }
-    let _guard = LockGuard(lock_handle);
-
-    file.seek(SeekFrom::Start(0))
-        .map_err(|source| io_err(path, source))?;
-    let mut content = String::new();
-    file.read_to_string(&mut content)
-        .map_err(|source| io_err(path, source))?;
+    let content = match fs::read_to_string(path) {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(source) => return Err(io_err(path, source)),
+    };
 
     if let Some(archive_path) = archived_to {
         if let Some(parent) = archive_path.parent() {
@@ -390,31 +588,12 @@ pub fn clear_inbox(topic: &Topic, archived_to: Option<&Path>) -> TopicsResult<St
             }
         }
         // Atomic write: temp + rename (same dir for cross-FS safety).
-        let parent = archive_path.parent().unwrap_or_else(|| Path::new("."));
-        let file_name = archive_path
-            .file_name()
-            .ok_or_else(|| TopicsError::Io {
-                path: archive_path.display().to_string(),
-                source: std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "archive path has no file name",
-                ),
-            })?;
-        let mut tmp_name = std::ffi::OsString::from(".");
-        tmp_name.push(file_name);
-        tmp_name.push(".tmp");
-        let tmp_path = parent.join(tmp_name);
-        fs::write(&tmp_path, content.as_bytes()).map_err(|source| io_err(&tmp_path, source))?;
-        fs::rename(&tmp_path, archive_path)
+        crate::fs_util::write_atomic(archive_path, content.as_bytes())
             .map_err(|source| io_err(archive_path, source))?;
     }
 
-    // Truncate the live INBOX.
-    file.set_len(0).map_err(|source| io_err(path, source))?;
-    file.seek(SeekFrom::Start(0))
-        .map_err(|source| io_err(path, source))?;
-    file.sync_data()
-        .map_err(|source| io_err(path, source))?;
+    // Replace the live INBOX by rename; never truncate in place.
+    crate::fs_util::write_atomic(path, b"").map_err(|source| io_err(path, source))?;
     Ok(content)
 }
 

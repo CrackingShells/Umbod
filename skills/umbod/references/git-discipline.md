@@ -212,20 +212,26 @@ is one implementation, not two.
 
 **Refuse-on-conflict, no auto-resolution.** Both steps surface true
 content conflicts as `UmbodError::Conflict` (`E_CONFLICT == 3`) with a
-diagnostic naming the offending paths. `begin-cycle` instructs the
-worker to resolve manually on `topic/<slug>` then re-run. `finish-cycle`
-instructs the PI to resolve manually on the PI working branch then re-run; the close
+diagnostic naming the conflicting paths. `finish-cycle` also names the
+close commit and the PI working branch tip by OID. The close
 commit and cycle tag remain on `topic` while the conflict is
 outstanding, so the PI working branch is never left in a half-merged state.
 
-**Re-run safety for `finish-cycle`.** After a merge-back refusal, the
-cycle is final on `topic` (close commit stamped, tag attached). Re-running
-`umbod finish-cycle` after the PI resolves the conflict on the PI working branch detects
-the close-commit-plus-tag pair already exists for `cycle-NNN` and skips
-the L3 honesty-contract gate, the close commit, and the tag step — going
-straight to the merge-back retry. The cycle tag pointer is never
-re-stamped. The detection predicate is exact: BOTH the close commit and
-its `cycle/<slug>/NNN` tag must be present.
+**Repeated `finish-cycle` runs complete the transaction.** `finish-cycle`
+takes the cycle lock, then asks git what state the latest cycle is in
+(`cycles::cycle_seal`): `Open`, `Finalized` (tag, or committed
+`HANDOFF.md`/`ARTIFACTS.md` plus a close commit or hash ref) or
+`CommittedUnsealed`. Only an `Open` cycle is written. On a `Finalized`
+cycle a later run never rewrites the triple or `STATUS.md` and skips the
+L3 gate and the close commit; it does only what the earlier run left
+undone, in the same order: create the tag at the close commit (unless
+`--no-tag`), persist the staged stall-counter value, merge the close
+commit into the PI working branch. It reports the outcome and state read
+from `HANDOFF.md` and `STATUS.md` and `tagged` from the tag lookup, and
+says `already finalized` when nothing was left. This covers a failed tag
+step, a merge-back conflict the PI has since resolved on the PI working
+branch, and a clone made without tags. A `CommittedUnsealed` cycle is
+refused and left untouched.
 
 ```mermaid
 sequenceDiagram

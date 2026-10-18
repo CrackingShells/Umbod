@@ -5,7 +5,7 @@
 //! block: JSON via a hand-rolled `serde_json::to_string_pretty(..)
 //! .unwrap_or_else(|_| "{}")`, human via [`HumanRenderer`], LLM via
 //! [`LlmRenderer`]. That block was copy-pasted at every call site
-//! (`umbod repair`, `umbod validate`, …), so a schema or formatting
+//! (`umbod validate`, `umbod status`, …), so a schema or formatting
 //! change had to be applied N times in lock-step.
 //!
 //! [`emit_view`] is the one place that dispatch now lives. It takes the

@@ -162,9 +162,10 @@ fn cmd_abort_cycle_refuses_on_tagged_cycle() {
     // abort-cycle must refuse.
     let err = run_abort_cycle(dir.path(), "alpha").unwrap_err();
     let msg = err.to_string();
+    // STRENGTHENED: the refusal states the tag as a fact (exists), not a remedy.
     assert!(
-        msg.contains("finalized") || msg.contains("tag"),
-        "expected refusal diagnostic, got: {msg}"
+        msg.contains("finalized") && msg.contains("cycle/alpha/000 exists"),
+        "expected refusal diagnostic naming the existing tag, got: {msg}"
     );
 }
 

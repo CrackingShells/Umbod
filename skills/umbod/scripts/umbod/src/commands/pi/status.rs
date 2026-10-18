@@ -4,9 +4,9 @@
 //! open-question count, escalation flag, age since the most recent PI
 //! signal, and the stall-counter status (coloured words at threshold-1
 //! and threshold — never a glyph). Also surfaces a cross-topic
-//! orphan-cycle advisory (see [`orphan_advisories`]) — the "latest
-//! on-disk cycle is untagged" heads-up that used to live only in the
-//! now-retired `wake` command.
+//! cycle advisory (see [`StatusView::orphan_advisories`]): one line of
+//! git facts for a topic whose latest on-disk cycle is open, or is
+//! finalized but lacks its `cycle/<slug>/<NNN>` tag.
 //!
 //! Pure read-side. The handler does not mutate STATUS.
 
@@ -19,7 +19,10 @@ use git2::Repository;
 use serde::Serialize;
 
 use crate::cli::OutputMode;
-use crate::cycles::{cycle_dir_path, detect_orphan_cycle, latest_cycle, validate_handoff, HandoffFrontmatter};
+use crate::cycles::{
+    cycle_dir_path, cycle_seal, latest_cycle, short_oid, validate_handoff, CycleSeal, HandoffFrontmatter,
+};
+use crate::git_ops::cycle_tag_name;
 use crate::questions::count_open;
 use crate::state::{read_stall_counter, Priority, ReviewCadence, StatusFrontmatter, TopicState};
 use crate::topics::{enumerate_topics, Topic};
@@ -100,12 +103,13 @@ pub struct StatusRowView {
 pub struct StatusView {
     /// One row per topic, in enumeration order.
     pub rows: Vec<StatusRowView>,
-    /// Cross-topic orphan-cycle advisories: one line per topic whose
-    /// latest on-disk `cycles/cycle-NNN/` dir lacks its
-    /// `cycle/<slug>/<NNN>` tag (see [`crate::cycles::detect_orphan_cycle`]).
-    /// Empty when no topic has an orphan cycle, or when no git
-    /// repository is discoverable (best-effort: a missing repo is not
-    /// fatal for `status`).
+    /// Cross-topic cycle advisories: one line of git facts per topic
+    /// whose latest on-disk `cycles/cycle-NNN/` dir is open (no close
+    /// commit, no tag) or is finalized but lacks its
+    /// `cycle/<slug>/<NNN>` tag (see [`crate::cycles::cycle_seal`]).
+    /// Empty when no topic has either, or when no git repository is
+    /// discoverable (best-effort: a missing repo is not fatal for
+    /// `status`).
     pub orphan_advisories: Vec<String>,
 }
 
@@ -362,24 +366,43 @@ fn build_status_view(project_root: &Path, detailed: bool) -> Result<StatusView> 
     Ok(StatusView { rows, orphan_advisories })
 }
 
-/// Build one advisory line per topic whose latest on-disk cycle lacks
-/// its `cycle/<slug>/<NNN>` tag.
+/// Build one fact-only advisory line per topic whose latest on-disk
+/// cycle is open, finalized without its tag, or committed without a
+/// close commit.
 ///
-/// Mirrors the pre-retirement `wake` command's orphan-advisory
-/// relocation: detection still happens (now in `status`), so the PI
-/// sees the same "recover with begin-cycle --resume or --abort-prior"
-/// heads-up without a dedicated `wake` command. Failures from
-/// [`detect_orphan_cycle`] degrade to "no advisory for this topic"
-/// rather than a hard error — `status` is a best-effort dashboard.
+/// The text states the cycle, the commit OID and the tag name; it never
+/// prescribes a command or flag. Failures from [`cycle_seal`] degrade to
+/// "no advisory for this topic" rather than a hard error — `status` is
+/// a best-effort dashboard.
 fn build_orphan_advisories(topics: &[Topic], repo: &Repository) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for topic in topics {
-        if let Ok(Some(n)) = detect_orphan_cycle(topic, repo) {
-            out.push(format!(
-                "note: {slug} has an open cycle-{n:03} dir from a prior unsealed cycle; \
-                 recover with begin-cycle --resume or --abort-prior",
-                slug = topic.slug,
-            ));
+        let Ok(Some(n)) = latest_cycle(topic) else {
+            continue;
+        };
+        let Ok(seal) = cycle_seal(topic, repo, n) else {
+            continue;
+        };
+        let slug = &topic.slug;
+        let tag = cycle_tag_name(slug, n);
+        // EXHAUSTIVE: every seal variant maps to at most one advisory;
+        // a tagged finalized cycle is healthy and yields none.
+        match seal {
+            CycleSeal::Open => out.push(format!(
+                "{slug} cycle-{n:03} is open: no close commit and no tag {tag}"
+            )),
+            CycleSeal::Finalized { tagged: true, .. } => {}
+            CycleSeal::Finalized { tagged: false, close_commit } => {
+                let at = close_commit.map_or_else(String::new, |oid| format!(" at {}", short_oid(oid)));
+                out.push(format!(
+                    "{slug} cycle-{n:03} is finalized{at} but tag {tag} is absent; \
+                     tags are not pushed by default"
+                ));
+            }
+            CycleSeal::CommittedUnsealed => out.push(format!(
+                "{slug} cycle-{n:03} has HANDOFF.md and ARTIFACTS.md committed but no close \
+                 commit and no tag {tag}"
+            )),
         }
     }
     out

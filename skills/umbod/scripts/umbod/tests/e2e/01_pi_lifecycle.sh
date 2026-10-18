@@ -73,7 +73,16 @@ assert_all_pi_files_consistent "$TOPIC"
 run_umbod priority "$TOPIC" high
 assert_clean "after priority"
 
+# Scope discipline at the process boundary: a file the PI staged for an
+# unrelated reason must neither ride the pause commit nor lose its
+# staging (v0.10.0 swept it into the `state change` commit).
+printf 'unrelated draft\n' > draft.md
+git add draft.md
 run_umbod pause "$TOPIC"
+assert_not_in_tree HEAD draft.md
+assert_staged draft.md $'unrelated draft\n'
+git rm -q --cached draft.md
+rm draft.md
 assert_clean "after pause"
 
 run_umbod resume "$TOPIC"

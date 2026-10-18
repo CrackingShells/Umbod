@@ -464,12 +464,7 @@ fn dispatch(args: Cli) -> Result<()> {
         Command::Status { detailed } => commands::pi::status(require_root(&root), detailed, mode, &color),
         Command::Show { topic } => commands::pi::show(require_root(&root), &topic, mode, &color),
         Command::Next { explain } => commands::pi::next(require_root(&root), explain, mode, &color),
-        Command::Validate { fix, confirm } => {
-            commands::pi::validate(require_root(&root), fix, confirm, mode, &color)
-        }
-        Command::Repair { topic, confirm } => {
-            commands::pi::repair(require_root(&root), &topic, confirm, mode, &color)
-        }
+        Command::Validate => commands::pi::validate(require_root(&root), mode, &color),
         Command::Log { topic, cycle } => commands::shared::log(require_root(&root), &topic, cycle, mode, &color),
         Command::SearchReports {
             query,
