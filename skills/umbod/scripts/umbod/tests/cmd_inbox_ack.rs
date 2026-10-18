@@ -4,9 +4,12 @@
 //! - happy path: 3 entries written, ack 2 → INBOX has 1 left,
 //!   `cycle-NNN/INBOX-consumed.md` archives the 2 acked entries;
 //! - mismatch refusal: ack with a bogus hash → error, INBOX untouched;
-//! - concurrent append during ack: a thread that calls
-//!   `append_inbox` while ack runs blocks on the flock and its entry
-//!   survives in the post-ack INBOX;
+//! - concurrent append during ack: several threads calling
+//!   `append_inbox` while an ack runs block on the shared lock; over
+//!   20 fresh topics every entry appears exactly once across INBOX +
+//!   archive;
+//! - atomic replacement: an ack that keeps entries swaps INBOX.md by
+//!   rename (new inode, byte-exact kept entries), never truncates it;
 //! - multi-pass ack within one cycle appends to the archive rather
 //!   than overwriting it;
 //! - argv parsing: `--items` accepts both space-separated and
@@ -156,83 +159,157 @@ fn cmd_inbox_ack_mismatch_refuses_and_leaves_inbox_untouched() {
     );
 }
 
+/// Number of independent race iterations the concurrency test runs.
+/// One lucky interleaving proves nothing; 20 fresh topics in a row
+/// make a lock that does not cover every INBOX writer show up.
+const RACE_ITERATIONS: usize = 20;
+/// Appender threads racing the single ack in each iteration.
+const APPENDER_THREADS: usize = 4;
+/// Entries each appender thread writes.
+const APPENDS_PER_THREAD: usize = 6;
+
+/// STRENGTHENED (was: one iteration, one appender, `contains` checks
+/// only): `APPENDER_THREADS` appenders race one ack over
+/// `RACE_ITERATIONS` fresh topics, and every entry ever written must
+/// appear EXACTLY ONCE across INBOX.md plus the archive.
+///
+/// This is the test that pins "one lock covers every INBOX writer":
+/// if the ack replaced INBOX.md by rename while appenders still
+/// blocked on the old inode's flock, an appender would wake and write
+/// into an unlinked file and its entry would be missing here.
 #[test]
 fn cmd_inbox_ack_concurrent_append_survives_under_flock() {
-    // We seed INBOX with three entries, snapshot their digests, then
-    // race two operations against each other under a barrier:
-    //   thread A: run_inbox_ack on the first two digests;
-    //   thread B: append a new entry via topics::append_inbox.
-    // The flock in `run_inbox_ack` serialises with `append_inbox`, so
-    // exactly one ordering wins; either way:
-    //   - the appended entry must be present in the post-ack INBOX
-    //     (never lost);
-    //   - the two acked entries must end up in the archive;
-    //   - the third pre-existing (unacked) entry must also survive.
+    for iteration in 0..RACE_ITERATIONS {
+        let dir = Arc::new(tempdir().unwrap());
+        make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
+        let topics = enumerate_topics(dir.path()).unwrap();
+        let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
-    let dir = Arc::new(tempdir().unwrap());
+        append_inbox(&topic, "ts-A\npre-A body\n\n").unwrap();
+        append_inbox(&topic, "ts-B\npre-B body\n\n").unwrap();
+        append_inbox(&topic, "ts-C\npre-C body\n\n").unwrap();
+
+        let inbox = read_inbox(dir.path(), TOPIC);
+        let entries = split_entries(&inbox);
+        let h_a = entry_digest(&entries[0]);
+        let h_b = entry_digest(&entries[1]);
+
+        // One barrier party per appender plus the acker.
+        let barrier = Arc::new(Barrier::new(APPENDER_THREADS + 1));
+
+        let dir_a = Arc::clone(&dir);
+        let bar_a = Arc::clone(&barrier);
+        let acker = thread::spawn(move || {
+            bar_a.wait();
+            run_inbox_ack(
+                TOPIC,
+                &[h_a, h_b],
+                dir_a.path(),
+                OutputMode::Human,
+                &ColorConfig::disabled(),
+            )
+            .expect("ack ok");
+        });
+        let appenders: Vec<_> = (0..APPENDER_THREADS)
+            .map(|t| {
+                let topic_t = topic.clone();
+                let bar_t = Arc::clone(&barrier);
+                thread::spawn(move || {
+                    bar_t.wait();
+                    for i in 0..APPENDS_PER_THREAD {
+                        let entry = format!("ts-late-{t}-{i}\nlate body <{t}:{i}>\n\n");
+                        append_inbox(&topic_t, &entry).expect("append ok");
+                    }
+                })
+            })
+            .collect();
+
+        acker.join().expect("ack thread");
+        for a in appenders {
+            a.join().expect("append thread");
+        }
+
+        let after = read_inbox(dir.path(), TOPIC);
+        let archive = read_archive(dir.path(), TOPIC, 1);
+
+        // Every late entry appears exactly once across INBOX + archive.
+        // (Only pre-existing entries can be archived, so late entries
+        // must be in INBOX.)
+        for t in 0..APPENDER_THREADS {
+            for i in 0..APPENDS_PER_THREAD {
+                let marker = format!("late body <{t}:{i}>");
+                let n_inbox = after.matches(&marker).count();
+                let n_archive = archive.matches(&marker).count();
+                assert_eq!(
+                    (n_inbox, n_archive),
+                    (1, 0),
+                    "iteration {iteration}: late entry <{t}:{i}> must be in INBOX exactly once \
+                     and never archived (concurrent append lost or duplicated); \
+                     INBOX: {after}\narchive: {archive}"
+                );
+            }
+        }
+        // Pre-existing entries: acked A and B archived once, gone from
+        // INBOX; unacked C kept once, never archived.
+        for (marker, in_inbox, in_archive) in [
+            ("pre-A body", 0, 1),
+            ("pre-B body", 0, 1),
+            ("pre-C body", 1, 0),
+        ] {
+            assert_eq!(
+                (after.matches(marker).count(), archive.matches(marker).count()),
+                (in_inbox, in_archive),
+                "iteration {iteration}: `{marker}` expected (inbox, archive) = \
+                 ({in_inbox}, {in_archive}); INBOX: {after}\narchive: {archive}"
+            );
+        }
+    }
+}
+
+/// NEW: an ack that keeps entries replaces INBOX.md by rename, so a
+/// crash mid-ack can never leave a truncated INBOX. The rename shows
+/// up as a new inode; an in-place `set_len(0)` rewrite keeps it.
+#[test]
+fn cmd_inbox_ack_replaces_inbox_atomically() {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let dir = tempdir().unwrap();
     make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
     let topics = enumerate_topics(dir.path()).unwrap();
     let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
-    append_inbox(&topic, "ts-A\npre-A body\n\n").unwrap();
-    append_inbox(&topic, "ts-B\npre-B body\n\n").unwrap();
-    append_inbox(&topic, "ts-C\npre-C body\n\n").unwrap();
+    append_inbox(&topic, "ts-1\nfirst entry\n\n").unwrap();
+    append_inbox(&topic, "ts-2\nsecond entry\n\n").unwrap();
+    append_inbox(&topic, "ts-3\nthird entry\n\n").unwrap();
 
-    let inbox = read_inbox(dir.path(), TOPIC);
-    let entries = split_entries(&inbox);
-    let h_a = entry_digest(&entries[0]);
-    let h_b = entry_digest(&entries[1]);
+    let inbox_path = dir.path().join("__threads__").join(TOPIC).join("INBOX.md");
+    let ino_before = fs::metadata(&inbox_path).unwrap().ino();
+    let h_first = entry_digest(&split_entries(&read_inbox(dir.path(), TOPIC))[0]);
 
-    let dir_a = Arc::clone(&dir);
-    let topic_b = topic.clone();
-    let barrier = Arc::new(Barrier::new(2));
-    let bar_a = Arc::clone(&barrier);
-    let bar_b = Arc::clone(&barrier);
+    run_inbox_ack(
+        TOPIC,
+        &[h_first],
+        dir.path(),
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .expect("inbox-ack must succeed");
 
-    let handle_a = thread::spawn(move || {
-        bar_a.wait();
-        run_inbox_ack(TOPIC, &[h_a, h_b], dir_a.path(), OutputMode::Human, &ColorConfig::disabled()).expect("ack ok");
-    });
-    let handle_b = thread::spawn(move || {
-        bar_b.wait();
-        // Spin a few times to widen the race window — at least one
-        // iteration is guaranteed to overlap with the ack's lock hold.
-        for i in 0..3 {
-            let entry = format!("ts-late-{i}\nlate entry {i}\n\n");
-            append_inbox(&topic_b, &entry).expect("append ok");
-        }
-    });
-
-    handle_a.join().expect("ack thread");
-    handle_b.join().expect("append thread");
-
-    let after = read_inbox(dir.path(), TOPIC);
-    // Pre-existing third entry survives.
-    assert!(
-        after.contains("pre-C body"),
-        "pre-C must survive the ack, got: {after}"
+    let ino_after = fs::metadata(&inbox_path).unwrap().ino();
+    assert_ne!(
+        ino_before, ino_after,
+        "INBOX.md must be replaced by rename (new inode), not truncated in place"
     );
-    // Every late entry survives.
-    for i in 0..3 {
-        assert!(
-            after.contains(&format!("late entry {i}")),
-            "late entry {i} must survive (concurrent append lost), got: {after}"
-        );
-    }
-    // The acked entries are out of INBOX.
-    assert!(
-        !after.contains("pre-A body"),
-        "pre-A was acked; must not remain in INBOX, got: {after}"
+    assert_eq!(
+        read_inbox(dir.path(), TOPIC),
+        "ts-2\nsecond entry\n\nts-3\nthird entry\n\n",
+        "kept entries must be byte-exact"
     );
+    // No temp file left behind by the replacement.
     assert!(
-        !after.contains("pre-B body"),
-        "pre-B was acked; must not remain in INBOX, got: {after}"
+        !inbox_path.with_file_name(".INBOX.md.tmp").exists(),
+        "temp file must be renamed away"
     );
-
-    // Archive carries the two acked entries.
-    let archive = read_archive(dir.path(), TOPIC, 1);
-    assert!(archive.contains("pre-A body"), "pre-A archived");
-    assert!(archive.contains("pre-B body"), "pre-B archived");
 }
 
 #[test]
