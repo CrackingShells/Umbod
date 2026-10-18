@@ -24,6 +24,7 @@ use crate::commits::CommitType;
 use crate::git_ops::{commit_single_file_change, open_repo_on_working_branch};
 use crate::identity::AuthorOverride;
 use crate::state::{parse_status, write_status, Priority, TopicState};
+use crate::topics::load_topic;
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{from_to_value, render_summary, SummaryArgs};
@@ -72,8 +73,8 @@ pub fn run_priority_as(
 ) -> Result<()> {
     // Branch-alignment gate: PI lifecycle mutations land on `main`.
     open_repo_on_working_branch(worktree_root)?;
-    let topic_root = worktree_root.join("__threads__").join(topic);
-    let status_path = topic_root.join("STATUS.md");
+    let loaded = load_topic(worktree_root, topic).map_err(UmbodError::from)?;
+    let status_path = loaded.status_path;
     // INTERLEAVE: `.map_err(UmbodError::from)` runs before the existing
     // `.with_context(...)` so the slug context is preserved without a
     // second "topic" mention (see the campaign Gotchas on the

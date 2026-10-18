@@ -296,6 +296,30 @@ fn topics_io_load_topic_does_not_follow_a_symlinked_directory() {
     ));
 }
 
+/// NEW: a slug must equal the directory entry's name byte for byte. On a
+/// case-insensitive file system `__threads__/ALPHA` opens `alpha/`, so
+/// asking the file system is not a valid lookup. Skips where the file
+/// system is case-sensitive (nothing to reach `alpha` with).
+#[test]
+fn topics_io_load_topic_requires_the_exact_directory_name() {
+    let dir = tempdir().unwrap();
+    scaffold_topic(dir.path(), "alpha", TopicState::Active);
+    if !dir.path().join("__threads__").join("ALPHA").is_dir() {
+        eprintln!("skipped: case-sensitive file system");
+        return;
+    }
+    for variant in ["ALPHA", "Alpha", "aLPHA"] {
+        assert!(
+            matches!(
+                load_topic(dir.path(), variant).unwrap_err(),
+                TopicsError::TopicNotFound { .. }
+            ),
+            "`{variant}` must not resolve to `alpha`"
+        );
+    }
+    assert_eq!(load_topic(dir.path(), "alpha").unwrap().slug, "alpha");
+}
+
 #[test]
 fn topics_io_load_topic_errors_when_threads_root_missing() {
     let dir = tempdir().unwrap();
