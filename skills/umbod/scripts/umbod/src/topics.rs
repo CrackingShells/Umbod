@@ -10,10 +10,14 @@
 //! - [`enumerate_topics`] — depth-1 walk of `__threads__/*/` returning every
 //!   topic with parsed [`crate::state::StatusFrontmatter`].
 //! - [`read_intent`] / [`read_inbox`] — plain-text reads.
-//! - [`append_inbox`] — `flock`-protected atomic append (R01 §"INBOX
+//! - [`lock_inbox`] — the one per-topic advisory lock every INBOX.md
+//!   writer takes (a sidecar file, so it survives INBOX.md being
+//!   replaced by rename).
+//! - [`append_inbox`] — append under [`lock_inbox`] (R01 §"INBOX
 //!   semantics" — every mutator under a per-topic advisory lock).
-//! - [`clear_inbox`] — atomic truncate, optionally archiving the old
-//!   contents to a path under the cycle directory.
+//! - [`clear_inbox`] — read-and-clear under [`lock_inbox`], optionally
+//!   archiving the old contents to a path under the cycle directory;
+//!   INBOX.md is replaced by rename, never truncated in place.
 //! - [`select_next_topic`] — pure ranking function for `umbod next` (Step 3).
 //!
 //! `_errands/` is treated as a normal topic per the design plan: nothing in
@@ -240,15 +244,63 @@ pub fn read_inbox(topic: &Topic) -> TopicsResult<String> {
     fs::read_to_string(&topic.inbox_path).map_err(|source| io_err(&topic.inbox_path, source))
 }
 
-/// Atomically append `entry` to `topic`'s INBOX.md under an exclusive
-/// `flock` (R01 §"INBOX semantics" — every mutator runs under a
-/// per-topic advisory lock so concurrent `umbod inbox` invocations cannot
-/// corrupt the file).
+/// File name of the INBOX sidecar lock under `<topic_root>/.umbod/`.
+const INBOX_LOCK_FILE: &str = "inbox.lock";
+
+/// RAII guard for the per-topic INBOX lock. Dropping it releases the
+/// advisory lock; the lock file itself is never removed (a stable
+/// inode is the whole point).
+#[derive(Debug)]
+pub(crate) struct InboxLock(fs::File);
+
+impl Drop for InboxLock {
+    fn drop(&mut self) {
+        // Ignore failure: we may already be on the unwind path, and the
+        // OS releases the lock when the handle closes anyway.
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
+}
+
+/// Block until this process holds the exclusive INBOX lock for `topic`.
+///
+/// The lock lives on a sidecar file, `<topic.root>/.umbod/inbox.lock`
+/// (`.umbod/` is gitignored by `umbod init`), NOT on INBOX.md itself.
+/// INBOX.md is replaced by rename on ack/clear; a writer blocked on the
+/// flock of the OLD INBOX.md inode would wake up holding an unlinked
+/// file and silently lose its entry. Every INBOX.md writer
+/// ([`append_inbox`], [`clear_inbox`], and `inbox-ack`) must therefore
+/// take this one lock for the whole read-modify-write.
+///
+/// # Errors
+///
+/// Returns [`TopicsError::Io`] if `.umbod/` cannot be created or the
+/// lock file cannot be opened or locked.
+pub(crate) fn lock_inbox(topic: &Topic) -> TopicsResult<InboxLock> {
+    use fs2::FileExt as _;
+
+    let dir = topic.root.join(".umbod");
+    fs::create_dir_all(&dir).map_err(|source| io_err(&dir, source))?;
+    let path = dir.join(INBOX_LOCK_FILE);
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|source| io_err(&path, source))?;
+    file.lock_exclusive()
+        .map_err(|source| io_err(&path, source))?;
+    Ok(InboxLock(file))
+}
+
+/// Append `entry` to `topic`'s INBOX.md under the per-topic INBOX lock
+/// (R01 §"INBOX semantics" — every mutator runs under a per-topic
+/// advisory lock so concurrent `umbod inbox` invocations and an
+/// `inbox-ack` cannot corrupt or lose entries).
 ///
 /// Behaviour:
-/// 1. Open (or create) INBOX.md with `read | write | create | append`.
-/// 2. Acquire an exclusive `flock` via the `fs2` crate. The lock is
-///    released when the file handle is dropped at end of scope.
+/// 1. Acquire [`lock_inbox`] (sidecar lock, released on drop).
+/// 2. Open (or create) INBOX.md with `read | write | create`.
 /// 3. Ensure the existing content ends with `\n` so the appended entry
 ///    starts on its own line. (Empty file is left untouched.)
 /// 4. Write `entry`. If `entry` does not already end with `\n`, a single
@@ -259,9 +311,8 @@ pub fn read_inbox(topic: &Topic) -> TopicsResult<String> {
 ///
 /// Returns [`TopicsError::Io`] for any open/lock/write failure.
 pub fn append_inbox(topic: &Topic, entry: &str) -> TopicsResult<()> {
-    use fs2::FileExt as _;
-
     let path = &topic.inbox_path;
+    let _lock = lock_inbox(topic)?;
     let mut file = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -269,26 +320,6 @@ pub fn append_inbox(topic: &Topic, entry: &str) -> TopicsResult<()> {
         .truncate(false)
         .open(path)
         .map_err(|source| io_err(path, source))?;
-    file.lock_exclusive()
-        .map_err(|source| io_err(path, source))?;
-
-    // Guard releases the lock on drop, even on the unwind path. We
-    // clone the OS handle so the guard holds an independent owned
-    // `File` while the rest of the function continues to use `file`
-    // mutably for I/O. `unlock` on either handle releases the same
-    // advisory lock; using a clone ensures the guard does not borrow
-    // `file`.
-    let lock_handle = file
-        .try_clone()
-        .map_err(|source| io_err(path, source))?;
-    struct LockGuard(fs::File);
-    impl Drop for LockGuard {
-        fn drop(&mut self) {
-            // Ignore failures — we are already on the unwind path.
-            let _ = fs2::FileExt::unlock(&self.0);
-        }
-    }
-    let _guard = LockGuard(lock_handle);
 
     // Determine whether we need a leading newline before our entry.
     file.seek(SeekFrom::End(0))
@@ -328,60 +359,36 @@ pub fn append_inbox(topic: &Topic, entry: &str) -> TopicsResult<()> {
     Ok(())
 }
 
-/// Atomically read-and-clear `topic`'s INBOX.md, returning the prior
-/// contents.
+/// Read-and-clear `topic`'s INBOX.md, returning the prior contents.
 ///
 /// If `archived_to` is `Some(path)`, the prior contents are written to
-/// `path` (atomically: temp + rename) before INBOX.md is truncated. The
-/// archive write occurs *under the same flock* as the truncate, so a
+/// `path` (atomically: temp + rename) before INBOX.md is replaced. The
+/// archive write and the clear both happen under [`lock_inbox`], so a
 /// concurrent `append_inbox` cannot interleave between archive and
 /// clear.
 ///
 /// Behaviour:
-/// 1. Open INBOX.md (creating it empty if absent — clearing a missing
-///    INBOX is a no-op that returns `""`).
-/// 2. Acquire exclusive `flock`.
-/// 3. Read the entire content into memory.
-/// 4. If `archived_to` is `Some`, write content to that path
+/// 1. Acquire [`lock_inbox`].
+/// 2. Read the entire INBOX.md into memory (a missing file reads as
+///    `""`).
+/// 3. If `archived_to` is `Some`, write content to that path
 ///    (creating parent directories as needed) atomically.
-/// 5. Truncate INBOX.md to zero bytes.
-/// 6. `sync_data`; lock released on guard drop.
+/// 4. Replace INBOX.md with an empty file by temp + rename, so a crash
+///    can never leave it half-written. The lock is released on drop.
 ///
 /// # Errors
 ///
-/// Returns [`TopicsError::Io`] for any open/lock/read/write/truncate
-/// failure, or for failure creating the parent of `archived_to`.
+/// Returns [`TopicsError::Io`] for any lock/read/write/rename failure,
+/// or for failure creating the parent of `archived_to`.
 pub fn clear_inbox(topic: &Topic, archived_to: Option<&Path>) -> TopicsResult<String> {
-    use fs2::FileExt as _;
-
     let path = &topic.inbox_path;
-    let mut file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
-        .map_err(|source| io_err(path, source))?;
-    file.lock_exclusive()
-        .map_err(|source| io_err(path, source))?;
+    let _lock = lock_inbox(topic)?;
 
-    // See `append_inbox` for the clone-based guard rationale.
-    let lock_handle = file
-        .try_clone()
-        .map_err(|source| io_err(path, source))?;
-    struct LockGuard(fs::File);
-    impl Drop for LockGuard {
-        fn drop(&mut self) {
-            let _ = fs2::FileExt::unlock(&self.0);
-        }
-    }
-    let _guard = LockGuard(lock_handle);
-
-    file.seek(SeekFrom::Start(0))
-        .map_err(|source| io_err(path, source))?;
-    let mut content = String::new();
-    file.read_to_string(&mut content)
-        .map_err(|source| io_err(path, source))?;
+    let content = match fs::read_to_string(path) {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(source) => return Err(io_err(path, source)),
+    };
 
     if let Some(archive_path) = archived_to {
         if let Some(parent) = archive_path.parent() {
@@ -390,31 +397,12 @@ pub fn clear_inbox(topic: &Topic, archived_to: Option<&Path>) -> TopicsResult<St
             }
         }
         // Atomic write: temp + rename (same dir for cross-FS safety).
-        let parent = archive_path.parent().unwrap_or_else(|| Path::new("."));
-        let file_name = archive_path
-            .file_name()
-            .ok_or_else(|| TopicsError::Io {
-                path: archive_path.display().to_string(),
-                source: std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "archive path has no file name",
-                ),
-            })?;
-        let mut tmp_name = std::ffi::OsString::from(".");
-        tmp_name.push(file_name);
-        tmp_name.push(".tmp");
-        let tmp_path = parent.join(tmp_name);
-        fs::write(&tmp_path, content.as_bytes()).map_err(|source| io_err(&tmp_path, source))?;
-        fs::rename(&tmp_path, archive_path)
+        crate::fs_util::write_atomic(archive_path, content.as_bytes())
             .map_err(|source| io_err(archive_path, source))?;
     }
 
-    // Truncate the live INBOX.
-    file.set_len(0).map_err(|source| io_err(path, source))?;
-    file.seek(SeekFrom::Start(0))
-        .map_err(|source| io_err(path, source))?;
-    file.sync_data()
-        .map_err(|source| io_err(path, source))?;
+    // Replace the live INBOX by rename; never truncate in place.
+    crate::fs_util::write_atomic(path, b"").map_err(|source| io_err(path, source))?;
     Ok(content)
 }
 
