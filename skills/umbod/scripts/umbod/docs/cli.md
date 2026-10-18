@@ -1530,8 +1530,7 @@ transaction: **L3 honesty-contract gate** (refuses on any untraced,
 non-gitignored file in the working tree — see Exit codes below); refuses
 if `cycles/cycle-NNN/WORKLOG.md` — created writable by `begin-cycle` and
 edited in place by the agent through the cycle — was never authored;
-drift check (content-hash of PI files against the snapshot captured at
-`begin-cycle`); seals `WORKLOG.md` (read-only + hash) and writes
+seals `WORKLOG.md` (read-only + hash) and writes
 `cycles/cycle-NNN/{HANDOFF, ARTIFACTS}.md`; updates `STATUS.md` per the
 cadence policy
 (`per-cycle` → `needs-pi-review`, `on-milestones` → stay `active`);
@@ -1554,17 +1553,37 @@ work before invoking this command (the L3 gate refuses otherwise).
 The agent must also dispatch the verifier sub-agent (per
 `../../../references/verifier-mandate.md`) before invoking.
 
-**Re-run semantic** (conflict recovery). When the topic-to-PI-working-branch
-merge-back step refuses on a content conflict the helper cannot
-auto-resolve, the close commit + cycle tag remain on
-`topic/<slug>` but the PI working branch is untouched. HEAD is untouched too: it stays on `topic/<slug>` exactly where
-`begin-cycle` left it, since the realignment described above only runs on
-a successful merge-back and this path is not one. After the PI resolves
-the conflict on the PI working branch (typically by a manual merge of
-`topic/<slug>` with hand-picked content), re-running `umbod finish-cycle`
-with the same arguments detects the prior close commit + tag and skips the
-L3 gate, the close commit, the tag — jumping straight to the merge-back
-retry. The cycle tag pointer is never re-stamped.
+**Repeated runs.** `finish-cycle` takes the per-topic cycle lock first,
+then classifies the latest cycle from git facts (tag, committed
+`HANDOFF.md`/`ARTIFACTS.md`, close commit, cycle hash ref) — never from the
+tag alone, since a clone made without tags has no tag for a finished cycle.
+Only an open cycle is written. A cycle that is already finalized is never
+rewritten: `HANDOFF.md`, `ARTIFACTS.md` and `WORKLOG.md` stay byte- and
+mode-identical, `STATUS.md` is not read for rewriting, and the L3 gate is not
+run. A second `finish-cycle` on it performs only what the first run left
+undone, in the first run's order: it creates `cycle/<topic>/NNN` at the
+close commit when the tag is missing (unless `--no-tag`), persists the
+stall-counter value the first run staged but had not yet written, and
+merges the close commit into the PI working branch (a no-op when that
+branch already contains it). The close commit is merged by OID, so the
+`topic/<slug>` branch need not exist. The outcome, state and `tagged` it
+reports are read from `HANDOFF.md`, `STATUS.md` and the tag lookup, not from
+`--outcome` or `--no-tag`; a differing `--outcome` is noted on stderr and not
+applied. When nothing was left to do the output says `already finalized`
+and the JSON `already_finalized` field is `true`. A cycle whose
+`HANDOFF.md`/`ARTIFACTS.md` are committed with no close commit, tag or hash
+ref, or whose verdict rests on a hash ref or a dangling tag without a close
+commit, is refused with exit 7 and left untouched.
+
+The stall counter is persisted only after the cycle is closed (after the
+tag, or after the close commit with `--no-tag`): it is staged in
+`.umbod/counter.pending` before the close commit, so a failed close commit
+that is run again counts the cycle once.
+
+After a merge-back conflict the close commit and cycle tag remain on
+`topic/<slug>`, the PI working branch is untouched, and HEAD stays on
+`topic/<slug>` exactly where `begin-cycle` left it, since the realignment
+described above only runs on a successful merge-back.
 
 **Flags**:
 - `--outcome <…>`: required; one of `open`, `proposed-resolution`,
@@ -1584,7 +1603,7 @@ retry. The cycle tag pointer is never re-stamped.
 - `--no-tag`: skip stamping the `cycle/<topic>/NNN` tag (rare).
 
 **Exit codes**:
-- 0: cycle finalized; tag pushed (unless `--no-tag`); merge-back to
+- 0: cycle finalized; tag created (unless `--no-tag`); merge-back to
   the PI working branch committed (or was a no-op when the PI working
   branch already saw the cycle); HEAD checked back out onto the PI
   working branch, best-effort — a blocked or failed checkout only
@@ -1594,11 +1613,9 @@ retry. The cycle tag pointer is never re-stamped.
   cycle-boundary topic-back-to-PI-working-branch merge-back refused on a
   content conflict. In the latter case the close commit + cycle tag remain
   on `topic/<slug>` and the PI working branch is untouched; the diagnostic
-  names the offending paths and instructs the PI to resolve on the PI
-  working branch manually then re-run `umbod finish-cycle` to complete the
-  merge — re-run safety skips the L3 gate / close commit / tag steps when
-  both the close commit AND tag for cycle-NNN are already present.
-- 4 (`E_NOTFOUND`): topic / cycle not found.
+  names the conflicting paths, the close commit OID and the PI working
+  branch tip OID.
+- 4 (`E_NOTFOUND`): topic not found, or no cycle directory exists for it.
 - 7 (`E_REFUSED`): outcome inconsistent with state (e.g.
   `--outcome escalated` without `--escalation-reason`; pre-commit hook
   refused), OR the PI working branch is checked out in another worktree
@@ -1608,8 +1625,10 @@ retry. The cycle tag pointer is never re-stamped.
   working-tree state (diagnostic on stderr names up to 10 offending
   paths; only gitignored paths are exempt), OR `cycles/cycle-NNN/WORKLOG.md`
   is unauthored — still byte-identical to the `begin-cycle` template, or
-  empty/whitespace-only. Author the cycle's narrative in place before
-  re-running.
+  empty/whitespace-only, OR the latest cycle is committed-unsealed (its
+  `HANDOFF.md`/`ARTIFACTS.md` are in HEAD, with no close commit, tag or hash
+  ref) or finalized with no close commit to complete from (the diagnostic
+  states which, and names the absent tag).
 - 2 (argument parser): unknown `--outcome` value or malformed flag set. Rejected
   before any handler runs, so this is not `E_SCHEMA` despite sharing the exit code —
   see §3.

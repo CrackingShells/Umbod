@@ -10,7 +10,7 @@
 //!   finishes, with HANDOFF/ARTIFACTS/WORKLOG byte- and mode-identical;
 //! - the reported outcome and `tagged` come from disk and the tag lookup,
 //!   never from the arguments or a constant;
-//! - a re-run on a fully finalized cycle is a clean no-op;
+//! - a second run on a fully finalized cycle is a clean no-op;
 //! - the stall counter is persisted once per closed cycle, whatever
 //!   failed and was retried before it;
 //! - a finalized-but-untagged cycle (tagless clone, deleted tag) is never
@@ -188,7 +188,7 @@ fn tagless_finished_project() -> (TempDir, Repository, Oid) {
     (dir, repo, close)
 }
 
-// --- (a) tag failure: a re-run completes the transaction ---------------------
+// --- (a) tag failure: a second run completes the transaction ---------------------
 
 #[test]
 fn finish_rerun_completes_missing_tag() {
@@ -225,7 +225,7 @@ fn finish_rerun_completes_missing_tag() {
 
     // A different `--next-decision` proves the triple is not rewritten.
     let out = run_finish_cycle(&finish_args(CycleOutcome::Open, "a different decision", false), dir.path())
-        .expect("re-run must complete the interrupted transaction");
+        .expect("second run must complete the interrupted transaction");
 
     assert_eq!(tag_target(&repo, 0), Some(close), "tag must be created at the close commit");
     assert!(out.tagged);
@@ -245,7 +245,7 @@ fn finish_rerun_completes_missing_tag() {
         repo.graph_descendant_of(main_after.id(), close).unwrap(),
         "main must contain the close commit"
     );
-    common::assert_repo_clean_untracked(&repo, "finish-cycle re-run after a tag failure");
+    common::assert_repo_clean_untracked(&repo, "finish-cycle second run after a tag failure");
     assert_eq!(
         cycle_snapshot(dir.path(), 0),
         before,
@@ -269,15 +269,15 @@ fn finish_rerun_reports_outcome_from_handoff() {
         &finish_args(CycleOutcome::ProposedResolution, "ignored", true),
         dir.path(),
     )
-    .expect("re-run on a finalized cycle");
+    .expect("second run on a finalized cycle");
     assert_eq!(second.outcome, CycleOutcome::Open, "outcome must be read from HANDOFF.md");
     assert!(!second.tagged, "`tagged` must reflect the tag lookup, not a constant");
     assert_eq!(tag_target(&repo, 0), None);
 
-    // Without --no-tag the re-run creates the tag; the outcome is still
+    // Without --no-tag the second run creates the tag; the outcome is still
     // HANDOFF's, and `tagged` now reflects the lookup.
     let third = run_finish_cycle(&finish_args(CycleOutcome::BlockedOnQuestions, "ignored", false), dir.path())
-        .expect("re-run creating the tag");
+        .expect("second run creating the tag");
     assert_eq!(third.outcome, CycleOutcome::Open);
     assert!(third.tagged);
     assert!(tag_target(&repo, 0).is_some());
@@ -313,9 +313,9 @@ fn finish_rerun_on_finalized_cycle_is_noop() {
     assert_eq!(
         read_stall_counter(&topic_of(dir.path()).root).unwrap(),
         counter_before,
-        "a no-op re-run must not touch the stall counter"
+        "a no-op second run must not touch the stall counter"
     );
-    common::assert_repo_clean_untracked(&repo, "finish-cycle re-run on a finalized cycle");
+    common::assert_repo_clean_untracked(&repo, "finish-cycle second run on a finalized cycle");
 }
 
 // --- (d) a failed-then-retried finish counts once -----------------------------
@@ -368,7 +368,7 @@ fn finish_rerun_on_untagged_finalized_cycle_never_rewrites() {
     fs::write(&topic.status_path, &edited).unwrap();
 
     let out = run_finish_cycle(&finish_args(CycleOutcome::Open, "second", false), dir.path())
-        .expect("re-run on a finalized-untagged cycle must complete it");
+        .expect("second run on a finalized-untagged cycle must complete it");
 
     assert_eq!(out.outcome, CycleOutcome::Open);
     assert!(out.tagged, "the missing tag was created");

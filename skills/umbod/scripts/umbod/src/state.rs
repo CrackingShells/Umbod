@@ -747,7 +747,7 @@ fn pending_counter_path(topic_root: &Path) -> std::path::PathBuf {
 /// fails and is retried would count the same cycle twice. It stages the
 /// value here instead, and [`apply_staged_stall_counter`] writes it once
 /// the cycle is sealed. The staged value survives a crash between the
-/// close commit and that step, which is what lets a re-run persist it.
+/// close commit and that step, which is what lets a later run persist it.
 ///
 /// A later call overwrites an earlier one, so each retry of an unclosed
 /// cycle stages the value computed from the (unchanged) counter file.

@@ -62,7 +62,7 @@
 //!    scratch index contains only the immutable cycle-dir triple plus
 //!    `STATUS.md`; `--artifacts` paths are recorded into `ARTIFACTS.md`
 //!    as the cycle's pointer list but are NOT auto-staged — the L3
-//!    gate forced the agent to commit them earlier.
+//!    gate requires them to be traced before finish-cycle runs.
 //! 8. Lightweight tag `cycle/<slug>/NNN` via [`tag_cycle`] unless
 //!    `no_tag` is set.
 //!    8b. Persist the staged stall counter (see step 4).
@@ -208,7 +208,7 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
 ///   [`UmbodError::Conflict`] (`E_CONFLICT`, exit 3). The close commit
 ///   and tag remain on the topic branch.
 ///
-/// # Re-runs
+/// # Repeated runs
 ///
 /// A cycle that is already finalized (see [`cycle_seal`]) is never
 /// rewritten: a run completes only what the earlier one left undone —
@@ -246,7 +246,7 @@ pub fn run_finish_cycle_as(
     // files stale (and the realign checkout fails after the cycle is
     // already closed). Refuse here, before any write — a refusal after
     // `write_cycle_files` would leave a half-finished cycle. Covers the
-    // re-run path below too, which also moves the PI branch.
+    // completion path below too, which also moves the PI branch.
     let pi_branch = crate::git_ops::working_branch(&repo);
     if let Some(held_at) = branch_checked_out_elsewhere(&repo, &pi_branch)? {
         return Err(UmbodError::Refused(format!(
@@ -269,7 +269,7 @@ pub fn run_finish_cycle_as(
         .with_context(|| format!("failed to enumerate cycles for `{}`", args.topic))?
         .ok_or_else(|| {
             UmbodError::NotFound(format!(
-                "no cycle directory found for topic `{}`; run `umbod begin-cycle` first",
+                "no cycle directory exists for topic `{}`",
                 args.topic
             ))
         })?;
@@ -929,11 +929,17 @@ fn merge_back_to_pi_branch_or_refuse(
                 .map(|p| p.display().to_string())
                 .collect::<Vec<_>>()
                 .join(", ");
+            // Both sides of the conflict, as OIDs: the close commit being
+            // merged and the PI branch tip it was merged into.
+            let tip = repo
+                .find_reference(&format!("refs/heads/{branch}"))
+                .ok()
+                .and_then(|r| r.peel_to_commit().ok())
+                .map_or_else(|| "unresolvable".to_owned(), |c| c.id().to_string());
             Err(UmbodError::Conflict(format!(
-                "finish-cycle: merge of `{topic_branch}` into `{branch}` conflicts on \
-                 {paths_joined}; close commit + tag remain on `{topic_branch}`. \
-                 Resolve on `{branch}` manually, then re-run `umbod finish-cycle` to \
-                 complete the merge"
+                "finish-cycle: merge of close commit {close} (`{topic_branch}`) into \
+                 `{branch}` at {tip} conflicts on {paths_joined}; the close commit stays \
+                 on `{topic_branch}`"
             ))
             .into())
         }
@@ -1131,16 +1137,14 @@ const MAX_REFUSAL_PATHS: usize = 10;
 /// Format: one-line header, indented bullet list of paths (up to
 /// [`MAX_REFUSAL_PATHS`]), trailing `(... N more)` if truncated, then a
 /// short reminder that gitignored paths are exempt. The diagnostic
-/// deliberately names no commit mechanism and no skill: this CLI is
-/// self-contained and states the requirement (commit them), not how —
-/// smart agents will reach for whatever commit-message discipline is
-/// configured for the workspace.
+/// states the fact (these paths are untraced) and names no remedy, no
+/// commit mechanism and no skill.
 ///
 /// Separated from [`assert_clean_working_tree`] so tests can pin the
 /// wording without rebuilding a libgit2 repo.
 fn format_l3_refusal(offenders: &[String]) -> String {
     let mut out = String::new();
-    out.push_str("working tree has untraced files; commit them before finish-cycle:\n");
+    out.push_str("working tree has untraced files:\n");
     for path in offenders.iter().take(MAX_REFUSAL_PATHS) {
         out.push_str("    ");
         out.push_str(path);
@@ -1325,7 +1329,7 @@ fn log_roadmap_warning(err: &RoadmapError, node: &str, status: &str) {
 ///    cycle.
 ///
 /// `--artifacts` paths are NOT staged here: the L3 honesty-contract
-/// gate forced the agent to commit them earlier in the cycle, and
+/// gate requires them to be traced before this function runs, and
 /// `ARTIFACTS.md` (in the cycle dir staged above) records them as
 /// pointers. The asymmetry vs `--roadmap-refs` is intentional: the
 /// agent owns artifact production (so the agent commits); `dirtree-rdm`
