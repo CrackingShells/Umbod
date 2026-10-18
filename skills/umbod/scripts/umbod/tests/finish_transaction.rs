@@ -44,7 +44,7 @@ const SLUG: &str = "alpha";
 
 /// Scaffold `__threads__/<slug>/` on main (cadence `on-milestones`) and
 /// commit it together with a `.umbod/` gitignore rule.
-fn scaffold_topic_in_main(main_root: &Path, threshold: u32) {
+fn scaffold_topic_in_main(main_root: &Path, threshold: u32, cadence: &str) {
     let topic_dir = main_root.join("__threads__").join(SLUG);
     fs::create_dir_all(&topic_dir).unwrap();
     let status = format!(
@@ -52,7 +52,7 @@ fn scaffold_topic_in_main(main_root: &Path, threshold: u32) {
          topic: {SLUG}\n\
          state: active\n\
          priority: normal\n\
-         review_cadence: on-milestones\n\
+         review_cadence: {cadence}\n\
          stall_threshold: {threshold}\n\
          escalation_reason: null\n\
          proposed_resolution: false\n\
@@ -108,11 +108,16 @@ fn finish_args(outcome: CycleOutcome, next_decision: &str, no_tag: bool) -> Fini
     }
 }
 
-/// A project with cycle-000 begun, WORKLOG authored, HEAD on `topic/alpha`.
+/// A project with cycle-000 begun, WORKLOG authored, HEAD on `topic/alpha`
+/// (cadence `on-milestones`: an `Open` finish leaves the topic `active`).
 fn project_with_open_cycle(threshold: u32) -> (TempDir, Repository) {
+    project_with_open_cycle_cadence(threshold, "on-milestones")
+}
+
+fn project_with_open_cycle_cadence(threshold: u32, cadence: &str) -> (TempDir, Repository) {
     let dir = tempdir().unwrap();
     let repo = common::init_repo_with_main_commit(dir.path());
-    scaffold_topic_in_main(dir.path(), threshold);
+    scaffold_topic_in_main(dir.path(), threshold, cadence);
     checkout_topic_branch(&repo);
     run_begin_cycle(dir.path(), SLUG, false, false, OutputMode::Human, &ColorConfig::disabled())
         .expect("begin-cycle 0");
@@ -420,4 +425,166 @@ fn finish_rerun_refuses_committed_unsealed_cycle() {
     }
     assert_eq!(cycle_snapshot(dir.path(), 0), before, "nothing rewritten");
     assert_eq!(tag_target(&repo, 0), None, "never tagged");
+}
+
+// --- a finalized cycle whose files are gone from the working tree ------------
+
+#[test]
+fn finish_on_finalized_cycle_with_missing_files_is_refused_with_facts() {
+    for delete_tag in [false, true] {
+        let (dir, repo) = project_with_open_cycle(3);
+        run_finish_cycle(&finish_args(CycleOutcome::Open, "pi review", false), dir.path())
+            .expect("finish-cycle 0");
+        if delete_tag {
+            repo.tag_delete(&cycle_tag_name(SLUG, 0)).unwrap();
+        }
+        let tag_before = tag_target(&repo, 0);
+        let main_tip = branch_tip(&repo, "main");
+        // The sealed files vanish from the working tree; HEAD still has them.
+        let cycle_dir = cycle_dir_path(&topic_of(dir.path()), 0);
+        for name in ["HANDOFF.md", "ARTIFACTS.md"] {
+            fs::remove_file(cycle_dir.join(name)).unwrap();
+        }
+
+        let err = run_finish_cycle(&finish_args(CycleOutcome::Open, "second", false), dir.path())
+            .expect_err("missing sealed files must be refused");
+        common::expect_refused(&err);
+        let msg = err.to_string();
+        assert!(
+            msg.contains("cycle-000")
+                && msg.contains("HANDOFF.md")
+                && msg.contains("ARTIFACTS.md")
+                && msg.contains(&cycle_tag_name(SLUG, 0)),
+            "refusal must name the cycle, the tag and the absent files; got: {msg}"
+        );
+        for banned in ["umbod ", "--abort", "--resume", "recover", "repair", "re-run"] {
+            assert!(!msg.contains(banned), "facts only, found `{banned}`: {msg}");
+        }
+        assert_eq!(tag_target(&repo, 0), tag_before, "no tag created or moved");
+        assert_eq!(branch_tip(&repo, "main"), main_tip, "no merge made");
+        for name in ["HANDOFF.md", "ARTIFACTS.md"] {
+            assert!(!cycle_dir.join(name).exists(), "{name} must not be written back");
+        }
+    }
+}
+
+// --- a PI ack discards a staged counter ---------------------------------------
+
+#[test]
+fn finish_completion_ignores_counter_staged_before_a_pi_ack() {
+    // per-cycle: the Open finish leaves the topic `needs-pi-review`, so
+    // `ack` takes its reset path.
+    let (dir, repo) = project_with_open_cycle_cadence(3, "per-cycle");
+    let seed = repo.head().unwrap().peel_to_commit().unwrap().id();
+    repo.reference("refs/tags/cycle/alpha", seed, false, "test: block the cycle tag")
+        .unwrap();
+    run_finish_cycle(&finish_args(CycleOutcome::Open, "pi review", false), dir.path())
+        .expect_err("the tag step must fail");
+    repo.find_reference("refs/tags/cycle/alpha").unwrap().delete().unwrap();
+
+    // The PI merges the topic into main by hand, then acknowledges.
+    let sig = git2::Signature::now("pi", "pi@invalid.local").unwrap();
+    umbod::git_ops::merge_no_ff(
+        &repo,
+        "topic/alpha",
+        "main",
+        umbod::git_ops::MergeOptions { ff_when_possible: false, commit_message_template: None },
+        &sig,
+    )
+    .unwrap()
+    .expect("clean merge");
+    repo.set_head("refs/heads/main").unwrap();
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.force();
+    repo.checkout_head(Some(&mut co)).unwrap();
+    umbod::commands::pi::ack::run_ack(SLUG, dir.path(), OutputMode::Human, &ColorConfig::disabled())
+        .expect("ack");
+    assert_eq!(read_stall_counter(&topic_of(dir.path()).root).unwrap(), 0);
+
+    let out = run_finish_cycle(&finish_args(CycleOutcome::Open, "pi review", false), dir.path())
+        .expect("completion run");
+    assert!(out.tagged);
+    assert_eq!(
+        read_stall_counter(&topic_of(dir.path()).root).unwrap(),
+        0,
+        "the PI's reset must not be undone by a value staged before it"
+    );
+    assert_eq!(out.stall_counter, 0);
+}
+
+#[test]
+fn staged_counter_for_another_cycle_is_not_applied() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    umbod::state::write_stall_counter(root, 2).unwrap();
+    umbod::state::stage_stall_counter(root, 4, 9).unwrap();
+    assert_eq!(umbod::state::apply_staged_stall_counter(root, 5).unwrap(), None);
+    assert_eq!(read_stall_counter(root).unwrap(), 2, "counter untouched");
+    assert_eq!(umbod::state::apply_staged_stall_counter(root, 4).unwrap(), Some(9));
+    assert_eq!(read_stall_counter(root).unwrap(), 9);
+}
+
+// --- an interrupted Open transaction is reclaimed whole -----------------------
+
+/// Write HANDOFF.md / ARTIFACTS.md as a killed finish would have left them.
+fn plant_killed_after_write(dir: &Path) {
+    write_cycle_files(
+        &topic_of(dir),
+        0,
+        WriteArgs {
+            next_decision: "killed run",
+            artifacts: &[],
+            roadmap_refs: &[],
+            outcome: Outcome::Open,
+        },
+    )
+    .expect("write cycle files");
+}
+
+/// As [`plant_killed_after_write`], and `HANDOFF.md` / `ARTIFACTS.md` are
+/// staged in the index (killed during close-commit staging).
+fn plant_killed_during_staging(dir: &Path, repo: &Repository) {
+    plant_killed_after_write(dir);
+    let mut index = repo.index().unwrap();
+    // The handle's cached index predates the fixture's commits.
+    index.read(true).unwrap();
+    for name in ["HANDOFF.md", "ARTIFACTS.md"] {
+        index
+            .add_path(&Path::new("__threads__").join(SLUG).join("cycles/cycle-000").join(name))
+            .unwrap();
+    }
+    // ... and so is the STATUS.md the killed run had already rewritten.
+    let topic = topic_of(dir);
+    let (mut fm, body) = parse_status(&topic.status_path).unwrap();
+    fm.state = TopicState::NeedsPiReview;
+    umbod::state::write_status(&topic.status_path, &fm, &body).unwrap();
+    index
+        .add_path(&Path::new("__threads__").join(SLUG).join("STATUS.md"))
+        .unwrap();
+    index.write().unwrap();
+}
+
+#[test]
+fn finish_reclaims_index_entries_of_unlinked_orphans() {
+    let (dir, repo) = project_with_open_cycle(3);
+    plant_killed_during_staging(dir.path(), &repo);
+
+    let out = run_finish_cycle(&finish_args(CycleOutcome::Open, "pi review", false), dir.path())
+        .expect("the interrupted transaction must be reclaimed, not wedge the L3 gate");
+    assert!(out.tagged);
+    common::assert_repo_clean_untracked(&repo, "finish-cycle after a kill during staging");
+}
+
+#[test]
+fn finish_reclaims_stale_status_tmp() {
+    let (dir, repo) = project_with_open_cycle(3);
+    plant_killed_after_write(dir.path());
+    // A kill during the STATUS write leaves the atomic writer's temp file.
+    let tmp = topic_of(dir.path()).root.join(".STATUS.md.tmp");
+    fs::write(&tmp, "half written").unwrap();
+
+    run_finish_cycle(&finish_args(CycleOutcome::Open, "pi review", false), dir.path())
+        .expect("a stale STATUS temp file must not wedge the L3 gate");
+    assert!(!tmp.exists(), "the stale temp file must be removed");
+    common::assert_repo_clean_untracked(&repo, "finish-cycle after a kill during the STATUS write");
 }

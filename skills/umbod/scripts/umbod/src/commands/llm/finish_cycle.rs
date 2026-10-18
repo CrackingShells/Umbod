@@ -329,7 +329,7 @@ pub fn run_finish_cycle_as(
     // Reached only for an `Open` cycle (the seal match above returned for
     // every other verdict), so reclaim can never touch a cycle whose
     // HANDOFF/ARTIFACTS are committed.
-    if pre_tag_orphan_engaged(topic, cycle_n) {
+    if pre_tag_orphan_engaged(&repo, topic, cycle_n)? {
         reclaim_pre_tag_orphan(&repo, topic, cycle_n)
             .with_context(|| format!("failed to reclaim pre-tag orphan for cycle {cycle_n:03}"))?;
     }
@@ -609,6 +609,28 @@ fn complete_finalized_cycle(
         .into());
     };
 
+    // The sealed files must be on disk: they are what the outcome is read
+    // from, and completion never writes them. A finalized cycle whose
+    // directory was deleted from the working tree is refused, untouched.
+    let cycle_dir = cycle_dir_path(topic, cycle_n);
+    let absent: Vec<&str> = crate::cycles::FINISH_SYNTHESIZED_FILES
+        .iter()
+        .copied()
+        .filter(|name| !cycle_dir.join(name).is_file())
+        .collect();
+    if !absent.is_empty() {
+        return Err(UmbodError::Refused(format!(
+            "cycle-{cycle_n:03} of topic `{slug}` is finalized (close commit {close}; tag `{tag}` \
+             {tag_state}), but {files} {verb} absent from `{dir}`; finish-cycle writes nothing",
+            slug = topic.slug,
+            tag_state = if tagged { "exists" } else { "is absent" },
+            files = absent.join(" and "),
+            verb = if absent.len() == 1 { "is" } else { "are" },
+            dir = cycle_dir.display(),
+        ))
+        .into());
+    }
+
     // Values that describe the closed cycle, from disk.
     let handoff_path = cycle_dir_path(topic, cycle_n).join("HANDOFF.md");
     let handoff = validate_handoff(&handoff_path)
@@ -670,9 +692,10 @@ fn complete_finalized_cycle(
 }
 
 /// Return `true` when cycle `cycle_n` of `topic` shows the crash
-/// artifact of a run that wrote the synthesized files but never made the
+/// artifact of a run that started its write path but never made the
 /// close commit: `HANDOFF.md` or `ARTIFACTS.md` exists in the cycle
-/// directory.
+/// directory or has an index entry, or the STATUS writer's temp file
+/// `.STATUS.md.tmp` is left in the topic directory.
 ///
 /// Only meaningful for a cycle [`cycle_seal`] classified as
 /// [`CycleSeal::Open`] (the caller's contract): for a finalized cycle
@@ -688,11 +711,32 @@ fn complete_finalized_cycle(
 /// crash mid-`write_cycle_files`) always leaves at least `HANDOFF.md` on
 /// disk — checking `HANDOFF.md`/`ARTIFACTS.md` alone still catches every
 /// real orphan while no longer misfiring on the begin-cycle template.
-fn pre_tag_orphan_engaged(topic: &Topic, cycle_n: u32) -> bool {
+///
+/// # Errors
+///
+/// Propagates [`anyhow::Error`] from reading the index.
+fn pre_tag_orphan_engaged(repo: &Repository, topic: &Topic, cycle_n: u32) -> Result<bool> {
     let cycle_dir = cycle_dir_path(topic, cycle_n);
-    crate::cycles::FINISH_SYNTHESIZED_FILES
+    if crate::cycles::FINISH_SYNTHESIZED_FILES
         .iter()
         .any(|name| cycle_dir.join(name).exists())
+        || status_tmp_path(topic).exists()
+    {
+        return Ok(true);
+    }
+    let index = repo.index().context("failed to read the git index")?;
+    Ok(crate::cycles::FINISH_SYNTHESIZED_FILES.iter().any(|name| {
+        crate::cycles::cycle_rel_path(topic, repo, cycle_n, name)
+            .is_some_and(|rel| index.get_path(&rel, 0).is_some())
+    }))
+}
+
+/// The temp file `state::write_status` leaves beside STATUS.md when it
+/// is killed between creating it and renaming it into place.
+fn status_tmp_path(topic: &Topic) -> std::path::PathBuf {
+    topic
+        .status_path
+        .with_file_name(".STATUS.md.tmp")
 }
 
 /// Reclaim a pre-tag orphan cycle dir so `finish-cycle` can retry
@@ -747,11 +791,18 @@ fn pre_tag_orphan_engaged(topic: &Topic, cycle_n: u32) -> bool {
 fn reclaim_pre_tag_orphan(repo: &Repository, topic: &Topic, cycle_n: u32) -> Result<()> {
     let cycle_dir = cycle_dir_path(topic, cycle_n);
 
+    // Index entries of the paths unlinked below, removed with them: a run
+    // killed while staging the close commit leaves `HANDOFF.md` /
+    // `ARTIFACTS.md` added to the index, and an entry whose file is gone
+    // would trip the L3 gate just like the file did.
+    let mut index = repo.index().context("failed to read the git index for reclaim")?;
+    index
+        .read(true)
+        .context("failed to refresh the git index for reclaim")?;
+    let mut index_changed = false;
+
     for name in crate::cycles::FINISH_SYNTHESIZED_FILES {
         let path = cycle_dir.join(name);
-        if !path.exists() {
-            continue;
-        }
         // A file whose blob is in HEAD's tree is committed history, not a
         // crash artifact: leave it alone. Unlinking it would delete a
         // finalized cycle's record from the working tree (a clone made
@@ -767,10 +818,25 @@ fn reclaim_pre_tag_orphan(repo: &Repository, topic: &Topic, cycle_n: u32) -> Res
             .with_context(|| format!("failed to look up `{}` in HEAD's tree", rel.display()))?
             .is_some();
         if tracked {
+            if path.exists() {
+                eprintln!(
+                    "umbod: finish-cycle: `{}` is committed in HEAD; left in place",
+                    path.display()
+                );
+            }
+            continue;
+        }
+        if index.get_path(&rel, 0).is_some() {
+            index
+                .remove_path(&rel)
+                .with_context(|| format!("failed to unstage `{}`", rel.display()))?;
+            index_changed = true;
             eprintln!(
-                "umbod: finish-cycle: `{}` is committed in HEAD; left in place",
-                path.display()
+                "umbod: finish-cycle: reclaimed pre-tag orphan — unstaged `{}`",
+                rel.display()
             );
+        }
+        if !path.exists() {
             continue;
         }
         relax_readonly_file(&path)
@@ -781,6 +847,28 @@ fn reclaim_pre_tag_orphan(repo: &Repository, topic: &Topic, cycle_n: u32) -> Res
             "umbod: finish-cycle: reclaimed pre-tag orphan — removed stale `{}`",
             path.display()
         );
+    }
+    if index_changed {
+        index.write().context("failed to write the git index after reclaim")?;
+    }
+
+    // The STATUS writer's own temp file, when a run was killed mid-write.
+    // Removed only when HEAD does not track it.
+    let status_tmp = status_tmp_path(topic);
+    if status_tmp.exists() {
+        let tmp_rel = format!("__threads__/{}/.STATUS.md.tmp", topic.slug);
+        let tracked = crate::cycles::read_head_blob(repo, Path::new(&tmp_rel))
+            .with_context(|| format!("failed to look up `{tmp_rel}` in HEAD's tree"))?
+            .is_some();
+        if !tracked {
+            fs::remove_file(&status_tmp).with_context(|| {
+                format!("failed to remove stale `{}`", status_tmp.display())
+            })?;
+            eprintln!(
+                "umbod: finish-cycle: reclaimed pre-tag orphan — removed stale `{}`",
+                status_tmp.display()
+            );
+        }
     }
 
     // WORKLOG.md is never unlinked or restored: it is authored by the

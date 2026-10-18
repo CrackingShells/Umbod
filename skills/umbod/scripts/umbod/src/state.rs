@@ -818,13 +818,24 @@ pub fn increment_stall_counter(topic_root: &Path) -> std::io::Result<u32> {
     Ok(next)
 }
 
-/// Reset the persisted stall counter to zero.
+/// Reset the persisted stall counter to zero, and discard any value
+/// staged by [`stage_stall_counter`].
+///
+/// The reset is the PI's statement that the counter starts over (`umbod
+/// ack`). A value staged before it describes the counter as it stood
+/// then; applying it afterwards would undo the reset.
 ///
 /// # Errors
 ///
-/// See [`write_stall_counter`].
+/// See [`write_stall_counter`]; also any non-`NotFound` failure removing
+/// the staging file.
 pub fn reset_stall_counter(topic_root: &Path) -> std::io::Result<()> {
-    write_stall_counter(topic_root, 0)
+    write_stall_counter(topic_root, 0)?;
+    match fs::remove_file(pending_counter_path(topic_root)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Locate the highest-numbered cycle directory under `topic_root/cycles/`.
