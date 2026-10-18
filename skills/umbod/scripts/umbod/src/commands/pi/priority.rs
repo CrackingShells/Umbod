@@ -48,10 +48,10 @@ pub fn run_priority(
     run_priority_as(topic, worktree_root, level, None, mode, color)
 }
 
-/// Run the `umbod priority <topic> <level>` command inside the topic's
-/// worktree.
+/// Run the `umbod priority <topic> <level>` command on the PI working
+/// branch.
 ///
-/// `worktree_root` is the per-topic worktree path; `level` is the new
+/// `worktree_root` is the project's working-tree root; `level` is the new
 /// priority drawn from the CLI's [`PriorityLevel`] enum. `author`
 /// overrides the resolved PI identity on the priority-change commit;
 /// `None` falls back to `user.*` (or the synthetic `umbod` fallback).

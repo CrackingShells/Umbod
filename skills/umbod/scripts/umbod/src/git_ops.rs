@@ -975,9 +975,8 @@ fn overlay_path_into_scratch(
 // Step 2c: Single-file PI commits
 // ===========================================================================
 
-/// Stage one repo-relative file and commit it to `HEAD` via the
-/// on-disk index, using the PI signature and the canonical commit
-/// message format.
+/// Commit one file to `HEAD` through [`commit_scoped`], using the PI
+/// signature and the canonical commit message format.
 ///
 /// This is the shared body of `commands/pi/state_change.rs`'s
 /// `commit_state_change` and `commands/pi/priority.rs`'s
@@ -988,14 +987,11 @@ fn overlay_path_into_scratch(
 /// it, mirroring both originals); a path outside `worktree_root` is an
 /// error, not silently tolerated.
 ///
-/// Unlike [`commit_scoped`], which builds a **scratch** index seeded
-/// from `HEAD`'s tree so unrelated staged content cannot leak in, this
-/// function stages through the repository's **on-disk** index directly
-/// — matching what `commit_state_change`/`commit_priority_change` did
-/// before extraction. Both existing callers only ever touch
-/// `STATUS.md`, immediately after writing it and before anything else
-/// runs, so there is no unrelated staged content to protect against at
-/// either call site today.
+/// The commit is built from a scratch index seeded from `HEAD`'s tree,
+/// so a file the PI had already staged for an unrelated reason is
+/// neither swept into this commit nor unstaged by it. (Until v0.11.0
+/// this function staged through the on-disk index and wrote its whole
+/// tree, which did sweep such files into the state-change commit.)
 ///
 /// # Closure-shaped staging: considered and declined
 ///
@@ -1050,24 +1046,15 @@ pub(crate) fn commit_single_file_change(
         )
     })?;
 
-    let mut index = repo.index().context("failed to load worktree index")?;
-    index
-        .add_path(rel)
-        .with_context(|| format!("failed to stage `{}`", rel.display()))?;
-    index.write().context("failed to write index")?;
-    let tree_oid = index.write_tree().context("failed to write tree")?;
-    let tree = repo.find_tree(tree_oid).context("failed to look up tree")?;
-
     let sig = crate::identity::pi_signature(&repo, author)?;
 
-    let parent_commit = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
-    // BORROW: collect a `Vec<&Commit>` so libgit2's `commit` API can
-    // take a slice of borrows; the Vec drops at function exit.
-    let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();
-
-    let message = format_message(commit_type, slug, summary);
-    repo.commit(Some("HEAD"), &sig, &sig, &message, &tree, &parents)
-        .context("failed to create commit")?;
+    let committed = commit_scoped(&repo, &[rel.to_path_buf()], &sig, commit_type, slug, summary)
+        .with_context(|| format!("failed to commit `{}`", rel.display()))?;
+    // EXPLICIT: `commit_scoped` returns `Ok(None)` only for an empty
+    // path list, and this call always passes exactly one path.
+    if committed.is_none() {
+        anyhow::bail!("no commit was created for `{}`", rel.display());
+    }
     Ok(())
 }
 
@@ -2000,13 +1987,20 @@ mod tests {
 
     /// `commit_single_file_change` must move `HEAD` to a new one-parent
     /// commit whose message matches [`format_message`]'s output exactly
-    /// and whose tree contains the staged path.
+    /// and whose tree contains the named path — and ONLY the named path:
+    /// a file the PI had already staged for an unrelated reason must stay
+    /// out of the commit and stay staged.
     #[test]
     fn commit_single_file_change_writes_one_commit() {
         let dir = tempdir().unwrap();
         let repo = init_bare_repo(dir.path());
         let workdir = repo.workdir().unwrap().to_path_buf();
         let head_before = repo.head().unwrap().target().unwrap();
+        fs::write(workdir.join("DRAFT.md"), "unrelated draft\n").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("DRAFT.md")).unwrap();
+        index.write().unwrap();
+        drop(index);
         drop(repo);
 
         let file_path = workdir.join("NOTES.md");
@@ -2045,6 +2039,17 @@ mod tests {
         assert!(
             tree.get_path(Path::new("NOTES.md")).is_ok(),
             "the committed tree must contain the staged path"
+        );
+        assert!(
+            tree.get_path(Path::new("DRAFT.md")).is_err(),
+            "an unrelated staged file must not be swept into the commit"
+        );
+        assert!(
+            repo.index()
+                .unwrap()
+                .get_path(Path::new("DRAFT.md"), 0)
+                .is_some(),
+            "the unrelated file must still be staged after the commit"
         );
     }
 

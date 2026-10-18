@@ -33,9 +33,9 @@ use crate::ux::render::doc::Field;
 /// new state and committing on the current `HEAD` branch.
 ///
 /// `topic_root` is the per-topic working directory — concretely
-/// `<worktree>/__threads__/<slug>/`. Callers are expected to be running
-/// inside the topic's worktree, where `topic/<slug>` is the active
-/// branch (the design plan locks lifecycle commands to the worktree).
+/// `<project>/__threads__/<slug>/`. Callers run on the PI working branch
+/// (gated by `open_repo_on_working_branch`); the commit touches only
+/// STATUS.md, never other staged content.
 ///
 /// The repository for the commit is opened at `worktree_root` rather
 /// than `topic_root` so libgit2 finds the worktree's `HEAD` (one level
