@@ -1441,9 +1441,21 @@ refuses with `E_CONFLICT` and a diagnostic naming the offending paths
 (neither branch is moved). When HEAD is already on `topic/<slug>` and the
 sync would rewrite the working tree, the sync refuses with `E_REFUSED` if the
 tracked tree has uncommitted changes; the new tree is checked out before the
-branch ref moves, so uncommitted tracked edits are never overwritten. Auto-checks
-the open-Q hard-block (refuses to start if any Q has an empty
-`*answer:*` block); captures the live PI files into
+branch ref moves, so uncommitted tracked edits are never overwritten. A
+fresh cycle is gated on the same eligibility `umbod next` applies: the
+topic's STATUS, re-read after the checkout and sync, must be `active` or
+`pi-reviewed`, and no hard question may be open (a `*priority: hard*`
+question, or a legacy one without a priority line, with an empty
+`*answer:*` block; open soft questions never refuse). A topic in
+`needs-pi-review`, `paused`, `stalled`, `closed` or legacy `blocked`, or
+one with open hard questions, is refused with `E_REFUSED`; the diagnostic
+names the state, or the open hard-question ids, and nothing else. The gate
+runs before any cycle directory, WORKLOG, snapshot ref or STATUS write, and
+before `--abort-prior` discards an open cycle, but after the checkout and
+sync, which may already have happened. `--resume` of an open cycle is not
+gated, so a cycle left behind by an interrupted `finish-cycle`, or one in
+which `umbod ask --hard` raised a hard question, can still be continued.
+The step then captures the live PI files into
 `refs/umbod/snapshots/<topic>/<NNN>`; creates `cycles/cycle-NNN/`;
 records the cycle's start. If the topic was `pi-reviewed` (the PI ran
 `umbod ack`), begin-cycle consumes that input and flips the state back to
@@ -1465,7 +1477,7 @@ the now-removed `wake` command used to emit at selection time; it now
 happens here, at cycle-open time, once a topic is actually committed to.
 
 **Flags**:
-- `--resume`: continue writing into the open cycle directory instead of starting fresh.
+- `--resume`: continue writing into the open cycle directory instead of starting fresh; skips the eligibility gate.
 - `--abort-prior`: delete the open cycle directory before starting; refused for finalized cycles.
 
 **Exit codes**:
@@ -1479,8 +1491,10 @@ happens here, at cycle-open time, once a topic is actually committed to.
   PI-branch sync would rewrite tracked files (the diagnostic lists the dirty
   paths; nothing is moved or overwritten); `topic/<slug>` does not exist;
   `topic/<slug>` is checked out in another worktree (the diagnostic names
-  that worktree's path); or an open cycle was detected without
-  `--resume`/`--abort-prior`.
+  that worktree's path); an open cycle was detected without
+  `--resume`/`--abort-prior`; or a fresh cycle was refused by the
+  eligibility gate (topic not `active`/`pi-reviewed`, or open hard
+  questions).
 
 **Examples**:
 

@@ -180,6 +180,12 @@ explicitly, which is the only edge out of `needs-pi-review`. Once acked,
 `active` only when `begin-cycle` starts the cycle that incorporates the
 PI input.
 
+`begin-cycle` enforces the same eligibility as `umbod next`: a fresh
+cycle opens only from `active` or `pi-reviewed` (every other row of the
+table above is refused with `E_REFUSED`, naming the state), and only with
+zero open hard questions (§5). `--resume` of an already-open cycle is the
+one exemption.
+
 ## 5. Selection eligibility and the stall-counter signal
 
 There is no auto-flip step any more: no CLI invocation enumerates every
@@ -199,7 +205,10 @@ mechanisms, and neither of them is a background scan:
    cached, not flipped, not a STATUS field. Answering the last open hard
    question makes the topic selectable on the very next `umbod next`
    call; there is no separate "unblock" command and no `blocked` state
-   is ever written (§4).
+   is ever written (§4). `begin-cycle` applies this same check, and the
+   state check of §4, to a fresh cycle after its checkout and sync and
+   before any cycle write; it refuses when a hard question is open,
+   naming the open hard-question ids. Soft open questions never refuse.
 
 Content-hash comparison (sync-safe) is still how the CLI diffs PI
 activity, but it now drives only the **stall counter**, never
@@ -296,12 +305,13 @@ Parsing rules:
 | Authoring discipline | LLM asks new questions via `umbod ask`. PI answers, replaces, dismisses, or clears via `umbod answer` (or hand-edits as a fallback). **The LLM is not locked out of every existing question** — `umbod ask --revise -i <Q-NNN>` edits the prompt/priority of its own still-*open* question in place, and `umbod ask --withdraw -i <Q-NNN>` retracts one, mirroring the PI's `--dismiss`; both are refused on an answered or dismissed question, so a settled record is still never rewritten. Outside `--revise`/`--withdraw`, the LLM never touches an existing question directly. |
 | Validation | `umbod validate` flags missing Q-ID, duplicate ID, missing `*answer:*` line. |
 
-Open hard questions exclude the topic from `umbod next` selection (§4–5)
-— they do not gate `umbod begin-cycle` directly. `begin-cycle` has no
-open-question check of its own; it trusts that `next` already filtered
-on this, so the only way to reach `begin-cycle` with an open hard
-question outstanding is to bypass `next` and pass the topic explicitly.
-A dismissed question (regardless of priority) is not open, so it never
+Open hard questions exclude the topic from `umbod next` selection (§4–5),
+and `umbod begin-cycle` applies the same check to a fresh cycle: it
+refuses with `E_REFUSED`, naming the open hard-question ids, before any
+cycle directory, snapshot ref or STATUS write. `begin-cycle --resume` of an
+already-open cycle is exempt, so a hard question raised inside a cycle
+with `umbod ask --hard` does not strand it. Open soft questions never
+refuse. A dismissed question (regardless of priority) is not open, so it never
 contributes to that count either — dismissing the last open hard
 question makes the topic selectable again exactly as answering it would.
 

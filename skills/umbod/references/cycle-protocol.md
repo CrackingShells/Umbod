@@ -101,12 +101,21 @@ last cycle; it supersedes any guesswork from mtimes.
 Run `umbod begin-cycle <topic>`. The CLI checks out `topic/<slug>` if
 HEAD is not already there (refusing only if the tracked working tree is
 dirty), so cycle artifacts always land on the right branch; it also syncs
-any new PI-branch activity into the topic branch before proceeding. There
-is no separate hard-block check inside `begin-cycle` — hard-question
-exclusion is enforced upstream, at `umbod next` selection time
-(`folder-spec.md` §4–5: a topic with any open hard question is never the
-`winner`). Call `begin-cycle` only on a topic `next` actually selected;
-the command trusts that precondition and does not re-verify it.
+any new PI-branch activity into the topic branch before proceeding.
+
+`begin-cycle` enforces the same eligibility `umbod next` uses
+(`folder-spec.md` §4–5). Once the checkout and sync are done and the
+command knows it would open a fresh cycle, it re-reads `STATUS.md` and
+refuses (`E_REFUSED`, exit 7) unless the state is `active` or `pi-reviewed`
+and no hard question is open. Open soft questions never refuse. The
+refusal names the state, or the open hard-question ids, and leaves no
+cycle directory, no snapshot ref and `STATUS.md` unchanged. Call
+`begin-cycle` on the topic `next` selected; the gate is the backstop for a
+stale selection (the PI paused the topic, or a finish left it in
+`needs-pi-review`, since `next`). `--resume` of an open cycle is exempt: a
+cycle the previous session left behind stays continuable even when a hard
+question was raised inside it or `STATUS.md` already reads
+`needs-pi-review`.
 
 `begin-cycle` also writes `cycles/cycle-NNN/WORKLOG.md` from a template
 and commits it immediately — a writable, tracked file the LLM edits
@@ -122,9 +131,10 @@ flowchart TD
 ```
 
 If a hard question opens up mid-cycle (Step 4), that is a deliberate LLM
-choice via `umbod ask --hard` — `begin-cycle` does not detect it after the
-fact. The cycle instead ends explicitly via `umbod finish-cycle --outcome
-blocked-on-questions` (§7).
+choice via `umbod ask --hard` — the running cycle is not interrupted, and
+`--resume` still continues it. The cycle instead ends explicitly via
+`umbod finish-cycle --outcome blocked-on-questions` (§7); the next fresh
+`begin-cycle` is then refused until the hard question is answered.
 
 The PI-file snapshot taken here is what `umbod diff` walks on the next
 cycle to detect resolution-shaped signals. There is no manual snapshot
