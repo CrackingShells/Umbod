@@ -226,8 +226,10 @@ pub enum CheckoutBlock {
 ///
 /// A safe (non-force) checkout is used intentionally: untracked files are
 /// preserved, and any residual conflict that the dirty-tree gate could not
-/// see (e.g. an unclean index from a prior interrupted merge) surfaces as
-/// an error rather than being silently clobbered.
+/// see (an untracked file where the target branch tracks one, an unclean
+/// index from a prior interrupted merge) surfaces as a
+/// [`UmbodError::Refused`] naming the colliding paths rather than being
+/// silently clobbered.
 ///
 /// The nested `Result` mirrors [`MergeNoFfResult`]: an expected block
 /// ([`CheckoutBlock::DirtyTree`] or [`CheckoutBlock::BranchMissing`]) is
@@ -236,8 +238,11 @@ pub enum CheckoutBlock {
 ///
 /// # Errors
 ///
-/// - Outer [`anyhow::Error`] for any libgit2 failure (HEAD unresolvable,
-///   status read failure, peel or checkout failure, `set_head` failure).
+/// - Outer [`UmbodError::Refused`] when the safe checkout meets a
+///   conflicting local file (nothing was written; HEAD is unmoved).
+/// - Outer [`anyhow::Error`] for any other libgit2 failure (HEAD
+///   unresolvable, status read failure, peel or checkout failure,
+///   `set_head` failure).
 /// - Inner [`Err(CheckoutBlock::DirtyTree)`] when the working tree has
 ///   uncommitted tracked changes.
 /// - Inner [`Err(CheckoutBlock::BranchMissing)`] when `branch_name` does
@@ -283,12 +288,9 @@ pub fn checkout_branch(repo: &Repository, branch_name: &str) -> Result<Result<()
         .peel(git2::ObjectType::Commit)
         .with_context(|| format!("could not peel `{branch_name}` to a commit"))?;
 
-    // Safe checkout (not force): preserves untracked files and surfaces
-    // any residual conflicts rather than clobbering them.
-    let mut co = git2::build::CheckoutBuilder::new();
-    co.safe();
-    repo.checkout_tree(&target_obj, Some(&mut co))
-        .with_context(|| format!("checkout of `{branch_name}` failed"))?;
+    // Safe checkout (not force): preserves untracked files; a conflicting
+    // untracked or modified file is a refusal naming the colliding paths.
+    checkout_new_tree_safely(repo, &target_obj, branch_name)?;
 
     let ref_name = format!("refs/heads/{branch_name}");
     repo.set_head(&ref_name)
@@ -1598,28 +1600,49 @@ fn describe_paths(paths: &[String]) -> String {
     }
 }
 
-/// Check `target` out into the worktree with `CheckoutBuilder::safe()`
-/// while HEAD still points at the old tip, so the caller can move the
-/// ref only after the worktree switch succeeded.
+/// Check `target` out into the worktree with `CheckoutBuilder::safe()`.
+///
+/// Used by [`merge_no_ff`] while HEAD still points at the old tip, so the
+/// caller can move the ref only after the worktree switch succeeded, and
+/// by [`checkout_branch`] before it moves HEAD.
 ///
 /// A libgit2 checkout conflict (an untracked or modified file in the way)
-/// is a refusal; any other failure is a plain libgit2 error.
+/// is a refusal ([`UmbodError::Refused`], exit 7) naming the colliding
+/// paths; nothing was written. Any other failure is a plain libgit2 error.
 fn checkout_new_tree_safely(
     repo: &Repository,
     target: &git2::Object<'_>,
     branch: &str,
 ) -> Result<()> {
-    let mut co = git2::build::CheckoutBuilder::new();
-    co.safe();
-    match repo.checkout_tree(target, Some(&mut co)) {
+    let mut colliding: Vec<String> = Vec::new();
+    let result = {
+        let mut co = git2::build::CheckoutBuilder::new();
+        co.safe();
+        co.notify_on(git2::CheckoutNotificationType::CONFLICT);
+        co.notify(|_kind, path, _baseline, _target, _workdir| {
+            if let Some(p) = path {
+                // BORROW: libgit2 lends `path` for the callback only; copy it.
+                colliding.push(p.to_string_lossy().into_owned());
+            }
+            true
+        });
+        repo.checkout_tree(target, Some(&mut co))
+    };
+    match result {
         Ok(()) => Ok(()),
-        Err(e) if e.code() == ErrorCode::Conflict => Err(UmbodError::Refused(format!(
-            "checking out the new tree of `{branch}` would overwrite local files: {}",
-            e.message()
-        ))
-        .into()),
+        Err(e) if e.code() == ErrorCode::Conflict => {
+            let named = if colliding.is_empty() {
+                e.message().to_owned()
+            } else {
+                describe_paths(&colliding)
+            };
+            Err(UmbodError::Refused(format!(
+                "checking out `{branch}` would overwrite local files: {named}"
+            ))
+            .into())
+        }
         Err(e) => Err(anyhow::Error::new(e)
-            .context(format!("checkout of the new tree of `{branch}` failed"))),
+            .context(format!("checkout of `{branch}` failed"))),
     }
 }
 
