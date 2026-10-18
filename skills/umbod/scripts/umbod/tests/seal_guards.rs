@@ -617,3 +617,62 @@ fn seal_abort_prior_refuses_while_cycle_lock_held() {
     // Control: lock free, the open cycle is discarded and cycle-000 reopens.
     begin(dir.path(), false, true).expect("--abort-prior succeeds once the lock is free");
 }
+
+// --- allocation: a tagged number is never reused -----------------------------
+
+/// NEW: a finished cycle whose directory was deleted and the deletion
+/// committed still owns its number (the tag exists), so begin-cycle opens
+/// cycle-001 and leaves the tag where it is.
+#[test]
+fn seal_begin_never_reuses_a_tagged_cycle_number() {
+    let dir = tempdir().unwrap();
+    let repo = common::init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), SLUG);
+    checkout_topic_branch(&repo, SLUG);
+    begin(dir.path(), false, false).expect("begin-cycle 0");
+    author_worklog(dir.path(), 0);
+    finish(dir.path()).expect("finish-cycle 0");
+    let tag = umbod::git_ops::cycle_tag_name(SLUG, 0);
+    let tag_target = repo.find_reference(&format!("refs/tags/{tag}")).unwrap().target().unwrap();
+
+    // finish-cycle also left a local hash ref; drop it so that the tag is
+    // the only remaining record of the number (the hash-ref path has its
+    // own test below).
+    repo.find_reference(&umbod::cycles::cycle_hash_ref_name(SLUG, 0))
+        .unwrap()
+        .delete()
+        .unwrap();
+
+    fs::remove_dir_all(cycle_dir_path(&topic_of(dir.path()), 0)).unwrap();
+    common::commit_workdir(dir.path(), "manual: delete the sealed cycle directory");
+    ack(dir.path());
+
+    begin(dir.path(), false, false).expect("begin-cycle must open the next number");
+
+    let topic = topic_of(dir.path());
+    assert!(cycle_dir_path(&topic, 1).is_dir(), "cycle-001 must exist");
+    assert!(!cycle_dir_path(&topic, 0).exists(), "cycle-000 must not be recreated");
+    assert_eq!(
+        repo.find_reference(&format!("refs/tags/{tag}")).unwrap().target().unwrap(),
+        tag_target,
+        "the tag must be untouched"
+    );
+}
+
+/// NEW: the same holds when only the local cycle-hash ref remembers the
+/// number (tag absent, as in a tagless clone).
+#[test]
+fn seal_begin_never_reuses_a_hash_ref_cycle_number() {
+    let (dir, _close) = tagless_clone_project();
+    let repo = Repository::open(dir.path()).unwrap();
+    let topic = topic_of(dir.path());
+    let digest = umbod::cycles::compute_cycle_dir_hash(&cycle_dir_path(&topic, 0)).unwrap();
+    umbod::cycles::store_cycle_hash_compat(&repo, SLUG, 0, &digest).unwrap();
+    fs::remove_dir_all(cycle_dir_path(&topic, 0)).unwrap();
+    common::commit_workdir(dir.path(), "manual: delete the sealed cycle directory");
+    ack(dir.path());
+
+    begin(dir.path(), false, false).expect("begin-cycle");
+    assert!(cycle_dir_path(&topic_of(dir.path()), 1).is_dir(), "cycle-001 must exist");
+    assert!(!cycle_dir_path(&topic_of(dir.path()), 0).exists());
+}

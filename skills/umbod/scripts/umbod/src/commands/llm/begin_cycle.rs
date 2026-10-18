@@ -15,7 +15,8 @@
 //!    continuing. Refused for a cycle that is not open.
 //! 4. With `--resume`: continues writing into the open cycle directory;
 //!    no fresh dir is created. It keeps its original cycle number.
-//! 5. Otherwise: allocates `next_cycle_number(topic)` and creates the
+//! 5. Otherwise: allocates `allocate_cycle_number(topic, repo)` (one past the highest
+//!    number used by a directory, tag or hash ref) and creates the
 //!    `cycles/cycle-NNN/` directory. A fresh cycle (everything but
 //!    `--resume` of an open cycle) is gated first: the topic's STATUS,
 //!    re-read after checkout and sync, must be `active` or `pi-reviewed`
@@ -47,7 +48,7 @@ use crate::cli::OutputMode;
 use crate::commits::CommitType;
 use crate::cycles::{
     create_cycle_dir, cycle_dir_name, cycle_dir_path, cycle_seal, detect_orphan_cycle, latest_cycle,
-    next_cycle_number, render_worklog_template, CycleSeal,
+    allocate_cycle_number, render_worklog_template, CycleSeal,
 };
 use crate::git_ops::{checkout_topic_branch, merge_no_ff, write_pi_snapshot, MergeOptions, MergeOutcome};
 use crate::identity::{agent_signature, AuthorOverride};
@@ -285,20 +286,20 @@ pub fn run_begin_cycle_as(
         (Some(n), true, false) => (n, true),
         (Some(n), false, true) => {
             abort_orphan_dir(resolved, &repo, n)?;
-            (next_cycle_number(resolved)?, false)
+            (allocate_cycle_number(resolved, &repo)?, false)
         }
         (None, true, false) => {
             // EXPLICIT: --resume with no orphan is a no-op; treat it as
             // a fresh begin so the LLM does not have to re-issue the
             // command.
-            (next_cycle_number(resolved)?, false)
+            (allocate_cycle_number(resolved, &repo)?, false)
         }
         (None, false, true) => {
             // EXPLICIT: --abort-prior with no orphan is a no-op too;
             // mirrors the --resume case.
-            (next_cycle_number(resolved)?, false)
+            (allocate_cycle_number(resolved, &repo)?, false)
         }
-        (None, false, false) => (next_cycle_number(resolved)?, false),
+        (None, false, false) => (allocate_cycle_number(resolved, &repo)?, false),
         (_, true, true) => unreachable!("guarded above"),
     };
 
