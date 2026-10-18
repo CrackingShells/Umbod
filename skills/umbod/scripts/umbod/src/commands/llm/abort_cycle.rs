@@ -29,7 +29,10 @@ use git2::Repository;
 use serde::Serialize;
 
 use crate::cli::OutputMode;
-use crate::cycles::{cycle_dir_path, cycle_seal, latest_cycle, short_oid, CycleSeal};
+use crate::cycles::{
+    cycle_dir_path, cycle_seal, latest_cycle, short_oid, try_lock_cycle, CycleLockGuard, CycleSeal, CyclesError,
+};
+use crate::topics::Topic;
 use crate::git_ops::cycle_tag_name;
 use crate::topics::enumerate_topics;
 use crate::ux::color::ColorConfig;
@@ -84,6 +87,11 @@ pub fn run_abort_cycle(project_root: &Path, topic_slug: &str) -> Result<AbortCyc
             removed_path: None,
         });
     };
+
+    // Take the per-topic cycle lock before classifying or deleting: a
+    // finish-cycle that is mid-flight holds it, and its cycle still
+    // classifies as Open (files written, not yet committed).
+    let _lock = lock_cycle_or_refuse(topic, cycle_n)?;
 
     // Refuse unless the cycle is genuinely Open. The verdict is derived
     // from git facts, not from the tag alone: in a clone made without
@@ -145,6 +153,30 @@ pub fn run_abort_cycle(project_root: &Path, topic_slug: &str) -> Result<AbortCyc
         cycle: Some(cycle_n),
         removed_path: Some(target),
     })
+}
+
+/// Take the cycle lock without blocking, or refuse with a fact-only
+/// message naming the lock file and stating the cycle was not touched.
+///
+/// Shared with `begin-cycle --abort-prior`.
+///
+/// # Errors
+///
+/// - [`UmbodError::Refused`] when another process holds the lock.
+/// - [`anyhow::Error`] when the lock file cannot be opened.
+pub(crate) fn lock_cycle_or_refuse(topic: &Topic, cycle_n: u32) -> Result<CycleLockGuard> {
+    match try_lock_cycle(topic) {
+        Ok(guard) => Ok(guard),
+        // EXHAUSTIVE: LockHeld is the refusal; every other variant is an
+        // unexpected failure to open the lock and propagates unchanged.
+        Err(CyclesError::LockHeld { path, .. }) => Err(UmbodError::Refused(format!(
+            "cycle lock {path} is held by another umbod process; \
+             cycle-{cycle_n:03} was not touched"
+        ))
+        .into()),
+        Err(other) => Err(anyhow::Error::new(other)
+            .context(format!("failed to take the cycle lock for `{}`", topic.slug))),
+    }
 }
 
 /// Walk `dir` recursively and clear the read-only bit on every regular

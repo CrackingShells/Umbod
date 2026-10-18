@@ -541,3 +541,79 @@ fn seal_lookalike_close_subject_without_handoff_is_ignored() {
 
     assert_eq!(cycle_seal(&topic, &repo, 0).unwrap(), CycleSeal::CommittedUnsealed);
 }
+
+// --- lock: a cycle held by an in-flight finish-cycle is not touched ----------
+
+/// Hold the exclusive flock `finish-cycle` takes on
+/// `<topic.root>/.umbod/cycle.lock`, as a concurrent run would.
+fn hold_cycle_lock(dir: &Path) -> (fs::File, PathBuf) {
+    use fs2::FileExt as _;
+    let umbod_dir = topic_of(dir).root.join(".umbod");
+    fs::create_dir_all(&umbod_dir).unwrap();
+    let path = umbod_dir.join("cycle.lock");
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .unwrap();
+    file.try_lock_exclusive().expect("test must win the lock");
+    (file, path)
+}
+
+/// An Open cycle (begin-cycle only) with an authored, uncommitted WORKLOG.
+fn open_cycle_project() -> TempDir {
+    let dir = tempdir().unwrap();
+    let repo = common::init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), SLUG);
+    checkout_topic_branch(&repo, SLUG);
+    begin(dir.path(), false, false).expect("begin-cycle 0");
+    author_worklog(dir.path(), 0);
+    dir
+}
+
+/// NEW: abort-cycle refuses while the cycle lock is held, leaves the
+/// authored WORKLOG alone, and works again once the lock is released.
+#[test]
+fn seal_abort_refuses_while_cycle_lock_held() {
+    let dir = open_cycle_project();
+    let worklog = cycle_dir_path(&topic_of(dir.path()), 0).join("WORKLOG.md");
+    let before = fs::read(&worklog).unwrap();
+
+    let (lock, lock_path) = hold_cycle_lock(dir.path());
+    let err = run_abort_cycle(dir.path(), SLUG).unwrap_err();
+    common::expect_refused(&err);
+    let msg = err.to_string();
+    assert!(msg.contains("cycle.lock"), "refusal must name the lock; got: {msg}");
+    assert!(msg.contains("held by another umbod process"), "got: {msg}");
+    assert!(msg.contains("cycle-000 was not touched"), "got: {msg}");
+    assert_fact_only(&msg.replace("another umbod process", "another process"));
+    assert_eq!(fs::read(&worklog).unwrap(), before, "WORKLOG must be untouched");
+    drop(lock);
+    let _ = lock_path;
+
+    // Control: with the lock free the same cycle is discarded, so the
+    // refusal above was caused by the lock and nothing else.
+    run_abort_cycle(dir.path(), SLUG).expect("abort-cycle succeeds once the lock is free");
+    assert!(!worklog.exists());
+}
+
+/// NEW: `begin-cycle --abort-prior` takes the same lock before deleting.
+#[test]
+fn seal_abort_prior_refuses_while_cycle_lock_held() {
+    let dir = open_cycle_project();
+    let worklog = cycle_dir_path(&topic_of(dir.path()), 0).join("WORKLOG.md");
+    let before = fs::read(&worklog).unwrap();
+
+    let (lock, _path) = hold_cycle_lock(dir.path());
+    let err = begin(dir.path(), false, true).unwrap_err();
+    common::expect_refused(&err);
+    let msg = err.to_string();
+    assert!(msg.contains("cycle.lock") && msg.contains("cycle-000 was not touched"), "got: {msg}");
+    assert_eq!(fs::read(&worklog).unwrap(), before, "WORKLOG must be untouched");
+    drop(lock);
+
+    // Control: lock free, the open cycle is discarded and cycle-000 reopens.
+    begin(dir.path(), false, true).expect("--abort-prior succeeds once the lock is free");
+}

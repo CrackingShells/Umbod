@@ -126,6 +126,16 @@ pub enum CyclesError {
         #[source]
         source: serde_yaml::Error,
     },
+    /// The per-topic cycle lock is held by another process (an in-flight
+    /// `finish-cycle`, typically).
+    #[error("cycle lock `{path}` is held by another umbod process")]
+    LockHeld {
+        /// Path of the lock file.
+        path: String,
+        /// The `flock` failure.
+        #[source]
+        source: std::io::Error,
+    },
     /// Underlying `git_ops` failure (tag enumeration, snapshot ref read).
     #[error(transparent)]
     GitOps(#[from] GitOpsError),
@@ -525,6 +535,54 @@ pub fn cycle_seal(topic: &Topic, repo: &Repository, n: u32) -> CyclesResult<Cycl
     } else {
         Ok(CycleSeal::CommittedUnsealed)
     }
+}
+
+/// RAII guard releasing the per-topic cycle flock on drop.
+#[derive(Debug)]
+pub struct CycleLockGuard(fs::File);
+
+impl Drop for CycleLockGuard {
+    fn drop(&mut self) {
+        // Ignore failure: we are already on the unwind path and the OS
+        // releases the lock when the process exits anyway.
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
+}
+
+/// Take a non-blocking exclusive `flock` on
+/// `<topic.root>/.umbod/cycle.lock`, the lock `finish-cycle` holds for the
+/// whole of its write/commit/tag transaction.
+///
+/// Every command that deletes or rewrites a cycle directory takes this
+/// lock first: while `finish-cycle` is mid-flight (HANDOFF/ARTIFACTS
+/// written, not yet committed) the cycle still classifies as
+/// [`CycleSeal::Open`], so the seal alone cannot protect it. Same
+/// sidecar-lock shape as [`crate::topics::lock_inbox`]: the lock lives on
+/// a stable file under `.umbod/`, never on a file that may be replaced.
+///
+/// # Errors
+///
+/// - [`CyclesError::LockHeld`] when the lock cannot be taken immediately.
+/// - [`CyclesError::Io`] when the lock file or its directory cannot be
+///   created or opened.
+pub fn try_lock_cycle(topic: &Topic) -> CyclesResult<CycleLockGuard> {
+    use fs2::FileExt as _;
+
+    let umbod_dir = topic.root.join(".umbod");
+    fs::create_dir_all(&umbod_dir).map_err(|source| io_err(&umbod_dir, source))?;
+    let path = umbod_dir.join("cycle.lock");
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|source| io_err(&path, source))?;
+    file.try_lock_exclusive().map_err(|source| CyclesError::LockHeld {
+        path: path.display().to_string(),
+        source,
+    })?;
+    Ok(CycleLockGuard(file))
 }
 
 /// Return the cycle number of an *open* orphan cycle, if any.

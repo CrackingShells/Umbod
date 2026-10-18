@@ -449,6 +449,9 @@ fn abort_orphan_dir(topic: &Topic, repo: &Repository, cycle: u32) -> Result<()> 
     if !dir.exists() {
         return Ok(());
     }
+    // Same lock `finish-cycle` holds: a mid-flight finish-cycle's cycle
+    // still classifies as Open, so the seal alone cannot protect it.
+    let _lock = crate::commands::llm::abort_cycle::lock_cycle_or_refuse(topic, cycle)?;
     let seal = cycle_seal(topic, repo, cycle)
         .with_context(|| format!("failed to classify cycle-{cycle:03} of `{}`", topic.slug))?;
     // EXHAUSTIVE: only `Open` may be discarded; both sealed variants refuse.
