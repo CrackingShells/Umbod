@@ -20,13 +20,13 @@ Root of the v0.11.0 campaign, built on v0.10.0 (`ee798af`) plus the round-07 rep
 - [x] Coordinator-direct pre-step landed in `3e6c882` before L1 worktrees were cut: `commit_single_file_change` delegates to `commit_scoped` (staged-file sweep fixed; unit test strengthened, e2e `01_pi_lifecycle.sh` red on v0.10.0)
 
 ## Success Gates
-- ⬜ `cargo test --no-fail-fast` at the integration crate: 0 `test result: FAILED`, 0 warnings
-- ⬜ `cargo clippy --all-targets` adds no warning beyond the 4 distinct pre-existing at `cf58d7e` (`shared/mod.rs:186` too-many-arguments, `ux/render/markdown.rs:112` unnecessary if-let, `shared/questions_view.rs:660` collapsible if, `tests/cmd_finish_cycle.rs:1657` suspicious_open_options)
-- ⬜ `cargo build --release && cargo run --example regen_docs -- --check` passes; `tests/help_smoke.rs` asserts 26 subcommands
-- ⬜ `umbod repair` and `umbod validate --fix` are clap errors (exit 2, "unrecognized subcommand" / "unexpected argument")
-- ⬜ Scrub audit `git grep -niE "repair|--fix|auto-?fix|recreat|re-run|run \`umbod|pass --|recover|git restore|git checkout|commit or stash|commit them" -- skills/umbod/scripts/umbod/src skills/umbod/scripts/umbod/tests skills/umbod/scripts/umbod/examples skills/umbod/scripts/umbod/docs skills/umbod/SKILL.md skills/umbod/references skills/umbod-setup` returns only allow-listed hits (Gotchas)
-- ⬜ R02 repro corpus rerun against the integrated release binary inverts every damaging v0.10.0 outcome listed in R01 (L2 verifier report)
-- ⬜ All `tests/e2e/*.sh` pass; `git cliff --bumped-version --include-path "skills/umbod/**"` computes exactly `v0.11.0`
+- ✅ `cargo test --no-fail-fast` at the integration crate: 0 `test result: FAILED`, 0 warnings (1472 passed at `62951aa`)
+- ✅ `cargo clippy --all-targets` adds no warning beyond the 4 distinct pre-existing at `cf58d7e` (`shared/mod.rs:186` too-many-arguments, `ux/render/markdown.rs:112` unnecessary if-let, `shared/questions_view.rs:660` collapsible if, `tests/cmd_finish_cycle.rs:1657` suspicious_open_options)
+- ✅ `cargo build --release && cargo run --example regen_docs -- --check` passes; `tests/help_smoke.rs` asserts 26 subcommands
+- ✅ `umbod repair` and `umbod validate --fix` are clap errors (exit 2, "unrecognized subcommand" / "unexpected argument")
+- ✅ Scrub audit `git grep -niE "repair|--fix|auto-?fix|recreat|re-run|run \`umbod|pass --|recover|git restore|git checkout|commit or stash|commit them" -- skills/umbod/scripts/umbod/src skills/umbod/scripts/umbod/tests skills/umbod/scripts/umbod/examples skills/umbod/scripts/umbod/docs skills/umbod/SKILL.md skills/umbod/references skills/umbod-setup` returns only allow-listed hits (Gotchas)
+- ✅ R02 repro corpus rerun against the integrated release binary inverts every damaging v0.10.0 outcome listed in R01 (L2 verifier report)
+- ✅ All `tests/e2e/*.sh` pass; `git cliff --bumped-version --include-path "skills/umbod/**"` (run from the crate dir) computes exactly `v0.11.0`
 
 ## Gotchas
 **LOCKED DECISIONS (PI, 2026-10-18 — report a defect rather than redesign).** (1) Delete `umbod repair` and `validate --fix/--confirm` entirely; `validate` becomes a pure detector (exit 0 clean / 1 violations). (2) MESSAGING RULE: fault, refusal and advisory text describes the fault plus exact git facts (OIDs, ref names, file paths, "tags are not pushed by default") and NEVER prescribes a fix or names an umbod command or flag as a remedy. Plain help text may still describe what a flag does, without the words "recover"/"recovery"/"repair". (3) `finish-cycle` re-run completes its own interrupted transaction (creates the missing tag, finishes merge-back). (4) `finish-cycle` refuses up front when the PI branch is checked out in another worktree.
@@ -58,7 +58,7 @@ graph TD
     cycle_seal_guards[Cycle Seal Guards]:::done
     inbox_atomic_rewrite[Inbox Atomic Rewrite]:::done
     git_checkout_safety[Git Checkout Safety]:::done
-    hardening[Hardening]:::inprogress
+    hardening[Hardening]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -73,7 +73,7 @@ graph TD
 | `cycle_seal_guards.md` | 📄 Leaf Task | ✅ Done |
 | `inbox_atomic_rewrite.md` | 📄 Leaf Task | ✅ Done |
 | `git_checkout_safety.md` | 📄 Leaf Task | ✅ Done |
-| `hardening/` | 📁 Directory | 🔄 In Progress |
+| `hardening/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
