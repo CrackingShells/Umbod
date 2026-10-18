@@ -445,9 +445,13 @@ fn cmd_init_rejects_dirty_main_working_tree() {
     let err = run_init("topic-x", dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap_err();
     let s = err.to_string();
     assert!(
-        s.contains("uncommitted") || s.contains("dirty") || s.contains("commit or stash"),
-        "expected dirty-tree error, got: {s}"
+        s.contains("uncommitted") && s.contains("README.md"),
+        "expected a dirty-tree error naming README.md, got: {s}"
     );
+    // Facts only: no remedy and no umbod command.
+    for remedy in ["stash", "commit or", "umbod init"] {
+        assert!(!s.contains(remedy), "refusal must not prescribe `{remedy}`, got: {s}");
+    }
     common::expect_refused(&err);
 }
 
@@ -498,6 +502,13 @@ fn cmd_init_rejects_hook_conflict_as_refused() {
         err.to_string().contains("pre-commit"),
         "expected hook-conflict message, got: {err}"
     );
+    // Facts only: no remedy and no umbod command.
+    for remedy in ["back it up", "remove it", "re-running", "umbod init"] {
+        assert!(
+            !err.to_string().contains(remedy),
+            "refusal must not prescribe `{remedy}`, got: {err}"
+        );
+    }
     common::expect_refused(&err);
 }
 

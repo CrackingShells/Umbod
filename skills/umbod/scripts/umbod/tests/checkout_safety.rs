@@ -68,6 +68,14 @@ fn switch_to_topic(repo: &Repository, slug: &str) {
     repo.checkout_head(Some(&mut co)).unwrap();
 }
 
+/// Point HEAD (and the working tree) back at `main`.
+fn switch_to_main(repo: &Repository) {
+    repo.set_head("refs/heads/main").unwrap();
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.force();
+    repo.checkout_head(Some(&mut co)).unwrap();
+}
+
 /// Advance `branch` by one commit that rewrites the top-level `path`,
 /// via ref manipulation only: HEAD, index and working tree are untouched.
 fn advance_branch_without_checkout(repo: &Repository, branch: &str, path: &str, bytes: &[u8]) {
@@ -361,4 +369,43 @@ fn checkout_ignores_linked_worktree_whose_directory_is_gone() {
         !matches!(result, Ok(Err(CheckoutBlock::CheckedOutElsewhere { .. }))),
         "a stale worktree registration must not be reported as a holder, got {result:?}"
     );
+}
+
+// --- safe-checkout collision with an untracked file -------------------------
+
+/// HEAD is on `main`; `topic/alpha` tracks `t.md`, which `main` lacks; an
+/// untracked local `t.md` sits in the way. The safe checkout in
+/// `checkout_branch` fails with a libgit2 conflict before any move. That
+/// is a refusal (exit 7) naming the colliding path, not an internal error.
+#[test]
+fn begin_cycle_refuses_untracked_file_colliding_with_topic_checkout() {
+    let dir = tempdir().unwrap();
+    let repo = common::init_repo_with_main_commit(dir.path());
+    scaffold_and_commit(dir.path(), "alpha");
+    create_topic_branch_at_main(&repo, "alpha");
+    // Give the topic branch a tracked `t.md`, then return to `main`.
+    switch_to_topic(&repo, "alpha");
+    fs::write(dir.path().join("t.md"), "tracked on topic\n").unwrap();
+    common::commit_workdir(dir.path(), "test: topic adds t.md");
+    switch_to_main(&repo);
+    assert!(!dir.path().join("t.md").exists(), "precondition: main lacks t.md");
+
+    let local = "untracked local t.md\n";
+    fs::write(dir.path().join("t.md"), local).unwrap();
+    let main_before = tip(&repo, "main");
+    let topic_before = tip(&repo, "topic/alpha");
+
+    let err = run_begin_cycle(dir.path(), "alpha", false, false, OutputMode::Human, &color())
+        .expect_err("begin-cycle must refuse when an untracked file blocks the checkout");
+    common::expect_refused(&err);
+    let text = format!("{err:#}");
+    assert!(text.contains("t.md"), "the refusal must name the colliding path, got: {text}");
+    for remedy in ["stash", "re-run", "then run", "umbod "] {
+        assert!(!text.contains(remedy), "refusal must not prescribe `{remedy}`, got: {text}");
+    }
+
+    assert_eq!(fs::read_to_string(dir.path().join("t.md")).unwrap(), local);
+    assert_eq!(repo.head().unwrap().shorthand(), Some("main"), "HEAD must not move");
+    assert_eq!(tip(&repo, "main"), main_before);
+    assert_eq!(tip(&repo, "topic/alpha"), topic_before);
 }
