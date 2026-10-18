@@ -81,12 +81,10 @@ pub enum ViolationCode {
     /// stored at `refs/umbod/cycle-hashes/<slug>/<NNN>`.
     CycleDirHashDrift,
     /// A required PI-owned file (INBOX.md or QUESTIONS.md) is missing.
-    /// INTENT.md is intentionally split out as [`Self::IntentMissing`]
-    /// so the auto-fixer can recreate the safe-to-recreate files
-    /// without ever ghost-writing a missing brief.
+    /// INTENT.md is split out as [`Self::IntentMissing`] because the
+    /// brief is authored by the PI, never synthesised.
     MissingPiFile,
-    /// INTENT.md is absent or empty. Never auto-fixed: the PI authors
-    /// the brief, the LLM never invents one.
+    /// INTENT.md is absent or empty.
     IntentMissing,
     /// A path under a *tagged* cycle directory
     /// (`__threads__/<slug>/cycles/cycle-NNN/`) is present in the git
@@ -99,10 +97,8 @@ pub enum ViolationCode {
     TaggedCycleStaged,
     /// `__threads__/<slug>/INTENT.md` is staged on a `topic/*` branch.
     /// INTENT is PI-write-only per the role asymmetry (`folder-spec.md`
-    /// §2): the LLM mutates intent only via `umbod ack` on `main` or by
-    /// escalating through `umbod ask`. Direct edits from a worker
-    /// branch would silently overwrite the brief and corrupt the
-    /// resolution-shaped signal trail.
+    /// §2). A direct edit from a worker branch would silently overwrite
+    /// the brief and corrupt the resolution-shaped signal trail.
     IntentWriteOnTopic,
     /// A question's `~~…~~` header strike and its `*dismissed:*`
     /// tombstone disagree: either the header is struck with no
@@ -439,8 +435,7 @@ fn staged_paths_changed_from_head(repo: &Repository) -> Vec<String> {
 /// index *delta against HEAD* (paths that this commit would actually
 /// record) looking for entries beginning with any such prefix. Each
 /// match surfaces as a [`ViolationCode::TaggedCycleStaged`] violation
-/// naming the offending workdir path so the contributor can
-/// `git restore --staged <path>` and proceed.
+/// naming the offending workdir path and the tag that seals its cycle.
 ///
 /// The check is additive with respect to
 /// [`check_cycle_immutability`] — that one runs the post-hoc digest
@@ -484,12 +479,15 @@ pub fn check_staged_paths_against_tagged_cycles(
     // Derive the canonical workdir-relative prefixes. The delta uses
     // forward-slash paths regardless of host OS, so the prefix uses
     // forward slashes literally.
-    let prefixes: Vec<String> = tags
+    let prefixes: Vec<(u32, String)> = tags
         .iter()
         .map(|(n, _oid)| {
-            format!(
-                "__threads__/{slug}/cycles/cycle-{n:03}/",
-                slug = topic.slug,
+            (
+                *n,
+                format!(
+                    "__threads__/{slug}/cycles/cycle-{n:03}/",
+                    slug = topic.slug,
+                ),
             )
         })
         .collect();
@@ -498,9 +496,13 @@ pub fn check_staged_paths_against_tagged_cycles(
     let workdir = repo.workdir();
     let mut out: Vec<Violation> = Vec::new();
     for path_str in &staged_paths {
-        if !prefixes.iter().any(|p| path_str.starts_with(p.as_str())) {
+        let Some(sealed_n) = prefixes
+            .iter()
+            .find(|(_, p)| path_str.starts_with(p.as_str()))
+            .map(|(n, _)| *n)
+        else {
             continue;
-        }
+        };
         let file_path = workdir
             .map(|w| w.join(path_str))
             .unwrap_or_else(|| PathBuf::from(path_str));
@@ -508,9 +510,10 @@ pub fn check_staged_paths_against_tagged_cycles(
             file_path,
             ViolationCode::TaggedCycleStaged,
             format!(
-                "`{path_str}` is staged under a tagged (immutable) cycle dir; \
-                 unstage with `git restore --staged {path_str}` — finalized \
-                 cycles are append-only per protocol"
+                "`{path_str}` is staged under cycle-{sealed_n:03}, which is sealed \
+                 by tag `cycle/{slug}/{sealed_n:03}`; finalized cycles are \
+                 immutable per protocol",
+                slug = topic.slug,
             ),
         ));
     }
@@ -588,9 +591,8 @@ pub fn check_intent_write_protection(
             topic.intent_path.clone(),
             ViolationCode::IntentWriteOnTopic,
             format!(
-                "`{path_str}` staged from `topic/{head_slug}`: INTENT.md is \
-                 PI-write-only; mutate via umbod ack on main, or escalate \
-                 via umbod ask"
+                "`{path_str}` is staged on `topic/{head_slug}`; INTENT.md is \
+                 PI-write-only"
             ),
         ));
     }
@@ -603,9 +605,8 @@ pub fn check_intent_write_protection(
 
 /// Verify INTENT.md is present and non-empty.
 ///
-/// INTENT.md is the PI-authored brief. The protocol explicitly forbids
-/// the auto-fixer from inventing one — a missing INTENT signals the
-/// project was not initialised properly and the PI must intervene.
+/// INTENT.md is the PI-authored brief; a missing or empty INTENT.md is
+/// reported as a fact about the file, never filled in.
 ///
 /// # Errors
 ///
@@ -636,10 +637,9 @@ pub fn check_intent_present(topic: &Topic) -> Result<(), Vec<Violation>> {
 
 /// Verify INBOX.md and QUESTIONS.md exist (empty is fine).
 ///
-/// These files are auto-fixable: a missing INBOX.md or QUESTIONS.md
-/// surfaces as [`ViolationCode::MissingPiFile`] which the Step 3
-/// fixer recreates with the canonical header. INTENT.md is excluded
-/// here (see [`check_intent_present`]).
+/// A missing INBOX.md or QUESTIONS.md surfaces as
+/// [`ViolationCode::MissingPiFile`]. INTENT.md is excluded here (see
+/// [`check_intent_present`]).
 ///
 /// # Errors
 ///
@@ -656,7 +656,7 @@ pub fn check_pi_files_present(topic: &Topic) -> Result<(), Vec<Violation>> {
             out.push(Violation::whole_file(
                 path.clone(),
                 ViolationCode::MissingPiFile,
-                format!("{label} is missing; will be recreated by `umbod validate --fix`"),
+                format!("{label} is missing"),
             ));
         }
     }

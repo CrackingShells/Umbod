@@ -63,8 +63,7 @@ pub struct ProjectEntryView {
 
 /// Top-level `umbod project` JSON envelope and human/LLM rendering
 /// source — the "render-from-model" single source of truth for this
-/// command, mirroring [`crate::commands::pi::repair::RepairView`]'s
-/// shape.
+/// command, mirroring [`crate::commands::list::ListView`]'s shape.
 #[derive(Debug, Clone, Serialize)]
 pub struct ProjectView {
     /// Which mode produced this view.

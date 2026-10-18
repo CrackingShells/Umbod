@@ -166,7 +166,12 @@ fn questions_malformed_is_schema_invalid() {
         "## Q-001 a?\n*asked: cycle-001*\nbut no answer line\n",
     );
     let err = run_expect_err(dir.path(), &QuestionsReadArgs::default(), OutputMode::Human);
-    common::expect_schema_invalid(&err);
+    let umbod_err = common::expect_schema_invalid(&err);
+    // Messaging rule: the refusal states the fault and names QUESTIONS.md;
+    // it prescribes no umbod command.
+    let msg = umbod_err.to_string();
+    assert!(msg.contains("QUESTIONS.md"), "must name the file: {msg}");
+    assert!(!msg.contains("umbod "), "must not name a umbod command: {msg}");
 }
 
 #[test]

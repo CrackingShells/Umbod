@@ -64,8 +64,8 @@ pub(crate) fn find_topic<'a>(topics: &'a [Topic], slug: &str) -> Result<&'a Topi
 /// write-path handler.
 ///
 /// Malformed-file variants (`MissingPrompt` / `MissingAnswer` /
-/// `DuplicateId` / `MalformedId`) become `SchemaInvalid` with a
-/// hint to run `umbod validate` and `umbod repair`. `Io` becomes
+/// `DuplicateId` / `MalformedId`) become `SchemaInvalid` stating that
+/// the topic's QUESTIONS.md is malformed, with the parser's fault. `Io` becomes
 /// `IoError`. `AlreadyAnswered` / `AlreadyDismissed` / `NotOpen` /
 /// `NothingToClear` become `Refused` (policy refusals on the
 /// question's current state). `QuestionNotFound` becomes `NotFound`.
@@ -77,7 +77,7 @@ pub fn map_questions_error(topic: &str, err: QuestionsError) -> UmbodError {
         | QuestionsError::MissingAnswer { .. }
         | QuestionsError::DuplicateId { .. }
         | QuestionsError::MalformedId { .. } => UmbodError::SchemaInvalid(format!(
-            "{err}. Run 'umbod validate {topic}' then 'umbod repair {topic}'."
+            "QUESTIONS.md of topic `{topic}` is malformed: {err}"
         )),
         QuestionsError::Io { path, source } => {
             UmbodError::IoError(format!("I/O error on {path}: {source}"))

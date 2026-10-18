@@ -397,6 +397,8 @@ fn validate_checks_pi_files_present_flags_missing_inbox() {
     assert_eq!(v.len(), 1);
     assert_eq!(v[0].code, ViolationCode::MissingPiFile);
     assert_eq!(v[0].file, topic.inbox_path);
+    // Messaging rule: the message is the fact, with no remedy attached.
+    assert_eq!(v[0].message, "INBOX.md is missing");
 }
 
 #[test]

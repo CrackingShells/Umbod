@@ -163,7 +163,7 @@ fn cmd_validate_json_mode_emits_aggregate_envelope() {
 /// A missing `__threads__/` must map to the documented E_NOTFOUND/4 via
 /// the `From<ValidateError>` -> `From<TopicsError>` delegation, not the
 /// generic E_INTERNAL/15 fallback. (Repurposed from a test of the
-/// retired `umbod repair` command: `validate_project`'s error mapping
+/// retired subcommand: `validate_project`'s error mapping
 /// must stay pinned through a real handler.)
 #[test]
 fn cmd_validate_threads_root_missing_maps_to_notfound() {

@@ -353,8 +353,8 @@ pub fn checkout_topic_branch(repo: &Repository, slug: &str) -> Result<()> {
 
 /// Refuse if HEAD of `repo` is not on the configured working branch.
 ///
-/// The nine STRICT callers — `pause`, `resume`, `reopen`, `close`,
-/// `repair`, `inbox`, `priority`, `answer`, `init` — reach this through
+/// The eight STRICT callers — `pause`, `resume`, `reopen`, `close`,
+/// `inbox`, `priority`, `answer`, `init` — reach this through
 /// [`open_repo_on_working_branch`], which packages the
 /// `Repository::open` + guard preamble each of them used to re-derive.
 /// `ack` is the deliberate TENTH, tolerant caller: it opens
@@ -410,8 +410,8 @@ pub fn assert_head_on_working_branch(repo: &Repository) -> Result<()> {
 /// Open the repo at `root` and assert its `HEAD` is on the configured
 /// working branch, in one call.
 ///
-/// Packages the two-line preamble nine PI-mutating handlers (`pause`,
-/// `resume`, `reopen`, `close`, `repair`, `inbox`, `priority`, `answer`,
+/// Packages the two-line preamble eight PI-mutating handlers (`pause`,
+/// `resume`, `reopen`, `close`, `inbox`, `priority`, `answer`,
 /// `init`) each re-derive: `Repository::open(root)` with the context
 /// string `"failed to open git repo at \`{}\`"`, immediately followed by
 /// [`assert_head_on_working_branch`].
