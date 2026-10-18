@@ -87,8 +87,8 @@ use crate::cycles::{
     write_cycle_files, FinishCycleArgs as LibFinishCycleArgs,
 };
 use crate::git_ops::{
-    checkout_branch, cycle_tag_name, merge_no_ff, tag_cycle, CheckoutBlock, GitSnapshotLoader,
-    MergeOptions, MergeOutcome,
+    branch_checked_out_elsewhere, checkout_branch, cycle_tag_name, merge_no_ff, tag_cycle,
+    CheckoutBlock, GitSnapshotLoader, MergeOptions, MergeOutcome,
 };
 use crate::identity::{agent_signature, AuthorOverride};
 use crate::integration::roadmap::{topic_has_roadmap, update_roadmap_node, RoadmapError};
@@ -212,6 +212,25 @@ pub fn run_finish_cycle_as(
             project_root.display()
         )
     })?;
+
+    // -- Preflight: the PI branch must not be held by another worktree -----
+    //
+    // The merge-back moves the PI branch ref. When another worktree has
+    // that branch checked out, the move leaves that worktree's index and
+    // files stale (and the realign checkout fails after the cycle is
+    // already closed). Refuse here, before any write — a refusal after
+    // `write_cycle_files` would leave a half-finished cycle. Covers the
+    // re-run path below too, which also moves the PI branch.
+    let pi_branch = crate::git_ops::working_branch(&repo);
+    if let Some(held_at) = branch_checked_out_elsewhere(&repo, &pi_branch)? {
+        return Err(UmbodError::Refused(format!(
+            "finish-cycle merges `topic/{slug}` into `{pi_branch}`, which is checked out \
+             in another worktree at `{path}`",
+            slug = topic.slug,
+            path = held_at.display(),
+        ))
+        .into());
+    }
 
     // Resolve the agent identity once — shared across hash, close-commit,
     // and merge-back so all cycle-path commits share the same attribution.
@@ -830,10 +849,9 @@ fn merge_back_to_pi_branch_or_refuse(
 /// `update_roadmap_best_effort`'s `dirtree-rdm` invocation and
 /// `stage_roadmap_ref_mutations`'s foreign-prefix-ref warning both warn
 /// and continue rather than fail the whole command. A blocked or failed
-/// checkout here is logged as one `umbod: warning:` line naming where
-/// HEAD was left, that the cycle is complete on `branch` regardless, the
-/// manual `git checkout` recovery, and the reason — then execution
-/// continues.
+/// checkout here is logged as one `umbod: warning:` line stating where
+/// HEAD is, which branch it was expected on, that the cycle is complete
+/// on `branch` regardless, and the reason — then execution continues.
 fn realign_head_to_pi_branch(repo: &Repository, branch: &str, topic_branch: &str) {
     // Best-effort read of HEAD's position before the checkout attempt, so
     // the success advisory can tell "HEAD moved" apart from "HEAD was
@@ -847,6 +865,8 @@ fn realign_head_to_pi_branch(repo: &Repository, branch: &str, topic_branch: &str
         .and_then(|h| h.shorthand().map(str::to_owned))
         .is_some_and(|current| current == branch);
 
+    // EXHAUSTIVE: every `CheckoutBlock` variant must be worded as a warning
+    // reason; a new variant is a new way for the realign to be blocked.
     let reason = match checkout_branch(repo, branch) {
         Ok(Ok(())) => {
             if already_on_branch {
@@ -862,6 +882,9 @@ fn realign_head_to_pi_branch(repo: &Repository, branch: &str, topic_branch: &str
         Ok(Err(CheckoutBlock::BranchMissing)) => {
             format!("`{branch}` does not exist as a local branch (unexpected)")
         }
+        Ok(Err(CheckoutBlock::CheckedOutElsewhere { path })) => {
+            format!("`{branch}` is checked out in another worktree at `{}`", path.display())
+        }
         Err(err) => format!("realigning failed ({err})"),
     };
     // The HEAD *ref* is still on `topic_branch` on every path into this
@@ -873,9 +896,16 @@ fn realign_head_to_pi_branch(repo: &Repository, branch: &str, topic_branch: &str
     // (which moves the ref), so an outer `Err` from `set_head` itself
     // means the files already match `branch` even though `HEAD` — and
     // this diagnostic — still name `topic_branch`.
+    // Report where HEAD actually is now; fall back to the branch it was
+    // on before the attempt when it cannot be read.
+    let head_now = repo
+        .head()
+        .ok()
+        .and_then(|h| h.shorthand().map(str::to_owned))
+        .unwrap_or_else(|| topic_branch.to_owned());
     eprintln!(
-        "umbod: warning: finish-cycle: HEAD left on `{topic_branch}`; the cycle is \
-         complete on `{branch}` — {reason}; run `git checkout {branch}` to realign"
+        "umbod: warning: finish-cycle: HEAD is on `{head_now}`, expected `{branch}`; the \
+         cycle is complete on `{branch}`; {reason}"
     );
 }
 

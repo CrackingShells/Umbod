@@ -417,6 +417,119 @@ fn merge_no_ff_into_branch_not_checked_out() {
 }
 
 // ---------------------------------------------------------------------------
+// Dirty tracked tree with HEAD on `into_branch`.
+// ---------------------------------------------------------------------------
+//
+// When HEAD is on `into_branch`, moving the ref and force-checking-out the
+// new tree overwrites any uncommitted tracked edit. `merge_no_ff` must
+// refuse (outer `Err`) before it moves the ref, leaving both the file
+// bytes and the ref exactly as they were.
+
+/// Resolve `refs/heads/<name>` to its tip OID.
+fn branch_tip(repo: &Repository, name: &str) -> git2::Oid {
+    repo.find_reference(&format!("refs/heads/{name}"))
+        .unwrap()
+        .peel_to_commit()
+        .unwrap()
+        .id()
+}
+
+/// Force HEAD and the working tree onto `name`.
+fn force_checkout(repo: &Repository, name: &str) {
+    repo.set_head(&format!("refs/heads/{name}")).unwrap();
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.force();
+    repo.checkout_head(Some(&mut co)).unwrap();
+}
+
+#[test]
+fn merge_no_ff_ff_refuses_dirty_tracked_tree() {
+    // Fast-forward topology (as `merge_no_ff_ff_only`), except `main`'s new
+    // commit edits `README.md` and the working tree holds an uncommitted
+    // edit of that same tracked file: the worst case for a force checkout.
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main(dir.path());
+    create_and_switch_branch(&repo, "topic/foo");
+    force_checkout(&repo, "main");
+    commit_file(&repo, dir.path(), "README.md", "main edit\n", "main: edit readme");
+    force_checkout(&repo, "topic/foo");
+
+    let local_edit = "uncommitted local edit\n";
+    fs::write(dir.path().join("README.md"), local_edit).unwrap();
+    let topic_before = branch_tip(&repo, "topic/foo");
+    let main_before = branch_tip(&repo, "main");
+
+    let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
+    let result = merge_no_ff(
+        &repo,
+        "main",
+        "topic/foo",
+        MergeOptions {
+            ff_when_possible: true,
+            commit_message_template: None,
+        },
+        &sig,
+    );
+    let err = result.expect_err("a dirty tracked tree with HEAD on `into` must be refused");
+    assert!(
+        err.to_string().contains("README.md"),
+        "the refusal must name the dirty path, got: {err}"
+    );
+
+    assert_eq!(
+        fs::read_to_string(dir.path().join("README.md")).unwrap(),
+        local_edit,
+        "the uncommitted edit must survive byte-for-byte"
+    );
+    assert_eq!(branch_tip(&repo, "topic/foo"), topic_before, "`into` ref must not move");
+    assert_eq!(branch_tip(&repo, "main"), main_before, "`from` ref must not move");
+    assert_eq!(repo.head().unwrap().shorthand(), Some("topic/foo"));
+}
+
+#[test]
+fn merge_no_ff_merge_refuses_dirty_tracked_tree() {
+    // Divergent-clean topology (as `merge_no_ff_makes_merge_commit`) with an
+    // uncommitted edit of a tracked file that `main` also changed.
+    let dir = tempdir().unwrap();
+    let repo = init_repo_with_main(dir.path());
+    create_and_switch_branch(&repo, "topic/foo");
+    commit_file(&repo, dir.path(), "topic_only.txt", "topic\n", "topic: add file");
+    force_checkout(&repo, "main");
+    commit_file(&repo, dir.path(), "README.md", "main edit\n", "main: edit readme");
+    force_checkout(&repo, "topic/foo");
+
+    let local_edit = "uncommitted local edit\n";
+    fs::write(dir.path().join("README.md"), local_edit).unwrap();
+    let topic_before = branch_tip(&repo, "topic/foo");
+    let main_before = branch_tip(&repo, "main");
+
+    let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
+    let result = merge_no_ff(
+        &repo,
+        "main",
+        "topic/foo",
+        MergeOptions {
+            ff_when_possible: false,
+            commit_message_template: Some("umbod: merge main into topic/foo".to_owned()),
+        },
+        &sig,
+    );
+    let err = result.expect_err("a dirty tracked tree with HEAD on `into` must be refused");
+    assert!(
+        err.to_string().contains("README.md"),
+        "the refusal must name the dirty path, got: {err}"
+    );
+
+    assert_eq!(
+        fs::read_to_string(dir.path().join("README.md")).unwrap(),
+        local_edit,
+        "the uncommitted edit must survive byte-for-byte"
+    );
+    assert_eq!(branch_tip(&repo, "topic/foo"), topic_before, "`into` ref must not move");
+    assert_eq!(branch_tip(&repo, "main"), main_before, "`from` ref must not move");
+}
+
+// ---------------------------------------------------------------------------
 // `checkout_branch` — the four outcomes of the generic safe-checkout
 // primitive (`src/git_ops.rs:175-222`).
 // ---------------------------------------------------------------------------

@@ -119,9 +119,12 @@ pub fn run_begin_cycle(
 /// Returns [`anyhow::Error`] when:
 /// - `topic` is not present under `__threads__/`;
 /// - opening the git repository fails;
-/// - the working tree has uncommitted tracked changes (`E_REFUSED`/7);
-/// - `topic/<slug>` branch does not exist (`E_REFUSED`/7 — run `umbod
-///   init <slug>` first);
+/// - the working tree has uncommitted tracked changes, including when
+///   HEAD is already on `topic/<slug>` and the PI-branch sync would
+///   rewrite them (`E_REFUSED`/7);
+/// - `topic/<slug>` branch does not exist (`E_REFUSED`/7);
+/// - `topic/<slug>` is checked out in another worktree, or the sync
+///   would move a branch another worktree holds (`E_REFUSED`/7);
 /// - orphan detection fails (I/O reading the cycles dir);
 /// - an orphan exists and neither `--resume` nor `--abort-prior` was
 ///   passed (the structured-refusal path);
@@ -182,7 +185,7 @@ pub fn run_begin_cycle_as(
     // strictly ff-able. On real divergence the helper materialises a
     // merge commit. Conflicts surface as a typed `MergeConflict { paths }`
     // which we render into a `UmbodError::Conflict` diagnostic that
-    // names the offending paths so the PI can resolve and re-run.
+    // names the offending paths.
     let topic_branch = format!("topic/{slug}", slug = resolved.slug);
     match merge_no_ff(
         &repo,
@@ -221,9 +224,8 @@ pub fn run_begin_cycle_as(
                 .collect::<Vec<_>>()
                 .join(", ");
             return Err(UmbodError::Conflict(format!(
-                "begin-cycle: `{pi_branch}` has diverged from `{topic_branch}` in \
-                 conflicting ways on {paths_joined} — resolve manually, \
-                 then re-run `umbod begin-cycle`"
+                "begin-cycle: merging `{pi_branch}` into `{topic_branch}` has conflicting \
+                 changes in {paths_joined}; neither branch was moved"
             ))
             .into());
         }

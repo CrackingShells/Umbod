@@ -1440,15 +1440,18 @@ content-hashed, not mtime-based).
 **Synopsis**: `umbod begin-cycle <topic> [--resume] [--abort-prior]`
 
 **Behavior**: Step 2 of the cycle script. Checks out `topic/<slug>` if
-HEAD is not already there (refusing only if the tracked working tree is
-dirty), then runs the cycle-boundary merge sync as before: merges the PI working branch into
+HEAD is not already there (refusing if the tracked working tree is
+dirty or `topic/<slug>` is checked out in another worktree), then runs the cycle-boundary merge sync as before: merges the PI working branch into
 `topic/<slug>` via the shared `--no-ff` helper (`git_ops::merge_no_ff`)
 with the fast-forward path enabled, so PI activity that landed on the PI
 working branch since the last cycle is visible to the worker as soon as
 the cycle opens. Fast-forwards and merge commits emit a one-line stderr
 advisory; a no-op (PI working branch unchanged) continues silently; a true content conflict
 refuses with `E_CONFLICT` and a diagnostic naming the offending paths
-plus the recovery hint to resolve manually then re-run. Auto-checks
+(neither branch is moved). When HEAD is already on `topic/<slug>` and the
+sync would rewrite the working tree, the sync refuses with `E_REFUSED` if the
+tracked tree has uncommitted changes; the new tree is checked out before the
+branch ref moves, so uncommitted tracked edits are never overwritten. Auto-checks
 the open-Q hard-block (refuses to start if any Q has an empty
 `*answer:*` block); captures the live PI files into
 `refs/umbod/snapshots/<topic>/<NNN>`; creates `cycles/cycle-NNN/`;
@@ -1474,12 +1477,14 @@ happens here, at cycle-open time, once a topic is actually committed to.
 - 0: cycle opened.
 - 3 (`E_CONFLICT`): the cycle-boundary PI-working-branch-into-topic sync
   produced a content conflict the helper could not auto-resolve. Diagnostic
-  on stderr names the offending paths; resolve manually on `topic/<slug>`
-  then re-run `umbod begin-cycle`.
+  on stderr names the offending paths; neither branch is moved.
 - 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): the tracked working tree is dirty (commit or stash
-  changes, then re-run) and the auto-checkout of `topic/<slug>` could not
-  proceed; or an orphan cycle was detected without
+- 7 (`E_REFUSED`): the tracked working tree has uncommitted changes, either
+  when switching to `topic/<slug>` or, with HEAD already on it, when the
+  PI-branch sync would rewrite tracked files (the diagnostic lists the dirty
+  paths; nothing is moved or overwritten); `topic/<slug>` does not exist;
+  `topic/<slug>` is checked out in another worktree (the diagnostic names
+  that worktree's path); or an orphan cycle was detected without
   `--resume`/`--abort-prior`.
 
 **Examples**:
@@ -1532,8 +1537,8 @@ as one inspectable merge commit. As its final step, finish-cycle then
 checks the PI working branch back out — best-effort: a dirty tracked
 working tree, a branch that fails to resolve, or a failed checkout for
 any other reason is not treated as a command failure. Instead finish-cycle
-emits one `umbod: warning:` line naming the branch HEAD was left on and
-still exits 0, because the cycle is already complete by that point (the
+emits one `umbod: warning:` line stating where HEAD is and which branch it
+was expected on, and still exits 0, because the cycle is already complete by that point (the
 close commit, tag, and merge-back have all landed). The LLM does not stage
 the boundary commit by hand — but it MUST commit its own intra-cycle
 work before invoking this command (the L3 gate refuses otherwise).
@@ -1574,8 +1579,8 @@ retry. The cycle tag pointer is never re-stamped.
   the PI working branch committed (or was a no-op when the PI working
   branch already saw the cycle); HEAD checked back out onto the PI
   working branch, best-effort — a blocked or failed checkout only
-  emits a stderr warning naming where HEAD was left, it does not
-  change this exit code.
+  emits a stderr warning stating where HEAD is and which branch it was
+  expected on, it does not change this exit code.
 - 3 (`E_CONFLICT`): the boundary commit raced another writer, OR the
   cycle-boundary topic-back-to-PI-working-branch merge-back refused on a
   content conflict. In the latter case the close commit + cycle tag remain
@@ -1587,7 +1592,10 @@ retry. The cycle tag pointer is never re-stamped.
 - 4 (`E_NOTFOUND`): topic / cycle not found.
 - 7 (`E_REFUSED`): outcome inconsistent with state (e.g.
   `--outcome escalated` without `--escalation-reason`; pre-commit hook
-  refused), OR the L3 honesty-contract gate refused on untraced
+  refused), OR the PI working branch is checked out in another worktree
+  (the diagnostic names that worktree's path; checked before anything is
+  written, on a re-run too, so no `HANDOFF.md`/`ARTIFACTS.md` is created
+  and no ref moves), OR the L3 honesty-contract gate refused on untraced
   working-tree state (diagnostic on stderr names up to 10 offending
   paths; only gitignored paths are exempt), OR `cycles/cycle-NNN/WORKLOG.md`
   is unauthored — still byte-identical to the `begin-cycle` template, or
