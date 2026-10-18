@@ -66,7 +66,7 @@ pub fn begin_cycle(
 ///
 /// Argument list mirrors the design plan's `umbod finish-cycle` invocation:
 /// outcome, next-decision pointer, artifacts, roadmap refs, optional
-/// escalation reason, and the `--no-tag` crash-recovery escape. WORKLOG.md
+/// escalation reason, and the `--no-tag` switch (skips the cycle tag). WORKLOG.md
 /// is sealed in place (written earlier by `begin-cycle`), not supplied as
 /// a flag. `author` overrides the commit author for all cycle-path
 /// commits.

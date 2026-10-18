@@ -8,10 +8,13 @@
 //!    (non-gitignored) file in the working tree, EXCEPT the active
 //!    cycle's own `WORKLOG.md` (see [`assert_clean_working_tree`]),
 //!    which the agent authors in place and is not required to commit
-//!    before finish-cycle. The gate fires before any other side effect
-//!    so the agent sees the refuse even if the cycle would otherwise
-//!    succeed.
-//! 1. Acquire the per-topic exclusive flock.
+//!    before finish-cycle. The gate runs after the lock and seal check of
+//!    step 1 (which write nothing) and before any other side effect, so
+//!    the agent sees the refuse even if the cycle would otherwise succeed.
+//! 1. Acquire the per-topic exclusive flock, then classify the cycle with
+//!    [`cycle_seal`]. A `Finalized` cycle skips everything below except the
+//!    tag and the merge-back ([`complete_finalized_cycle`]); a
+//!    `CommittedUnsealed` one is refused; only an `Open` cycle continues.
 //! 2. Three inline sub-steps, ordered to close an atomicity gap:
 //!    - **2a — validate the STATUS transition** ([`parse_status`] +
 //!      [`apply_cadence_and_outcome`], routed through
@@ -77,14 +80,15 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{anyhow, Context as _, Result};
-use git2::Repository;
+use git2::{Oid, Repository};
 use serde::Serialize;
 
 use crate::cli::{CycleOutcome, OutputMode};
 use crate::commits::{format_message, CommitType};
 use crate::cycles::{
-    cycle_dir_path, compute_cycle_dir_hash, latest_cycle, store_cycle_hash, worklog_is_unauthored,
-    write_cycle_files, FinishCycleArgs as LibFinishCycleArgs,
+    cycle_dir_path, compute_cycle_dir_hash, cycle_seal, latest_cycle, short_oid, store_cycle_hash,
+    validate_handoff, worklog_is_unauthored, write_cycle_files, CycleSeal,
+    FinishCycleArgs as LibFinishCycleArgs,
 };
 use crate::git_ops::{
     branch_checked_out_elsewhere, checkout_branch, cycle_tag_name, merge_no_ff, tag_cycle,
@@ -124,7 +128,9 @@ pub struct FinishCycleArgs {
     pub roadmap_refs: Vec<String>,
     /// Required when `outcome == Escalated`; surfaces in STATUS.
     pub escalation_reason: Option<String>,
-    /// Skip the lightweight cycle tag (rare; crash-recovery only).
+    /// Skip the lightweight cycle tag (rare). The cycle is still closed and
+    /// merged back; a later `finish-cycle` without this flag creates the
+    /// tag at the close commit.
     pub no_tag: bool,
 }
 
@@ -144,9 +150,13 @@ pub struct FinishCycleOutput {
     /// `true` iff the topic flipped to `Stalled` because the counter
     /// reached `stall_threshold` during this finish-cycle.
     pub stalled: bool,
-    /// `true` iff the lightweight cycle tag was created (i.e. `no_tag`
-    /// was `false`).
+    /// `true` iff the lightweight cycle tag `cycle/<slug>/NNN` exists
+    /// after this run (a tag lookup, not an echo of `no_tag`).
     pub tagged: bool,
+    /// `true` iff the cycle was already fully finalized before this run
+    /// (tag present, merge-back done, nothing left to persist) and this
+    /// invocation changed nothing.
+    pub already_finalized: bool,
 }
 
 /// Run the `umbod finish-cycle` command end-to-end (no author override).
@@ -180,16 +190,27 @@ pub fn run_finish_cycle(args: &FinishCycleArgs, project_root: &Path) -> Result<F
 /// - resolving the agent commit signature fails (bad git config or
 ///   `author` override contains an invalid name/email);
 /// - no cycle has been opened (begin-cycle was never run);
+/// - acquiring the per-topic flock fails (the lock is taken before the
+///   cycle is classified);
+/// - the cycle is [`CycleSeal::CommittedUnsealed`], or finalized with no
+///   close commit — surfaces as [`UmbodError::Refused`];
 /// - the L3 honesty-contract gate refuses on an untraced working tree
 ///   — surfaces as [`UmbodError::Refused`] (`E_REFUSED`, exit 7); see
 ///   [`assert_clean_working_tree`];
-/// - acquiring the per-topic flock fails;
 /// - any of the cycle-file writes, STATUS write, immutability-hash
 ///   store, final commit, or tag-creation steps fails;
 /// - the topic→PI-branch merge-back conflicts — surfaces as
-///   [`UmbodError::Conflict`] (`E_CONFLICT`, exit 3); re-run after
-///   resolving on the configured PI working branch (`umbod.pi.branch`,
-///   default `main`).
+///   [`UmbodError::Conflict`] (`E_CONFLICT`, exit 3). The close commit
+///   and tag remain on the topic branch.
+///
+/// # Re-runs
+///
+/// A cycle that is already finalized (see [`cycle_seal`]) is never
+/// rewritten: a run completes only what the earlier one left undone —
+/// the cycle tag, the merge-back — and reports the outcome, state and
+/// `tagged` it reads from disk. On a fully finalized cycle it changes
+/// nothing and says so ([`FinishCycleOutput::already_finalized`]). See
+/// [`complete_finalized_cycle`].
 #[allow(clippy::too_many_lines)]
 pub fn run_finish_cycle_as(
     args: &FinishCycleArgs,
@@ -248,31 +269,44 @@ pub fn run_finish_cycle_as(
             ))
         })?;
 
-    // -- Re-run safety -----------------------------------------------------
+    // -- 1. Per-topic exclusive flock ---------------------------------------
     //
-    // If a prior `umbod finish-cycle` invocation got as far as creating
-    // the close commit AND stamping the cycle tag (`cycle/<slug>/NNN`),
-    // but failed during the topic→PI-branch merge-back (typically a
-    // real conflict the PI must resolve on the PI working branch), the
-    // cycle on topic is already final. Re-running this command after
-    // the PI resolves the conflict on the PI working branch must
-    // complete the merge-back WITHOUT re-doing the L3 gate, the close
-    // commit, or the tag — those steps would
-    // either refuse on the now-clean tree (the gate sees nothing) or
-    // duplicate a tag the repo refuses to recreate.
+    // Taken BEFORE the cycle is classified: the seal verdict below decides
+    // whether this run completes a transaction a previous run started or
+    // opens a new one, and two concurrent runs must not both read the same
+    // "unfinished" verdict. Every branch below is serialized by this lock.
+    let lock_guard = acquire_cycle_lock(topic)?;
+
+    // -- Seal: what does git say about this cycle? -----------------------------
     //
-    // The detection predicate is exact:
-    //
-    //   close_commit_for_cycle_NNN_exists  AND  cycle_tag_NNN_exists
-    //
-    // Both conditions must hold. Tag without close commit is an
-    // impossible state (`tag_cycle` plants the tag at the close commit
-    // OID). Close commit without tag is the in-flight-but-not-yet-tagged
-    // state of a freshly interrupted prior run, NOT re-run mode — the
-    // proper recovery there is a retry of the tag step, which today
-    // requires deleting the partial on-disk state by hand.
-    if re_run_safety_engaged(&repo, &topic.slug, cycle_n)? {
-        return resume_merge_back_after_conflict(&repo, topic, cycle_n, args.outcome, author);
+    // The verdict comes from git facts (tag, committed HANDOFF/ARTIFACTS,
+    // close commit, hash ref), not from the tag alone: in a clone made
+    // without tags a finished cycle has no tag either. It is read before
+    // anything that writes — reclaim, `write_cycle_files`, STATUS — so that
+    // only an `Open` cycle can ever be rewritten.
+    let seal = cycle_seal(topic, &repo, cycle_n)
+        .with_context(|| format!("failed to classify cycle-{cycle_n:03} of `{}`", topic.slug))?;
+    // EXHAUSTIVE: `Open` is the only variant that falls through to the
+    // write path; a finalized cycle is completed (tag + merge-back) and a
+    // committed-but-unsealed one is refused.
+    match seal {
+        CycleSeal::Open => {}
+        CycleSeal::Finalized {
+            tagged,
+            close_commit,
+        } => {
+            return complete_finalized_cycle(&repo, topic, cycle_n, tagged, close_commit, args, &sig);
+        }
+        CycleSeal::CommittedUnsealed => {
+            return Err(UmbodError::Refused(format!(
+                "cycle-{cycle_n:03} of topic `{slug}` has HANDOFF.md and ARTIFACTS.md committed \
+                 in HEAD, but no close commit, no tag `{tag}` and no cycle hash ref; \
+                 finish-cycle leaves it untouched",
+                slug = topic.slug,
+                tag = cycle_tag_name(&topic.slug, cycle_n),
+            ))
+            .into());
+        }
     }
 
     // -- Pre-tag orphan reclaim ----------------------------------------------
@@ -283,24 +317,14 @@ pub fn run_finish_cycle_as(
     // that reaches `write_cycle_files` and then crashes (or refuses,
     // e.g. on an illegal transition surfaced by a later cycle-N retry)
     // leaves a "pre-tag orphan": the cycle-dir files exist and are
-    // read-only, but no close commit / tag was ever stamped. Left
-    // alone, this poisons every retry — the L3 gate below refuses on
-    // the now-untraced files, and their read-only bits block a plain
-    // overwrite.
+    // read-only, but no close commit was ever made. Left alone, this
+    // poisons every retry — the L3 gate below refuses on the now-untraced
+    // files, and their read-only bits block a plain overwrite.
     //
-    // `pre_tag_orphan_engaged` is mutually exclusive with
-    // `re_run_safety_engaged` by construction: the former requires the
-    // tag to be ABSENT, the latter requires it to be PRESENT (and we
-    // already returned above when it was engaged).
-    if pre_tag_orphan_engaged(&repo, topic, cycle_n)? {
-        // Invariant: reclaim is never reached when re-run safety is
-        // engaged. Guaranteed upstream without a re-check here — the
-        // line-246 early return already exits when `re_run_safety_engaged`
-        // is true, and `pre_tag_orphan_engaged` itself returns `false`
-        // unless `!re_run_safety_engaged`. A `debug_assert!` would only
-        // re-run the same git ref lookup for a condition that cannot
-        // hold; `finish_cycle_does_not_reclaim_tagged_cycle` covers the
-        // exclusion behaviorally.
+    // Reached only for an `Open` cycle (the seal match above returned for
+    // every other verdict), so reclaim can never touch a cycle whose
+    // HANDOFF/ARTIFACTS are committed.
+    if pre_tag_orphan_engaged(topic, cycle_n) {
         reclaim_pre_tag_orphan(&repo, topic, cycle_n)
             .with_context(|| format!("failed to reclaim pre-tag orphan for cycle {cycle_n:03}"))?;
     }
@@ -331,9 +355,6 @@ pub fn run_finish_cycle_as(
         cyc = crate::cycles::cycle_dir_name(cycle_n),
     );
     assert_clean_working_tree(&repo, Some(active_worklog_rel.as_str()))?;
-
-    // -- 1. Per-topic exclusive flock ---------------------------------------
-    let _lock_guard = acquire_cycle_lock(topic)?;
 
     // -- 2a. Validate the STATUS transition BEFORE writing any cycle file --
     //
@@ -445,8 +466,7 @@ pub fn run_finish_cycle_as(
             .with_context(|| format!("failed to commit close of cycle {cycle_n:03}"))?;
 
     // -- 8. Lightweight tag `cycle/<slug>/NNN` ------------------------------
-    let tagged = !args.no_tag;
-    if tagged {
+    if !args.no_tag {
         tag_cycle(&repo, &topic.slug, cycle_n, commit_oid)
             .with_context(|| format!("failed to tag cycle {cycle_n:03}"))?;
     }
@@ -464,13 +484,12 @@ pub fn run_finish_cycle_as(
     // signal the PI inspects in that branch's log.
     //
     // Conflict → return `UmbodError::Conflict`. The close commit + tag
-    // remain on topic; the merge is not retried until the PI resolves
-    // on the PI branch and re-runs `umbod finish-cycle`. Re-run safety
-    // is engaged at the top of this function.
-    merge_back_to_pi_branch_or_refuse(&repo, &topic.slug, cycle_n, &sig)?;
+    // remain on topic; a later `finish-cycle` finds the cycle finalized
+    // (see the seal match above) and retries only the merge-back.
+    merge_back_to_pi_branch_or_refuse(&repo, &topic.slug, cycle_n, commit_oid, &sig)?;
 
-    // -- 10. Drop flock guard (implicit at function exit) -------------------
-    drop(_lock_guard);
+    // -- 10. Drop flock guard -----------------------------------------------
+    drop(lock_guard);
 
     Ok(FinishCycleOutput {
         topic: topic.slug.clone(),
@@ -479,45 +498,146 @@ pub fn run_finish_cycle_as(
         state: new_status.state,
         stall_counter: counter_now,
         stalled,
-        tagged,
+        tagged: cycle_tag_exists(&repo, &topic.slug, cycle_n),
+        already_finalized: false,
     })
 }
 
-/// Return `true` when both the close commit AND the cycle tag for
-/// `(slug, cycle)` already exist — the exact re-run-safety predicate.
-///
-/// The cycle tag is `cycle/<slug>/NNN` (lightweight, planted by
-/// [`tag_cycle`] at the close commit). When the tag exists it
-/// necessarily points at the close commit, so checking tag existence
-/// alone is sufficient — we read both signals here to keep the
-/// predicate self-documenting and to flag a future shape change loudly
-/// (if someone introduces an annotated tag step, the close-commit
-/// check has to land here too).
-fn re_run_safety_engaged(repo: &Repository, slug: &str, cycle: u32) -> Result<bool> {
-    let tag_name = cycle_tag_name(slug, cycle);
-    let tag_ref_path = format!("refs/tags/{tag_name}");
-    let tag_ref = match repo.find_reference(&tag_ref_path) {
-        Ok(r) => r,
-        Err(_) => return Ok(false),
-    };
-    // A tag without an underlying close-commit OID is a corrupted
-    // state we have never produced — but probe explicitly to keep the
-    // predicate honest.
-    let close_commit_oid = tag_ref.peel_to_commit().ok().map(|c| c.id());
-    Ok(close_commit_oid.is_some())
+/// Return `true` when the lightweight tag `cycle/<slug>/NNN` exists.
+fn cycle_tag_exists(repo: &Repository, slug: &str, cycle: u32) -> bool {
+    repo.find_reference(&format!("refs/tags/{}", cycle_tag_name(slug, cycle)))
+        .is_ok()
 }
 
-/// Return `true` when cycle `cycle_n` of `topic` is a pre-tag orphan:
-/// the cycle tag/close-commit pair is absent (i.e.
-/// [`re_run_safety_engaged`] is `false`) but `HANDOFF.md` or
-/// `ARTIFACTS.md` already exists in the cycle directory.
+/// The kebab-case label of a cycle outcome, as HANDOFF.md spells it.
+fn outcome_label(outcome: CycleOutcome) -> &'static str {
+    // EXHAUSTIVE: every outcome has a HANDOFF.md spelling.
+    match outcome {
+        CycleOutcome::Open => "open",
+        CycleOutcome::ProposedResolution => "proposed-resolution",
+        CycleOutcome::BlockedOnQuestions => "blocked-on-questions",
+        CycleOutcome::Escalated => "escalated",
+    }
+}
+
+/// Complete the transaction of a cycle that `finish-cycle` already closed.
 ///
-/// This is the exact complement of `re_run_safety_engaged` restricted
-/// to the "some cycle-dir file already exists" sub-case: a prior
-/// `write_cycle_files` call landed on disk but the run never reached
-/// the close commit / tag. Mutually exclusive with
-/// [`re_run_safety_engaged`] by construction — the tag cannot exist in
-/// both branches at once.
+/// Reached from [`run_finish_cycle_as`] under the cycle lock when
+/// [`cycle_seal`] says the cycle is [`CycleSeal::Finalized`]: its
+/// HANDOFF/ARTIFACTS are committed in a close commit (tagged or not).
+/// Whatever stopped the earlier run — a failed tag step, a merge-back
+/// conflict the PI has since resolved — this finishes only what is
+/// missing, in the order the first run would have:
+///
+/// 1. create `cycle/<slug>/NNN` at the close commit (skipped with
+///    `--no-tag`, or when the tag already exists);
+/// 2. merge the close commit into the PI branch (a no-op when the PI
+///    branch already contains it).
+///
+/// It never calls `write_cycle_files`, never reclaims, never touches
+/// STATUS.md: the cycle's files are sealed history. The outcome, state,
+/// stall counter and `tagged` it reports are read from HANDOFF.md,
+/// STATUS.md, the counter file and the tag lookup — the arguments of
+/// this invocation (`--outcome`, `--next-decision`, ...) describe the
+/// cycle only while it is being closed, and are ignored here.
+///
+/// STATUS.md and the counter are read BEFORE the merge-back: the
+/// merge-back realigns HEAD (and the working tree) onto the PI branch on
+/// success, whose STATUS.md copy need not carry the closed cycle's
+/// update (a PI conflict resolution is hand-written).
+///
+/// # Errors
+///
+/// - [`UmbodError::Refused`] when the verdict is `Finalized` but no close
+///   commit was found (only a hash ref or a dangling tag vouches for it);
+/// - [`UmbodError::Conflict`] when the merge-back conflicts;
+/// - [`anyhow::Error`] for an unreadable HANDOFF.md / STATUS.md, a failed
+///   tag creation, or a libgit2 failure.
+fn complete_finalized_cycle(
+    repo: &Repository,
+    topic: &Topic,
+    cycle_n: u32,
+    tagged: bool,
+    close_commit: Option<Oid>,
+    args: &FinishCycleArgs,
+    sig: &git2::Signature<'_>,
+) -> Result<FinishCycleOutput> {
+    let tag = cycle_tag_name(&topic.slug, cycle_n);
+    let Some(close) = close_commit else {
+        let why = if tagged {
+            format!("tag `{tag}` exists but does not point at a commit")
+        } else {
+            format!(
+                "its cycle hash ref exists, no close commit `chore({slug}): close cycle-{cycle_n:03}` \
+                 is reachable from HEAD, and tag `{tag}` is absent",
+                slug = topic.slug
+            )
+        };
+        return Err(UmbodError::Refused(format!(
+            "cycle-{cycle_n:03} of topic `{slug}` is finalized, but {why}; \
+             finish-cycle leaves it untouched",
+            slug = topic.slug
+        ))
+        .into());
+    };
+
+    // Values that describe the closed cycle, from disk.
+    let handoff_path = cycle_dir_path(topic, cycle_n).join("HANDOFF.md");
+    let handoff = validate_handoff(&handoff_path)
+        .with_context(|| format!("failed to read HANDOFF.md at `{}`", handoff_path.display()))?;
+    let (status, _) = parse_status(&topic.status_path)
+        .map_err(UmbodError::from)
+        .with_context(|| format!("failed to re-read STATUS.md for topic `{}`", topic.slug))?;
+    let stall_counter = crate::state::read_stall_counter(&topic.root).unwrap_or(0);
+    if args.outcome != handoff.outcome {
+        eprintln!(
+            "umbod: finish-cycle: cycle-{cycle_n:03} of `{slug}` is already closed with outcome \
+             `{recorded}` (HANDOFF.md); `--outcome {given}` is not applied",
+            slug = topic.slug,
+            recorded = outcome_label(handoff.outcome),
+            given = outcome_label(args.outcome),
+        );
+    }
+
+    let tag_created = if tagged || args.no_tag {
+        false
+    } else {
+        tag_cycle(repo, &topic.slug, cycle_n, close)
+            .with_context(|| format!("failed to tag cycle {cycle_n:03}"))?;
+        eprintln!(
+            "umbod: finish-cycle: created tag `{tag}` at close commit {}",
+            short_oid(close)
+        );
+        true
+    };
+
+    let merge = merge_back_to_pi_branch_or_refuse(repo, &topic.slug, cycle_n, close, sig)?;
+    // EXHAUSTIVE: the run changed nothing only when the tag already
+    // existed (or was not requested) and the merge-back had nothing to do.
+    let already_finalized = match merge {
+        MergeBack::AlreadyMerged => !tag_created,
+        MergeBack::Merged => false,
+    };
+    Ok(FinishCycleOutput {
+        topic: topic.slug.clone(),
+        cycle: cycle_n,
+        outcome: handoff.outcome,
+        state: status.state,
+        stall_counter,
+        stalled: matches!(status.state, TopicState::Stalled),
+        tagged: cycle_tag_exists(repo, &topic.slug, cycle_n),
+        already_finalized,
+    })
+}
+
+/// Return `true` when cycle `cycle_n` of `topic` shows the crash
+/// artifact of a run that wrote the synthesized files but never made the
+/// close commit: `HANDOFF.md` or `ARTIFACTS.md` exists in the cycle
+/// directory.
+///
+/// Only meaningful for a cycle [`cycle_seal`] classified as
+/// [`CycleSeal::Open`] (the caller's contract): for a finalized cycle
+/// those same files are committed history, not orphans.
 ///
 /// Deliberately narrower than "any of [`crate::cycles::CYCLE_FILES`]
 /// exists": `begin-cycle` now plants a writable WORKLOG.md template in
@@ -529,20 +649,11 @@ fn re_run_safety_engaged(repo: &Repository, slug: &str, cycle: u32) -> Result<bo
 /// crash mid-`write_cycle_files`) always leaves at least `HANDOFF.md` on
 /// disk — checking `HANDOFF.md`/`ARTIFACTS.md` alone still catches every
 /// real orphan while no longer misfiring on the begin-cycle template.
-///
-/// # Errors
-///
-/// Propagates [`anyhow::Error`] from [`re_run_safety_engaged`] (a
-/// libgit2 lookup failure).
-fn pre_tag_orphan_engaged(repo: &Repository, topic: &Topic, cycle_n: u32) -> Result<bool> {
-    if re_run_safety_engaged(repo, &topic.slug, cycle_n)? {
-        return Ok(false);
-    }
+fn pre_tag_orphan_engaged(topic: &Topic, cycle_n: u32) -> bool {
     let cycle_dir = cycle_dir_path(topic, cycle_n);
-    let any_finish_cycle_file_exists = crate::cycles::FINISH_SYNTHESIZED_FILES
+    crate::cycles::FINISH_SYNTHESIZED_FILES
         .iter()
-        .any(|name| cycle_dir.join(name).exists());
-    Ok(any_finish_cycle_file_exists)
+        .any(|name| cycle_dir.join(name).exists())
 }
 
 /// Reclaim a pre-tag orphan cycle dir so `finish-cycle` can retry
@@ -686,60 +797,28 @@ fn relax_readonly_file(path: &Path) -> std::io::Result<()> {
     fs::set_permissions(path, perms)
 }
 
-/// Re-run mode: skip L3 gate / close commit / tag and retry the
-/// `topic/<slug>` → PI-branch merge-back.
-///
-/// The cycle is already final on topic (close commit + tag stamped by
-/// the prior run); only the merge-back remained, and it bailed on a
-/// conflict the PI has since resolved on the PI branch. We rebuild
-/// `FinishCycleOutput` by reading the persisted STATUS frontmatter +
-/// stall counter so the return type stays intact across both the
-/// fresh and the resumed code path.
-fn resume_merge_back_after_conflict(
-    repo: &Repository,
-    topic: &Topic,
-    cycle: u32,
-    outcome: CycleOutcome,
-    author: Option<&AuthorOverride>,
-) -> Result<FinishCycleOutput> {
-    let sig = agent_signature(repo, author)
-        .with_context(|| "finish-cycle (resume): failed to resolve agent commit signature")?;
-    // Read topic's STATUS.md and the stall counter BEFORE the merge-back:
-    // `parse_status` is a plain filesystem read of whatever HEAD's
-    // worktree currently holds, and the merge-back below now realigns
-    // HEAD (and the working tree) onto the PI branch on every success
-    // arm. Reading after that call would return the PI branch's copy of
-    // STATUS.md instead of topic's — and the two are not guaranteed to
-    // agree here, since this whole function only runs after the PI
-    // resolved a merge conflict by hand on the PI branch, and that manual
-    // resolution is not guaranteed to carry topic's close-cycle STATUS
-    // update. Reading first preserves the pre-realignment read source.
-    let (status, _) = parse_status(&topic.status_path)
-        .map_err(UmbodError::from)
-        .with_context(|| format!("failed to re-read STATUS.md for topic `{}`", topic.slug))?;
-    let stall_counter = crate::state::read_stall_counter(&topic.root).unwrap_or(0);
-    merge_back_to_pi_branch_or_refuse(repo, &topic.slug, cycle, &sig)?;
-    let stalled = matches!(status.state, TopicState::Stalled);
-    Ok(FinishCycleOutput {
-        topic: topic.slug.clone(),
-        cycle,
-        outcome,
-        state: status.state,
-        stall_counter,
-        stalled,
-        tagged: true,
-    })
+/// What the merge-back did to the PI branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MergeBack {
+    /// The PI branch moved: a merge commit (or fast-forward) was made.
+    Merged,
+    /// The PI branch already contained the close commit; nothing moved.
+    AlreadyMerged,
 }
 
-/// Call [`merge_no_ff`] with `topic/<slug>` → PI-branch discipline and
+/// Call [`merge_no_ff`] with close-commit → PI-branch discipline and
 /// map outcomes to the finish-cycle UX.
+///
+/// `close` is the cycle's close commit. It is merged by OID rather than
+/// through the `topic/<slug>` ref: the two coincide while the cycle is
+/// being closed, and a completion run (tagless clone, ref deleted) must
+/// not depend on that branch existing.
 ///
 /// Successful merges (FF — impossible here since `ff_when_possible`
 /// is false, MergeCommitMade, NoOp) emit a one-line stderr advisory,
 /// realign HEAD onto the PI branch (see [`realign_head_to_pi_branch`]),
-/// then return `Ok(())`. Conflicts wrap a [`UmbodError::Conflict`]
-/// diagnostic naming the offending paths and the recovery hint
-/// (resolve on the PI branch, re-run `umbod finish-cycle`).
+/// then return which of [`MergeBack`] happened. Conflicts wrap a
+/// [`UmbodError::Conflict`] diagnostic naming the offending paths.
 ///
 /// `sig` is forwarded to [`merge_no_ff`] as both the author and
 /// committer on any merge commit produced.
@@ -753,8 +832,9 @@ fn merge_back_to_pi_branch_or_refuse(
     repo: &Repository,
     slug: &str,
     cycle: u32,
+    close: Oid,
     sig: &git2::Signature<'_>,
-) -> Result<()> {
+) -> Result<MergeBack> {
     // Resolve the configured PI branch once — used as the merge TARGET
     // and in every advisory/diagnostic below.
     let branch = crate::git_ops::working_branch(repo);
@@ -762,7 +842,7 @@ fn merge_back_to_pi_branch_or_refuse(
     let template = format!("Merge {topic_branch} into {branch} (close cycle-{cycle:03})");
     match merge_no_ff(
         repo,
-        &topic_branch,
+        &close.to_string(),
         &branch,
         MergeOptions {
             ff_when_possible: false,
@@ -781,14 +861,14 @@ fn merge_back_to_pi_branch_or_refuse(
                  (unexpected — ff was not requested)"
             );
             realign_head_to_pi_branch(repo, &branch, &topic_branch);
-            Ok(())
+            Ok(MergeBack::Merged)
         }
         Ok(MergeOutcome::MergeCommitMade { oid }) => {
             eprintln!(
                 "umbod: finish-cycle: merged `{topic_branch}` into `{branch}` ({oid})"
             );
             realign_head_to_pi_branch(repo, &branch, &topic_branch);
-            Ok(())
+            Ok(MergeBack::Merged)
         }
         Ok(MergeOutcome::NoOp) => {
             // The PI branch is already a descendant of topic — typical
@@ -801,7 +881,7 @@ fn merge_back_to_pi_branch_or_refuse(
             // `topic_branch` — the same misalignment as the other two
             // arms.
             realign_head_to_pi_branch(repo, &branch, &topic_branch);
-            Ok(())
+            Ok(MergeBack::AlreadyMerged)
         }
         Err(conflict) => {
             let paths_joined = conflict
@@ -1490,8 +1570,13 @@ pub fn run_and_print_as(
         println!("{s}");
     } else {
         let verb_object = format!("finish-cycle topic {t}", t = out.topic);
+        let finalized = if out.already_finalized {
+            " already finalized"
+        } else {
+            ""
+        };
         let details_human = format!(
-            "cycle-{cycle:03} outcome={outcome:?} state={state}",
+            "cycle-{cycle:03}{finalized} outcome={outcome:?} state={state}",
             cycle = out.cycle,
             outcome = out.outcome,
             state = out.state,
@@ -1510,7 +1595,7 @@ pub fn run_and_print_as(
                 details_cap: None,
             }),
         );
-        if out.stalled {
+        if out.stalled && !out.already_finalized {
             println!(
                 "  ! stall counter reached threshold; topic flipped to stalled"
             );
