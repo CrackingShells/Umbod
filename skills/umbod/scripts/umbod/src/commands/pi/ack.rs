@@ -79,6 +79,7 @@ use crate::state::{
     can_transition, parse_status, reset_stall_counter, write_status, TopicState, Trigger,
 };
 use crate::cli::OutputMode;
+use crate::topics::load_topic;
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
@@ -137,8 +138,8 @@ pub fn run_ack_as(topic: &str, project_root: &Path, author: Option<&AuthorOverri
     // non-git tempdir, so a failure here means "no repo, no gate to
     // enforce" rather than a hard error. See cmd_ack tests.
     crate::git_ops::try_assert_working_branch(project_root)?;
-    let topic_root = project_root.join("__threads__").join(topic);
-    let status_path = topic_root.join("STATUS.md");
+    let loaded = load_topic(project_root, topic).map_err(UmbodError::from)?;
+    let (topic_root, status_path) = (loaded.root, loaded.status_path);
     // INTERLEAVE: `.map_err(UmbodError::from)` runs before the existing
     // `.with_context(...)` so the slug context is preserved without a
     // second "topic" mention beyond what this pre-existing context

@@ -334,9 +334,11 @@ fn topic_from_dir(slug: String, root: PathBuf) -> Result<Topic, BrokenTopic> {
 /// [`enumerate_topics`] it never opens a sibling's `STATUS.md`, so a
 /// broken sibling cannot fail the command.
 ///
-/// `slug` is matched against directory names exactly as
-/// [`enumerate_topics`] lists them: a real directory (a symlink is not
-/// followed), not hidden, directly under `__threads__/`. Nothing outside
+/// `slug` is matched against directory entry names exactly as
+/// [`enumerate_topics`] lists them: byte-equal to the entry's name (so
+/// `ALPHA` never reaches `alpha`, even on a case-insensitive file
+/// system), a real directory (a symlink is not followed), not hidden,
+/// directly under `__threads__/`. Nothing outside
 /// `__threads__/` is ever read: a slug that is not a single path
 /// component (`../alpha`, `a/b`, `..`, an empty string) can never name a
 /// topic and is rejected as not found before any filesystem access.
@@ -352,8 +354,7 @@ fn topic_from_dir(slug: String, root: PathBuf) -> Result<Topic, BrokenTopic> {
 /// - [`TopicsError::ThreadsRootMissing`] if `<project_root>/__threads__/`
 ///   is absent.
 /// - [`TopicsError::TopicNotFound`] if `slug` names no topic directory.
-/// - [`TopicsError::Io`] if the directory cannot be inspected for a
-///   reason other than not existing.
+/// - [`TopicsError::Io`] if `__threads__/` cannot be listed.
 /// - [`TopicsError::StatusParse`] if this topic's `STATUS.md` is
 ///   missing, malformed, or fails schema validation.
 pub fn load_topic(project_root: &Path, slug: &str) -> TopicsResult<Topic> {
@@ -369,15 +370,30 @@ pub fn load_topic(project_root: &Path, slug: &str) -> TopicsResult<Topic> {
     if !is_single_component(slug) || slug.starts_with('.') {
         return Err(not_found());
     }
-    let root = threads_root.join(slug);
-    // `symlink_metadata`: like `DirEntry::file_type` in the walk, a
-    // symlink is not a directory here.
-    match fs::symlink_metadata(&root) {
-        Ok(meta) if meta.file_type().is_dir() => {}
-        Ok(_) => return Err(not_found()),
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Err(not_found()),
-        Err(source) => return Err(io_err(&root, source)),
+    // The slug must equal a directory ENTRY NAME byte for byte, exactly
+    // as the walk lists it. Opening `<threads>/<slug>` and asking the
+    // file system is not enough: a case-insensitive file system (the
+    // macOS default) opens `alpha/` for `ALPHA`, and the command would
+    // then act on `alpha` under another name.
+    let entries = fs::read_dir(&threads_root).map_err(|source| io_err(&threads_root, source))?;
+    let mut root: Option<PathBuf> = None;
+    for entry in entries {
+        let entry = entry.map_err(|source| io_err(&threads_root, source))?;
+        if entry.file_name() != std::ffi::OsStr::new(slug) {
+            continue;
+        }
+        // `DirEntry::file_type` does not follow a symlink, like the walk.
+        let file_type = entry
+            .file_type()
+            .map_err(|source| io_err(&entry.path(), source))?;
+        if file_type.is_dir() {
+            root = Some(entry.path());
+        }
+        break;
     }
+    let Some(root) = root else {
+        return Err(not_found());
+    };
     topic_from_dir(slug.to_owned(), root).map_err(BrokenTopic::into_error)
 }
 

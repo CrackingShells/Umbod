@@ -24,6 +24,7 @@ use crate::commits::CommitType;
 use crate::git_ops::commit_single_file_change;
 use crate::identity::AuthorOverride;
 use crate::state::{can_transition, parse_status, write_status, TopicState, Trigger};
+use crate::topics::load_topic;
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{from_to_value, render_summary, SummaryArgs};
@@ -54,8 +55,8 @@ pub fn apply_state_change(
     trigger: Trigger,
     author: Option<&AuthorOverride>,
 ) -> Result<(TopicState, TopicState)> {
-    let topic_root = worktree_root.join("__threads__").join(slug);
-    let status_path = topic_root.join("STATUS.md");
+    let loaded = load_topic(worktree_root, slug).map_err(UmbodError::from)?;
+    let status_path = loaded.status_path;
     // The exhaustive `From<StatusError> for UmbodError` (see
     // `src/ux/error.rs`) now covers strictly more than the hand-inlined
     // match this replaced: a missing STATUS.md still maps to
