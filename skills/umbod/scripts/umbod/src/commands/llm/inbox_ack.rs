@@ -97,7 +97,7 @@ use crate::cycles::{
 };
 use crate::git_ops::cycle_tag_name;
 use crate::identity::AuthorOverride;
-use crate::topics::{enumerate_topics, lock_inbox, Topic};
+use crate::topics::{load_topic, lock_inbox, Topic};
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
@@ -166,9 +166,9 @@ pub fn run_inbox_ack(
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] when:
-/// - topic enumeration fails (e.g. `__threads__/` missing or a sibling
-///   `STATUS.md` is malformed);
-/// - `topic` does not match any enumerated slug;
+/// - `__threads__/` is missing, or `topic`'s own `STATUS.md` is
+///   malformed (a sibling's is never read);
+/// - `topic` does not name a topic directory;
 /// - the topic's latest cycle is finalized or committed-unsealed
 ///   (`project_root` is a git repository): [`UmbodError::Refused`],
 ///   with nothing written;
@@ -191,8 +191,8 @@ pub fn run_inbox_ack_as(
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
-    let resolved = crate::commands::shared::find_topic(&topics, topic)?;
+    let loaded = load_topic(project_root, topic).map_err(UmbodError::from)?;
+    let resolved = &loaded;
 
     // Resolve the archive cycle dir BEFORE acquiring the lock so we
     // do not hold the lock across cycles dir creation. The cycle

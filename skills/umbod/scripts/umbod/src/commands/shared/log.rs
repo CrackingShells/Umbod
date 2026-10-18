@@ -21,7 +21,7 @@ use serde::Serialize;
 
 use crate::cli::OutputMode;
 use crate::cycles::{cycle_dir_path, validate_handoff, HandoffFrontmatter};
-use crate::topics::{enumerate_topics, Topic};
+use crate::topics::{load_topic, Topic};
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::render::doc::{Block, Document, Field};
@@ -229,8 +229,8 @@ pub fn run_log_to<W: std::io::Write>(
     color: &ColorConfig,
     out: &mut W,
 ) -> Result<()> {
-    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
-    let topic = crate::commands::shared::find_topic(&topics, topic_slug)?;
+    let loaded = load_topic(project_root, topic_slug).map_err(UmbodError::from)?;
+    let topic = &loaded;
 
     let view = match cycle {
         Some(n) => build_single_view(topic, n)?,

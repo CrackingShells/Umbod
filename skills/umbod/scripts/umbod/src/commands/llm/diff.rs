@@ -27,7 +27,7 @@ use serde::Serialize;
 use crate::cli::OutputMode;
 use crate::cycles::latest_cycle;
 use crate::git_ops::{diff_pi_snapshot, DiffEntry, DiffOutput, GitOpsError};
-use crate::topics::enumerate_topics;
+use crate::topics::load_topic;
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::render::doc::{Block, DiffLine, Document};
@@ -133,7 +133,8 @@ impl DiffView {
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] when:
-/// - `enumerate_topics` cannot find the topic (slug not present);
+/// - `load_topic` cannot find the topic (slug not present) or its
+///   `STATUS.md` is unreadable;
 /// - the topic has no prior cycle to default `--from` against and the
 ///   caller did not pass `--from` explicitly;
 /// - opening the git repository fails;
@@ -148,8 +149,8 @@ pub fn run_diff_to<W: std::io::Write>(
     color: &ColorConfig,
     out: &mut W,
 ) -> Result<()> {
-    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
-    let resolved = crate::commands::shared::find_topic(&topics, topic)?;
+    let loaded = load_topic(project_root, topic).map_err(UmbodError::from)?;
+    let resolved = &loaded;
 
     let repo = Repository::open(project_root).with_context(|| {
         format!(

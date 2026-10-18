@@ -1132,7 +1132,11 @@ pub fn validate_project(project_root: &Path) -> ValidateResult<Vec<ValidationRep
         }
         // STATUS parse failed for at least one topic → fall back to
         // lenient walk and record per-topic violations.
-        Err(TopicsError::StatusParse(_) | TopicsError::Io { .. }) => {
+        Err(
+            TopicsError::StatusParse(_)
+            | TopicsError::Io { .. }
+            | TopicsError::TopicNotFound { .. },
+        ) => {
             lenient_validate(&repo, project_root)
         }
     }

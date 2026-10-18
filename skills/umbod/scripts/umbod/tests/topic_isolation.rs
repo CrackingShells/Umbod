@@ -267,6 +267,23 @@ fn isolation_ask_glob_matching_broken_topic_is_schema_invalid() {
 }
 
 #[test]
+fn isolation_pattern_ambiguity_counts_a_broken_topic_by_name() {
+    // `bet` is a substring of the broken `beta` and of the healthy
+    // `better`: two candidates, so the answer is the ambiguity refusal
+    // naming both, not a silent pick of the healthy one.
+    let (dir, _repo) = broken_sibling_project();
+    scaffold_topic(dir.path(), "better");
+    let err = run_ask(ask_request(Some("bet"), "which?"), dir.path(), OutputMode::Human, &color())
+        .expect_err("two candidates must be refused");
+    let e = common::expect_refused(&err);
+    let msg = e.to_string();
+    assert!(
+        msg.contains("beta") && msg.contains("better"),
+        "the refusal must list both candidates; got: {msg}"
+    );
+}
+
+#[test]
 fn isolation_diff_ignores_broken_sibling() {
     let (dir, repo) = broken_sibling_project();
     checkout_topic_branch(&repo, HEALTHY);

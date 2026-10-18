@@ -172,6 +172,11 @@ impl From<crate::topics::TopicsError> for UmbodError {
                 Self::IoError(format!("I/O error on {path}: {source}"))
             }
             TopicsError::StatusParse(e) => e.into(),
+            // Same text and category the removed `shared::find_topic`
+            // produced for an unknown slug.
+            TopicsError::TopicNotFound { slug } => {
+                Self::NotFound(format!("topic `{slug}` not found under __threads__/"))
+            }
         }
     }
 }
