@@ -547,7 +547,7 @@ fn ack_under_lock(topic: &Topic, items: &[String], archive_path: &Path) -> Resul
     if !unmatched.is_empty() {
         return Err(UmbodError::NotFound(format!(
             "{count} INBOX item id(s) did not match any current entry: {ids}; \
-             INBOX left untouched. Re-read INBOX to obtain fresh ids.",
+             INBOX.md was not modified.",
             count = unmatched.len(),
             ids = unmatched.join(", "),
         ))

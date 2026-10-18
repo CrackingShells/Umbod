@@ -145,9 +145,19 @@ fn cmd_inbox_ack_mismatch_refuses_and_leaves_inbox_untouched() {
     // anyhow's Display shows only the top context; the structured
     // mismatch message lives in the source chain.
     let chain = format!("{err:#}");
+    // STRENGTHENED: facts only (the unmatched id, that INBOX.md was not
+    // modified), never an instruction to the caller.
     assert!(
-        chain.contains(&bogus) || chain.contains("did not match"),
-        "expected mismatch diagnostic in error chain, got: {chain}"
+        chain.contains(&bogus) && chain.contains("did not match any current entry"),
+        "expected the unmatched id in the error chain, got: {chain}"
+    );
+    assert!(
+        chain.contains("INBOX.md was not modified"),
+        "expected the not-modified fact in the error chain, got: {chain}"
+    );
+    assert!(
+        !chain.contains("Re-read"),
+        "the refusal must not prescribe a next step, got: {chain}"
     );
 
     let after = read_inbox(dir.path(), TOPIC);
