@@ -44,7 +44,7 @@ const SLUG: &str = "alpha";
 
 /// Scaffold `__threads__/<slug>/` on main (cadence `on-milestones`) and
 /// commit it together with a `.umbod/` gitignore rule.
-fn scaffold_topic_in_main(main_root: &Path, threshold: u32) {
+fn scaffold_topic_in_main(main_root: &Path, threshold: u32, cadence: &str) {
     let topic_dir = main_root.join("__threads__").join(SLUG);
     fs::create_dir_all(&topic_dir).unwrap();
     let status = format!(
@@ -52,7 +52,7 @@ fn scaffold_topic_in_main(main_root: &Path, threshold: u32) {
          topic: {SLUG}\n\
          state: active\n\
          priority: normal\n\
-         review_cadence: on-milestones\n\
+         review_cadence: {cadence}\n\
          stall_threshold: {threshold}\n\
          escalation_reason: null\n\
          proposed_resolution: false\n\
@@ -108,11 +108,16 @@ fn finish_args(outcome: CycleOutcome, next_decision: &str, no_tag: bool) -> Fini
     }
 }
 
-/// A project with cycle-000 begun, WORKLOG authored, HEAD on `topic/alpha`.
+/// A project with cycle-000 begun, WORKLOG authored, HEAD on `topic/alpha`
+/// (cadence `on-milestones`: an `Open` finish leaves the topic `active`).
 fn project_with_open_cycle(threshold: u32) -> (TempDir, Repository) {
+    project_with_open_cycle_cadence(threshold, "on-milestones")
+}
+
+fn project_with_open_cycle_cadence(threshold: u32, cadence: &str) -> (TempDir, Repository) {
     let dir = tempdir().unwrap();
     let repo = common::init_repo_with_main_commit(dir.path());
-    scaffold_topic_in_main(dir.path(), threshold);
+    scaffold_topic_in_main(dir.path(), threshold, cadence);
     checkout_topic_branch(&repo);
     run_begin_cycle(dir.path(), SLUG, false, false, OutputMode::Human, &ColorConfig::disabled())
         .expect("begin-cycle 0");
@@ -421,3 +426,45 @@ fn finish_rerun_refuses_committed_unsealed_cycle() {
     assert_eq!(cycle_snapshot(dir.path(), 0), before, "nothing rewritten");
     assert_eq!(tag_target(&repo, 0), None, "never tagged");
 }
+
+// --- a finalized cycle whose files are gone from the working tree ------------
+
+#[test]
+fn finish_on_finalized_cycle_with_missing_files_is_refused_with_facts() {
+    for delete_tag in [false, true] {
+        let (dir, repo) = project_with_open_cycle(3);
+        run_finish_cycle(&finish_args(CycleOutcome::Open, "pi review", false), dir.path())
+            .expect("finish-cycle 0");
+        if delete_tag {
+            repo.tag_delete(&cycle_tag_name(SLUG, 0)).unwrap();
+        }
+        let tag_before = tag_target(&repo, 0);
+        let main_tip = branch_tip(&repo, "main");
+        // The sealed files vanish from the working tree; HEAD still has them.
+        let cycle_dir = cycle_dir_path(&topic_of(dir.path()), 0);
+        for name in ["HANDOFF.md", "ARTIFACTS.md"] {
+            fs::remove_file(cycle_dir.join(name)).unwrap();
+        }
+
+        let err = run_finish_cycle(&finish_args(CycleOutcome::Open, "second", false), dir.path())
+            .expect_err("missing sealed files must be refused");
+        common::expect_refused(&err);
+        let msg = err.to_string();
+        assert!(
+            msg.contains("cycle-000")
+                && msg.contains("HANDOFF.md")
+                && msg.contains("ARTIFACTS.md")
+                && msg.contains(&cycle_tag_name(SLUG, 0)),
+            "refusal must name the cycle, the tag and the absent files; got: {msg}"
+        );
+        for banned in ["umbod ", "--abort", "--resume", "recover", "repair", "re-run"] {
+            assert!(!msg.contains(banned), "facts only, found `{banned}`: {msg}");
+        }
+        assert_eq!(tag_target(&repo, 0), tag_before, "no tag created or moved");
+        assert_eq!(branch_tip(&repo, "main"), main_tip, "no merge made");
+        for name in ["HANDOFF.md", "ARTIFACTS.md"] {
+            assert!(!cycle_dir.join(name).exists(), "{name} must not be written back");
+        }
+    }
+}
+

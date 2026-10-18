@@ -609,6 +609,28 @@ fn complete_finalized_cycle(
         .into());
     };
 
+    // The sealed files must be on disk: they are what the outcome is read
+    // from, and completion never writes them. A finalized cycle whose
+    // directory was deleted from the working tree is refused, untouched.
+    let cycle_dir = cycle_dir_path(topic, cycle_n);
+    let absent: Vec<&str> = crate::cycles::FINISH_SYNTHESIZED_FILES
+        .iter()
+        .copied()
+        .filter(|name| !cycle_dir.join(name).is_file())
+        .collect();
+    if !absent.is_empty() {
+        return Err(UmbodError::Refused(format!(
+            "cycle-{cycle_n:03} of topic `{slug}` is finalized (close commit {close}; tag `{tag}` \
+             {tag_state}), but {files} {verb} absent from `{dir}`; finish-cycle writes nothing",
+            slug = topic.slug,
+            tag_state = if tagged { "exists" } else { "is absent" },
+            files = absent.join(" and "),
+            verb = if absent.len() == 1 { "is" } else { "are" },
+            dir = cycle_dir.display(),
+        ))
+        .into());
+    }
+
     // Values that describe the closed cycle, from disk.
     let handoff_path = cycle_dir_path(topic, cycle_n).join("HANDOFF.md");
     let handoff = validate_handoff(&handoff_path)
