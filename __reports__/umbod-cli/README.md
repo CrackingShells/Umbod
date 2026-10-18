@@ -24,10 +24,14 @@ Reports on the `umbod` CLI (crate at `skills/umbod/scripts/umbod/`).
 - [04-docs_exit_code_accuracy_notice_v0.md](04-docs_exit_code_accuracy_notice_v0.md) — **(latest)** 13 separate `docs/cli.md` claims that don't match real behavior for reasons other than the untyped-error bug — removed/never-built features, by-design no-ops documented as refusals, clap-level validation mismatches, and two architecturally-impossible race claims.
 
 ### Round 05
-- [05-repair_confirm_reports_unapplied_fix_v0.md](05-repair_confirm_reports_unapplied_fix_v0.md) — **(latest)** `umbod repair --confirm` on a `STATUS.md` with no frontmatter reports `fixed: status-frontmatter-schema` and exits 0 while leaving the file byte-for-byte unchanged. A write path reporting success without writing; found during v0.9.2 verification and deliberately kept out of that release.
+- [05-repair_confirm_reports_unapplied_fix_v0.md](05-repair_confirm_reports_unapplied_fix_v0.md) — **Superseded by round 07** (the command is being removed). `umbod repair --confirm` on a `STATUS.md` with no frontmatter reports `fixed: status-frontmatter-schema` and exits 0 while leaving the file byte-for-byte unchanged. A write path reporting success without writing; found during v0.9.2 verification and deliberately kept out of that release.
 
 ### Round 06
 - [06-discover_parallel_walk_findings_v0.md](06-discover_parallel_walk_findings_v0.md) — **(latest)** the v0.10.0 parallel `discover --recursive` walk is 3.2x faster than v0.9.2 on `~/Documents` (1.54 s vs 4.98 s median, warm cache, default `-j 4`) with a byte-identical candidate set; `-j 8` is 15% faster still at +50% system CPU, `-j 16` regresses, and `-j 1` is 17% slower than the old sequential walk. Decision requested: keep the default at 4.
+
+### Round 07
+- [07-repair_retirement_and_state_damage_findings_v0.md](07-repair_retirement_and_state_damage_findings_v0.md) — **(latest)** four-angle audit of `repair` (history, damage model, code audit, ~35 injected faults): `repair` was the right tool in 0 cases; its STATUS fixer was dead from birth; its INTENT placeholder destroys a non-UTF-8 brief. The real damage is in git state, where umbod's own recovery advice deletes finalized cycles in a tagless clone. Repro corpus in [07-repro/](07-repro/).
+- [07-aggregate_invalid_rows_notice_v0.md](07-aggregate_invalid_rows_notice_v0.md) — **(latest)** deferred to v0.12.0: `status`/`questions`/`list` should render a broken topic as an `invalid` row instead of failing as a whole.
 
 ## Status
 
@@ -39,3 +43,4 @@ Reports on the `umbod` CLI (crate at `skills/umbod/scripts/umbod/`).
   **The round-04 observation was itself wrong in both directions**, and the correction is appended to it: it counted 4 sites that cannot fire (two FSM refusals gated on unconditional edges; two `finish_cycle` reads that `enumerate_topics` always parses first), missed 3 real ones (`begin_cycle`'s `write_status`, `inbox_ack`'s no-workdir guard, `show`'s `parse_questions`), and scoped the `TopicsError` gap to `umbod status` when all 14 `enumerate_topics` callers were affected. Read the corrections section before treating that inventory as a checklist.
   Two findings beyond R03's 13 were also fixed: `docs/cli.md` §3's exit-3 cause described an INBOX/QUESTIONS race that a blocking `flock` makes impossible, and its exit-5 row presented a live cause for a code nothing in the crate constructs.
 - Round 06: one findings report measuring the v0.10.0 campaign's (`__roadmap__/umbod-v0-10-0-list-discover/`) parallel walk. `decision-required: confirm` on keeping the `min(4, CPUs)` default.
+- Round 07: one findings report + one notice. Drives the v0.11.0 campaign (`__roadmap__/umbod-v0-11-0-no-repair/`): delete `umbod repair` and `validate --fix`, no message may suggest umbod repairs state, and fix the destructive cycle-recovery paths. Supersedes round 05.
