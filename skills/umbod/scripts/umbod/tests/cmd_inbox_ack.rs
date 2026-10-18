@@ -585,6 +585,49 @@ fn cmd_inbox_ack_refuses_to_archive_into_committed_unsealed_cycle() {
     assert_ack_refused_for_sealed_cycle("wip: hand-committed handoff", "HANDOFF.md");
 }
 
+/// NEW: an ack before any `begin-cycle` (no cycle directory on disk) is
+/// refused and creates nothing: a `cycle-001/` made by the ack would be
+/// an open orphan blocking the next `begin-cycle`. Covers both the git
+/// and the plain-directory call paths.
+#[test]
+fn cmd_inbox_ack_refuses_when_topic_has_no_cycle_dir() {
+    for with_git in [true, false] {
+        let dir = tempdir().unwrap();
+        let fm = common::default_status(TOPIC, TopicState::Active);
+        let repo = with_git.then(|| make_topic_in_repo(dir.path(), TOPIC, &fm));
+        if repo.is_none() {
+            make_topic(dir.path(), TOPIC, &fm);
+        }
+        let topic_dir = dir.path().join("__threads__").join(TOPIC);
+        fs::remove_dir_all(topic_dir.join("cycles")).unwrap();
+        let topics = enumerate_topics(dir.path()).unwrap();
+        let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
+
+        append_inbox(&topic, "ts-1\nearly PI note\n\n").unwrap();
+        let inbox_before = read_inbox(dir.path(), TOPIC);
+        let h = entry_digest(&split_entries(&inbox_before)[0]);
+
+        let err = run_inbox_ack(TOPIC, &[h], dir.path(), OutputMode::Human, &ColorConfig::disabled())
+            .expect_err("ack with no cycle directory must be refused");
+        let refused = common::expect_refused(&err).to_string();
+        assert!(
+            refused.contains(TOPIC)
+                && refused.contains("no cycle directory")
+                && refused.contains("INBOX.md was not modified"),
+            "git={with_git}: refusal must state the facts, got: {refused}"
+        );
+        assert!(
+            !topic_dir.join("cycles").exists(),
+            "git={with_git}: the refused ack must not create a cycle dir"
+        );
+        assert_eq!(
+            inbox_before,
+            read_inbox(dir.path(), TOPIC),
+            "git={with_git}: INBOX.md must be unchanged"
+        );
+    }
+}
+
 #[test]
 fn cmd_inbox_ack_no_commit_when_no_items() {
     let dir = tempdir().unwrap();

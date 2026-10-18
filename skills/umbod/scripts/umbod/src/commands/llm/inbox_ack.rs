@@ -93,7 +93,7 @@ use sha2::{Digest as _, Sha256};
 use crate::cli::OutputMode;
 use crate::commits::CommitType;
 use crate::cycles::{
-    cycle_dir_path, cycle_seal, latest_cycle, next_cycle_number, short_oid, CycleSeal,
+    cycle_dir_path, cycle_seal, latest_cycle, short_oid, CycleSeal,
 };
 use crate::git_ops::cycle_tag_name;
 use crate::identity::AuthorOverride;
@@ -427,21 +427,27 @@ pub fn split_entries(inbox: &str) -> Vec<String> {
 /// and a sealed cycle directory is never written to. The check runs
 /// before anything touches the filesystem.
 ///
-/// Defensive (no cycles on disk yet): use `next_cycle_number(topic)`
-/// — the slot the upcoming `begin-cycle` will create — and create
-/// the directory now so the archive write succeeds.
+/// No cycles on disk: refused. A `cycle-NNN/` created by an ack would
+/// be an open orphan that blocks the next `begin-cycle`.
 ///
 /// # Errors
 ///
-/// [`UmbodError::Refused`] when the latest cycle is finalized or
-/// committed-unsealed; any [`crate::cycles::cycle_seal`] failure is
+/// [`UmbodError::Refused`] when the topic has no cycle directory, or
+/// when the latest cycle is finalized or committed-unsealed; any [`crate::cycles::cycle_seal`] failure is
 /// propagated rather than read as `Open`.
 fn resolve_archive_target(
     topic: &Topic,
     project_root: &Path,
 ) -> Result<(u32, std::path::PathBuf)> {
-    let latest = latest_cycle(topic)?;
-    if let (Some(n), Ok(repo)) = (latest, Repository::open(project_root)) {
+    let Some(cycle_n) = latest_cycle(topic)? else {
+        return Err(UmbodError::Refused(format!(
+            "topic `{}` has no cycle directory; INBOX.md was not modified",
+            topic.slug
+        ))
+        .into());
+    };
+    if let Ok(repo) = Repository::open(project_root) {
+        let n = cycle_n;
         // A bare repository has no workdir to classify against (and the
         // audit-trail commit could not be built); refuse before any write,
         // as the commit step itself would.
@@ -481,17 +487,7 @@ fn resolve_archive_target(
             }
         }
     }
-    let cycle_n = match latest {
-        Some(n) => n,
-        None => next_cycle_number(topic)?,
-    };
     let cycle_dir = cycle_dir_path(topic, cycle_n);
-    fs::create_dir_all(&cycle_dir).with_context(|| {
-        format!(
-            "failed to create cycle dir `{}` for INBOX archive",
-            cycle_dir.display()
-        )
-    })?;
     Ok((cycle_n, cycle_dir.join("INBOX-consumed.md")))
 }
 
