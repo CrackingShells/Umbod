@@ -552,13 +552,35 @@ pub struct ImmutabilityScan {
     pub advisories: Vec<String>,
 }
 
+/// Map a failed per-cycle immutability probe to its violation.
+fn immutability_violation(topic: &Topic, n: u32, err: CyclesError) -> Violation {
+    match err {
+        CyclesError::ImmutabilityDrift { path, message } => Violation::whole_file(
+            PathBuf::from(path),
+            ViolationCode::CycleDirHashDrift,
+            message,
+        ),
+        other => Violation::whole_file(
+            cycles::cycle_dir_path(topic, n),
+            ViolationCode::CycleDirHashDrift,
+            format!("immutability check failed: {other}"),
+        ),
+    }
+}
+
 /// Verify cycle-dir immutability for every finalized cycle of `topic`,
 /// returning violations and advisories separately.
 ///
-/// Iterates `cycle/<slug>/*` tags via [`crate::git_ops::list_cycle_tags`]
-/// and calls [`cycles::check_cycle_immutability`] for each tagged
-/// cycle. A finalized cycle whose recomputed digest differs from the
-/// stored one surfaces as [`ViolationCode::CycleDirHashDrift`].
+/// Iterates `cycle/<slug>/*` tags via [`crate::git_ops::list_cycle_tags`].
+/// For each tagged cycle:
+/// - the stored hash ref `refs/umbod/cycle-hashes/<slug>/<NNN>` is
+///   absent: an advisory, never a violation. A normal clone fetches tags
+///   but not `refs/umbod/*`, and the installed pre-commit hook is
+///   `exec umbod validate`, so a violation here would block every commit
+///   in every such clone. Nothing is compared for that cycle;
+/// - the ref is present and the recomputed digest differs (or the ref is
+///   malformed, or the cycle files cannot be read): a
+///   [`ViolationCode::CycleDirHashDrift`] violation.
 ///
 /// On-disk cycles that are *not* tagged are intentionally skipped here:
 /// an in-progress `cycle-NNN/` is structurally untagged until
@@ -581,22 +603,24 @@ pub fn scan_cycle_immutability(topic: &Topic, repo: &Repository) -> Immutability
         }
     };
     for (n, _oid) in tags {
-        match cycles::check_cycle_immutability(topic, repo, n) {
-            Ok(()) => {}
-            Err(CyclesError::ImmutabilityDrift { path, message }) => {
-                scan.violations.push(Violation::whole_file(
-                    PathBuf::from(path),
-                    ViolationCode::CycleDirHashDrift,
-                    message,
+        match cycles::load_cycle_hash(repo, &topic.slug, n) {
+            Ok(None) => {
+                scan.advisories.push(format!(
+                    "cycle/{slug}/{n:03} is tagged but `{ref_name}` does not exist in this \
+                     repository; immutability is not checked for it",
+                    slug = topic.slug,
+                    ref_name = cycles::cycle_hash_ref_name(&topic.slug, n),
                 ));
+                continue;
             }
+            Ok(Some(_)) => {}
             Err(err) => {
-                scan.violations.push(Violation::whole_file(
-                    cycles::cycle_dir_path(topic, n),
-                    ViolationCode::CycleDirHashDrift,
-                    format!("immutability check failed: {err}"),
-                ));
+                scan.violations.push(immutability_violation(topic, n, err));
+                continue;
             }
+        }
+        if let Err(err) = cycles::check_cycle_immutability(topic, repo, n) {
+            scan.violations.push(immutability_violation(topic, n, err));
         }
     }
     scan
@@ -604,8 +628,9 @@ pub fn scan_cycle_immutability(topic: &Topic, repo: &Repository) -> Immutability
 
 /// Verify cycle-dir immutability for every finalized cycle of `topic`.
 ///
-/// The violations half of [`scan_cycle_immutability`]; advisories are
-/// dropped here and reach the report through [`validate_topic`].
+/// The violations half of [`scan_cycle_immutability`]; the advisories
+/// (a tagged cycle with no stored hash ref) reach the report through
+/// [`validate_topic`].
 ///
 /// # Errors
 ///
@@ -932,6 +957,12 @@ pub struct ValidationReport {
     /// to `status` / `begin-cycle`; it does not contribute to the count
     /// here.
     pub checks_run: u32,
+    /// Facts about this topic that are not violations and never change
+    /// the exit code: today, a tagged cycle with no
+    /// `refs/umbod/cycle-hashes/<slug>/<NNN>` ref in this repository
+    /// (a clone fetches tags, not `refs/umbod/*`). Each entry states the
+    /// fact only.
+    pub advisories: Vec<String>,
 }
 
 impl ValidationReport {
@@ -998,6 +1029,10 @@ pub type ValidateResult<T> = std::result::Result<T, ValidateError>;
 /// digest comparison: the digest catches direct-disk tampering between
 /// commits, the staged-paths check catches the bad commit at staging
 /// time. Both contribute to the hook's violation list.
+///
+/// A tagged cycle with no stored hash ref is not a violation: the
+/// immutability scan reports it in [`ValidationReport::advisories`],
+/// which never affects whether the report [`is_clean`](ValidationReport::is_clean).
 #[must_use]
 pub fn validate_topic(
     topic: &Topic,
@@ -1007,31 +1042,55 @@ pub fn validate_topic(
     let mut violations: Vec<Violation> = Vec::new();
     let mut checks_run: u32 = 0;
 
-    let mut run = |result: Result<(), Vec<Violation>>, count: &mut u32| {
+    fn absorb(
+        result: Result<(), Vec<Violation>>,
+        violations: &mut Vec<Violation>,
+        count: &mut u32,
+    ) {
         *count = count.saturating_add(1);
         if let Err(mut v) = result {
             violations.append(&mut v);
         }
-    };
+    }
 
-    run(check_status_schema(topic), &mut checks_run);
-    run(check_status_topic_matches_folder(topic), &mut checks_run);
-    run(check_questions_format(topic), &mut checks_run);
-    run(check_question_strike_drift(topic), &mut checks_run);
-    run(check_intent_present(topic), &mut checks_run);
-    run(check_pi_files_present(topic), &mut checks_run);
-    run(check_conflict_markers(topic), &mut checks_run);
-    run(check_cycle_immutability(topic, repo), &mut checks_run);
-    run(
-        check_staged_paths_against_tagged_cycles(topic, repo),
+    absorb(check_status_schema(topic), &mut violations, &mut checks_run);
+    absorb(
+        check_status_topic_matches_folder(topic),
+        &mut violations,
         &mut checks_run,
     );
-    run(check_intent_write_protection(topic, repo), &mut checks_run);
+    absorb(check_questions_format(topic), &mut violations, &mut checks_run);
+    absorb(
+        check_question_strike_drift(topic),
+        &mut violations,
+        &mut checks_run,
+    );
+    absorb(check_intent_present(topic), &mut violations, &mut checks_run);
+    absorb(check_pi_files_present(topic), &mut violations, &mut checks_run);
+    absorb(check_conflict_markers(topic), &mut violations, &mut checks_run);
+
+    // The immutability scan is the one check that also yields advisories.
+    let scan = scan_cycle_immutability(topic, repo);
+    checks_run = checks_run.saturating_add(1);
+    violations.extend(scan.violations);
+    let advisories = scan.advisories;
+
+    absorb(
+        check_staged_paths_against_tagged_cycles(topic, repo),
+        &mut violations,
+        &mut checks_run,
+    );
+    absorb(
+        check_intent_write_protection(topic, repo),
+        &mut violations,
+        &mut checks_run,
+    );
 
     ValidationReport {
         topic: topic.slug.clone(),
         violations,
         checks_run,
+        advisories,
     }
 }
 
@@ -1152,6 +1211,7 @@ fn lenient_validate(
                     topic: slug,
                     violations: vec![violation],
                     checks_run: 1,
+                    advisories: Vec::new(),
                 });
             }
         }

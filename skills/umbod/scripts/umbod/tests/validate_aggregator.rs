@@ -125,6 +125,16 @@ fn validate_aggregator_project_lenient_walk_for_broken_status() {
     let dir = tempdir().unwrap();
     init_repo(dir.path());
     scaffold_topic(dir.path(), "alpha");
+    // A parseable sibling whose STATUS `topic` differs from its folder:
+    // the lenient walk must still run the full check set on it. (Scaffolded
+    // before the broken topic exists, since `scaffold_topic` enumerates
+    // strictly.)
+    let gamma = scaffold_topic(dir.path(), "gamma");
+    fs::write(
+        &gamma.status_path,
+        "---\ntopic: other\nstate: active\n---\nbody\n",
+    )
+    .unwrap();
     // Plant a broken topic: directory exists, STATUS.md is garbage.
     let bad_dir = dir.path().join("__threads__").join("broken");
     fs::create_dir_all(&bad_dir).unwrap();
@@ -132,15 +142,6 @@ fn validate_aggregator_project_lenient_walk_for_broken_status() {
     fs::write(bad_dir.join("INTENT.md"), "i\n").unwrap();
     fs::write(bad_dir.join("INBOX.md"), "").unwrap();
     fs::write(bad_dir.join("QUESTIONS.md"), "# Questions\n").unwrap();
-
-    // And a parseable sibling whose STATUS `topic` differs from its
-    // folder: the lenient walk must still run the full check set on it.
-    let gamma = scaffold_topic(dir.path(), "gamma");
-    fs::write(
-        &gamma.status_path,
-        "---\ntopic: other\nstate: active\n---\nbody\n",
-    )
-    .unwrap();
 
     let reports = validate_project(dir.path()).unwrap();
     assert_eq!(reports.len(), 3);
