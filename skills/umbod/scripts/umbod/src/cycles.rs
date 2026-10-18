@@ -14,8 +14,14 @@
 //! - [`last_cycle_mtime`] — mtime of `cycle-(max)/HANDOFF.md` for the
 //!   `umbod next` ranking input.
 //! - [`create_cycle_dir`] — create `cycle-NNN/`; refuse to clobber.
-//! - [`detect_orphan_cycle`] — find a finalized-on-disk cycle dir whose
-//!   `cycle/<slug>/<N>` tag is missing (= prior crash).
+//! - [`cycle_seal`] — classify a cycle as open, finalized or
+//!   committed-unsealed from git facts, without requiring its
+//!   `cycle/<slug>/<N>` tag (tags are local refs and are not pushed by
+//!   default, so a clone may lack them).
+//! - [`detect_orphan_cycle`] — find an *open* latest cycle dir (no close
+//!   commit, no tag).
+//! - [`detect_untagged_finalized_cycle`] — find a finalized latest cycle
+//!   whose tag is absent.
 //!
 //! Step 2 — HANDOFF / ARTIFACTS / WORKLOG writers:
 //! - [`HandoffFrontmatter`] — typed YAML frontmatter for HANDOFF.md.
@@ -50,10 +56,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use git2::Repository;
+use git2::{Oid, Repository};
 use serde::{Deserialize, Serialize};
 
-use crate::git_ops::{list_cycle_tags, GitOpsError};
+use crate::commits::{format_message, CommitType};
+use crate::git_ops::{cycle_tag_name, GitOpsError};
 use crate::topics::Topic;
 
 /// Re-export of the CLI's [`crate::cli::CycleOutcome`] under the
@@ -313,8 +320,8 @@ pub fn last_cycle_mtime(topic: &Topic) -> CyclesResult<Option<SystemTime>> {
 /// # Errors
 ///
 /// - [`CyclesError::CycleDirExists`] when the target directory is
-///   already on disk. The caller must `umbod abort-cycle` first
-///   (recovery path) or pick a fresh number via [`next_cycle_number`].
+///   already on disk; cycles are append-only, so callers pick a fresh
+///   number via [`next_cycle_number`].
 /// - [`CyclesError::Io`] for any other filesystem failure (parent
 ///   create, mkdir).
 pub fn create_cycle_dir(topic: &Topic, n: u32) -> CyclesResult<PathBuf> {
@@ -330,40 +337,241 @@ pub fn create_cycle_dir(topic: &Topic, n: u32) -> CyclesResult<PathBuf> {
     Ok(target)
 }
 
-/// Return the cycle number of an orphan cycle, if any.
+/// What git says about a cycle directory, independent of whether its
+/// `cycle/<slug>/<NNN>` tag exists in this clone.
 ///
-/// An *orphan* is a cycle directory present on disk whose corresponding
-/// `cycle/<slug>/<N>` lightweight tag is missing — i.e. `finish-cycle`
-/// crashed (or was killed) after writing the artifacts but before the
-/// final tag stamp.
+/// Tags are local refs that `git push` / `git clone` do not carry by
+/// default, so a missing tag proves nothing about whether a cycle was
+/// finished. The seal is therefore derived from the committed tree and
+/// the commit graph, with the tag as one positive signal among several.
+// EXHAUSTIVE: the three variants partition every cycle directory; adding
+// one changes which commands may delete it, so every `match` on a seal
+// must be revisited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CycleSeal {
+    /// Not finished: HANDOFF.md / ARTIFACTS.md are not in HEAD's tree (or
+    /// HEAD is unborn), and no tag exists. The only variant that may be
+    /// discarded or resumed.
+    Open,
+    /// Finished. `tagged` says whether `cycle/<slug>/<NNN>` exists here;
+    /// `close_commit` is the `chore(<slug>): close cycle-NNN` commit (the
+    /// tag's target when tagged), when it can be found.
+    Finalized {
+        /// Whether `cycle/<slug>/<NNN>` exists in this repository.
+        tagged: bool,
+        /// The close commit, when one was found.
+        close_commit: Option<Oid>,
+    },
+    /// HANDOFF.md and ARTIFACTS.md are committed in HEAD's tree, but
+    /// neither a close commit, a tag nor a cycle-hash ref vouches for
+    /// them. Treated as indestructible: it is not known to be open.
+    CommittedUnsealed,
+}
+
+/// Repo-relative path of `<topic>/cycles/cycle-NNN/<file>`, derived from
+/// the canonicalized topic root and the canonicalized repository workdir.
+///
+/// Both sides are canonicalized because `repo.workdir()` is the resolved
+/// form (macOS `/private/var/...`, symlinked project paths) while
+/// `topic.root` keeps whatever spelling the caller used; a plain
+/// `strip_prefix` on the raw paths fails there and would misclassify a
+/// finalized cycle as open (see `inbox_ack.rs`'s note on the same trap).
+///
+/// Returns `None` when the workdir is absent (bare repository), either
+/// path cannot be canonicalized, or the topic is not under the workdir.
+#[must_use]
+pub fn cycle_rel_path(topic: &Topic, repo: &Repository, n: u32, file: &str) -> Option<PathBuf> {
+    let workdir = fs::canonicalize(repo.workdir()?).ok()?;
+    let root = fs::canonicalize(&topic.root).ok()?;
+    let topic_rel = root.strip_prefix(&workdir).ok()?;
+    let cycles_rel = topic
+        .cycles_dir
+        .strip_prefix(&topic.root)
+        .unwrap_or_else(|_| Path::new("cycles"));
+    Some(topic_rel.join(cycles_rel).join(cycle_dir_name(n)).join(file))
+}
+
+/// Read the bytes of `rel_path` as recorded in HEAD's committed tree.
+///
+/// Returns `Ok(None)` when HEAD is unborn (nothing is committed) or HEAD
+/// has no such entry.
+///
+/// # Errors
+///
+/// - [`CyclesError::GitOps`] for any libgit2 failure other than an
+///   unborn HEAD or the entry not existing, or when the entry is not a
+///   blob.
+pub(crate) fn read_head_blob(repo: &Repository, rel_path: &Path) -> CyclesResult<Option<Vec<u8>>> {
+    let head = match repo.head() {
+        Ok(head) => head,
+        Err(e) if e.code() == git2::ErrorCode::UnbornBranch => return Ok(None),
+        Err(e) => return Err(CyclesError::GitOps(e.into())),
+    };
+    let head_tree = head
+        .peel_to_tree()
+        .map_err(|e| CyclesError::GitOps(e.into()))?;
+    let Ok(entry) = head_tree.get_path(rel_path) else {
+        return Ok(None);
+    };
+    let object = entry
+        .to_object(repo)
+        .map_err(|e| CyclesError::GitOps(e.into()))?;
+    let blob = object.as_blob().ok_or_else(|| {
+        CyclesError::GitOps(GitOpsError::Invalid(format!(
+            "`{}` at HEAD is not a blob",
+            rel_path.display()
+        )))
+    })?;
+    Ok(Some(blob.content().to_vec()))
+}
+
+/// Find the `chore(<slug>): close cycle-NNN` commit for `(slug, n)`.
+///
+/// Walks every commit reachable from HEAD through ALL parents (the close
+/// commit lives on the topic branch, which the PI branch reaches only as
+/// the second parent of the merge-back commit) and returns the first
+/// whose subject equals the subject `finish-cycle` writes AND whose tree
+/// contains `handoff_rel` — the second condition keeps a hand-written
+/// commit with a look-alike subject from vouching for a cycle.
+///
+/// `handoff_rel` is the repo-relative HANDOFF.md path (see
+/// [`cycle_rel_path`]); the leaf spec's `(repo, slug, n)` signature has
+/// no way to express a project that does not sit at the repo root.
+///
+/// Returns `None` when HEAD is unborn or no commit matches.
+#[must_use]
+pub fn find_close_commit(repo: &Repository, slug: &str, n: u32, handoff_rel: &Path) -> Option<Oid> {
+    // Must stay equal to the subject built in `finish_cycle::commit_close_cycle`.
+    let want = format_message(CommitType::Chore, slug, &format!("close {}", cycle_dir_name(n)));
+    let mut walk = repo.revwalk().ok()?;
+    walk.push_head().ok()?;
+    for oid in walk.flatten() {
+        let Ok(commit) = repo.find_commit(oid) else {
+            continue;
+        };
+        if commit.summary() != Some(want.as_str()) {
+            continue;
+        }
+        if commit
+            .tree()
+            .is_ok_and(|tree| tree.get_path(handoff_rel).is_ok())
+        {
+            return Some(oid);
+        }
+    }
+    None
+}
+
+/// Classify cycle `n` of `topic` as [`CycleSeal::Open`],
+/// [`CycleSeal::Finalized`] or [`CycleSeal::CommittedUnsealed`].
+///
+/// `Finalized` iff the `cycle/<slug>/<NNN>` tag exists, OR HANDOFF.md and
+/// ARTIFACTS.md for the cycle are in HEAD's tree AND (the close commit is
+/// found by [`find_close_commit`] OR the `refs/umbod/cycle-hashes/...`
+/// ref exists). Files in HEAD with neither signal are
+/// `CommittedUnsealed`; everything else, including an unborn HEAD, is
+/// `Open`. The hash ref is local-only, so it only ever supports the
+/// verdict and is never required.
+///
+/// # Errors
+///
+/// - [`CyclesError::GitOps`] for libgit2 failures, and when the topic
+///   root cannot be placed under the repository workdir (the seal is
+///   undecidable then, and callers must not treat that as `Open`).
+pub fn cycle_seal(topic: &Topic, repo: &Repository, n: u32) -> CyclesResult<CycleSeal> {
+    let tag_ref = format!("refs/tags/{}", cycle_tag_name(&topic.slug, n));
+    match repo.find_reference(&tag_ref) {
+        Ok(r) => {
+            return Ok(CycleSeal::Finalized {
+                tagged: true,
+                close_commit: r.peel_to_commit().ok().map(|c| c.id()),
+            });
+        }
+        Err(e) if e.code() == git2::ErrorCode::NotFound => {}
+        Err(e) => return Err(CyclesError::GitOps(e.into())),
+    }
+
+    let undecidable = || {
+        CyclesError::GitOps(GitOpsError::Invalid(format!(
+            "cannot place `{}` under the repository workdir; cycle-{n:03} cannot be classified",
+            topic.root.display()
+        )))
+    };
+    let handoff_rel = cycle_rel_path(topic, repo, n, "HANDOFF.md").ok_or_else(undecidable)?;
+    let artifacts_rel = cycle_rel_path(topic, repo, n, "ARTIFACTS.md").ok_or_else(undecidable)?;
+    if read_head_blob(repo, &handoff_rel)?.is_none()
+        || read_head_blob(repo, &artifacts_rel)?.is_none()
+    {
+        return Ok(CycleSeal::Open);
+    }
+
+    let close_commit = find_close_commit(repo, &topic.slug, n, &handoff_rel);
+    let hash_ref = repo
+        .find_reference(&cycle_hash_ref_name(&topic.slug, n))
+        .is_ok();
+    if close_commit.is_some() || hash_ref {
+        Ok(CycleSeal::Finalized {
+            tagged: false,
+            close_commit,
+        })
+    } else {
+        Ok(CycleSeal::CommittedUnsealed)
+    }
+}
+
+/// Return the cycle number of an *open* orphan cycle, if any.
 ///
 /// The check considers only the *latest* on-disk cycle (highest
-/// numbered). Earlier missing tags are not orphans in the protocol's
-/// sense; they would imply a non-monotone failure scenario the abort
-/// path explicitly forbids.
+/// numbered) and returns `Some(n)` only when [`cycle_seal`] says it is
+/// [`CycleSeal::Open`]: no tag, and HANDOFF.md / ARTIFACTS.md not
+/// committed (or HEAD unborn). A finished cycle whose tag is missing
+/// (e.g. a clone made without tags) is NOT an orphan; see
+/// [`detect_untagged_finalized_cycle`].
 ///
-/// Returns `Ok(None)` when:
-/// - `cycles/` is empty or absent;
-/// - the latest on-disk cycle has its `cycle/<slug>/<N>` tag.
-///
-/// Returns `Ok(Some(n))` when the latest on-disk cycle `n` lacks its
-/// tag — caller invokes `umbod abort-cycle` (or the user's explicit
-/// crash-recovery path) before retrying `begin-cycle`.
+/// Returns `Ok(None)` when `cycles/` is empty or absent, or the latest
+/// cycle is finalized / committed-unsealed.
 ///
 /// # Errors
 ///
 /// - [`CyclesError::Io`] for filesystem failures enumerating cycle dirs.
-/// - [`CyclesError::GitOps`] for any libgit2 failure listing tags.
+/// - [`CyclesError::GitOps`] for any libgit2 failure classifying the cycle.
 pub fn detect_orphan_cycle(topic: &Topic, repo: &Repository) -> CyclesResult<Option<u32>> {
     let Some(latest_on_disk) = latest_cycle(topic)? else {
         return Ok(None);
     };
-    let tags = list_cycle_tags(repo, &topic.slug)?;
-    let tagged: std::collections::HashSet<u32> = tags.into_iter().map(|(n, _)| n).collect();
-    if tagged.contains(&latest_on_disk) {
-        Ok(None)
-    } else {
-        Ok(Some(latest_on_disk))
+    match cycle_seal(topic, repo, latest_on_disk)? {
+        CycleSeal::Open => Ok(Some(latest_on_disk)),
+        // EXHAUSTIVE: a finalized or committed-unsealed cycle is never an orphan.
+        CycleSeal::Finalized { .. } | CycleSeal::CommittedUnsealed => Ok(None),
+    }
+}
+
+/// Return `(n, close_commit)` when the latest on-disk cycle is
+/// finalized but its `cycle/<slug>/<NNN>` tag is absent.
+///
+/// The usual cause is a clone or fetch that did not carry tags. The
+/// close commit is `None` when the verdict rests on the hash ref alone.
+///
+/// # Errors
+///
+/// Same as [`detect_orphan_cycle`].
+pub fn detect_untagged_finalized_cycle(
+    topic: &Topic,
+    repo: &Repository,
+) -> CyclesResult<Option<(u32, Option<Oid>)>> {
+    let Some(latest_on_disk) = latest_cycle(topic)? else {
+        return Ok(None);
+    };
+    match cycle_seal(topic, repo, latest_on_disk)? {
+        CycleSeal::Finalized {
+            tagged: false,
+            close_commit,
+        } => Ok(Some((latest_on_disk, close_commit))),
+        // EXHAUSTIVE: tagged-finalized, open and committed-unsealed cycles
+        // are not "finalized but untagged".
+        CycleSeal::Finalized { tagged: true, .. } | CycleSeal::Open | CycleSeal::CommittedUnsealed => {
+            Ok(None)
+        }
     }
 }
 

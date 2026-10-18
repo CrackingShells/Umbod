@@ -26,8 +26,8 @@ use umbod::commands::llm::finish_cycle::{run_finish_cycle, FinishCycleArgs};
 use umbod::commands::pi::ack::run_ack;
 use umbod::commands::pi::status::run_status_to;
 use umbod::cycles::{
-    create_cycle_dir, cycle_dir_path, detect_orphan_cycle, write_cycle_files,
-    FinishCycleArgs as WriteArgs, Outcome,
+    create_cycle_dir, cycle_dir_path, cycle_seal, detect_orphan_cycle, detect_untagged_finalized_cycle,
+    write_cycle_files, CycleSeal, FinishCycleArgs as WriteArgs, Outcome,
 };
 use umbod::topics::{enumerate_topics, Topic};
 use umbod::ux::color::ColorConfig;
@@ -213,6 +213,19 @@ fn seal_tagless_clone_status_states_facts_only() {
         out.contains("cycle/alpha/000"),
         "status must name the missing tag; got: {out}"
     );
+
+    // STRENGTHENED: the classification itself, not only the rendering.
+    let repo = Repository::open(dir.path()).unwrap();
+    let topic = topic_of(dir.path());
+    assert_eq!(
+        cycle_seal(&topic, &repo, 0).unwrap(),
+        CycleSeal::Finalized { tagged: false, close_commit: Some(close) }
+    );
+    assert_eq!(detect_orphan_cycle(&topic, &repo).unwrap(), None);
+    assert_eq!(
+        detect_untagged_finalized_cycle(&topic, &repo).unwrap(),
+        Some((0, Some(close)))
+    );
 }
 
 // --- 2. begin-cycle opens the next cycle -------------------------------------
@@ -255,10 +268,11 @@ fn seal_abort_prior_leaves_finalized_untouched() {
     let before = cycle_bytes(dir.path(), 0);
 
     ack(dir.path());
-    // `--abort-prior` has no Open cycle to discard; whatever it does, the
-    // finalized cycle-000 must survive byte-identically.
-    let _ = begin(dir.path(), false, true);
+    // `--abort-prior` has no Open cycle to discard, so it behaves like a
+    // plain begin-cycle: cycle-001 opens and cycle-000 survives untouched.
+    begin(dir.path(), false, true).expect("--abort-prior must not fail when nothing is open");
 
+    assert!(cycle_dir_path(&topic_of(dir.path()), 1).is_dir(), "cycle-001 must exist");
     assert_eq!(cycle_bytes(dir.path(), 0), before, "cycle-000 must be byte-identical");
 }
 
@@ -294,6 +308,10 @@ fn seal_committed_unsealed_is_refused() {
         "fixture must not carry a cycle-hash ref"
     );
     let before = cycle_bytes(dir.path(), 0);
+    assert_eq!(
+        cycle_seal(&topic_of(dir.path()), &repo, 0).unwrap(),
+        CycleSeal::CommittedUnsealed
+    );
 
     let err = run_abort_cycle(dir.path(), SLUG).unwrap_err();
     common::expect_refused(&err);
@@ -319,6 +337,9 @@ fn seal_open_cycle_still_orphan() {
 
     let topic = topic_of(dir.path());
     assert_eq!(detect_orphan_cycle(&topic, &repo).unwrap(), Some(0));
+    // STRENGTHENED: the classification, and the sibling predicate stays silent.
+    assert_eq!(cycle_seal(&topic, &repo, 0).unwrap(), CycleSeal::Open);
+    assert_eq!(detect_untagged_finalized_cycle(&topic, &repo).unwrap(), None);
 }
 
 #[test]
@@ -357,13 +378,15 @@ fn seal_unborn_head_is_open() {
     .unwrap();
 
     assert_eq!(detect_orphan_cycle(&topic, &repo).unwrap(), Some(0));
+    // STRENGTHENED: unborn HEAD means nothing is committed, so Open (no panic).
+    assert_eq!(cycle_seal(&topic, &repo, 0).unwrap(), CycleSeal::Open);
     let out = status_text(dir.path());
     assert!(out.contains("cycle-000"), "status must report the open cycle; got: {out}");
 }
 
 #[test]
 fn seal_symlinked_project_path() {
-    let (dir, _close) = tagless_clone_project();
+    let (dir, close) = tagless_clone_project();
     let link_parent = tempdir().unwrap();
     let link: PathBuf = link_parent.path().join("via-link");
     std::os::unix::fs::symlink(dir.path(), &link).unwrap();
@@ -373,6 +396,21 @@ fn seal_symlinked_project_path() {
     let repo = Repository::open(&link).unwrap();
     let topic = topic_of(&link);
     assert_eq!(detect_orphan_cycle(&topic, &repo).unwrap(), None);
+    assert_eq!(
+        cycle_seal(&topic, &repo, 0).unwrap(),
+        CycleSeal::Finalized { tagged: false, close_commit: Some(close) },
+        "the seal must not depend on how the project path is spelled"
+    );
+}
+
+/// NEW: the abort-cycle refusal also holds when the project is reached
+/// through a symlinked path.
+#[test]
+fn seal_abort_refuses_through_symlinked_path() {
+    let (dir, _close) = tagless_clone_project();
+    let link_parent = tempdir().unwrap();
+    let link: PathBuf = link_parent.path().join("via-link");
+    std::os::unix::fs::symlink(dir.path(), &link).unwrap();
 
     let before = cycle_bytes(dir.path(), 0);
     let err = run_abort_cycle(&link, SLUG).unwrap_err();
@@ -397,4 +435,94 @@ fn seal_reclaim_never_unlinks_tracked_files() {
         assert!(cycle_dir.join(name).exists(), "{name} must still exist");
     }
     assert_eq!(cycle_bytes(dir.path(), 0), before, "cycle-000 must be byte-identical");
+}
+
+// --- classification: the remaining signals ------------------------------------
+
+/// NEW: the tag alone is enough, and the tag target is the close commit.
+#[test]
+fn seal_tagged_cycle_is_finalized() {
+    let dir = tempdir().unwrap();
+    let repo = common::init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), SLUG);
+    checkout_topic_branch(&repo, SLUG);
+    begin(dir.path(), false, false).expect("begin-cycle 0");
+    author_worklog(dir.path(), 0);
+    finish(dir.path()).expect("finish-cycle 0");
+
+    let close = find_close_commit(&repo, 0);
+    let topic = topic_of(dir.path());
+    assert_eq!(
+        cycle_seal(&topic, &repo, 0).unwrap(),
+        CycleSeal::Finalized { tagged: true, close_commit: Some(close) }
+    );
+    assert_eq!(detect_untagged_finalized_cycle(&topic, &repo).unwrap(), None);
+}
+
+/// NEW: files in HEAD plus the (local-only) hash ref and no close commit
+/// is Finalized; the hash ref supports the verdict but is not required
+/// by the other tests above.
+#[test]
+fn seal_hash_ref_alone_supports_finalized() {
+    let dir = tempdir().unwrap();
+    let repo = common::init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), SLUG);
+    checkout_topic_branch(&repo, SLUG);
+    begin(dir.path(), false, false).expect("begin-cycle 0");
+    author_worklog(dir.path(), 0);
+    let topic = topic_of(dir.path());
+    let empty: Vec<String> = Vec::new();
+    write_cycle_files(
+        &topic,
+        0,
+        WriteArgs {
+            next_decision: "decide",
+            artifacts: &empty,
+            roadmap_refs: &empty,
+            outcome: Outcome::Open,
+        },
+    )
+    .unwrap();
+    common::commit_workdir(dir.path(), "manual: commit the sealed triple by hand");
+    assert_eq!(cycle_seal(&topic, &repo, 0).unwrap(), CycleSeal::CommittedUnsealed);
+
+    let digest = umbod::cycles::compute_cycle_dir_hash(&cycle_dir_path(&topic, 0)).unwrap();
+    umbod::cycles::store_cycle_hash_compat(&repo, SLUG, 0, &digest).unwrap();
+    assert_eq!(
+        cycle_seal(&topic, &repo, 0).unwrap(),
+        CycleSeal::Finalized { tagged: false, close_commit: None }
+    );
+}
+
+/// NEW: a look-alike subject on a commit that lacks the cycle's HANDOFF.md
+/// must not vouch for the cycle.
+#[test]
+fn seal_lookalike_close_subject_without_handoff_is_ignored() {
+    let dir = tempdir().unwrap();
+    let repo = common::init_repo_with_main_commit(dir.path());
+    scaffold_topic_in_main(dir.path(), SLUG);
+    checkout_topic_branch(&repo, SLUG);
+    begin(dir.path(), false, false).expect("begin-cycle 0");
+    author_worklog(dir.path(), 0);
+    // Commit an unrelated file under the exact close subject, BEFORE the
+    // triple exists in the tree.
+    fs::write(dir.path().join("note.md"), "x\n").unwrap();
+    common::commit_workdir(dir.path(), &format!("chore({SLUG}): close cycle-000"));
+    // Now the triple lands in a commit with a different subject.
+    let topic = topic_of(dir.path());
+    let empty: Vec<String> = Vec::new();
+    write_cycle_files(
+        &topic,
+        0,
+        WriteArgs {
+            next_decision: "decide",
+            artifacts: &empty,
+            roadmap_refs: &empty,
+            outcome: Outcome::Open,
+        },
+    )
+    .unwrap();
+    common::commit_workdir(dir.path(), "manual: commit the sealed triple by hand");
+
+    assert_eq!(cycle_seal(&topic, &repo, 0).unwrap(), CycleSeal::CommittedUnsealed);
 }

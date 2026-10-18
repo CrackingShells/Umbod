@@ -76,7 +76,7 @@
 use std::fs;
 use std::path::Path;
 
-use anyhow::{anyhow, Context as _, Result};
+use anyhow::{Context as _, Result};
 use git2::Repository;
 use serde::Serialize;
 
@@ -622,7 +622,8 @@ fn reclaim_pre_tag_orphan(repo: &Repository, topic: &Topic, cycle_n: u32) -> Res
     }
 
     let status_rel = format!("__threads__/{}/STATUS.md", topic.slug);
-    let head_status_bytes = read_head_blob(repo, &status_rel)?;
+    let head_status_bytes = crate::cycles::read_head_blob(repo, Path::new(&status_rel))
+        .with_context(|| format!("failed to read `{status_rel}` at HEAD for pre-tag orphan reclaim"))?;
     let working_status_bytes = fs::read(&topic.status_path).with_context(|| {
         format!(
             "failed to read working-tree STATUS.md at `{}`",
@@ -660,32 +661,6 @@ fn relax_readonly_file(path: &Path) -> std::io::Result<()> {
     #[allow(clippy::permissions_set_readonly_false)]
     perms.set_readonly(false);
     fs::set_permissions(path, perms)
-}
-
-/// Read the bytes of `rel_path` as recorded in HEAD's committed tree,
-/// or `None` if HEAD has no such blob (e.g. the file did not exist at
-/// HEAD).
-///
-/// # Errors
-///
-/// Returns [`anyhow::Error`] for any libgit2 failure other than the
-/// blob simply not existing at `rel_path`.
-fn read_head_blob(repo: &Repository, rel_path: &str) -> Result<Option<Vec<u8>>> {
-    let head_tree = repo
-        .head()
-        .context("failed to resolve HEAD for pre-tag orphan reclaim")?
-        .peel_to_tree()
-        .context("failed to peel HEAD to a tree for pre-tag orphan reclaim")?;
-    let Ok(entry) = head_tree.get_path(Path::new(rel_path)) else {
-        return Ok(None);
-    };
-    let object = entry
-        .to_object(repo)
-        .with_context(|| format!("failed to load blob for `{rel_path}` at HEAD"))?;
-    let blob = object
-        .as_blob()
-        .ok_or_else(|| anyhow!("`{rel_path}` at HEAD is not a blob"))?;
-    Ok(Some(blob.content().to_vec()))
 }
 
 /// Re-run mode: skip L3 gate / close commit / tag and retry the
