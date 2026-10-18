@@ -92,7 +92,10 @@ use sha2::{Digest as _, Sha256};
 
 use crate::cli::OutputMode;
 use crate::commits::CommitType;
-use crate::cycles::{cycle_dir_path, latest_cycle, next_cycle_number};
+use crate::cycles::{
+    cycle_dir_path, cycle_seal, latest_cycle, next_cycle_number, short_oid, CycleSeal,
+};
+use crate::git_ops::cycle_tag_name;
 use crate::identity::AuthorOverride;
 use crate::topics::{enumerate_topics, lock_inbox, Topic};
 use crate::ux::color::ColorConfig;
@@ -166,6 +169,9 @@ pub fn run_inbox_ack(
 /// - topic enumeration fails (e.g. `__threads__/` missing or a sibling
 ///   `STATUS.md` is malformed);
 /// - `topic` does not match any enumerated slug;
+/// - the topic's latest cycle is finalized or committed-unsealed
+///   (`project_root` is a git repository): [`UmbodError::Refused`],
+///   with nothing written;
 /// - `INBOX.md` cannot be opened, locked, read, or rewritten;
 /// - any element of `items` does not match the normalized digest of a
 ///   current INBOX entry — the handler refuses with a structured
@@ -192,7 +198,7 @@ pub fn run_inbox_ack_as(
     // do not hold the lock across cycles dir creation. The cycle
     // number is monotone — once chosen, the directory is stable for
     // the duration of the ack.
-    let (cycle_n, archive_path) = resolve_archive_target(resolved)
+    let (cycle_n, archive_path) = resolve_archive_target(resolved, project_root)
         .with_context(|| format!("failed to resolve archive cycle dir for topic `{topic}`"))?;
 
     let acked = ack_under_lock(resolved, items, &archive_path)
@@ -416,13 +422,66 @@ pub fn split_entries(inbox: &str) -> Vec<String> {
 ///
 /// Mid-cycle (the natural case): use `latest_cycle(topic)` because
 /// `begin-cycle` has already created `cycles/cycle-NNN/` for the
-/// in-progress cycle.
+/// in-progress cycle. When `project_root` is a git repository that
+/// cycle must be [`CycleSeal::Open`]: `inbox-ack` is an in-cycle command
+/// and a sealed cycle directory is never written to. The check runs
+/// before anything touches the filesystem.
 ///
 /// Defensive (no cycles on disk yet): use `next_cycle_number(topic)`
 /// — the slot the upcoming `begin-cycle` will create — and create
 /// the directory now so the archive write succeeds.
-fn resolve_archive_target(topic: &Topic) -> Result<(u32, std::path::PathBuf)> {
-    let cycle_n = match latest_cycle(topic)? {
+///
+/// # Errors
+///
+/// [`UmbodError::Refused`] when the latest cycle is finalized or
+/// committed-unsealed; any [`crate::cycles::cycle_seal`] failure is
+/// propagated rather than read as `Open`.
+fn resolve_archive_target(
+    topic: &Topic,
+    project_root: &Path,
+) -> Result<(u32, std::path::PathBuf)> {
+    let latest = latest_cycle(topic)?;
+    if let (Some(n), Ok(repo)) = (latest, Repository::open(project_root)) {
+        // A bare repository has no workdir to classify against (and the
+        // audit-trail commit could not be built); refuse before any write,
+        // as the commit step itself would.
+        if repo.workdir().is_none() {
+            return Err(UmbodError::Refused(
+                "repository has no workdir; cannot commit inbox-ack".to_owned(),
+            )
+            .into());
+        }
+        let slug = &topic.slug;
+        let seal = cycle_seal(topic, &repo, n)
+            .with_context(|| format!("failed to classify cycle-{n:03} of `{slug}`"))?;
+        let tag = cycle_tag_name(slug, n);
+        // EXHAUSTIVE: only `Open` may host the archive; both sealed
+        // variants refuse before any write.
+        match seal {
+            CycleSeal::Open => {}
+            CycleSeal::Finalized { tagged, close_commit } => {
+                let close = close_commit.map_or_else(
+                    || "no close commit found".to_owned(),
+                    |oid| format!("close commit {}", short_oid(oid)),
+                );
+                let tag_state = if tagged { "exists" } else { "is absent" };
+                return Err(UmbodError::Refused(format!(
+                    "topic `{slug}` has no open cycle; cycle-{n:03} is finalized ({close}; \
+                     tag {tag} {tag_state}); INBOX.md and the cycle directory were not modified",
+                ))
+                .into());
+            }
+            CycleSeal::CommittedUnsealed => {
+                return Err(UmbodError::Refused(format!(
+                    "topic `{slug}` has no open cycle; cycle-{n:03} has HANDOFF.md and \
+                     ARTIFACTS.md committed in HEAD but no close commit (tag {tag} is absent); \
+                     INBOX.md and the cycle directory were not modified",
+                ))
+                .into());
+            }
+        }
+    }
+    let cycle_n = match latest {
         Some(n) => n,
         None => next_cycle_number(topic)?,
     };

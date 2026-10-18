@@ -494,6 +494,87 @@ fn cmd_inbox_ack_commits_inbox_clear_and_archive() {
     common::assert_repo_clean_tracked(&repo, "cmd_inbox_ack_commits_inbox_clear_and_archive");
 }
 
+/// Commit `HANDOFF.md` + `ARTIFACTS.md` for cycle-001 together with the
+/// current INBOX.md under commit subject `subject`, leaving the cycle
+/// dir sealed in HEAD (and the tree tracked-clean).
+fn commit_cycle_one_files(repo: &Repository, root: &Path, subject: &str) {
+    let cycle_rel = Path::new("__threads__").join(TOPIC).join("cycles").join("cycle-001");
+    fs::write(root.join(&cycle_rel).join("HANDOFF.md"), "---\ncycle: 1\n---\n").unwrap();
+    fs::write(root.join(&cycle_rel).join("ARTIFACTS.md"), "# Artifacts\n").unwrap();
+    let mut idx = repo.index().unwrap();
+    idx.add_path(&cycle_rel.join("HANDOFF.md")).unwrap();
+    idx.add_path(&cycle_rel.join("ARTIFACTS.md")).unwrap();
+    idx.add_path(&Path::new("__threads__").join(TOPIC).join("INBOX.md")).unwrap();
+    idx.write().unwrap();
+    let tree = repo.find_tree(idx.write_tree().unwrap()).unwrap();
+    let sig = git2::Signature::now("umbod-test", "umbod-test@invalid.local").unwrap();
+    let parent = repo.head().unwrap().peel_to_commit().unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, subject, &tree, &[&parent]).unwrap();
+}
+
+/// Assert an ack against a sealed latest cycle is refused with facts
+/// only and writes nothing: no archive, INBOX.md and cycle dir
+/// byte-identical, HEAD unmoved, tracked tree clean.
+fn assert_ack_refused_for_sealed_cycle(close_subject: &str, expect_in_message: &str) {
+    let dir = tempdir().unwrap();
+    let repo = make_topic_in_repo(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
+    let topics = enumerate_topics(dir.path()).unwrap();
+    let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
+
+    // A PI note arrives after the cycle was sealed (no open cycle).
+    append_inbox(&topic, "ts-1\nlate PI note\n\n").unwrap();
+    commit_cycle_one_files(&repo, dir.path(), close_subject);
+    let head_before = repo.head().unwrap().peel_to_commit().unwrap().id();
+    let inbox_before = read_inbox(dir.path(), TOPIC);
+    let cycle_dir = dir.path().join("__threads__").join(TOPIC).join("cycles").join("cycle-001");
+    let listing = |d: &Path| {
+        let mut names: Vec<String> = fs::read_dir(d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let dir_before = listing(&cycle_dir);
+    let h = entry_digest(&split_entries(&inbox_before)[0]);
+
+    let err = run_inbox_ack(TOPIC, &[h], dir.path(), OutputMode::Human, &ColorConfig::disabled())
+        .expect_err("ack with no open cycle must be refused");
+    let refused = common::expect_refused(&err).to_string();
+    assert!(
+        refused.contains("cycle-001") && refused.contains(expect_in_message),
+        "refusal must state the cycle facts, got: {refused}"
+    );
+
+    assert!(
+        !cycle_dir.join("INBOX-consumed.md").exists(),
+        "nothing may be archived into a sealed cycle dir"
+    );
+    assert_eq!(dir_before, listing(&cycle_dir), "cycle dir must be unchanged");
+    assert_eq!(inbox_before, read_inbox(dir.path(), TOPIC), "INBOX.md must be unchanged");
+    assert_eq!(
+        head_before,
+        repo.head().unwrap().peel_to_commit().unwrap().id(),
+        "no audit-trail commit on refusal"
+    );
+    common::assert_repo_clean_tracked(&repo, "inbox-ack refusal");
+}
+
+/// NEW: after a finished cycle (close commit present, tag absent as in a
+/// tagless clone) `inbox-ack` must not write `INBOX-consumed.md` into
+/// the finalized cycle dir or commit it.
+#[test]
+fn cmd_inbox_ack_refuses_to_archive_into_finalized_cycle() {
+    assert_ack_refused_for_sealed_cycle("chore(alpha): close cycle-001", "finalized");
+}
+
+/// NEW: files committed in HEAD but no close commit or tag is treated as
+/// sealed too (not known to be open).
+#[test]
+fn cmd_inbox_ack_refuses_to_archive_into_committed_unsealed_cycle() {
+    assert_ack_refused_for_sealed_cycle("wip: hand-committed handoff", "HANDOFF.md");
+}
+
 #[test]
 fn cmd_inbox_ack_no_commit_when_no_items() {
     let dir = tempdir().unwrap();
