@@ -60,7 +60,7 @@ use git2::{Oid, Repository};
 use serde::{Deserialize, Serialize};
 
 use crate::commits::{format_message, CommitType};
-use crate::git_ops::{cycle_tag_name, GitOpsError};
+use crate::git_ops::{cycle_tag_name, list_cycle_tags, GitOpsError};
 use crate::topics::Topic;
 
 /// Re-export of the CLI's [`crate::cli::CycleOutcome`] under the
@@ -269,7 +269,9 @@ fn enumerate_cycle_numbers(topic: &Topic) -> CyclesResult<Vec<u32>> {
 ///
 /// Numbering is monotone across the topic's lifetime — gaps from
 /// aborted cycles are *not* reused, so the cycle index is also a
-/// stable identifier in HANDOFF / tag refs / snapshot refs.
+/// stable identifier in HANDOFF / tag refs / snapshot refs. This
+/// function sees directories only; callers that hold a repository use
+/// [`allocate_cycle_number`], which also honours tags and hash refs.
 ///
 /// # Errors
 ///
@@ -277,6 +279,41 @@ fn enumerate_cycle_numbers(topic: &Topic) -> CyclesResult<Vec<u32>> {
 pub fn next_cycle_number(topic: &Topic) -> CyclesResult<u32> {
     let existing = enumerate_cycle_numbers(topic)?;
     Ok(existing.into_iter().max().map_or(0, |m| m.saturating_add(1)))
+}
+
+/// Allocate the number for a fresh cycle: one past the highest number the
+/// topic has ever used, whether it survives as a directory, a
+/// `cycle/<slug>/<NNN>` tag, or a local `refs/umbod/cycle-hashes/<slug>/<NNN>`
+/// ref.
+///
+/// [`next_cycle_number`] looks at directories only. A finished cycle whose
+/// directory was deleted (and the deletion committed) still owns its
+/// number: its tag points at the close commit, and reusing the number
+/// would create a cycle that can never be finished. `begin-cycle`
+/// allocates through this function.
+///
+/// # Errors
+///
+/// - See [`enumerate_cycle_numbers`].
+/// - [`CyclesError::GitOps`] for a libgit2 failure listing tags or refs.
+pub fn allocate_cycle_number(topic: &Topic, repo: &Repository) -> CyclesResult<u32> {
+    let mut highest: Option<u32> = enumerate_cycle_numbers(topic)?.into_iter().max();
+    for (n, _) in list_cycle_tags(repo, &topic.slug)? {
+        highest = highest.max(Some(n));
+    }
+    // Namespace of `cycle_hash_ref_name(slug, _)`: `refs/umbod/cycle-hashes/<slug>/<NNN>`.
+    let hash_glob = format!("refs/umbod/cycle-hashes/{}/*", topic.slug);
+    let refs = repo
+        .references_glob(&hash_glob)
+        .map_err(|e| CyclesError::GitOps(e.into()))?;
+    for r in refs.flatten() {
+        let n = r
+            .name()
+            .and_then(|name| name.rsplit('/').next())
+            .and_then(|tail| tail.parse::<u32>().ok());
+        highest = highest.max(n);
+    }
+    Ok(highest.map_or(0, |m| m.saturating_add(1)))
 }
 
 /// Return the highest cycle number on disk for `topic`, or `None` when
