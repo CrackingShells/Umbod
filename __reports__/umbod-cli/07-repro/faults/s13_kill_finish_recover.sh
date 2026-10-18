@@ -6,7 +6,7 @@ realistic_project tplF inprogress || exit 1; TPL="$SB"
 clone_sb "$TPL" ref; t0=$(python3 -c 'import time;print(time.time())'); u finish-cycle alpha --outcome open --next-decision continue; t1=$(python3 -c 'import time;print(time.time())')
 echo "REFERENCE clean finish: ec=$U_EC duration=$(python3 -c "print(round($t1-$t0,3))")s"; end_summary
 REF_TREE="$(git rev-parse HEAD^{tree})"; REF_LOG="$(git log --format=%s -n 4 | tr '\n' '/')"; echo "REF log: $REF_LOG"
-cd "$FAULTS_DIR"
+cd "$SBROOT"
 SEEN="$SBROOT/.seen.$$"; : > "$SEEN"
 FIN=(finish-cycle alpha --outcome open --next-decision continue)
 for d in $(for r in 1 2 3; do seq 0.014 0.0025 0.060; done); do
@@ -31,7 +31,7 @@ for d in $(for r in 1 2 3; do seq 0.014 0.0025 0.060; done); do
       echo -n "     END: "; end_summary | cut -c1-420; echo "     tree==REF? $([ "$(git rev-parse HEAD^{tree})" = "$REF_TREE" ] && echo yes || echo no) ; main log: $(git log --format=%s -n 4 main | tr '\n' '/')"
       rm -rf "$SB"
     done
-    cd "$FAULTS_DIR"
+    cd "$SBROOT"
   fi
   rm -rf "$SAVE" 2>/dev/null
 done

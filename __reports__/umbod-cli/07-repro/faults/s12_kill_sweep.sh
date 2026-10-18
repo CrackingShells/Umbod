@@ -10,7 +10,7 @@ else
   realistic_project tplF inprogress || exit 1
   # make worklog authored & committed already (done in setup); HEAD on topic/alpha
 fi
-TPL="$SB"; cd "$FAULTS_DIR"
+TPL="$SB"; cd "$SBROOT"
 for d in ${DELAYS:-0.01 0.02 0.03 0.04 0.05 0.06 0.08 0.10 0.12 0.15 0.18 0.22 0.27 0.33 0.40}; do
   clone_sb "$TPL" "k$which_cmd"
   if [ "$which_cmd" = begin ]; then args=(begin-cycle alpha); else args=(finish-cycle alpha --outcome open --next-decision continue); fi

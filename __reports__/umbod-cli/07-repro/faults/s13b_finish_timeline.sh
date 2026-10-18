@@ -2,7 +2,7 @@
 # 1e': timeline of finish-cycle kill points (which intermediate states exist at all?)
 source "$(dirname "$0")/lib.sh"
 hdr "S1.3b finish-cycle kill timeline"
-realistic_project tplF inprogress || exit 1; TPL="$SB"; cd "$FAULTS_DIR"
+realistic_project tplF inprogress || exit 1; TPL="$SB"; cd "$SBROOT"
 for d in $(seq 0.020 0.004 0.140); do
   clone_sb "$TPL" tl
   "$UMBOD_BIN" --no-color finish-cycle alpha --outcome open --next-decision continue >/dev/null 2>&1 & pid=$!; sleep "$d"; kill -9 $pid 2>/dev/null; wait $pid 2>/dev/null; rc=$?

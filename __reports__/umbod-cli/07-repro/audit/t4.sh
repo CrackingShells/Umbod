@@ -1,4 +1,4 @@
-. ./lib.sh
+. "$(cd "$(dirname "$0")" && pwd)/lib.sh" || exit 1
 rm -rf ng; mkdir -p ng/__threads__/alpha; cd ng; cp ../a/__threads__/alpha/* __threads__/alpha/ 2>/dev/null
 $U repair alpha 2>&1 | sed -e 's#/private[^ ]*/ng#.#g'| head -3; echo "repair nogit rc=${PIPESTATUS[0]}"
 $U validate 2>&1 | sed -e 's#/private[^ ]*/ng#.#g'| head -3; echo "validate nogit rc=${PIPESTATUS[0]}"

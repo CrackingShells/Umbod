@@ -1,4 +1,4 @@
-. ./lib.sh
+. "$(cd "$(dirname "$0")" && pwd)/lib.sh" || exit 1
 mk q; cd $A/q; printf '# Questions\n\n## Q-001 what?\n' > __threads__/alpha/QUESTIONS.md; git commit -qam q
 $U answer -t alpha -i Q-001 "x" 2>&1 | head -3; echo "answer rc=${PIPESTATUS[0]}"
 $U validate alpha 2>&1 | head -3; echo "validate alpha rc=${PIPESTATUS[0]}"

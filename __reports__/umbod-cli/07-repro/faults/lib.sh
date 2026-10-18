@@ -142,14 +142,14 @@ one() {
   if [ -n "$codes" ]; then msg="VIOLATIONS: $codes"; else msg="$(echo "$clean" | head -${ONE_LINES:-2} | tr '\n' '~')"; fi
   printf '  %-20s exit=%-2s %s git=[%s]\n      | %s\n' "$label" "$U_EC" "$([ "$b" = "$a" ] && echo "(ro)" || echo "(MUTATED)")" "$(gstat | cut -c1-110)" "$(echo "$msg" | cut -c1-${ONE_W:-300})"
 }
-tmpl_idle() { [ -n "${T_IDLE:-}" ] && return; realistic_project tplIdle || exit 1; T_IDLE="$SB"; cd "$FAULTS_DIR"; }
+tmpl_idle() { [ -n "${T_IDLE:-}" ] && return; realistic_project tplIdle || exit 1; T_IDLE="$SB"; cd "$SBROOT"; }
 tmpl_q() { [ -n "${T_Q:-}" ] && return; realistic_project tplQ || exit 1
   git checkout -q topic/alpha; u begin-cycle alpha; u ask -t alpha --hard "Should we use method A or B?"; u ask -t alpha "Soft question?"
   worklog_write alpha "asked two questions"; git add -A; git commit --no-gpg-sign --no-verify -q -m "wip: questions"
   u finish-cycle alpha --outcome blocked-on-questions --next-decision "await PI"; [ $U_EC -eq 0 ] || { echo "SETUP FAIL finish q: $U_OUT"; exit 1; }
-  T_Q="$SB"; cd "$FAULTS_DIR"; }
+  T_Q="$SB"; cd "$SBROOT"; }
 tpl_dir() { if [ "$1" = idle ]; then echo "${T_IDLE:-}"; elif [ "$1" = q ]; then echo "${T_Q:-}"; else echo "${T_MID:-}"; fi; }
-tmpl_mid()  { [ -n "${T_MID:-}" ] && return; realistic_project tplMid inprogress || exit 1; T_MID="$SB"; cd "$FAULTS_DIR"; }
+tmpl_mid()  { [ -n "${T_MID:-}" ] && return; realistic_project tplMid inprogress || exit 1; T_MID="$SB"; cd "$SBROOT"; }
 
 # commit_fault: attempt `git commit -am` WITH the umbod hook active; report; fall back to --no-verify
 commit_fault() {
@@ -201,5 +201,5 @@ std_report() {
     $recover; echo "  after recovery: validate=$( u validate; echo $U_EC) git=[$(gstat | cut -c1-100)]"; SKIP_PRINT=1
     ONE_LINES=1 worker_flow; echo "  END(recovered): validate_exit=$( u validate; echo $U_EC) git=[$(gstat | cut -c1-100)]"
   fi
-  cd "$FAULTS_DIR"
+  cd "$SBROOT"
 }

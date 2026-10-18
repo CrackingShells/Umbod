@@ -6,7 +6,7 @@ hdr "S1.2b begin-cycle SIGKILL fine sweep + recovery + continue"
 realistic_project tplB || exit 1; git checkout -q topic/alpha; TPL="$SB"
 # reference: clean begin + finish
 clone_sb "$TPL" ref; u begin-cycle alpha; echo "REFERENCE clean begin: ec=$U_EC"; end_summary; echo -n "REFERENCE finish: "; finish_flow; end_summary
-cd "$FAULTS_DIR"
+cd "$SBROOT"
 SEEN="$SBROOT/.seen.$$"; : > "$SEEN"
 for d in $(seq 0.012 0.002 0.045); do
   clone_sb "$TPL" kb
@@ -27,7 +27,7 @@ for d in $(seq 0.012 0.002 0.045); do
       echo "     after-recovery: $(gstat)"; echo -n "     "; finish_flow; echo -n "     "; end_summary
       rm -rf "$SB"
     done
-    cd "$FAULTS_DIR"
+    cd "$SBROOT"
   fi
   rm -rf "$SAVE" 2>/dev/null
 done

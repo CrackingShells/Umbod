@@ -9,7 +9,7 @@ try() { local name="$1"; shift
   u repair alpha --confirm; local rc=$U_EC; local first; first="$(echo "$U_OUT" | sed -n 2p | cut -c1-80)"
   u validate; local v1=$U_EC
   printf '%-38s validate=%s [%s] | repair exit=%s "%s" | validate after=%s | STATUS now: %s\n' "$name" $v0 "$codes" $rc "$first" $v1 "$(head -8 $T/STATUS.md | tr '\n' '|' | cut -c1-110)"
-  cd "$FAULTS_DIR"; }
+  cd "$SBROOT"; }
 try "stall_threshold: 0"            sed -i '' 's/^stall_threshold: .*/stall_threshold: 0/' $T/STATUS.md
 try "priority: bogus"               sed -i '' 's/^priority: .*/priority: bogus/' $T/STATUS.md
 try "review_cadence: bogus"         sed -i '' 's/^review_cadence: .*/review_cadence: whenever/' $T/STATUS.md

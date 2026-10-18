@@ -7,7 +7,7 @@ echo "state: $(grep ^state: $T/STATUS.md) ; open Qs: $(grep -c '^\*answer:\*$' $
 one begin-cycle-from-needs-pi-review begin-cycle alpha
 echo "  state now: $(grep ^state: $T/STATUS.md) $(headinfo | cut -c1-40)"; worklog_write alpha w; git add -A; git commit --no-verify -q -m w; one finish-cycle finish-cycle alpha --outcome open --next-decision go
 echo "  -- recovery from dead-end: abort-cycle"; one abort-cycle abort-cycle alpha; git status --short | head -3
-cd "$FAULTS_DIR"; clone_sb "$T_Q" g
+cd "$SBROOT"; clone_sb "$T_Q" g
 echo "=== after PI ack WITHOUT answering the hard question"
 one ack ack alpha; echo "  state: $(grep ^state: $T/STATUS.md)"
 one next next; one next-explain next --explain

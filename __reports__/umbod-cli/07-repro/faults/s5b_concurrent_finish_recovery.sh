@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/lib.sh"
 T=__threads__/alpha; OD="$(mktemp -d "$SBROOT/.od.XXXX")"
-realistic_project tplC4 inprogress || exit 1; TPL="$SB"; cd "$FAULTS_DIR"
+realistic_project tplC4 inprogress || exit 1; TPL="$SB"; cd "$SBROOT"
 found=0
 for i in $(seq 1 40); do
   clone_sb "$TPL" c
@@ -16,7 +16,7 @@ for i in $(seq 1 40); do
     echo "  END: $(headinfo | cut -c1-100) validate=$( u validate; echo $U_EC) git=[$(gstat)] ctr=$(cat $T/.umbod/counter) stall=$(u status; echo "$U_OUT" | tail -1 | awk '{print $NF}')"
     break
   fi
-  rm -rf "$SB"; cd "$FAULTS_DIR"
+  rm -rf "$SB"; cd "$SBROOT"
 done
 [ $found = 0 ] && echo "no both-failed state in 40 trials"
 rm -rf "$OD"
