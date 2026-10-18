@@ -464,6 +464,26 @@ fn isolation_next_excludes_broken_topic() {
         v.as_object().unwrap().keys().cloned().collect()
     };
     assert_eq!(keys(beta), keys(alpha), "row shape must be unchanged");
+
+    // Without --explain the payload is still just the winner pair.
+    let mut plain: Vec<u8> = Vec::new();
+    run_next_to(dir.path(), false, OutputMode::Json, &color(), &mut plain).expect("next");
+    let plain: Value = serde_json::from_slice(&plain).unwrap();
+    assert_eq!(plain["winner"], HEALTHY);
+    assert!(plain.get("trace").is_none(), "no trace without --explain; got: {plain}");
+
+    // The human trace carries the same fact on beta's line.
+    let mut human: Vec<u8> = Vec::new();
+    run_next_to(dir.path(), true, OutputMode::Human, &color(), &mut human).expect("next");
+    let human = String::from_utf8(human).unwrap();
+    let line = human
+        .lines()
+        .find(|l| l.contains(BROKEN))
+        .unwrap_or_else(|| panic!("beta must have a trace line; got:\n{human}"));
+    assert!(
+        line.contains("excluded: STATUS.md unreadable"),
+        "beta's line must say why it is excluded; got: {line}"
+    );
 }
 
 #[test]

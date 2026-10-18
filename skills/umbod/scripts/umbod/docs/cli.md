@@ -671,6 +671,14 @@ carries a fixed, PI-facing reason:
   exclude a topic.
 - `paused` / `stalled` / `closed` → excluded with their own PI-facing
   reasons (`` state paused (run `umbod resume`) ``, etc.).
+- a topic whose `STATUS.md` cannot be read (missing, no frontmatter,
+  invalid YAML or schema) → excluded, never the winner, reason
+  `STATUS.md unreadable (<path>): <parser diagnostic>`. It does not stop
+  `next` from choosing among the healthy topics, and `next` still exits 0.
+  The topic shows in the `--explain` trace with state `invalid` and
+  priority `unknown`; the `--json --explain` row keeps the same keys as
+  any other candidate (`excluded_reason` carries the text above). Without
+  `--explain` the broken topic is not mentioned.
 
 With `--explain`, prints the full ranking trace: every candidate's
 state and priority, plus either its selection rationale or its
@@ -683,7 +691,9 @@ coming up" and for the LLM double-checking a `no_eligible_topic` result.
 **Exit codes**:
 - 0: a topic was chosen, or no topic was eligible (`no_eligible_topic`
   payload). Both are legal terminal states — the LLM exits cleanly on
-  the latter rather than treating it as a failure.
+  the latter rather than treating it as a failure. A topic with an
+  unreadable `STATUS.md` does not change this.
+- 4: `__threads__/` is absent.
 
 **Examples**:
 
