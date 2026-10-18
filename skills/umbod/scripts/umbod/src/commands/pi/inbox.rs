@@ -1,5 +1,5 @@
 //! `umbod inbox <topic> --append <text> [--re-cycle N]` —
-//! `flock`-protected append to `INBOX.md`.
+//! append to `INBOX.md` under the shared per-topic INBOX lock.
 //!
 //! ## Entry shape
 //!
@@ -33,10 +33,14 @@
 //! ## Concurrency
 //!
 //! The actual write goes through [`crate::topics::append_inbox`], which
-//! holds an exclusive `flock` on the file for the duration of the
-//! append. Two concurrent invocations therefore serialise: each one
-//! sees a complete prior file, appends its block in full, and releases
-//! the lock — so neither can interleave bytes with the other.
+//! holds the exclusive sidecar lock `<topic_root>/.umbod/inbox.lock`
+//! for the duration of the append. `inbox-ack` and every other INBOX.md
+//! writer take the same lock, and it sits on a sidecar rather than on
+//! INBOX.md because `inbox-ack` replaces INBOX.md by rename. Two
+//! concurrent invocations therefore serialise: each one sees a complete
+//! prior file, appends its block in full, and releases the lock — so
+//! neither can interleave bytes with the other, and an append racing an
+//! ack lands in the replacement file.
 
 use std::path::Path;
 
