@@ -52,11 +52,10 @@ use crate::cli::OutputMode;
 use crate::commands::shared::{map_questions_error, mutation_summary_parts};
 use crate::cycles::latest_cycle;
 use crate::git_ops::open_repo_on_working_branch;
-use crate::matcher::{canonicalize_q_id, resolve_topic_pattern};
+use crate::matcher::{canonicalize_q_id, resolve_topic_pattern_in_project};
 use crate::questions::{
     apply_mutation, AnswerMode, DismissActor, Mutation, MutationContext, MutationOutcome,
 };
-use crate::topics::enumerate_topics;
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
@@ -108,8 +107,10 @@ pub fn run_answer(
 /// - `TEXT` is missing (unless `--dismiss`/`--clear`) or supplied
 ///   alongside `--clear` (arg-shape refusals, checked before any I/O);
 /// - `HEAD` is not on the configured working branch;
-/// - topic enumeration fails, or `topic_pattern` does not resolve to
-///   exactly one topic (see [`resolve_topic_pattern`]);
+/// - `__threads__/` is missing, `topic_pattern` does not resolve to
+///   exactly one topic, or that topic's own `STATUS.md` is malformed
+///   (see [`resolve_topic_pattern_in_project`]; a non-matching sibling's
+///   `STATUS.md` is never read);
 /// - `QUESTIONS.md` fails strict parsing;
 /// - [`apply_mutation`] refuses the mutation (already-dismissed,
 ///   not-open for revise, nothing-to-clear, already-answered,
@@ -147,8 +148,8 @@ pub fn run_answer_to<W: std::io::Write>(
     // same precondition as `umbod inbox`/`umbod priority`.
     open_repo_on_working_branch(project_root)?;
 
-    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
-    let resolved = resolve_topic_pattern(&topics, topic_pattern).map_err(UmbodError::from)?;
+    let loaded = resolve_topic_pattern_in_project(project_root, topic_pattern)?;
+    let resolved = &loaded;
 
     let canonical = canonicalize_q_id(id);
 

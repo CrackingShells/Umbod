@@ -34,7 +34,7 @@ use crate::cycles::{
 };
 use crate::topics::Topic;
 use crate::git_ops::cycle_tag_name;
-use crate::topics::enumerate_topics;
+use crate::topics::load_topic;
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
@@ -67,8 +67,8 @@ pub struct AbortCycleOutput {
 ///   invariant);
 /// - `fs::remove_dir_all` fails for any non-permission reason.
 pub fn run_abort_cycle(project_root: &Path, topic_slug: &str) -> Result<AbortCycleOutput> {
-    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
-    let topic = crate::commands::shared::find_topic(&topics, topic_slug)?;
+    let loaded = load_topic(project_root, topic_slug).map_err(UmbodError::from)?;
+    let topic = &loaded;
 
     let repo = Repository::open(project_root).with_context(|| {
         format!(

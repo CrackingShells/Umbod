@@ -49,7 +49,7 @@ use crate::cycles::{
 use crate::git_ops::{checkout_topic_branch, merge_no_ff, write_pi_snapshot, MergeOptions, MergeOutcome};
 use crate::identity::{agent_signature, AuthorOverride};
 use crate::state::{can_transition, parse_status, write_status, TopicState, Trigger, PI_FILES};
-use crate::topics::{enumerate_topics, Topic};
+use crate::topics::{load_topic, Topic};
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
@@ -104,7 +104,7 @@ pub fn run_begin_cycle(
 /// override.
 ///
 /// `project_root` is the project's git root; `topic` is the slug. The
-/// handler enumerates topics, picks the matching one, checks out
+/// handler loads the named topic (siblings are never parsed), checks out
 /// `topic/<slug>` (or refuses if the tracked tree is dirty), runs the
 /// orphan check, and dispatches to the resume / fresh path. The PI
 /// snapshot ref is written before the function returns so a finish-cycle
@@ -146,8 +146,8 @@ pub fn run_begin_cycle_as(
         .into());
     }
 
-    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
-    let resolved = crate::commands::shared::find_topic(&topics, topic)?;
+    let loaded = load_topic(project_root, topic).map_err(UmbodError::from)?;
+    let resolved = &loaded;
 
     let repo = Repository::open(project_root).with_context(|| {
         format!(
@@ -713,7 +713,7 @@ mod tests {
         repo.commit(Some("HEAD"), &sig, &sig, "manual: commit cycle-000", &tree, &[])
             .unwrap();
         drop(tree);
-        let topic = enumerate_topics(dir.path())
+        let topic = crate::topics::enumerate_topics(dir.path())
             .unwrap()
             .into_iter()
             .next()

@@ -96,7 +96,7 @@ use crate::state::{
     can_transition, classify_signal, increment_stall_counter, parse_status, reset_stall_counter,
     write_status, ReviewCadence, SignalClass, TopicState, Trigger,
 };
-use crate::topics::{enumerate_topics, Topic};
+use crate::topics::{load_topic, Topic};
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
@@ -203,8 +203,8 @@ pub fn run_finish_cycle_as(
         .into());
     }
 
-    let topics = enumerate_topics(project_root).map_err(UmbodError::from)?;
-    let topic = crate::commands::shared::find_topic(&topics, &args.topic)?;
+    let loaded = load_topic(project_root, &args.topic).map_err(UmbodError::from)?;
+    let topic = &loaded;
 
     let repo = Repository::open(project_root).with_context(|| {
         format!(
