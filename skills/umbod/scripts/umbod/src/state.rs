@@ -713,6 +713,15 @@ pub fn read_stall_counter(topic_root: &Path) -> std::io::Result<u32> {
     })
 }
 
+/// Write `bytes` to `path` atomically, creating the parent directory if
+/// missing.
+fn write_sidecar_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    crate::fs_util::write_atomic(path, bytes)
+}
+
 /// Write the stall counter atomically (temp-file + rename).
 ///
 /// Creates the `.umbod/` parent directory if missing.
@@ -722,20 +731,79 @@ pub fn read_stall_counter(topic_root: &Path) -> std::io::Result<u32> {
 /// Returns [`std::io::Error`] for any I/O failure during directory
 /// create, write, or rename.
 pub fn write_stall_counter(topic_root: &Path, value: u32) -> std::io::Result<()> {
-    let path = counter_path(topic_root);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+    write_sidecar_atomic(&counter_path(topic_root), value.to_string().as_bytes())
+}
+
+/// Staged-counter file location: `<topic_root>/.umbod/counter.pending`.
+fn pending_counter_path(topic_root: &Path) -> std::path::PathBuf {
+    topic_root.join(".umbod").join("counter.pending")
+}
+
+/// Record, without applying it, the stall-counter value that closing
+/// `cycle` implies.
+///
+/// `finish-cycle` computes the new counter before it knows the cycle will
+/// close, so it must not write the counter file then: a close commit that
+/// fails and is retried would count the same cycle twice. It stages the
+/// value here instead, and [`apply_staged_stall_counter`] writes it once
+/// the cycle is sealed. The staged value survives a crash between the
+/// close commit and that step, which is what lets a later run persist it.
+///
+/// A later call overwrites an earlier one, so each retry of an unclosed
+/// cycle stages the value computed from the (unchanged) counter file.
+///
+/// # Errors
+///
+/// Returns [`std::io::Error`] for any I/O failure writing the file.
+pub fn stage_stall_counter(topic_root: &Path, cycle: u32, value: u32) -> std::io::Result<()> {
+    write_sidecar_atomic(
+        &pending_counter_path(topic_root),
+        format!("{cycle} {value}\n").as_bytes(),
+    )
+}
+
+/// Persist the value staged for `cycle` by [`stage_stall_counter`], if
+/// any, and clear the staging file. Returns the persisted value, or
+/// `None` when nothing was staged for that cycle (the counter was
+/// already persisted, or the cycle was closed by a version that did not
+/// stage). A value staged for a different cycle is left alone.
+///
+/// Idempotent: the counter file is overwritten with the staged value, not
+/// incremented, so a run that dies between the write and the cleanup and
+/// is repeated lands on the same counter.
+///
+/// # Errors
+///
+/// Returns [`std::io::Error`] for a non-`NotFound` I/O failure, or an
+/// `InvalidData` error when the staging file is not `<cycle> <value>`.
+pub fn apply_staged_stall_counter(topic_root: &Path, cycle: u32) -> std::io::Result<Option<u32>> {
+    let path = pending_counter_path(topic_root);
+    let raw = match fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let invalid = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("invalid staged stall counter at {}", path.display()),
+        )
+    };
+    let mut fields = raw.split_whitespace();
+    let staged_cycle: u32 = fields
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(invalid)?;
+    let value: u32 = fields
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(invalid)?;
+    if staged_cycle != cycle {
+        return Ok(None);
     }
-    let mut tmp_name = std::ffi::OsString::from(".counter.tmp");
-    if let Some(file_name) = path.file_name() {
-        tmp_name = std::ffi::OsString::from(".");
-        tmp_name.push(file_name);
-        tmp_name.push(".tmp");
-    }
-    let tmp_path = path.parent().unwrap_or(topic_root).join(tmp_name);
-    fs::write(&tmp_path, value.to_string().as_bytes())?;
-    fs::rename(&tmp_path, &path)?;
-    Ok(())
+    write_stall_counter(topic_root, value)?;
+    fs::remove_file(&path)?;
+    Ok(Some(value))
 }
 
 /// Increment the persisted stall counter by one and return the new value.

@@ -211,9 +211,8 @@ incantation per outcome (`open` / `proposed-resolution` /
 `cycles/cycle-NNN/WORKLOG.md` was never authored — an untouched template
 does not count as a worklog.
 
-The CLI then handles, in one atomic step: drift check (PI files
-content-hash vs. snapshot), sealing the authored `WORKLOG.md` read-only
-and content-hashing it, immutable cycle file writes for the rest of
+The CLI then handles, in one atomic step: sealing the authored
+`WORKLOG.md` read-only and content-hashing it, immutable cycle file writes for the rest of
 `cycles/cycle-NNN/`, STATUS update per cadence policy, optional roadmap
 update via `dirtree-rdm`, final commit, `cycle/<topic>/NNN` tag, and the
 `--no-ff` merge-back of `topic/<slug>` into the PI working branch (see
@@ -226,7 +225,10 @@ naming the branch HEAD was left on, and the command still exits 0, since
 the cycle is already complete on the PI working branch by that point. On
 the merge-conflict path nothing is realigned: HEAD stays on
 `topic/<slug>` exactly where `begin-cycle` left it, until the PI resolves
-the conflict on the PI working branch and re-runs `umbod finish-cycle`.
+the conflict on the PI working branch. A later `umbod finish-cycle` on
+that cycle finds it already finalized and only completes the missing tag
+and the merge-back; it rewrites no cycle file and reports the outcome
+recorded in `HANDOFF.md`.
 End-of-topic close (`umbod close`) performs no merge and deletes no
 branch. Every closed cycle has already propagated to the PI working
 branch (default `main`; configurable via `umbod.pi.branch`) through this
