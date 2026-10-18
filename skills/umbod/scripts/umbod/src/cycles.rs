@@ -368,6 +368,14 @@ pub enum CycleSeal {
     CommittedUnsealed,
 }
 
+/// First seven hex digits of `oid`, the form advisories and refusals use
+/// to name a commit.
+#[must_use]
+pub fn short_oid(oid: Oid) -> String {
+    let full = oid.to_string();
+    full.chars().take(7).collect()
+}
+
 /// Repo-relative path of `<topic>/cycles/cycle-NNN/<file>`, derived from
 /// the canonicalized topic root and the canonicalized repository workdir.
 ///

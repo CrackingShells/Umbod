@@ -76,7 +76,7 @@
 use std::fs;
 use std::path::Path;
 
-use anyhow::{Context as _, Result};
+use anyhow::{anyhow, Context as _, Result};
 use git2::Repository;
 use serde::Serialize;
 
@@ -553,11 +553,13 @@ fn pre_tag_orphan_engaged(repo: &Repository, topic: &Topic, cycle_n: u32) -> Res
 /// 1. **Untracked `HANDOFF.md` / `ARTIFACTS.md`.**
 ///    [`crate::cycles::FINISH_SYNTHESIZED_FILES`] are only ever written
 ///    by `write_cycle_files` and only ever committed by the
-///    close-commit that stamps the cycle tag — by construction a
-///    pre-tag orphan means that commit never happened, so any copy on
-///    disk is an untracked crash artifact. For each present: relax its
-///    read-only bit, unlink it, and log the removal (no silent
-///    deletion — the agent should know a stale artifact was cleared).
+///    close-commit that stamps the cycle tag — so a copy on disk that
+///    HEAD's tree does not contain is an untracked crash artifact. For
+///    each such file: relax its read-only bit, unlink it, and log the
+///    removal (no silent deletion — the agent should know a stale
+///    artifact was cleared). A file whose blob IS in HEAD's tree is
+///    committed history (e.g. a finalized cycle whose tag is absent in
+///    this clone) and is never unlinked; it is left in place and logged.
 ///    The cycle directory itself is kept (mirrors
 ///    [`create_cycle_dir`][cd]'s contract that the dir pre-exists for
 ///    [`write_cycle_files`]).
@@ -598,6 +600,27 @@ fn reclaim_pre_tag_orphan(repo: &Repository, topic: &Topic, cycle_n: u32) -> Res
     for name in crate::cycles::FINISH_SYNTHESIZED_FILES {
         let path = cycle_dir.join(name);
         if !path.exists() {
+            continue;
+        }
+        // A file whose blob is in HEAD's tree is committed history, not a
+        // crash artifact: leave it alone. Unlinking it would delete a
+        // finalized cycle's record from the working tree (a clone made
+        // without tags reaches this point for a finished cycle).
+        let rel = crate::cycles::cycle_rel_path(topic, repo, cycle_n, name).ok_or_else(|| {
+            anyhow!(
+                "cannot place `{}` under the repository workdir; \
+                 not unlinking it without knowing whether HEAD tracks it",
+                path.display()
+            )
+        })?;
+        let tracked = crate::cycles::read_head_blob(repo, &rel)
+            .with_context(|| format!("failed to look up `{}` in HEAD's tree", rel.display()))?
+            .is_some();
+        if tracked {
+            eprintln!(
+                "umbod: finish-cycle: `{}` is committed in HEAD; left in place",
+                path.display()
+            );
             continue;
         }
         relax_readonly_file(&path)

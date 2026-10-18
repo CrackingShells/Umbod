@@ -192,6 +192,7 @@ fn assert_fact_only(msg: &str) {
     ] {
         assert!(!msg.contains(banned), "message must not contain `{banned}`; got: {msg}");
     }
+    assert!(!msg.contains("  "), "message must not carry stray runs of spaces; got: {msg}");
 }
 
 // --- 1. status states facts only ---------------------------------------------
@@ -213,6 +214,12 @@ fn seal_tagless_clone_status_states_facts_only() {
         out.contains("cycle/alpha/000"),
         "status must name the missing tag; got: {out}"
     );
+    let want = format!(
+        "alpha cycle-000 is finalized at {} but tag cycle/alpha/000 is absent; \
+         tags are not pushed by default",
+        short(close)
+    );
+    assert!(out.contains(&want), "expected `{want}`; got: {out}");
 
     // STRENGTHENED: the classification itself, not only the rendering.
     let repo = Repository::open(dir.path()).unwrap();
@@ -321,6 +328,14 @@ fn seal_committed_unsealed_is_refused() {
     assert!(msg.contains("cycle/alpha/000"), "refusal must name the tag; got: {msg}");
     assert_fact_only(&msg);
     assert_eq!(cycle_bytes(dir.path(), 0), before, "cycle-000 must be byte-identical");
+
+    // The status advisory for this shape is a fact too, with no remedy.
+    let out = status_text(dir.path());
+    assert!(
+        out.contains("alpha cycle-000 has HANDOFF.md and ARTIFACTS.md committed but no close commit"),
+        "status must state the committed-unsealed fact; got: {out}"
+    );
+    assert!(!out.contains("--resume") && !out.contains("--abort-prior"), "got: {out}");
 }
 
 // --- 5-7. classification edge cases ------------------------------------------
