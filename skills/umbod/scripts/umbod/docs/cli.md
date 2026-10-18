@@ -277,7 +277,7 @@ directly and use whatever Conventional Commits type fits the change
 > consolidated those into the categorical taxonomy above:
 > `umbod next` returning no eligible topic exits 0 with an explicit
 > `no_eligible_topic` payload (it is not a failure); `begin-cycle`
-> orphan-without-resume fires `E_REFUSED` (7). Branch on the stable code, not the exact
+> open-cycle-without-flag fires `E_REFUSED` (7). Branch on the stable code, not the exact
 > integer, to insulate against future re-numbering inside the reserved
 > band.
 
@@ -518,12 +518,14 @@ number, mtime of last PI signal, and the stall counter. The
 "morning-coffee command" — the one a PI runs to plan the day. Computed
 live from filesystem ground truth; no caches.
 
-Also prints one **orphan-cycle advisory** line per topic whose latest
-on-disk `cycle-NNN/` has no matching `cycle/<slug>/<NNN>` tag (an
-interrupted `finish-cycle`); recover with `umbod begin-cycle --resume`
-or `umbod abort-cycle`. This advisory used to be printed by the now-removed
-`wake` command; it is now surfaced here since `status` is the dashboard
-a PI actually runs to see what needs attention.
+Also prints one **cycle advisory** line per topic whose latest on-disk
+`cycle-NNN/` is open (no close commit, no `cycle/<slug>/<NNN>` tag) or is
+finalized but lacks its tag. The line states git facts only: the cycle,
+the close commit's short OID, the tag name, and that tags are not pushed
+by default (a clone made without tags has none). A finalized cycle is
+never reported as open. This advisory used to be printed by the
+now-removed `wake` command; it is now surfaced here since `status` is
+the dashboard a PI actually runs to see what needs attention.
 
 **Flags**:
 - `--detailed`: include the full STATUS frontmatter for each topic.
@@ -1299,7 +1301,7 @@ useful to both sides. This section covers the remaining steps the LLM
 drives after `next` has named a topic: `diff` (inspect PI edits since
 the last cycle), `begin-cycle` (open the cycle and check out
 `topic/<slug>`), `finish-cycle` (atomic close), and `abort-cycle`
-(crash recovery). There is no longer a dedicated command that combines
+(discard an open cycle). There is no longer a dedicated command that combines
 selection with a manifest print — `umbod next` selects (read-only) and
 `umbod begin-cycle` prints the manifest paths once the cycle actually
 opens (see below).
@@ -1415,8 +1417,13 @@ records the cycle's start. If the topic was `pi-reviewed` (the PI ran
 `active` — the snapshot baseline records the `pi-reviewed` STATUS, and the
 flip to `active` is committed immediately (`chore(<slug>): consume pi-reviewed`)
 so it survives a `git checkout -- STATUS.md`. If a prior cycle dir exists without a tag
-(orphan from a crash), refuses unless `--resume` (continue writing
-into it) or `--abort-prior` (delete and start fresh) is passed.
+(open: no close commit and no tag), refuses unless `--resume` (continue
+writing into it) or `--abort-prior` (delete it and start fresh) is
+passed. A finalized cycle is never open: a cycle with a tag, or with
+HANDOFF.md and ARTIFACTS.md committed alongside a `close cycle-NNN`
+commit, is left untouched even when its tag is absent (tags are not
+pushed by default). With no open cycle, `--resume` and `--abort-prior`
+are no-ops and a fresh cycle opens.
 
 Finally, prints the cycle number, the `topic/<slug>` branch, the cycle
 dir, and the **manifest paths** — the four PI files, in read order —
@@ -1425,8 +1432,8 @@ the now-removed `wake` command used to emit at selection time; it now
 happens here, at cycle-open time, once a topic is actually committed to.
 
 **Flags**:
-- `--resume`: resume a partially-written prior cycle instead of starting fresh.
-- `--abort-prior`: discard the prior cycle dir before starting (crash recovery).
+- `--resume`: continue writing into the open cycle directory instead of starting fresh.
+- `--abort-prior`: delete the open cycle directory before starting; refused for finalized cycles.
 
 **Exit codes**:
 - 0: cycle opened.
@@ -1439,7 +1446,7 @@ happens here, at cycle-open time, once a topic is actually committed to.
   PI-branch sync would rewrite tracked files (the diagnostic lists the dirty
   paths; nothing is moved or overwritten); `topic/<slug>` does not exist;
   `topic/<slug>` is checked out in another worktree (the diagnostic names
-  that worktree's path); or an orphan cycle was detected without
+  that worktree's path); or an open cycle was detected without
   `--resume`/`--abort-prior`.
 
 **Examples**:
@@ -1527,7 +1534,7 @@ retry. The cycle tag pointer is never re-stamped.
   ref's directory up to `__roadmap__/<topic>/`. Refs outside
   `__roadmap__/<slug>/` are recorded but not staged (stderr warning).
 - `--escalation-reason <text>`: required when `--outcome escalated`; rejected otherwise.
-- `--no-tag`: skip the `cycle/<topic>/NNN` tag (rare; for crash recovery only).
+- `--no-tag`: skip stamping the `cycle/<topic>/NNN` tag (rare).
 
 **Exit codes**:
 - 0: cycle finalized; tag pushed (unless `--no-tag`); merge-back to
@@ -1580,20 +1587,24 @@ retry. The cycle tag pointer is never re-stamped.
 
 **Synopsis**: `umbod abort-cycle <topic>`
 
-**Behavior**: Crash-recovery escape hatch. Removes
-`cycles/cycle-NNN/` and the snapshot ref
-`refs/umbod/snapshots/<topic>/<NNN>` for the most recent unsealed cycle.
-Refuses if the cycle is already tagged (immutability is preserved). The
-next `begin-cycle` will reuse the same NNN.
+**Behavior**: Removes `cycles/cycle-NNN/` for the most recent cycle when
+it is open (no close commit, no tag). Only the directory is removed; the
+snapshot ref `refs/umbod/snapshots/<topic>/<NNN>` is not touched.
+Refuses when the cycle is finalized or committed-unsealed — judged from
+git facts, not from the tag alone, so a finished cycle in a clone made
+without tags is refused too. The refusal names the cycle, the close
+commit and the tag. The next `begin-cycle` reuses the same NNN.
 
 **Flags**: none.
 
 **Exit codes**:
 - 0: aborted.
 - 4 (`E_NOTFOUND`): topic not found.
-  (No unsealed cycle is not an error: `abort-cycle` reports it and exits 0.)
-- 7 (`E_REFUSED`): the cycle is already tagged
-  (`cycle/<topic>/NNN` exists) — refuse rather than violate immutability.
+  (No cycle directory is not an error: `abort-cycle` reports it and exits 0.)
+- 7 (`E_REFUSED`): the cycle is finalized (its tag exists, or its
+  HANDOFF.md and ARTIFACTS.md are committed with a close commit) or
+  committed-unsealed (committed with no close commit) — refuse rather
+  than violate immutability.
 
 **Examples**:
 

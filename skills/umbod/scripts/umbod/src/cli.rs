@@ -538,10 +538,10 @@ pub enum Command {
     #[command(next_help_heading = "LLM cycle", about = "[LLM] Begin a cycle")]
     BeginCycle {
         topic: String,
-        /// Resume a partially-written prior cycle instead of starting fresh.
+        /// Continue writing into the open cycle directory instead of starting fresh.
         #[arg(long)]
         resume: bool,
-        /// Discard the prior cycle dir before starting (crash recovery).
+        /// Delete the open cycle directory before starting; refused for finalized cycles.
         #[arg(long)]
         abort_prior: bool,
         /// Override the commit author as "Name <email>" (default: git umbod.agent.*).
@@ -568,7 +568,7 @@ pub enum Command {
         /// Required when `--outcome escalated`; free-text rationale.
         #[arg(long)]
         escalation_reason: Option<String>,
-        /// Skip the cycle/<topic>/NNN tag (rare; use only for crash recovery).
+        /// Skip stamping the cycle/<topic>/NNN tag (rare).
         #[arg(long)]
         no_tag: bool,
         /// Override the commit author as "Name <email>" (default: git umbod.agent.*).
@@ -577,7 +577,7 @@ pub enum Command {
     },
 
     /// Discard a partially-written cycle directory before tagging.
-    #[command(next_help_heading = "LLM cycle", about = "[LLM] Crash-recovery cycle abort")]
+    #[command(next_help_heading = "LLM cycle", about = "[LLM] Discard an open cycle directory")]
     AbortCycle { topic: String },
 
     // ----- LLM signaling -----
