@@ -913,46 +913,24 @@ fn realign_head_to_pi_branch(repo: &Repository, branch: &str, topic_branch: &str
 
 /// Acquire an exclusive `flock` on `<topic.root>/.umbod/cycle.lock`.
 ///
-/// Returns a guard whose `Drop` releases the lock. Same sidecar-lock
-/// shape as [`crate::topics::lock_inbox`]: the lock lives on a stable
-/// file under `.umbod/`, never on a file that may be replaced.
+/// Thin wrapper over [`crate::cycles::try_lock_cycle`] (shared with
+/// `abort-cycle` and `begin-cycle --abort-prior`) that keeps this
+/// command's refusal text. The guard's `Drop` releases the lock.
 ///
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] for any open / lock failure (most often
 /// "another process holds the lock"; the design treats this as a refuse
 /// rather than block-and-retry).
-fn acquire_cycle_lock(topic: &Topic) -> Result<LockGuard> {
-    use fs2::FileExt as _;
-
-    let umbod_dir = topic.root.join(".umbod");
-    fs::create_dir_all(&umbod_dir)
-        .with_context(|| format!("failed to create `{}`", umbod_dir.display()))?;
-    let path = umbod_dir.join("cycle.lock");
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&path)
-        .with_context(|| format!("failed to open lock file `{}`", path.display()))?;
-    file.try_lock_exclusive().map_err(|e| {
-        UmbodError::Refused(format!(
-            "failed to acquire per-topic flock at `{}`: {e}; another `umbod` process is running",
-            path.display()
+fn acquire_cycle_lock(topic: &Topic) -> Result<crate::cycles::CycleLockGuard> {
+    match crate::cycles::try_lock_cycle(topic) {
+        Ok(guard) => Ok(guard),
+        Err(crate::cycles::CyclesError::LockHeld { path, source }) => Err(UmbodError::Refused(format!(
+            "failed to acquire per-topic flock at `{path}`: {source}; another `umbod` process is running"
         ))
-    })?;
-    Ok(LockGuard(file))
-}
-
-/// RAII guard releasing the per-topic flock on drop.
-struct LockGuard(fs::File);
-
-impl Drop for LockGuard {
-    fn drop(&mut self) {
-        // Ignore failure: we are already on the unwind path and the OS
-        // releases the lock when the process exits anyway.
-        let _ = fs2::FileExt::unlock(&self.0);
+        .into()),
+        Err(other) => Err(anyhow::Error::new(other)
+            .context(format!("failed to open lock file under `{}`", topic.root.display()))),
     }
 }
 
