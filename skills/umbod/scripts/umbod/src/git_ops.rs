@@ -103,6 +103,44 @@ pub enum GitOpsError {
 /// Result alias for git_ops APIs.
 pub type GitOpsResult<T> = std::result::Result<T, GitOpsError>;
 
+/// Paths with uncommitted TRACKED changes (staged or unstaged) in `repo`.
+///
+/// Untracked and ignored files are excluded: an on-disk untracked
+/// `cycles/cycle-NNN/` directory, or a freshly scaffolded file, is not
+/// "dirty" for the purposes of the branch-moving gates. Paths are the
+/// repo-relative strings libgit2 reports, in status order.
+///
+/// # Errors
+///
+/// [`git2::Error`] when libgit2 cannot read the repository status (the
+/// raw type, so both [`GitOpsResult`] and `anyhow` callers can use `?`).
+pub(crate) fn tracked_dirty_paths(repo: &Repository) -> std::result::Result<Vec<String>, git2::Error> {
+    let mut opts = git2::StatusOptions::new();
+    opts.include_untracked(false).include_ignored(false);
+    let statuses = repo.statuses(Some(&mut opts))?;
+    Ok(statuses
+        .iter()
+        // BORROW: `path` borrows from the status entry; copy into an
+        // owned String so the list outlives `statuses`.
+        .filter_map(|entry| entry.path().map(str::to_owned))
+        .collect())
+}
+
+/// True when `repo` has uncommitted TRACKED changes (staged or unstaged).
+///
+/// The single dirty-tree predicate shared by [`create_topic_branch`],
+/// [`checkout_branch`] and [`merge_no_ff`]: `include_untracked(false)`,
+/// `include_ignored(false)`.
+///
+/// # Errors
+///
+/// [`git2::Error`] when libgit2 cannot read the repository status.
+pub(crate) fn tracked_tree_is_dirty(repo: &Repository) -> std::result::Result<bool, git2::Error> {
+    let mut opts = git2::StatusOptions::new();
+    opts.include_untracked(false).include_ignored(false);
+    Ok(!repo.statuses(Some(&mut opts))?.is_empty())
+}
+
 /// Create the `topic/<slug>` branch off the current `HEAD` of `repo`.
 ///
 /// Refuses if:
@@ -134,10 +172,7 @@ pub fn create_topic_branch(repo: &Repository, slug: &str) -> GitOpsResult<()> {
     // legitimately scaffold new files before this call. The leaf spec
     // says "refuses if … working tree is dirty"; we read that as
     // "tracked changes pending", consistent with `committing-changes`.
-    let mut opts = git2::StatusOptions::new();
-    opts.include_untracked(false).include_ignored(false);
-    let statuses = repo.statuses(Some(&mut opts))?;
-    if !statuses.is_empty() {
+    if tracked_tree_is_dirty(repo)? {
         return Err(GitOpsError::Invalid(
             "working tree has uncommitted tracked changes; commit or stash before \
              creating a topic branch"
@@ -215,13 +250,10 @@ pub fn checkout_branch(repo: &Repository, branch_name: &str) -> Result<Result<()
         return Ok(Ok(()));
     }
 
-    // Gate on dirty tracked tree — same options as `create_topic_branch`.
-    let mut opts = git2::StatusOptions::new();
-    opts.include_untracked(false).include_ignored(false);
-    let statuses = repo
-        .statuses(Some(&mut opts))
-        .with_context(|| "checkout_branch: could not read repository status")?;
-    if !statuses.is_empty() {
+    // Gate on dirty tracked tree — same predicate as `create_topic_branch`.
+    if tracked_tree_is_dirty(repo)
+        .with_context(|| "checkout_branch: could not read repository status")?
+    {
         return Ok(Err(CheckoutBlock::DirtyTree));
     }
 
@@ -1231,13 +1263,20 @@ pub type MergeNoFfResult = std::result::Result<MergeOutcome, MergeConflict>;
 /// 2. Runs `merge_analysis` to choose between fast-forward, real merge,
 ///    or no-op (already up-to-date).
 /// 3. On fast-forward path AND `options.ff_when_possible == true`:
-///    advances `refs/heads/<into_branch>` and `HEAD` to the `from`
-///    commit, then checks out the new tree into the working directory.
+///    advances `refs/heads/<into_branch>` to the `from` commit.
 /// 4. Otherwise computes the in-memory merge of the two trees against
 ///    their merge base. Conflicts → [`Err(MergeConflict { paths })`]
 ///    with no ref/working-tree mutation. Clean merge → writes the merge
-///    tree, creates a 2-parent commit on `into_branch`, advances the
-///    ref + `HEAD`, and checks out the merge tree.
+///    tree, creates a 2-parent commit on `into_branch` and advances the
+///    ref.
+///
+/// When HEAD is on `into_branch` (checked before either arm), the new
+/// tree is also checked out into the worktree: the helper first refuses
+/// if the tracked tree has uncommitted changes, then checks the tree out
+/// with a safe (non-force) checkout while HEAD still names the old tip,
+/// and only then moves the ref. When HEAD is elsewhere, only the ref
+/// moves; HEAD, index and worktree are never touched.
+///
 /// 5. On `MergeAnalysis::ANALYSIS_UP_TO_DATE` returns
 ///    [`MergeOutcome::NoOp`] without touching anything.
 ///
@@ -1255,6 +1294,10 @@ pub type MergeNoFfResult = std::result::Result<MergeOutcome, MergeConflict>;
 ///
 /// # Errors
 ///
+/// - [`UmbodError::Refused`] (in the outer [`anyhow::Error`]) when HEAD
+///   is on `into_branch` and the tracked tree has uncommitted changes,
+///   or when the safe checkout of the new tree meets a conflicting local
+///   file. The ref is unmoved in both cases.
 /// - [`anyhow::Error`] when a branch ref cannot be resolved, `HEAD`
 ///   is unborn, or any libgit2 step (tree write, commit, checkout)
 ///   fails. Conflicts are NOT routed here — they come back through the
@@ -1291,40 +1334,41 @@ pub fn merge_no_ff(
         return Ok(Ok(MergeOutcome::NoOp));
     }
 
+    // HEAD on `into`: the move below rewrites this worktree, so it must be
+    // gated first. Computed once; only reached when the result is not NoOp.
+    let head_on_into = repo
+        .head()
+        .ok()
+        .and_then(|h| h.shorthand().map(str::to_owned))
+        .as_deref()
+        == Some(into_branch);
+    if head_on_into {
+        refuse_if_tracked_tree_dirty(repo, into_branch)?;
+    }
+
     // Fast-forward path: `into` is a strict ancestor of `from` AND the
     // caller opted in. Otherwise we materialise a merge commit.
     let into_is_ancestor =
         repo.graph_descendant_of(from_commit.id(), into_commit.id())?;
     if options.ff_when_possible && into_is_ancestor {
-        // Advance the into ref to `from`, then refresh HEAD + worktree.
+        // Only touch the worktree if HEAD is on the into branch (the
+        // typical case for begin-cycle / finish-cycle). When HEAD is
+        // elsewhere the ref alone moves and the caller re-aligns.
+        if head_on_into {
+            // Check the new tree out BEFORE moving the ref, while HEAD
+            // still names the old tip: `safe()` diffs against that
+            // baseline, so unmodified files are updated or removed, and
+            // anything that would clobber local state fails here, with
+            // the ref still unmoved. The tracked tree was verified clean
+            // just above; untracked files that collide with the new tree
+            // make the checkout fail instead of being overwritten.
+            checkout_new_tree_safely(repo, from_commit.as_object(), into_branch)?;
+        }
         let mut into_ref = repo.find_reference(&into_ref_name)?;
         into_ref.set_target(
             from_commit.id(),
             &format!("umbod: fast-forward {into_branch} to {from_ref}"),
         )?;
-        // Only update HEAD if we're currently on the into branch (the
-        // typical case for begin-cycle / finish-cycle). When HEAD is
-        // elsewhere the caller is responsible for re-aligning.
-        let head_on_into = repo
-            .head()
-            .ok()
-            .and_then(|h| h.shorthand().map(str::to_owned))
-            .as_deref()
-            == Some(into_branch);
-        if head_on_into {
-            // `force()` rather than `safe()`: callers (begin-cycle /
-            // finish-cycle) gate the working tree before invoking us
-            // (checkout_topic_branch + L3 gate), so any
-            // unstaged-but-tracked content has already been refused.
-            // Untracked files are preserved by libgit2 regardless of
-            // strategy. `safe()` skips files that differ in the worktree
-            // from the prior HEAD, which silently drops the new tree
-            // entries we just promoted to.
-            let mut co = git2::build::CheckoutBuilder::new();
-            co.force();
-            repo.checkout_head(Some(&mut co))
-                .with_context(|| "checkout after fast-forward failed")?;
-        }
         return Ok(Ok(MergeOutcome::FastForwarded));
     }
 
@@ -1388,29 +1432,74 @@ pub fn merge_no_ff(
         )
         .with_context(|| "failed to create merge commit")?;
 
+    // Same order as the fast-forward arm: new tree into the worktree first
+    // (HEAD still at the old tip), then the ref.
+    if head_on_into {
+        checkout_new_tree_safely(repo, tree.as_object(), into_branch)?;
+    }
     let mut into_ref = repo.find_reference(&into_ref_name)?;
     into_ref.set_target(
         commit_oid,
         &format!("umbod: merge {from_ref} into {into_branch}"),
     )?;
 
-    let head_on_into = repo
-        .head()
-        .ok()
-        .and_then(|h| h.shorthand().map(str::to_owned))
-        .as_deref()
-        == Some(into_branch);
-    if head_on_into {
-        // See rationale on the fast-forward branch: callers gate the
-        // working tree before we run, so `force()` is the right strategy
-        // for surfacing the new merged tree into the worktree.
-        let mut co = git2::build::CheckoutBuilder::new();
-        co.force();
-        repo.checkout_head(Some(&mut co))
-            .with_context(|| "checkout after merge commit failed")?;
-    }
-
     Ok(Ok(MergeOutcome::MergeCommitMade { oid: commit_oid }))
+}
+
+/// Refuse (outer `Err`, [`UmbodError::Refused`]) when `repo` has uncommitted
+/// tracked changes that moving `branch` would overwrite.
+///
+/// The text is facts only: which branch, and which paths.
+fn refuse_if_tracked_tree_dirty(repo: &Repository, branch: &str) -> Result<()> {
+    /// Cap on how many paths the refusal text lists.
+    const MAX_LISTED: usize = 20;
+    let paths = tracked_dirty_paths(repo)
+        .with_context(|| "could not read repository status before moving a branch")?;
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let listed = paths
+        .iter()
+        .take(MAX_LISTED)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = paths.len().saturating_sub(MAX_LISTED);
+    let suffix = if more > 0 {
+        format!(" (and {more} more)")
+    } else {
+        String::new()
+    };
+    Err(UmbodError::Refused(format!(
+        "`{branch}` is checked out here and has uncommitted tracked changes in: \
+         {listed}{suffix}"
+    ))
+    .into())
+}
+
+/// Check `target` out into the worktree with `CheckoutBuilder::safe()`
+/// while HEAD still points at the old tip, so the caller can move the
+/// ref only after the worktree switch succeeded.
+///
+/// A libgit2 checkout conflict (an untracked or modified file in the way)
+/// is a refusal; any other failure is a plain libgit2 error.
+fn checkout_new_tree_safely(
+    repo: &Repository,
+    target: &git2::Object<'_>,
+    branch: &str,
+) -> Result<()> {
+    let mut co = git2::build::CheckoutBuilder::new();
+    co.safe();
+    match repo.checkout_tree(target, Some(&mut co)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.code() == ErrorCode::Conflict => Err(UmbodError::Refused(format!(
+            "checking out the new tree of `{branch}` would overwrite local files: {}",
+            e.message()
+        ))
+        .into()),
+        Err(e) => Err(anyhow::Error::new(e)
+            .context(format!("checkout of the new tree of `{branch}` failed"))),
+    }
 }
 
 // ===========================================================================
