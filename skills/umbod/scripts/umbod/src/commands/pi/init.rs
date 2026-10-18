@@ -164,10 +164,11 @@ pub fn run_init_as(
         .context("failed to install pre-commit hook")?;
     let hook_label = hook_status_label(hook_status);
     if matches!(hook_status, HookInstallResult::ConflictRequiresForce) {
-        return Err(UmbodError::Refused(format!(
-            "refusing to overwrite existing `.git/hooks/pre-commit` (no `# umbod-managed` \
-             sentinel); back it up or remove it before re-running `umbod init {slug}`"
-        ))
+        return Err(UmbodError::Refused(
+            "existing `.git/hooks/pre-commit` has no `# umbod-managed` sentinel and was \
+             left untouched"
+                .to_owned(),
+        )
         .into());
     }
 
@@ -234,17 +235,13 @@ pub fn run_init_as(
 /// scratch files in the project root are not the PI's responsibility
 /// to commit before running this command.
 fn refuse_on_dirty_main(repo: &Repository) -> Result<()> {
-    let mut opts = git2::StatusOptions::new();
-    opts.include_untracked(false).include_ignored(false);
-    let statuses = repo
-        .statuses(Some(&mut opts))
+    let dirty = crate::git_ops::tracked_dirty_paths(repo)
         .context("failed to read git status on main")?;
-    if !statuses.is_empty() {
-        return Err(UmbodError::Refused(
-            "working tree has uncommitted tracked changes; commit or stash before \
-             running `umbod init`"
-                .to_owned(),
-        )
+    if !dirty.is_empty() {
+        return Err(UmbodError::Refused(format!(
+            "working tree has uncommitted tracked changes in: {}",
+            crate::git_ops::describe_paths(&dirty)
+        ))
         .into());
     }
     Ok(())
