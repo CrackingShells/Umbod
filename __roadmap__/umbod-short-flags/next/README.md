@@ -10,12 +10,12 @@ Attack the integrated short flags and close every confirmed finding.
 - [ ] Both level-0 leaves merged `--no-ff`; coordinator integration review done
 
 ## Success Gates
-- ⬜ `verify_integrated` done: findings fixed or accepted in campaign Gotchas
+- ✅ `verify_integrated` done: findings fixed or accepted in campaign Gotchas
 
 ## Status
 ```mermaid
 graph TD
-    verify_integrated[Verify Integrated]:::inprogress
+    verify_integrated[Verify Integrated]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -26,7 +26,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `verify_integrated.md` | 📄 Leaf Task | 🔄 In Progress |
+| `verify_integrated.md` | 📄 Leaf Task | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

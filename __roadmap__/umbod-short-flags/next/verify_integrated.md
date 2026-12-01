@@ -4,9 +4,9 @@
 **Pre-conditions**:
 - [x] `short_flags_and_guard` and `docs_sync` merged `--no-ff` into the integration branch, coordinator's integration review done
 **Success Gates**:
-- ⬜ A findings list where every item has a reproduction (command, observed vs expected), or, per attack, what was run and why it failed to break the change [behavioral]
-- ⬜ Every CONFIRMED finding is fixed on the integration branch or recorded under campaign Gotchas as accepted, with the coordinator's rationale [static]
-- ⬜ Campaign Success Gates all pass on the integrated HEAD [run]
+- ✅ A findings list where every item has a reproduction (command, observed vs expected), or, per attack, what was run and why it failed to break the change [behavioral]
+- ✅ Every CONFIRMED finding is fixed on the integration branch or recorded under campaign Gotchas as accepted, with the coordinator's rationale [static]
+- ✅ Campaign Success Gates all pass on the integrated HEAD [run]
 **References**: [Campaign Gotchas](../README.md) — the locked table checked for fidelity; [short_flags_and_guard](../short_flags_and_guard.md), [docs_sync](../docs_sync.md)
 
 ## Step 1: Adversarial review of the short flags
