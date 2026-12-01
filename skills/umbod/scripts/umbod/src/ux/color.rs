@@ -437,11 +437,21 @@ pub fn paint_accent_glyph(accent: &Field, glyph: &str, cfg: &ColorConfig) -> Str
     }
 }
 
+/// Plain label for a [`crate::state::Priority`].
+#[must_use]
+pub(crate) const fn priority_label(p: crate::state::Priority) -> &'static str {
+    match p {
+        crate::state::Priority::High => "high",
+        crate::state::Priority::Normal => "normal",
+        crate::state::Priority::Low => "low",
+    }
+}
+
 /// Paint a [`Field`] value as a styled string.
 ///
-/// Mirrors the [`crate::ux::render::human::HumanRenderer`]'s field
-/// rendering so transition labels in one-line success summaries use the
-/// same colour roles as the full-document renderer:
+/// The ONE `Field` painter: [`crate::ux::render::human::HumanRenderer`]
+/// delegates here, and one-line success summaries use it directly, so
+/// every surface shares the same colour roles:
 ///
 /// | [`Field`] variant        | Rendered as                                    |
 /// |--------------------------|------------------------------------------------|
@@ -456,14 +466,7 @@ pub fn paint_field(field: &Field, cfg: &ColorConfig) -> String {
     use crate::ux::render::doc::Severity;
     match field {
         Field::State(s) => paint_state(*s, cfg),
-        Field::Priority(p) => {
-            let label = match p {
-                crate::state::Priority::High => "high",
-                crate::state::Priority::Normal => "normal",
-                crate::state::Priority::Low => "low",
-            };
-            paint_muted(label, cfg)
-        }
+        Field::Priority(p) => paint_muted(priority_label(*p), cfg),
         Field::Count(n) => n.to_string(),
         Field::Id(s) => paint_muted(s, cfg),
         Field::Path(p) => paint_path(p, cfg),
