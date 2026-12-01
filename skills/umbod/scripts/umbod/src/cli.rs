@@ -830,4 +830,44 @@ mod tests {
         let cli = Cli::try_parse_from(["umbod", "status"]).unwrap();
         assert_eq!(cli.output_mode(), OutputMode::Human);
     }
+
+    /// One letter must mean one long name across the whole CLI, and one
+    /// long name must carry the same short (or none) on every command.
+    #[test]
+    fn short_flags_map_one_letter_to_one_long_name() {
+        use std::collections::BTreeMap;
+
+        fn walk(
+            cmd: &clap::Command,
+            path: &str,
+            by_short: &mut BTreeMap<char, BTreeMap<String, Vec<String>>>,
+            by_long: &mut BTreeMap<String, BTreeMap<Option<char>, Vec<String>>>,
+        ) {
+            for arg in cmd.get_arguments() {
+                let Some(long) = arg.get_long() else { continue };
+                let short = arg.get_short();
+                if let Some(c) = short {
+                    by_short.entry(c).or_default().entry(long.to_owned()).or_default().push(path.to_owned());
+                }
+                by_long.entry(long.to_owned()).or_default().entry(short).or_default().push(path.to_owned());
+            }
+            for sub in cmd.get_subcommands() {
+                walk(sub, &format!("{path} {}", sub.get_name()), by_short, by_long);
+            }
+        }
+
+        let mut cmd = <Cli as clap::CommandFactory>::command();
+        // Also what makes clap's debug assert catch within-command and
+        // global-vs-command collisions (see the leaf's probe record).
+        cmd.build();
+        let (mut by_short, mut by_long) = (BTreeMap::new(), BTreeMap::new());
+        walk(&cmd, "umbod", &mut by_short, &mut by_long);
+
+        for (c, longs) in &by_short {
+            assert!(longs.len() == 1, "short -{c} maps to several long names: {longs:?}");
+        }
+        for (long, shorts) in &by_long {
+            assert!(shorts.len() == 1, "long --{long} carries different shorts: {shorts:?}");
+        }
+    }
 }
