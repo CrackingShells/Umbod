@@ -10,7 +10,8 @@
 //!
 //! - Always uncoloured — no `\x1b` bytes.
 //! - `KeyValues` → one `key: value` line per pair.
-//! - `Table` → one line per row, cells as `col_header=value` joined by `; `.
+//! - `Table` → one line per row, cells as `col_header=value` joined by `; `;
+//!   a `StatedId` cell is followed by `state=<kebab|none>`.
 //! - `List` → `- item` one per line.
 //! - `Callout` → `severity: text`.
 //! - `Diff` → `+`/`-`/` ` prefixed lines verbatim.
@@ -104,8 +105,16 @@ impl LlmRenderer {
                         .iter()
                         .enumerate()
                         .map(|(ci, h)| {
-                            let val = row.get(ci).map_or_else(String::new, field_plain);
-                            format!("{}={}", h.trim(), val)
+                            let cell = row.get(ci);
+                            let val = cell.map_or_else(String::new, field_plain);
+                            let mut pair = format!("{}={}", h.trim(), val);
+                            // A state-coloured cell carries its state as a
+                            // word, since the LLM face has no colour.
+                            if let Some(Field::StatedId { state, .. }) = cell {
+                                pair.push_str("; state=");
+                                pair.push_str(state.map_or("none", state_label));
+                            }
+                            pair
                         })
                         .collect();
                     out.push_str(&pairs.join("; "));
@@ -179,6 +188,7 @@ fn field_plain(field: &Field) -> String {
         Field::Priority(p) => priority_label(*p).to_owned(),
         Field::Count(n) => n.to_string(),
         Field::Id(s) | Field::Outcome(s) | Field::Plain(s) => s.trim().to_owned(),
+        Field::StatedId { text, .. } => text.trim().to_owned(),
         Field::Path(p) => p.display().to_string(),
         // LLM renderer: emit plain text only — no colour wrapping.
         Field::Severity { text, .. } => text.trim().to_owned(),

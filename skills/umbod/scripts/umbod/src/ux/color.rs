@@ -457,6 +457,7 @@ pub(crate) const fn priority_label(p: crate::state::Priority) -> &'static str {
 /// |--------------------------|------------------------------------------------|
 /// | `State(s)`               | per-state colour via [`paint_state`]           |
 /// | `Priority(p)`            | muted label via [`paint_muted`]                |
+/// | `StatedId { text, st }`  | `st`'s state colour, or muted when `None`      |
 /// | `Count(n)`, `Id(s)`, …   | plain string (no colour wrapping)              |
 /// | `Severity { text, sev }` | tier colour matching `sev`                     |
 ///
@@ -469,6 +470,13 @@ pub fn paint_field(field: &Field, cfg: &ColorConfig) -> String {
         Field::Priority(p) => paint_muted(priority_label(*p), cfg),
         Field::Count(n) => n.to_string(),
         Field::Id(s) => paint_muted(s, cfg),
+        // The ONE `StatedId` painting arm: the state's own SGR, or muted
+        // when there is no state.
+        Field::StatedId { text, state } => match state {
+            Some(s) if cfg.enabled => format!("\x1b[{}m{text}\x1b[0m", state_sgr(*s)),
+            Some(_) => text.clone(),
+            None => paint_muted(text, cfg),
+        },
         Field::Path(p) => paint_path(p, cfg),
         Field::Outcome(s) | Field::Plain(s) => s.clone(),
         Field::Severity { text, severity } => {

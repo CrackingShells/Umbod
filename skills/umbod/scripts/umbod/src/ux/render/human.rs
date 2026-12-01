@@ -401,6 +401,7 @@ impl<'a> HumanRenderer<'a> {
             Field::Priority(p) => priority_label(*p).to_owned(),
             Field::Count(n) => n.to_string(),
             Field::Id(s) | Field::Outcome(s) | Field::Plain(s) => s.clone(),
+            Field::StatedId { text, .. } => text.clone(),
             Field::Path(p) => p.display().to_string(),
             Field::Severity { text, .. } => text.clone(),
         }

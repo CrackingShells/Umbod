@@ -26,6 +26,7 @@ use crate::commands::shared::project_summary::{
     health_label, summarize_registry, ProjectHealth, RegisteredSummary,
 };
 use crate::config::ProjectRegistry;
+use crate::state::TopicState;
 use crate::ux::color::ColorConfig;
 use crate::ux::render::doc::{Block, Document, Field, Severity};
 use crate::ux::render::emit_view;
@@ -64,6 +65,10 @@ pub struct ListRowView {
     pub current: bool,
     /// This project's observed health.
     pub health: ProjectHealth,
+    /// Most urgent effective topic state of this project (kebab-case in
+    /// JSON). `None` (JSON `null`, key always present) when `health` is
+    /// not `Ok` or the project has no topics.
+    pub state: Option<TopicState>,
     /// Count of non-closed topics. `None` (JSON `null`) unless `health`
     /// is `Ok`.
     pub open: Option<u64>,
@@ -101,6 +106,7 @@ impl ListRowView {
             path,
             current: false,
             health: summary.health,
+            state: summary.state,
             open: summary.open,
             needs_you: summary.needs_you,
             open_questions: summary.open_questions,
@@ -149,11 +155,12 @@ impl ListView {
             .rows
             .iter()
             .map(|row| {
-                let name_field = if row.current {
-                    Field::Id(format!("{} (here)", row.name))
+                let text = if row.current {
+                    format!("{} (here)", row.name)
                 } else {
-                    Field::Id(row.name.clone())
+                    row.name.clone()
                 };
+                let name_field = Field::StatedId { text, state: row.state };
                 let health_field = Field::Severity {
                     text: health_label(row.health).to_owned(),
                     severity: if row.health == ProjectHealth::Ok {
@@ -287,6 +294,7 @@ mod tests {
             path: format!("/abs/{name}"),
             current: false,
             health: ProjectHealth::Ok,
+            state: None,
             open: Some(3),
             needs_you: Some(needs_you),
             open_questions: Some(1),
@@ -302,6 +310,7 @@ mod tests {
             path: format!("/abs/{name}"),
             current: false,
             health,
+            state: None,
             open: None,
             needs_you: None,
             open_questions: None,
@@ -337,8 +346,11 @@ mod tests {
 
     #[test]
     fn nonempty_view_produces_table_then_info_callout() {
+        let mut stated = healthy_row("alpha", 1);
+        stated.state = Some(TopicState::NeedsPiReview);
+        let unstated = healthy_row("a-much-longer-project-name", 0); // state None
         let view = ListView {
-            rows: vec![healthy_row("alpha", 0), healthy_row("beta", 1)],
+            rows: vec![stated, unstated],
         };
         let doc = view.to_document();
         match &doc.blocks[0] {
@@ -366,7 +378,54 @@ mod tests {
             }
             other => panic!("expected Callout block, got {other:?}"),
         }
+
+        // G4: colour forced ON. needs-pi-review is yellow (33); no state is
+        // muted (2;90). Expected SGRs come from the locked colour spec.
+        let on = ColorConfig::forced();
+        let human = HumanRenderer::new(&on).render(&doc);
+        assert!(human.contains("\x1b[33malpha\x1b[0m"), "stated name not yellow: {human:?}");
+        assert!(
+            human.contains("\x1b[2;90ma-much-longer-project-name\x1b[0m"),
+            "stateless name not muted: {human:?}"
+        );
+        let offsets: Vec<usize> = strip_sgr(&human)
+            .lines()
+            .filter(|l| l.contains("alpha") || l.contains("a-much-longer"))
+            .map(|l| l.find("ok").expect("health word on the row"))
+            .collect();
+        assert_eq!(offsets.len(), 2, "both rows found: {human:?}");
+        assert_eq!(offsets[0], offsets[1], "health column misaligned: {human:?}");
+
+        // G5: the LLM face states each row's state as a word.
+        let llm = LlmRenderer::new().render(&doc);
+        let line_of = |name: &str| {
+            llm.lines()
+                .find(|l| l.contains(&format!("project={name}")))
+                .unwrap_or_else(|| panic!("no row for {name}: {llm}"))
+                .to_owned()
+        };
+        assert!(line_of("alpha").contains("state=needs-pi-review"), "{llm}");
+        assert!(line_of("a-much-longer-project-name").contains("state=none"), "{llm}");
         assert_no_retired_glyphs(&doc);
+    }
+
+    /// Strip SGR sequences (`ESC [ ... m`) so offsets can be compared on
+    /// the visible text.
+    fn strip_sgr(s: &str) -> String {
+        let mut out = String::new();
+        let mut chars = s.chars();
+        while let Some(c) = chars.next() {
+            if c == '\u{1b}' {
+                for t in chars.by_ref() {
+                    if t == 'm' {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
     }
 
     #[test]
@@ -418,8 +477,10 @@ mod tests {
         let doc = view.to_document();
         match &doc.blocks[0] {
             Block::Table { rows, .. } => match &rows[0][0] {
-                Field::Id(text) => assert!(text.contains("(here)"), "unexpected id text: {text}"),
-                other => panic!("expected Field::Id, got {other:?}"),
+                Field::StatedId { text, .. } => {
+                    assert!(text.contains("(here)"), "unexpected id text: {text}");
+                }
+                other => panic!("expected Field::StatedId, got {other:?}"),
             },
             other => panic!("expected Table block, got {other:?}"),
         }
