@@ -83,7 +83,7 @@ tagged Shared are intended to be useful to both.
 | `search-reports` | Shared | Free-text search over `__reports__/`, with filters. |
 | `ack` | PI | "Reviewed, looks good" — sets `needs-pi-review → pi-reviewed`; consumed to `active` at next `begin-cycle`. |
 | `inbox` | PI | Atomic append to a topic's `INBOX.md`. |
-| `questions` | Shared | Cross-topic question dashboard, read-only, filterable (`-t/-i/--status/--show`). |
+| `questions` | Shared | Cross-topic question dashboard, read-only, filterable (`-t/-i/-s/--show`). |
 | `answer` | PI | Answer, replace, dismiss, or clear a question. |
 | `diff` | LLM | Diff PI edits to INTENT/INBOX/QUESTIONS/STATUS across cycles. |
 | `begin-cycle` | LLM | Open a new cycle (folds hard-block check + dir creation + manifest print). |
@@ -106,10 +106,10 @@ subcommand:
 - `--json` — switch the read commands' formatted summaries to
   machine-readable JSON. Mutating commands also emit a JSON envelope when
   this is set, but the success/failure shape is the same regardless.
-- `--format <human|json|llm>` — select the output mode explicitly.
+- `-F, --format <human|json|llm>` — select the output mode explicitly.
   `--json` is a back-compat alias for `--format json` and wins when both
   are given; `human` is the default.
-- `--directory <path>` — root directory to operate on. Defaults to `.`
+- `-C, --directory <path>` — root directory to operate on. Defaults to `.`
   (the current working directory) when omitted, matching every
   pre-Project-API invocation byte-for-byte. A relative `path` is joined
   onto the current working directory; an absolute `path` is used as-is.
@@ -118,7 +118,7 @@ subcommand:
   `umbod discover` (§9) — those two act on the cross-project registry
   itself, under `~/.config/umbod`, not on a project root, and never
   consult this flag at all.
-- `--project <name>` — operate on a project registered under `name` in
+- `-p, --project <name>` — operate on a project registered under `name` in
   the cross-project registry (`~/.config/umbod/projects.toml`; see §9's
   `umbod project`) instead of the current directory. Looks up `name`'s
   registered path and uses it as the root; overrides `--directory` when
@@ -242,7 +242,7 @@ sessions. Endpoints other than Anthropic/Claude should supply their own
 
 #### The `--author` flag
 
-All 10 committing commands accept `--author "Name <email>"` as a
+All 10 committing commands accept `-A, --author "Name <email>"` as a
 command-line override with highest precedence:
 
 - PI commands: `init`, `pause`, `resume`, `reopen`, `close`, `priority`, `ack`
@@ -317,7 +317,7 @@ working branch, the four files are visible to the PI directly; on
 `topic/<slug>` they are inherited from the scaffold commit.
 
 **Flags**:
-- `--author "Name <email>"`: override the commit author (default: git `user.*`). See "Commit authorship" above.
+- `-A, --author "Name <email>"`: override the commit author (default: git `user.*`). See "Commit authorship" above.
 
 (`force_hook` exists as a library-API parameter on the in-process handler for test/bootstrap callers; it is not
 a flag on the current `umbod init` command line.)
@@ -511,7 +511,7 @@ the first thing to run when the CLI behaves unexpectedly.
 
 **Audience**: PI
 
-**Synopsis**: `umbod status [--detailed]`
+**Synopsis**: `umbod status [-d, --detailed]`
 
 **Behavior**: Lists every topic with its state, priority, last-cycle
 number, mtime of last PI signal, and the stall counter. The
@@ -528,7 +528,7 @@ now-removed `wake` command; it is now surfaced here since `status` is
 the dashboard a PI actually runs to see what needs attention.
 
 **Flags**:
-- `--detailed`: include the full STATUS frontmatter for each topic.
+- `-d, --detailed`: include the full STATUS frontmatter for each topic.
 
 **Exit codes**:
 - 0: success.
@@ -640,7 +640,7 @@ needed.
 
 **Audience**: Shared
 
-**Synopsis**: `umbod next [--explain]`
+**Synopsis**: `umbod next [-e, --explain]`
 
 **Behavior**: The canonical topic-selection step — step 0 of the LLM
 cycle script, and the command that opens every cycle:
@@ -686,7 +686,7 @@ exclusion reason — useful for the PI asking "why isn't this topic
 coming up" and for the LLM double-checking a `no_eligible_topic` result.
 
 **Flags**:
-- `--explain`: print the ranking inputs and per-candidate rationale.
+- `-e, --explain`: print the ranking inputs and per-candidate rationale.
 
 **Exit codes**:
 - 0: a topic was chosen, or no topic was eligible (`no_eligible_topic`
@@ -794,7 +794,7 @@ the pre-commit hook.
 
 **Audience**: Shared
 
-**Synopsis**: `umbod log <topic> [--cycle <N>]`
+**Synopsis**: `umbod log <topic> [-c, --cycle <N>]`
 
 **Behavior**: Concatenates `cycles/cycle-NNN/HANDOFF.md` and
 `cycles/cycle-NNN/WORKLOG.md` for the named cycle (or the latest if
@@ -802,7 +802,7 @@ omitted) and renders them inline. Saves the PI from `cd`-ing into the
 worktree and the LLM from re-deriving the path.
 
 **Flags**:
-- `--cycle <N>`: specific cycle number; default is the latest cycle.
+- `-c, --cycle <N>`: specific cycle number; default is the latest cycle.
 
 **Exit codes**:
 - 0: rendered.
@@ -853,7 +853,7 @@ worktree and the LLM from re-deriving the path.
 
 **Audience**: Shared
 
-**Synopsis**: `umbod search-reports <query> [--topic <slug>] [--type <kind>]`
+**Synopsis**: `umbod search-reports <query> [-t, --topic <slug>] [--type <kind>]`
 
 **Behavior**: Free-text search over `__reports__/<topic>/*.md`. Optional
 filters by topic and report type. Prints matching path + line excerpts.
@@ -861,7 +861,7 @@ Useful for the PI's "where did we see this before?" query and for the
 LLM's cycle-start context-gathering.
 
 **Flags**:
-- `--topic <slug>`: restrict to a single topic's reports.
+- `-t, --topic <slug>`: restrict to a single topic's reports.
 - `--type <analysis|issue|test|knowledge>`: restrict by writing-reports
   taxonomy. (The set is a scaffold-time placeholder; the writing-reports
   extension owns the canonical taxonomy.)
@@ -939,7 +939,7 @@ the `pi-ack` type.
 
 **Audience**: PI
 
-**Synopsis**: `umbod inbox <topic> --append "<text>" [--re-cycle <N>]`
+**Synopsis**: `umbod inbox <topic> -a, --append "<text>" [--re-cycle <N>]`
 
 **Behavior**: Atomic, race-safe append to `INBOX.md`. Equivalent to the
 PI editing the file by hand, but safe under concurrent writes. With
@@ -951,7 +951,7 @@ run on the PI working branch (default `main`; see `umbod.pi.branch`);
 invoking from a `topic/<slug>` worktree is refused.
 
 **Flags**:
-- `--append <text>`: text to append (required).
+- `-a, --append <text>`: text to append (required).
 - `--re-cycle <N>`: reference an earlier cycle when adding context
   retroactively.
 
@@ -1001,7 +1001,7 @@ does not switch to digest mode on its own — it only changes how table
 rows render (see below) — so a bare `umbod questions --full` still
 renders the digest, unaffected by `--full`.
 
-**Table mode (any of `-t`/`-i`/`--status`/`--show` set)**: switches to
+**Table mode (any of `-t`/`-i`/`-s`/`--show` set)**: switches to
 a flat one-row-per-question table. All four filters combine freely and
 are additive (AND, not mutually exclusive):
 
@@ -1024,7 +1024,7 @@ are additive (AND, not mutually exclusive):
   these the glob/prefix READ axis vs. the exact/canonical MUTATION
   axis), but it is easy to get bitten by typing `-i Q-1` here expecting
   the same exact-match behavior `umbod answer -i Q-1` gives you.
-- `--status <open|answered|dismissed|all>` — comma-separated and/or
+- `-s/--status <open|answered|dismissed|all>` — comma-separated and/or
   repeatable (e.g. `--status open,answered`). Unset defaults to `open`
   only. `all` expands to all three.
 - `--show <pair|question|answer>` — a render filter, not a row filter:
@@ -1035,7 +1035,7 @@ are additive (AND, not mutually exclusive):
 necessarily silent. If zero-padding the typed pattern (the same
 rewrite `umbod answer`/`umbod ask` apply via `canonicalize_q_id`)
 lands on a question id that (a) actually exists and (b) would still be
-visible under every other active filter (`-t`, `--status`), the empty
+visible under every other active filter (`-t`, `-s`), the empty
 banner names it:
 
     $ umbod questions -i Q-1
@@ -1077,7 +1077,7 @@ its `(no answer registered)` placeholder) plus, when the row is
 dismissed, the dismissal reason — the dismissal tombstone travels with
 the answer half, since it describes how the question was resolved, not
 what was asked. Unset (`pair`, the default) keeps every section, the
-pre-`--show`-aware behavior. Composes with `-t`/`-i`/`--status` for
+pre-`--show`-aware behavior. Composes with `-t`/`-i`/`-s` for
 filtering. `--json` and `--format llm` are byte-identical whether or
 not `--full` is passed, and regardless of `--show`.
 
@@ -1086,10 +1086,10 @@ not `--full` is passed, and regardless of `--show`.
 - `-i, --id <PATTERN>`: restrict to questions whose id matches a
   pattern — glob, or exact-or-prefix over the zero-padded id (`Q-1`
   is a literal prefix here, not a canonicalized exact id; see above).
-- `--status <open|answered|dismissed|all>`: comma-separated and/or
+- `-s, --status <open|answered|dismissed|all>`: comma-separated and/or
   repeatable status filter; default (unset) is `open`.
 - `--show <pair|question|answer>`: render filter; default `pair`.
-- `--full`: cards view instead of the table (human output only).
+- `-f, --full`: cards view instead of the table (human output only).
 
 **Exit codes**:
 - 0: rendered (empty result is still 0).
@@ -1246,7 +1246,7 @@ the pattern would have hit a real, currently-visible question. Typing
 `umbod answer -i Q-1` always targets `Q-001` exactly; typing `umbod
 questions -i Q-1` in a project with fewer than 100 questions returns
 nothing (with a hint naming `Q-001`, unless the default open-only
-`--status` filter or `-t` would hide it too).
+`-s` filter or `-t` would hide it too).
 
 Requires HEAD to be on the PI working branch (default `main`; see
 `umbod.pi.branch`) — the same PI-signaling gate as `umbod inbox` /
@@ -1586,9 +1586,9 @@ After a merge-back conflict the close commit and cycle tag remain on
 described above only runs on a successful merge-back.
 
 **Flags**:
-- `--outcome <…>`: required; one of `open`, `proposed-resolution`,
+- `-o, --outcome <…>`: required; one of `open`, `proposed-resolution`,
   `blocked-on-questions`, `escalated`.
-- `--next-decision <text>`: concise next-cycle decision pointer for HANDOFF.
+- `-n, --next-decision <text>`: concise next-cycle decision pointer for HANDOFF.
 - `--artifacts <path,…>`: comma-separated artifact paths. **Pointer-only.**
   The paths are recorded in `ARTIFACTS.md` as the cycle's report-pointer
   list; the close commit does NOT auto-stage them. The agent committed
@@ -2096,7 +2096,7 @@ once; register (or reassign to) a path only after initializing it.
 
 **Audience**: Shared
 
-**Synopsis**: `umbod discover <path> [--recursive] [-j, --jobs <N>] [--confirm]`
+**Synopsis**: `umbod discover <path> [-r, --recursive] [-j, --jobs <N>] [--confirm]`
 
 **Behavior**: Scans `path` for candidate umbod project roots —
 directories containing a `__threads__/` subdirectory (the same cheap
@@ -2135,7 +2135,7 @@ and `--format llm` all stay at zero stderr bytes, and `--jobs` never
 changes stdout's content.
 
 **Flags**:
-- `--recursive`: walk the whole subtree under `path`, not just its
+- `-r, --recursive`: walk the whole subtree under `path`, not just its
   immediate children.
 - `-j, --jobs <N>`: number of threads for the recursive walk (ignored
   without `--recursive`). Defaults to `min(4, available CPUs)`. Must be
