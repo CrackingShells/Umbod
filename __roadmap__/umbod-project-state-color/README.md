@@ -49,7 +49,7 @@ Color every project name in `umbod project` and `umbod list` by the rolled-up to
 ## Status
 ```mermaid
 graph TD
-    shared_summary_and_render[Shared Summary And Render]:::inprogress
+    shared_summary_and_render[Shared Summary And Render]:::done
     next[Next]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -61,7 +61,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `shared_summary_and_render.md` | 📄 Leaf Task | 🔄 In Progress |
+| `shared_summary_and_render.md` | 📄 Leaf Task | ✅ Done |
 | `next/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log

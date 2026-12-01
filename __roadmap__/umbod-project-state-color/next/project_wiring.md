@@ -2,8 +2,8 @@
 
 **Goal**: `umbod project` (list and show) reads the shared summary, colors names by `state`, carries `state` in JSON and LLM output, never aborts on a bad entry, and the docs say so.
 **Pre-conditions**:
-- [ ] `shared_summary_and_render` merged `--no-ff` into the integration branch; task branch cut from that tip
-- [ ] `summarize_registry`, `ProjectSummary::state` and `Field::StatedId` exist on the tip (read their docs before wiring)
+- [x] `shared_summary_and_render` merged `--no-ff` into the integration branch; task branch cut from that tip
+- [x] `summarize_registry`, `ProjectSummary::state` and `Field::StatedId` exist on the tip (read their docs before wiring)
 **Success Gates**:
 - ⬜ `src/commands/project.rs` calls the shared walk (list mode) and the shared per-entry summary (show mode); it contains no topic enumeration, no QUESTIONS.md read and no rollup of its own [static]
 - ⬜ `umbod project --json` entries are `{name, path, state}`; `path` is byte-identical to the v0.11.0 output (the registered path as stored); mutating ops' JSON is byte-identical to v0.11.0 [run]

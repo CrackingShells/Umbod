@@ -2,15 +2,15 @@
 
 **Goal**: One shared per-project summary (registry walk, health, counts, rolled-up `state`), one `Field::StatedId` painter, and `umbod list` colored and carrying `state` in every output mode.
 **Pre-conditions**:
-- [ ] Task branch cut from the integration tip (`d689558` or later); baseline `cargo test --no-fail-fast` green in the task worktree's own crate path
-- [ ] Campaign README Gotchas read in full: precedence, effective state, consolidation rules and "no new abort paths" are locked
+- [x] Task branch cut from the integration tip (`d689558` or later); baseline `cargo test --no-fail-fast` green in the task worktree's own crate path
+- [x] Campaign README Gotchas read in full: precedence, effective state, consolidation rules and "no new abort paths" are locked
 **Success Gates**:
-- ⬜ `src/commands/shared/project_summary.rs` exists and owns `summarize_project`, `needs_you`, `rollup`, `effective_state` and the registry walk; `src/commands/list.rs` contains none of them and no `ProjectRegistry::load` loop of its own [static]
-- ⬜ Exactly one `parse_questions` call per topic in the summary path (open and open-hard counted from the same parse) [static]
-- ⬜ `HumanRenderer::render_field` is a one-line delegation to `ux::color::paint_field`; `Field::StatedId` has exactly one painting arm in the crate [static]
-- ⬜ `umbod list --json` rows each carry a `state` key (kebab value or `null`); all pre-existing `cmd_list` tests still pass unchanged except where strengthened in place [run]
-- ⬜ G1, G4 (list), G5 (list) and the list half of G2/G3 each seen red under the mutation named in its step; mutations listed in the leaf report [behavioral]
-- ⬜ `cargo test --no-fail-fast` 0 failed; `cargo clippy --all-targets` only the 4 baseline warnings [run]
+- ✅ `src/commands/shared/project_summary.rs` exists and owns `summarize_project`, `needs_you`, `rollup`, `effective_state` and the registry walk; `src/commands/list.rs` contains none of them and no `ProjectRegistry::load` loop of its own [static]
+- ✅ Exactly one `parse_questions` call per topic in the summary path (open and open-hard counted from the same parse) [static]
+- ✅ `HumanRenderer::render_field` is a one-line delegation to `ux::color::paint_field`; `Field::StatedId` has exactly one painting arm in the crate [static]
+- ✅ `umbod list --json` rows each carry a `state` key (kebab value or `null`); all pre-existing `cmd_list` tests still pass unchanged except where strengthened in place [run]
+- ✅ G1, G4 (list), G5 (list) and the list half of G2/G3 each seen red under the mutation named in its step; mutations listed in the leaf report [behavioral]
+- ✅ `cargo test --no-fail-fast` 0 failed; `cargo clippy --all-targets` only the 4 baseline warnings [run]
 **References**: [Campaign Gotchas](README.md) — locked design and consolidation rules; [R01 §Test plan](/Users/hacker/.claude/plans/i-want-a-little-gleaming-thompson.md) — guards G1–G5 with their mutations
 
 ## Step 1: Move the per-project summary into a shared module
