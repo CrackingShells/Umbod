@@ -21,6 +21,7 @@ use crate::ux::error::UmbodError;
 use crate::ux::render::doc::Field;
 
 pub mod log;
+pub mod project_summary;
 pub mod questions;
 pub mod questions_view;
 

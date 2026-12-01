@@ -72,6 +72,17 @@ fn add_open_soft_question(project_root: &Path, slug: &str) {
     .unwrap();
 }
 
+/// Write a single open HARD question into `slug`'s `QUESTIONS.md` under
+/// `project_root` (same shape as [`add_open_soft_question`]).
+fn add_open_hard_question(project_root: &Path, slug: &str) {
+    let path = project_root.join("__threads__").join(slug).join("QUESTIONS.md");
+    fs::write(
+        &path,
+        "# Questions\n\n## Q-001 Placeholder open question?\n*priority: hard*\n*answer:*\n\n",
+    )
+    .unwrap();
+}
+
 /// Scaffold an additional topic in an already-`arrange_topic`-ed
 /// project (real `umbod init`, same underlying call `arrange_topic`
 /// itself makes for the first topic).
@@ -159,6 +170,55 @@ fn list_needs_you_counts_soft_question_and_excludes_paused_closed() {
         "needs_you must count active+openQ, needs-pi-review, and stalled only \
          (never paused/closed): {row}"
     );
+    // Stalled outranks every other state in the fixture (needs-pi-review,
+    // active, paused, closed).
+    assert_eq!(row["state"], "stalled", "rolled-up state: {row}");
+}
+
+/// The rolled-up `state` applies the hard-question overlay and ignores soft
+/// questions: (a) an `active` topic with only a SOFT open question stays
+/// `active` and beats a `pi-reviewed` sibling; (b) an `active` topic with
+/// an open HARD question is effectively `blocked` and beats a
+/// `needs-pi-review` sibling.
+#[test]
+fn list_state_overlay_counts_hard_not_soft_questions() {
+    let Some((_dir_a, root_a)) = arrange_topic("a-main") else {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    };
+    let Some((_dir_b, root_b)) = arrange_topic("b-main") else {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    };
+    init_topic(&root_a, "a-sibling");
+    init_topic(&root_b, "b-sibling");
+
+    force_state(&root_a, "a-main", TopicState::Active);
+    add_open_soft_question(&root_a, "a-main");
+    force_state(&root_a, "a-sibling", TopicState::PiReviewed);
+
+    force_state(&root_b, "b-main", TopicState::Active);
+    add_open_hard_question(&root_b, "b-main");
+    force_state(&root_b, "b-sibling", TopicState::NeedsPiReview);
+
+    let config_dir = tempdir().unwrap();
+    let cwd = tempdir().unwrap();
+    register(config_dir.path(), cwd.path(), "soft-proj", &root_a);
+    register(config_dir.path(), cwd.path(), "hard-proj", &root_b);
+
+    let (code, stdout, stderr) = run_umbod(config_dir.path(), cwd.path(), &["list", "--json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let rows: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let state_of = |name: &str| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == name)
+            .unwrap_or_else(|| panic!("row {name} missing: {rows}"))["state"]
+            .clone()
+    };
+    assert_eq!(state_of("soft-proj"), "active", "soft question must not block: {rows}");
+    assert_eq!(state_of("hard-proj"), "blocked", "hard question must overlay blocked: {rows}");
 }
 
 #[test]
@@ -411,13 +471,22 @@ fn list_json_shape_has_nulls_not_absent_keys() {
     let row = &arr[0];
     assert_eq!(row["name"], "ghost");
     assert_eq!(row["health"], "missing");
-    for key in ["open", "needs_you", "open_questions", "idle_days", "by_state", "current", "path"] {
+    for key in [
+        "state",
+        "open",
+        "needs_you",
+        "open_questions",
+        "idle_days",
+        "by_state",
+        "current",
+        "path",
+    ] {
         assert!(
             row.get(key).is_some(),
             "key `{key}` must be present (not absent) even for an unhealthy row: {row}"
         );
     }
-    for key in ["open", "needs_you", "open_questions", "idle_days", "by_state"] {
+    for key in ["state", "open", "needs_you", "open_questions", "idle_days", "by_state"] {
         assert!(
             row[key].is_null(),
             "numeric/by_state key `{key}` must be JSON null for a non-ok row, not a value: {row}"

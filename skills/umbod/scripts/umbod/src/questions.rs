@@ -834,6 +834,23 @@ pub fn count_open_hard_at(path: &Path) -> QuestionsResult<usize> {
     Ok(qs.iter().filter(|q| q.is_open_hard()).count())
 }
 
+/// Count open and open-*hard* questions for `topic` from ONE parse of
+/// `QUESTIONS.md`, as `(open, open_hard)`.
+///
+/// Callers that need both counts (the cross-project summary) use this
+/// instead of [`count_open`] followed by [`count_open_hard`], which would
+/// each re-parse the file. Missing file counts as `(0, 0)`.
+///
+/// # Errors
+///
+/// Any [`QuestionsError`] from the strict parser.
+pub fn count_open_and_hard(topic: &Topic) -> QuestionsResult<(usize, usize)> {
+    let qs = parse_questions(&topic.questions_path)?;
+    let open = qs.iter().filter(|q| q.is_open()).count();
+    let hard = qs.iter().filter(|q| q.is_open_hard()).count();
+    Ok((open, hard))
+}
+
 /// Determine the next Q-ID to mint at `path`.
 ///
 /// Selects `max(rank) + 1` across the parsed questions, padded via

@@ -8,19 +8,11 @@
 //! repository (filesystem only; orphan-cycle advisories stay in
 //! `status`/`show`).
 //!
-//! ## Why this does not reuse `status::build_row_view`
 //!
-//! `build_row_view` (`crate::commands::pi::status`) does
-//! `count_open(topic).unwrap_or(0)`, silently turning a malformed
-//! `QUESTIONS.md` into zero questions. That is acceptable for `status`
-//! (existing, locked behaviour), but `list` exists specifically to
-//! surface attention across projects — swallowing a parse error into a
-//! silent zero would hide exactly the thing a PI is scanning for. So
-//! `list` calls [`crate::questions::count_open`] itself and maps any
-//! error to [`ProjectHealth::Unreadable`]. `build_row_view` also
-//! validates HANDOFF and reads stall counters — wasted work across
-//! every registered project — so the only piece reused from `status`
-//! is [`crate::commands::pi::status::compute_age_days`].
+//! The registry walk, health taxonomy and per-project aggregates live in
+//! [`crate::commands::shared::project_summary`] (see its docs for why
+//! `status::build_row_view` is not reused); this module only turns each
+//! [`RegisteredSummary`] into a row and renders it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -30,11 +22,11 @@ use anyhow::Result;
 use serde::Serialize;
 
 use crate::cli::OutputMode;
-use crate::commands::pi::status::compute_age_days;
+use crate::commands::shared::project_summary::{
+    health_label, summarize_registry, ProjectHealth, RegisteredSummary,
+};
 use crate::config::ProjectRegistry;
-use crate::questions::count_open;
 use crate::state::TopicState;
-use crate::topics::{enumerate_topics, is_umbod_project};
 use crate::ux::color::ColorConfig;
 use crate::ux::render::doc::{Block, Document, Field, Severity};
 use crate::ux::render::emit_view;
@@ -42,44 +34,6 @@ use crate::ux::render::emit_view;
 // ---------------------------------------------------------------------------
 // Typed view — single source of truth for all three output modes
 // ---------------------------------------------------------------------------
-
-/// Health of one registered project, as observed at `list` time.
-///
-/// One bad project never aborts the whole list: a non-`Ok` row still
-/// gets a row (with `-`-shaped numeric fields — `null` in JSON) plus a
-/// `warn:` callout naming its remedy. Exit stays 0 unless the registry
-/// file itself fails to load.
-// EXHAUSTIVE: the health taxonomy is a locked design decision (campaign
-// Gotchas); a fifth value is a deliberate UX change, not a forward-compat
-// extension point.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ProjectHealth {
-    /// The registry's path resolves, exists, is a genuine umbod
-    /// project, and every topic under it parsed cleanly.
-    Ok,
-    /// The resolved registry path does not exist.
-    Missing,
-    /// The resolved path exists but has no `__threads__/` (not, or no
-    /// longer, an umbod project).
-    NotAProject,
-    /// `__threads__/` exists but [`enumerate_topics`] or a per-topic
-    /// [`count_open`] returned an error.
-    Unreadable,
-}
-
-/// String label for a [`ProjectHealth`] value (kebab-case, mirrors the
-/// `Serialize` output — used by [`ListView::to_document`] so the human
-/// and LLM renderers never hand-roll a second copy of this mapping).
-// EXHAUSTIVE: mirrors `ProjectHealth`'s own closed variant set.
-fn health_label(h: ProjectHealth) -> &'static str {
-    match h {
-        ProjectHealth::Ok => "ok",
-        ProjectHealth::Missing => "missing",
-        ProjectHealth::NotAProject => "not-a-project",
-        ProjectHealth::Unreadable => "unreadable",
-    }
-}
 
 /// The remedy line named in this row's `warn:` callout when
 /// `health != Ok`. `None` for a healthy row (never rendered).
@@ -111,10 +65,14 @@ pub struct ListRowView {
     pub current: bool,
     /// This project's observed health.
     pub health: ProjectHealth,
+    /// Most urgent effective topic state of this project (kebab-case in
+    /// JSON). `None` (JSON `null`, key always present) when `health` is
+    /// not `Ok` or the project has no topics.
+    pub state: Option<TopicState>,
     /// Count of non-closed topics. `None` (JSON `null`) unless `health`
     /// is `Ok`.
     pub open: Option<u64>,
-    /// Count of topics that need the PI (see the module-level
+    /// Count of topics that need the PI (see the summary module's
     /// `needs_you` predicate). `None` (JSON `null`) unless `health` is
     /// `Ok`.
     pub needs_you: Option<u64>,
@@ -133,6 +91,30 @@ pub struct ListRowView {
     /// `to_document` only.
     #[serde(skip)]
     pub detail: Option<String>,
+}
+
+impl ListRowView {
+    /// Build a row from one registry walk result. `current` starts
+    /// `false`; [`run`] marks the `(here)` row afterwards.
+    fn from_summary(reg: RegisteredSummary) -> Self {
+        let RegisteredSummary { name, registered_path, resolved, summary } = reg;
+        // The row's `path` is the resolved path (the registered one when
+        // resolution failed).
+        let path = resolved.unwrap_or(registered_path).display().to_string();
+        Self {
+            name,
+            path,
+            current: false,
+            health: summary.health,
+            state: summary.state,
+            open: summary.open,
+            needs_you: summary.needs_you,
+            open_questions: summary.open_questions,
+            idle_days: summary.idle_days,
+            by_state: summary.by_state,
+            detail: summary.detail,
+        }
+    }
 }
 
 /// Complete typed view of `umbod list`.
@@ -173,11 +155,12 @@ impl ListView {
             .rows
             .iter()
             .map(|row| {
-                let name_field = if row.current {
-                    Field::Id(format!("{} (here)", row.name))
+                let text = if row.current {
+                    format!("{} (here)", row.name)
                 } else {
-                    Field::Id(row.name.clone())
+                    row.name.clone()
                 };
+                let name_field = Field::StatedId { text, state: row.state };
                 let health_field = Field::Severity {
                     text: health_label(row.health).to_owned(),
                     severity: if row.health == ProjectHealth::Ok {
@@ -241,114 +224,6 @@ impl ListView {
 }
 
 // ---------------------------------------------------------------------------
-// `needs-you` predicate
-// ---------------------------------------------------------------------------
-
-/// Does a topic in `state` (with `open_questions` open questions, hard
-/// or soft) need the PI?
-///
-/// Locked definition (campaign Gotchas): a topic counts once iff its
-/// stored state is `needs-pi-review`, `stalled`, or legacy `blocked`,
-/// OR it has at least one open question. `paused` and `closed` never
-/// count. `closed` topics are filtered out by the caller before this is
-/// ever consulted (see [`summarize_project`]), so there is no `Closed`
-/// arm here beyond the exhaustive match requiring one.
-// EXHAUSTIVE: the FSM's seven states are a closed set (see
-// `crate::state::TopicState`); a new state must deliberately update
-// this predicate too.
-fn needs_you(state: TopicState, open_questions: usize) -> bool {
-    match state {
-        TopicState::NeedsPiReview | TopicState::Stalled | TopicState::Blocked => true,
-        TopicState::Paused | TopicState::Closed => false,
-        TopicState::Active | TopicState::PiReviewed => open_questions > 0,
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Per-project summary
-// ---------------------------------------------------------------------------
-
-/// Summarize one registered project's health and topic aggregates.
-///
-/// `name`/`current` are left at their defaults (`String::new()` /
-/// `false`) — the caller ([`run`]) fills them in, since this function
-/// only ever sees the resolved filesystem `path`.
-fn summarize_project(path: &Path, now: SystemTime) -> ListRowView {
-    let path_str = path.display().to_string();
-    let unhealthy = |health: ProjectHealth, detail: Option<String>| ListRowView {
-        name: String::new(),
-        path: path_str.clone(),
-        current: false,
-        health,
-        open: None,
-        needs_you: None,
-        open_questions: None,
-        idle_days: None,
-        by_state: None,
-        detail,
-    };
-
-    if !path.exists() {
-        return unhealthy(ProjectHealth::Missing, None);
-    }
-    if !is_umbod_project(path) {
-        return unhealthy(ProjectHealth::NotAProject, None);
-    }
-    let topics = match enumerate_topics(path) {
-        Ok(t) => t,
-        Err(e) => return unhealthy(ProjectHealth::Unreadable, Some(e.to_string())),
-    };
-
-    let mut open: u64 = 0;
-    let mut needs_you_count: u64 = 0;
-    let mut open_questions: u64 = 0;
-    let mut idle_days: Option<u64> = None;
-    let mut by_state: BTreeMap<String, u64> = BTreeMap::new();
-
-    for topic in &topics {
-        let state = topic.status.state;
-        *by_state.entry(state.to_string()).or_insert(0) += 1;
-
-        let oq = match count_open(topic) {
-            Ok(n) => n,
-            Err(e) => return unhealthy(ProjectHealth::Unreadable, Some(e.to_string())),
-        };
-
-        if state == TopicState::Closed {
-            // Closed topics are excluded from `open`/`needs_you`/
-            // `open_questions`/`idle_days` — only `by_state` (above)
-            // still counts them.
-            continue;
-        }
-
-        open += 1;
-        // CAST: `oq` is `usize`; widening to `u64` is safe — question
-        // counts are small non-negative integers (mirrors
-        // `crate::commands::pi::status`'s identical cast).
-        open_questions += oq as u64;
-        if needs_you(state, oq) {
-            needs_you_count += 1;
-        }
-        if let Some(age) = compute_age_days(topic, now) {
-            idle_days = Some(idle_days.map_or(age, |min| min.min(age)));
-        }
-    }
-
-    ListRowView {
-        name: String::new(),
-        path: path_str,
-        current: false,
-        health: ProjectHealth::Ok,
-        open: Some(open),
-        needs_you: Some(needs_you_count),
-        open_questions: Some(open_questions),
-        idle_days,
-        by_state: Some(by_state),
-        detail: None,
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Run entry point
 // ---------------------------------------------------------------------------
 
@@ -374,12 +249,9 @@ pub fn run(here: Option<&Path>, mode: OutputMode, color: &ColorConfig) -> Result
 
     let mut rows: Vec<ListRowView> = Vec::new();
     let mut roots: Vec<Option<PathBuf>> = Vec::new();
-    for (name, entry) in registry.list() {
-        let resolved = entry.resolved_path()?;
-        let mut row = summarize_project(&resolved, now);
-        row.name = name.to_owned();
-        roots.push(std::fs::canonicalize(&resolved).ok());
-        rows.push(row);
+    for reg in summarize_registry(&registry, now) {
+        roots.push(reg.resolved.as_deref().and_then(|p| std::fs::canonicalize(p).ok()));
+        rows.push(ListRowView::from_summary(reg));
     }
 
     // `(here)` marks the registered project whose root is the DEEPEST
@@ -422,6 +294,7 @@ mod tests {
             path: format!("/abs/{name}"),
             current: false,
             health: ProjectHealth::Ok,
+            state: None,
             open: Some(3),
             needs_you: Some(needs_you),
             open_questions: Some(1),
@@ -437,6 +310,7 @@ mod tests {
             path: format!("/abs/{name}"),
             current: false,
             health,
+            state: None,
             open: None,
             needs_you: None,
             open_questions: None,
@@ -456,29 +330,6 @@ mod tests {
         }
     }
 
-    // --- needs_you predicate --------------------------------------------
-
-    #[test]
-    fn needs_you_true_for_needs_pi_review_stalled_and_legacy_blocked() {
-        assert!(needs_you(TopicState::NeedsPiReview, 0));
-        assert!(needs_you(TopicState::Stalled, 0));
-        assert!(needs_you(TopicState::Blocked, 0));
-    }
-
-    #[test]
-    fn needs_you_false_for_paused_and_closed_regardless_of_open_questions() {
-        assert!(!needs_you(TopicState::Paused, 5));
-        assert!(!needs_you(TopicState::Closed, 5));
-    }
-
-    #[test]
-    fn needs_you_active_and_pi_reviewed_depend_on_open_questions() {
-        assert!(!needs_you(TopicState::Active, 0));
-        assert!(needs_you(TopicState::Active, 1));
-        assert!(!needs_you(TopicState::PiReviewed, 0));
-        assert!(needs_you(TopicState::PiReviewed, 1));
-    }
-
     // --- to_document ------------------------------------------------------
 
     #[test]
@@ -495,8 +346,11 @@ mod tests {
 
     #[test]
     fn nonempty_view_produces_table_then_info_callout() {
+        let mut stated = healthy_row("alpha", 1);
+        stated.state = Some(TopicState::NeedsPiReview);
+        let unstated = healthy_row("a-much-longer-project-name", 0); // state None
         let view = ListView {
-            rows: vec![healthy_row("alpha", 0), healthy_row("beta", 1)],
+            rows: vec![stated, unstated],
         };
         let doc = view.to_document();
         match &doc.blocks[0] {
@@ -524,7 +378,54 @@ mod tests {
             }
             other => panic!("expected Callout block, got {other:?}"),
         }
+
+        // G4: colour forced ON. needs-pi-review is yellow (33); no state is
+        // muted (2;90). Expected SGRs come from the locked colour spec.
+        let on = ColorConfig::forced();
+        let human = HumanRenderer::new(&on).render(&doc);
+        assert!(human.contains("\x1b[33malpha\x1b[0m"), "stated name not yellow: {human:?}");
+        assert!(
+            human.contains("\x1b[2;90ma-much-longer-project-name\x1b[0m"),
+            "stateless name not muted: {human:?}"
+        );
+        let offsets: Vec<usize> = strip_sgr(&human)
+            .lines()
+            .filter(|l| l.contains("alpha") || l.contains("a-much-longer"))
+            .map(|l| l.find("ok").expect("health word on the row"))
+            .collect();
+        assert_eq!(offsets.len(), 2, "both rows found: {human:?}");
+        assert_eq!(offsets[0], offsets[1], "health column misaligned: {human:?}");
+
+        // G5: the LLM face states each row's state as a word.
+        let llm = LlmRenderer::new().render(&doc);
+        let line_of = |name: &str| {
+            llm.lines()
+                .find(|l| l.contains(&format!("project={name}")))
+                .unwrap_or_else(|| panic!("no row for {name}: {llm}"))
+                .to_owned()
+        };
+        assert!(line_of("alpha").contains("state=needs-pi-review"), "{llm}");
+        assert!(line_of("a-much-longer-project-name").contains("state=none"), "{llm}");
         assert_no_retired_glyphs(&doc);
+    }
+
+    /// Strip SGR sequences (`ESC [ ... m`) so offsets can be compared on
+    /// the visible text.
+    fn strip_sgr(s: &str) -> String {
+        let mut out = String::new();
+        let mut chars = s.chars();
+        while let Some(c) = chars.next() {
+            if c == '\u{1b}' {
+                for t in chars.by_ref() {
+                    if t == 'm' {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
     }
 
     #[test]
@@ -576,8 +477,10 @@ mod tests {
         let doc = view.to_document();
         match &doc.blocks[0] {
             Block::Table { rows, .. } => match &rows[0][0] {
-                Field::Id(text) => assert!(text.contains("(here)"), "unexpected id text: {text}"),
-                other => panic!("expected Field::Id, got {other:?}"),
+                Field::StatedId { text, .. } => {
+                    assert!(text.contains("(here)"), "unexpected id text: {text}");
+                }
+                other => panic!("expected Field::StatedId, got {other:?}"),
             },
             other => panic!("expected Table block, got {other:?}"),
         }
