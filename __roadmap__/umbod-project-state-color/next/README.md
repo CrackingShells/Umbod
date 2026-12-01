@@ -15,7 +15,7 @@
 ## Status
 ```mermaid
 graph TD
-    project_wiring[Project Wiring]:::inprogress
+    project_wiring[Project Wiring]:::done
     next[Next]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -27,7 +27,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `project_wiring.md` | 📄 Leaf Task | 🔄 In Progress |
+| `project_wiring.md` | 📄 Leaf Task | ✅ Done |
 | `next/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log

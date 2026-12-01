@@ -5,12 +5,12 @@
 - [x] `shared_summary_and_render` merged `--no-ff` into the integration branch; task branch cut from that tip
 - [x] `summarize_registry`, `ProjectSummary::state` and `Field::StatedId` exist on the tip (read their docs before wiring)
 **Success Gates**:
-- ⬜ `src/commands/project.rs` calls the shared walk (list mode) and the shared per-entry summary (show mode); it contains no topic enumeration, no QUESTIONS.md read and no rollup of its own [static]
-- ⬜ `umbod project --json` entries are `{name, path, state}`; `path` is byte-identical to the v0.11.0 output (the registered path as stored); mutating ops' JSON is byte-identical to v0.11.0 [run]
-- ⬜ `umbod project` exits 0 with `state: null` for a missing / not-a-project / unreadable entry [run]
-- ⬜ For one registry, `project --json` and `list --json` give the same name → state map (asserted in a test) [run]
-- ⬜ G3 (cross-command), G4 (project), G5 (project) each seen red under the named mutation; listed in the leaf report [behavioral]
-- ⬜ `docs/cli.md` regenerated via `regen_docs --write`, `--check` green; `skills/umbod/references/umbod-patterns.md` rows for `list` and `project` mention the name color and the `state` key [run] [static]
+- ✅ `src/commands/project.rs` calls the shared walk (list mode) and the shared per-entry summary (show mode); it contains no topic enumeration, no QUESTIONS.md read and no rollup of its own [static]
+- ✅ `umbod project --json` entries are `{name, path, state}`; `path` is byte-identical to the v0.11.0 output (the registered path as stored); mutating ops' JSON is byte-identical to v0.11.0 [run]
+- ✅ `umbod project` exits 0 with `state: null` for a missing / not-a-project / unreadable entry [run]
+- ✅ For one registry, `project --json` and `list --json` give the same name → state map (asserted in a test) [run]
+- ✅ G3 (cross-command), G4 (project), G5 (project) each seen red under the named mutation; listed in the leaf report [behavioral]
+- ✅ `docs/cli.md` regenerated via `regen_docs --write`, `--check` green; `skills/umbod/references/umbod-patterns.md` rows for `list` and `project` mention the name color and the `state` key [run] [static]
 **References**: [Campaign Gotchas](../README.md) — locked design; [shared_summary_and_render](../shared_summary_and_render.md) — the module this leaf consumes
 
 ## Step 1: Put `umbod project` on the shared summary

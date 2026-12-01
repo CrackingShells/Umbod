@@ -2,7 +2,7 @@
 
 **Goal**: One adversarial verifier attacks the integrated branch (both leaves and their seam) and returns findings with reproductions, not an all-clear.
 **Pre-conditions**:
-- [ ] `shared_summary_and_render` and `project_wiring` both merged `--no-ff` into the integration branch, and the coordinator's integration review is done (`list` and `project` read `state` from the same shared function)
+- [x] `shared_summary_and_render` and `project_wiring` both merged `--no-ff` into the integration branch, and the coordinator's integration review is done (`list` and `project` read `state` from the same shared function)
 **Success Gates**:
 - ⬜ A findings list in which every item has a reproduction (command, observed vs expected), or, per attack below, what was run and why it failed to break the change [behavioral]
 - ⬜ Every CONFIRMED finding is fixed on the integration branch (`fix(...)` commit, by the original implementer) or recorded under Gotchas as accepted, with the coordinator's rationale [static]

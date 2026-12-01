@@ -45,6 +45,8 @@ Color every project name in `umbod project` and `umbod list` by the rolled-up to
 **`status`/`show` output unchanged** (pinned by `regen_docs --check` and `render_golden`).
 **No emoji or glyphs** (`RETIRED_GLYPHS`); annotation vocabulary `// CAST:`, `// EXHAUSTIVE:`, `// BORROW:`, `// INDEX:`, `// EXPLICIT:`.
 **TEST PLAN ADJUSTMENT (coordinator, at authoring).** R01 placed guards G2/G3 in `tests/e2e/07_project_discover.sh`. `tests/cmd_list.rs` already spawns the real binary against fixtures built with real `umbod init` + `force_state` (the same consumer scope, without hand-rolled STATUS.md in bash), so G2/G3 strengthen `tests/cmd_list.rs` / `tests/cmd_project.rs` in place instead. Same scope, fewer fixtures, no duplicate scenario.
+**UNREACHABLE MUTATION (L2 spec defect, accepted).** `project_wiring` named "propagate `resolved_path()?`" as the abort-path mutation. It cannot fire: `ProjectEntry::resolved_path` only errors when the config dir cannot be resolved, and then `ProjectRegistry::load` has already failed. The abort-path guard was checked with panic mutations in `summarize_entry` instead. The coordinator also ran the two mutations L2 left unexercised: dropping `; state=` in `llm.rs` turned `project::tests::list_view_nonempty_produces_table` red (G5 for project), and `#[serde(skip)]` on `ProjectEntryView.state` turned `cmd_project::json_mode_round_trips_the_view` red.
+**INTEGRATION REVIEW (coordinator, after L2).** `list.rs` and `project.rs` contain no `enumerate_topics`, `parse_questions`, `count_open`, `rollup` or `effective_state`; both reach `state` only through `summarize_registry` (list modes) and `summarize_entry` (project show mode).
 
 ## Status
 ```mermaid
