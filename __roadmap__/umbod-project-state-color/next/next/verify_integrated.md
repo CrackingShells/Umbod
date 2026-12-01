@@ -22,5 +22,5 @@ Dispatch ONE read-only verifier (Sonnet 5) against the integration worktree (no 
 (h) Drift: `umbod status`, `umbod show` output byte-identical to v0.11.0; `regen_docs --check`; no version or CHANGELOG change.
 Instruct: "Assume something is wrong and find it. An all-clear without having genuinely run each attack is a failed review."
 **Deliverables**: none in-repo — a verifier report returned to the coordinator; accepted-risk notes appended to the campaign Gotchas
-**Consistency Checks**: `! env -u LS_COLORS cargo test --no-fail-fast 2>&1 | grep -q "test result: FAILED"` (expected: PASS)
+**Consistency Checks**: `! cargo test --no-fail-fast 2>&1 | grep -q "test result: FAILED"` (expected: PASS)
 **Commit**: `docs(roadmap): record integrated verification outcome for state-colored names`

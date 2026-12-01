@@ -14,11 +14,11 @@ Color every project name in `umbod project` and `umbod list` by the rolled-up to
 ## Pre-conditions
 - [x] Integration branch `claude/project-name-topic-colors-afa7e9` at `d689558`, clean
 - [x] Environment contract measured: `cargo metadata --no-deps --format-version 1` workspace_root = `<worktree>/skills/umbod/scripts/umbod`, target_directory = `<that>/target`; `CARGO_TARGET_DIR` unset; local cargo, no mamba env. Each implementer worktree builds at ITS OWN crate path, never the `~/.claude/skills/umbod` symlink
-- [x] Baseline at `d689558` (2026-12-01): `cargo test --no-fail-fast` 1470 passed, 2 failed — both are `commands::pi::search_reports::tests::human_mode_path_coloured_via_paint_path` (lib + bin harness), which reads the ambient `LS_COLORS` and fails whenever the shell exports one; it passes under `env -u LS_COLORS`. PRE-EXISTING, out of scope: run gates as `env -u LS_COLORS cargo test --no-fail-fast`. `cargo clippy --all-targets` exit 0 with 4 distinct pre-existing warnings (`too_many_arguments` shared/mod.rs:150, `needless if-let` markdown.rs:112, `collapsible_match` questions_view.rs:660, `suspicious_open_options` tests/cmd_finish_cycle.rs:1693). `regen_docs --check` passes against a freshly built release binary (`--bin target/release/umbod`)
+- [x] Baseline at `d689558` (2026-12-01): `cargo test --no-fail-fast` 1470 passed, 2 failed — both `search_reports::tests::human_mode_path_coloured_via_paint_path` (lib + bin harness), red whenever the shell exports `LS_COLORS`. FIXED in this campaign at the PI's request (test-suite sustainability is in scope): see Gotchas "hermetic forced color". After the fix: 1472 passed, 0 failed WITH the PI's `LS_COLORS` set. `cargo clippy --all-targets` exit 0 with 4 distinct pre-existing warnings (`too_many_arguments` shared/mod.rs:150, `needless if-let` markdown.rs:112, `collapsible_match` questions_view.rs:660, `suspicious_open_options` tests/cmd_finish_cycle.rs:1693). `regen_docs --check` passes against a freshly built release binary
 - [x] P1 answered (2026-12-01): the PI's real registry holds 6 projects; `umbod list --json` takes 0.01–0.03 s wall. Decision: `project` reuses the walk sequentially; no worker pool
 
 ## Success Gates
-- ⬜ `env -u LS_COLORS cargo test --no-fail-fast` reports 0 `test result: FAILED` and no new compiler warning, at the integration worktree crate path [run]
+- ⬜ `cargo test --no-fail-fast` reports 0 `test result: FAILED` and no new compiler warning, at the integration worktree crate path [run]
 - ⬜ `cargo clippy --all-targets` reports exactly the 4 baseline warnings, no new one [run]
 - ⬜ `cargo build --release && cargo run --example regen_docs -- --check --bin "${CARGO_TARGET_DIR:-target}/release/umbod"` passes; `docs/cli.md` examples regenerated, never hand-typed [run]
 - ⬜ All `tests/e2e/0*.sh` pass (regression only; this campaign adds no bash scenario) [run]
@@ -39,6 +39,7 @@ Color every project name in `umbod project` and `umbod list` by the rolled-up to
 **NO NEW ABORT PATHS.** One bad registry entry never aborts `umbod project` or `umbod list` (exit 0 unless the registry file itself fails to load). An entry whose `resolved_path()` errors becomes an unhealthy summary, not a `?` propagation, in the shared walk.
 **Mutating `project` ops** (`--add/--remove/--rename/--reassign`) are untouched: no topic scan, `entries` stays empty.
 **NO VERSION BUMP, NO CHANGELOG EDIT.** The PI folds more UX changes into the next version and bumps later. Commit types: `feat` for the user-visible capability, `refactor`/`test`/`docs` otherwise.
+**Hermetic forced color.** Tests that force color on use `ColorConfig::forced()` (styling on, no `LS_COLORS` palette), never `detect_for_writer(false, true)`, which reads the ambient `LS_COLORS` and made `search_reports` red on the PI's shell. Only `tests/ux_color.rs` calls the detector on purpose (it tests detection). New guards in this campaign (G4, G5) use `forced()`; gates run WITHOUT `env -u LS_COLORS`.
 **`regen_docs` runs a RELEASE binary**: without `--bin` it executes `<crate>/target/release/umbod` as found, which is stale unless rebuilt (at authoring it was the Oct 18 build); with a shared `CARGO_TARGET_DIR` that path does not exist. Every regen gate in this campaign is therefore written `cargo build --release && cargo run --example regen_docs -- --check --bin "${CARGO_TARGET_DIR:-target}/release/umbod"`.
 **`docs/cli.md` is generated**: `cargo build --release && cargo run --example regen_docs -- --write --bin "${CARGO_TARGET_DIR:-target}/release/umbod"`, then the same with `--check`. Never hand-edit an Examples block.
 **`status`/`show` output unchanged** (pinned by `regen_docs --check` and `render_golden`).
@@ -48,7 +49,7 @@ Color every project name in `umbod project` and `umbod list` by the rolled-up to
 ## Status
 ```mermaid
 graph TD
-    shared_summary_and_render[Shared Summary And Render]:::planned
+    shared_summary_and_render[Shared Summary And Render]:::inprogress
     next[Next]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -60,7 +61,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `shared_summary_and_render.md` | 📄 Leaf Task | ⬜ Planned |
+| `shared_summary_and_render.md` | 📄 Leaf Task | 🔄 In Progress |
 | `next/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
