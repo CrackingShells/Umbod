@@ -72,6 +72,17 @@ fn add_open_soft_question(project_root: &Path, slug: &str) {
     .unwrap();
 }
 
+/// Write a single open HARD question into `slug`'s `QUESTIONS.md` under
+/// `project_root` (same shape as [`add_open_soft_question`]).
+fn add_open_hard_question(project_root: &Path, slug: &str) {
+    let path = project_root.join("__threads__").join(slug).join("QUESTIONS.md");
+    fs::write(
+        &path,
+        "# Questions\n\n## Q-001 Placeholder open question?\n*priority: hard*\n*answer:*\n\n",
+    )
+    .unwrap();
+}
+
 /// Scaffold an additional topic in an already-`arrange_topic`-ed
 /// project (real `umbod init`, same underlying call `arrange_topic`
 /// itself makes for the first topic).
@@ -159,6 +170,68 @@ fn list_needs_you_counts_soft_question_and_excludes_paused_closed() {
         "needs_you must count active+openQ, needs-pi-review, and stalled only \
          (never paused/closed): {row}"
     );
+    // Stalled outranks every other state in the fixture (needs-pi-review,
+    // active, paused, closed).
+    assert_eq!(row["state"], "stalled", "rolled-up state: {row}");
+}
+
+/// The rolled-up `state` applies the hard-question overlay and ignores soft
+/// questions: (a) an `active` topic with only a SOFT open question stays
+/// `active` and beats a `pi-reviewed` sibling; (b) an `active` topic with
+/// an open HARD question is effectively `blocked` and beats a
+/// `needs-pi-review` sibling.
+#[test]
+fn list_state_overlay_counts_hard_not_soft_questions() {
+    let Some((_dir_a, root_a)) = arrange_topic("a-main") else {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    };
+    let Some((_dir_b, root_b)) = arrange_topic("b-main") else {
+        eprintln!("skipping: git CLI not on PATH");
+        return;
+    };
+    init_topic(&root_a, "a-sibling");
+    init_topic(&root_b, "b-sibling");
+
+    force_state(&root_a, "a-main", TopicState::Active);
+    add_open_soft_question(&root_a, "a-main");
+    force_state(&root_a, "a-sibling", TopicState::PiReviewed);
+
+    force_state(&root_b, "b-main", TopicState::Active);
+    add_open_hard_question(&root_b, "b-main");
+    force_state(&root_b, "b-sibling", TopicState::NeedsPiReview);
+
+    let config_dir = tempdir().unwrap();
+    let cwd = tempdir().unwrap();
+    register(config_dir.path(), cwd.path(), "soft-proj", &root_a);
+    register(config_dir.path(), cwd.path(), "hard-proj", &root_b);
+
+    let (code, stdout, stderr) = run_umbod(config_dir.path(), cwd.path(), &["list", "--json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let rows: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let state_of = |name: &str| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == name)
+            .unwrap_or_else(|| panic!("row {name} missing: {rows}"))["state"]
+            .clone()
+    };
+    assert_eq!(state_of("soft-proj"), "active", "soft question must not block: {rows}");
+    assert_eq!(state_of("hard-proj"), "blocked", "hard question must overlay blocked: {rows}");
+
+    // Cross-command: `project --json` reports the same name -> state map.
+    let (code, stdout, stderr) = run_umbod(config_dir.path(), cwd.path(), &["project", "--json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let view: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let entries = view["entries"].as_array().unwrap();
+    for name in ["soft-proj", "hard-proj"] {
+        let e = entries
+            .iter()
+            .find(|e| e["name"] == name)
+            .unwrap_or_else(|| panic!("entry {name} missing: {view}"));
+        assert_eq!(e["state"], state_of(name), "project and list disagree on `{name}`");
+    }
 }
 
 #[test]
@@ -220,6 +293,9 @@ fn list_unhealthy_projects_do_not_abort() {
     // Break each fixture AFTER registration — `project --add` itself
     // validates existence + `__threads__/`, so these must be arranged
     // post-hoc to reach `list`'s own health checks at all.
+    // The healthy project's only topic is closed: the lowest-ranked state
+    // still rolls up (it is not dropped as "nothing to show").
+    force_state(&ok_root, "healthy-topic", TopicState::Closed);
     fs::remove_dir_all(&missing_path).unwrap();
     fs::remove_dir_all(not_a_project_path.join("__threads__")).unwrap();
     fs::write(
@@ -243,7 +319,29 @@ fn list_unhealthy_projects_do_not_abort() {
     let (code, stdout, stderr) = run_umbod(config_dir.path(), cwd.path(), &["list", "--json"]);
     assert_eq!(code, 0, "{stderr}");
     let rows: Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(rows.as_array().unwrap().len(), 4, "all four rows must still appear: {stdout}");
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 4, "all four rows must still appear: {stdout}");
+
+    // `umbod project` shares the walk: it must not abort either, every
+    // unhealthy entry reports `state: null` (key present), the closed-only
+    // project reports `closed`, and both commands agree on every name.
+    let (code, stdout, stderr) = run_umbod(config_dir.path(), cwd.path(), &["project", "--json"]);
+    assert_eq!(code, 0, "project must not abort on a bad entry: {stderr}");
+    let view: Value = serde_json::from_str(&stdout).unwrap();
+    let entries = view["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 4, "all four entries must still appear: {stdout}");
+    let entry_of = |name: &str| {
+        entries.iter().find(|e| e["name"] == name).unwrap_or_else(|| panic!("{name}: {stdout}"))
+    };
+    for name in ["will-vanish", "will-lose-threads", "will-corrupt"] {
+        let e = entry_of(name);
+        assert!(e.get("state").is_some_and(Value::is_null), "`{name}` state must be null: {e}");
+    }
+    assert_eq!(entry_of("healthy")["state"], "closed", "closed-only project must roll up to closed");
+    for row in rows {
+        let name = row["name"].as_str().unwrap();
+        assert_eq!(entry_of(name)["state"], row["state"], "project and list disagree on `{name}`");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -411,13 +509,22 @@ fn list_json_shape_has_nulls_not_absent_keys() {
     let row = &arr[0];
     assert_eq!(row["name"], "ghost");
     assert_eq!(row["health"], "missing");
-    for key in ["open", "needs_you", "open_questions", "idle_days", "by_state", "current", "path"] {
+    for key in [
+        "state",
+        "open",
+        "needs_you",
+        "open_questions",
+        "idle_days",
+        "by_state",
+        "current",
+        "path",
+    ] {
         assert!(
             row.get(key).is_some(),
             "key `{key}` must be present (not absent) even for an unhealthy row: {row}"
         );
     }
-    for key in ["open", "needs_you", "open_questions", "idle_days", "by_state"] {
+    for key in ["state", "open", "needs_you", "open_questions", "idle_days", "by_state"] {
         assert!(
             row[key].is_null(),
             "numeric/by_state key `{key}` must be JSON null for a non-ok row, not a value: {row}"

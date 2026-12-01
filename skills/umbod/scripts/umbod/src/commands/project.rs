@@ -12,7 +12,13 @@ use anyhow::Result;
 use serde::Serialize;
 
 use crate::cli::OutputMode;
+use std::time::SystemTime;
+
+use crate::commands::shared::project_summary::{
+    summarize_entry, summarize_registry, RegisteredSummary,
+};
 use crate::config::ProjectRegistry;
+use crate::state::TopicState;
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::render::doc::{Block, Document, Field, Severity};
@@ -57,8 +63,22 @@ pub enum ProjectOp {
 pub struct ProjectEntryView {
     /// Registered project name.
     pub name: String,
-    /// Registered (absolutized) filesystem path.
+    /// Registered (absolutized) filesystem path, exactly as stored.
     pub path: String,
+    /// Most urgent effective topic state of this project (kebab-case in
+    /// JSON). `None` (JSON `null`, key always present) when the project
+    /// is unhealthy or has no topics.
+    pub state: Option<TopicState>,
+}
+
+/// Build an entry from a shared summary. `path` is the REGISTERED path as
+/// stored, never the resolved one.
+fn entry_view(reg: RegisteredSummary) -> ProjectEntryView {
+    ProjectEntryView {
+        name: reg.name,
+        path: reg.registered_path.display().to_string(),
+        state: reg.summary.state,
+    }
 }
 
 /// Top-level `umbod project` JSON envelope and human/LLM rendering
@@ -111,7 +131,7 @@ impl ProjectView {
                             .iter()
                             .map(|e| {
                                 vec![
-                                    Field::Id(e.name.clone()),
+                                    Field::StatedId { text: e.name.clone(), state: e.state },
                                     Field::Path(PathBuf::from(&e.path)),
                                 ]
                             })
@@ -119,10 +139,7 @@ impl ProjectView {
                         max_col_width: None,
                     });
                 }
-                // Trailing hint only — the bare listing's own shape
-                // above is otherwise untouched (locked: `umbod project
-                // --json` output must stay byte-identical; this is the
-                // one line the campaign Gotchas permit adding).
+                // Trailing hint: health and counts live in `umbod list`.
                 doc.push(Block::Paragraph("Health and attention: umbod list".to_owned()));
             }
             ProjectOp::Show => {
@@ -133,10 +150,22 @@ impl ProjectView {
                 });
                 if let Some(entry) = self.entries.first() {
                     doc.push(Block::KeyValues(vec![
-                        ("name".to_owned(), Field::Id(entry.name.clone())),
+                        (
+                            "name".to_owned(),
+                            Field::StatedId {
+                                text: entry.name.clone(),
+                                state: entry.state,
+                            },
+                        ),
                         (
                             "path".to_owned(),
                             Field::Path(PathBuf::from(&entry.path)),
+                        ),
+                        (
+                            "state".to_owned(),
+                            entry
+                                .state
+                                .map_or_else(|| Field::Plain("-".to_owned()), Field::State),
                         ),
                     ]));
                 } else {
@@ -432,10 +461,7 @@ pub fn run(
     } else if let Some(target) = name {
         // Show.
         let entries = match registry.get(&target) {
-            Some(entry) => vec![ProjectEntryView {
-                name: target.clone(),
-                path: entry.path.display().to_string(),
-            }],
+            Some(entry) => vec![entry_view(summarize_entry(&target, entry, SystemTime::now()))],
             None => {
                 let known: Vec<String> = registry.list().map(|(n, _)| n.to_owned()).collect();
                 return Err(UmbodError::NotFound(format!(
@@ -454,12 +480,9 @@ pub fn run(
         }
     } else {
         // List.
-        let entries: Vec<ProjectEntryView> = registry
-            .list()
-            .map(|(n, e)| ProjectEntryView {
-                name: n.to_owned(),
-                path: e.path.display().to_string(),
-            })
+        let entries: Vec<ProjectEntryView> = summarize_registry(&registry, SystemTime::now())
+            .into_iter()
+            .map(entry_view)
             .collect();
         ProjectView {
             op: ProjectOp::List,
@@ -481,6 +504,7 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ux::color::strip_sgr;
     use crate::ux::render::doc::RETIRED_GLYPHS;
     use crate::ux::render::human::HumanRenderer;
     use crate::ux::render::llm::LlmRenderer;
@@ -489,6 +513,7 @@ mod tests {
         ProjectEntryView {
             name: name.to_owned(),
             path: path.to_owned(),
+            state: None,
         }
     }
 
@@ -532,7 +557,11 @@ mod tests {
             name: None,
             new_name: None,
             path: None,
-            entries: vec![entry("alpha", "/abs/alpha"), entry("beta", "/abs/beta")],
+            entries: {
+                let mut active = entry("alpha", "/abs/alpha");
+                active.state = Some(TopicState::Active);
+                vec![active, entry("a-much-longer-project-name", "/abs/long")]
+            },
         };
         let doc = view.to_document();
         assert!(matches!(doc.blocks[0], Block::Callout { .. }));
@@ -541,6 +570,34 @@ mod tests {
             other => panic!("expected Table block, got {other:?}"),
         }
         assert_no_retired_glyphs(&doc);
+
+        // G4 (project): colour forced ON. active is green (32); no state is
+        // muted (2;90). Expected SGRs come from the locked colour spec.
+        let on = ColorConfig::forced();
+        let human = HumanRenderer::new(&on).render(&doc);
+        assert!(human.contains("\x1b[32malpha\x1b[0m"), "stated name not green: {human:?}");
+        assert!(
+            human.contains("\x1b[2;90ma-much-longer-project-name\x1b[0m"),
+            "stateless name not muted: {human:?}"
+        );
+        let offsets: Vec<usize> = strip_sgr(&human)
+            .lines()
+            .filter(|l| l.contains("/abs/"))
+            .map(|l| l.find("/abs/").unwrap())
+            .collect();
+        assert_eq!(offsets.len(), 2, "both rows found: {human:?}");
+        assert_eq!(offsets[0], offsets[1], "path column misaligned: {human:?}");
+
+        // G5 (project): the LLM face states each row's state as a word.
+        let llm = LlmRenderer::new().render(&doc);
+        let line_of = |name: &str| {
+            llm.lines()
+                .find(|l| l.contains(&format!("name={name};")))
+                .unwrap_or_else(|| panic!("no row for {name}: {llm}"))
+                .to_owned()
+        };
+        assert!(line_of("alpha").contains("state=active"), "{llm}");
+        assert!(line_of("a-much-longer-project-name").contains("state=none"), "{llm}");
     }
 
     #[test]
@@ -551,12 +608,44 @@ mod tests {
             name: Some("alpha".to_owned()),
             new_name: None,
             path: None,
-            entries: vec![entry("alpha", "/abs/alpha")],
+            entries: {
+                let mut e = entry("alpha", "/abs/alpha");
+                e.state = Some(TopicState::NeedsPiReview);
+                vec![e]
+            },
         };
         let doc = view.to_document();
         assert!(matches!(doc.blocks[0], Block::Callout { .. }));
-        assert!(matches!(doc.blocks[1], Block::KeyValues(_)));
+        match &doc.blocks[1] {
+            Block::KeyValues(kvs) => {
+                let state = kvs.iter().find(|(k, _)| k == "state").expect("a `state` row");
+                assert_eq!(state.1, Field::State(TopicState::NeedsPiReview));
+                // The name is painted by the same state as in list mode.
+                let name = kvs.iter().find(|(k, _)| k == "name").expect("a `name` row");
+                assert_eq!(
+                    name.1,
+                    Field::StatedId {
+                        text: "alpha".to_owned(),
+                        state: Some(TopicState::NeedsPiReview),
+                    }
+                );
+            }
+            other => panic!("expected KeyValues block, got {other:?}"),
+        }
         assert_no_retired_glyphs(&doc);
+
+        // No state: a plain `-` row, never a missing row.
+        let stateless = ProjectView {
+            entries: vec![entry("alpha", "/abs/alpha")],
+            ..view
+        };
+        match &stateless.to_document().blocks[1] {
+            Block::KeyValues(kvs) => {
+                let state = kvs.iter().find(|(k, _)| k == "state").expect("a `state` row");
+                assert_eq!(state.1, Field::Plain("-".to_owned()));
+            }
+            other => panic!("expected KeyValues block, got {other:?}"),
+        }
     }
 
     #[test]

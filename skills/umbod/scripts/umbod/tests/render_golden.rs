@@ -20,7 +20,7 @@
 //!   contain a retired glyph.
 
 use umbod::state::TopicState;
-use umbod::ux::color::detect_for_writer;
+use umbod::ux::color::ColorConfig;
 use umbod::ux::render::doc::{Block, Document, Field, RETIRED_GLYPHS, Severity};
 use umbod::ux::render::human::HumanRenderer;
 use umbod::ux::render::llm::LlmRenderer;
@@ -80,7 +80,7 @@ fn representative_doc() -> Document {
 
 /// Human renderer with colour forced on (test harness captures stdout).
 fn human_render(doc: &Document) -> String {
-    let color = detect_for_writer(false, true);
+    let color = ColorConfig::forced();
     HumanRenderer::new(&color).render(doc)
 }
 

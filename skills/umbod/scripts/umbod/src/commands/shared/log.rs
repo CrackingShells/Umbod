@@ -402,11 +402,10 @@ fn handoff_first_line_summary(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ux::color::detect_for_writer;
     use crate::ux::render::doc::RETIRED_GLYPHS;
 
     fn color_on() -> ColorConfig {
-        detect_for_writer(false, true)
+        ColorConfig::forced()
     }
 
     fn minimal_fm_view(n: u32, outcome: &str) -> LogFrontmatterView {

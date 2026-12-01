@@ -194,6 +194,18 @@ pub enum Field {
     Count(u64),
     /// A stable identifier (e.g. topic slug, question id).
     Id(String),
+    /// A stable identifier painted by an associated topic state (e.g. a
+    /// project name coloured by its most urgent topic).
+    ///
+    /// The human renderer paints `text` in the state's colour, or muted
+    /// when `state` is `None`; the LLM renderer states the state as a word
+    /// next to the cell (`state=<kebab|none>`).
+    StatedId {
+        /// Display text (e.g. a project name).
+        text: String,
+        /// The state that colours `text`; `None` paints it muted.
+        state: Option<TopicState>,
+    },
     /// A filesystem path.
     Path(PathBuf),
     /// A short outcome / result string (e.g. cycle outcome label).

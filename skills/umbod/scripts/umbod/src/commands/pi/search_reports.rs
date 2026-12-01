@@ -410,11 +410,11 @@ fn strip_version_suffix(rest: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ux::color::{detect_for_writer, ColorConfig};
+    use crate::ux::color::ColorConfig;
     use crate::ux::render::doc::RETIRED_GLYPHS;
 
     fn color_on() -> ColorConfig {
-        detect_for_writer(false, true)
+        ColorConfig::forced()
     }
 
     /// Build a minimal [`SearchReportsView`] with one hit for unit tests.
@@ -486,13 +486,14 @@ mod tests {
     fn human_mode_path_coloured_via_paint_path() {
         let view = one_hit_view();
         let doc = view.to_document();
-        // Colour enabled: paint_path wraps in cyan (SGR 36) or LS_COLORS code.
+        // Colour forced on with no LS_COLORS palette (hermetic: the ambient
+        // environment of whoever runs the suite must not change the bytes).
         let out = HumanRenderer::new(&color_on()).render(&doc);
         assert!(
             out.contains("01-analysis-baseline_v1.md"),
             "coloured output must contain the filename; got: {out:?}",
         );
-        // paint_path uses default cyan (36) when no LS_COLORS entry matches.
+        // With no palette, paint_path uses its canonical cyan (36).
         assert!(
             out.contains("\x1b[36m"),
             "path must be wrapped in cyan via paint_path; got: {out:?}",

@@ -80,6 +80,20 @@ impl ColorConfig {
         }
     }
 
+    /// Build a config with styling forced on and no `LS_COLORS` palette.
+    ///
+    /// The deterministic counterpart of [`detect_for_writer`]`(false, true)`
+    /// for tests and fixtures: it never reads the environment, so output
+    /// does not depend on the ambient `LS_COLORS` of whoever runs the
+    /// suite ([`paint_path`] falls back to its canonical colour).
+    #[must_use]
+    pub const fn forced() -> Self {
+        Self {
+            enabled: true,
+            ls_colors: None,
+        }
+    }
+
     /// Paint `text` with the canon SGR colour for `tier`.
     ///
     /// Returns `text` unchanged when `self.enabled` is `false` or
@@ -262,12 +276,40 @@ pub fn parse_ls_colors_str(raw: &str) -> HashMap<String, String> {
 /// `false`, matching `umbod status --no-color`.
 #[must_use]
 pub fn paint_state(s: TopicState, cfg: &ColorConfig) -> String {
-    let label = state_label(s);
+    paint_in_state(s, state_label(s), cfg)
+}
+
+/// Paint arbitrary `text` in `s`'s state colour ([`state_sgr`]): the one
+/// place a state SGR is wrapped around text, shared by [`paint_state`]
+/// (the state's own label) and [`paint_field`]'s `StatedId` arm (a
+/// project name). Bare `text` when [`ColorConfig::enabled`] is `false`.
+fn paint_in_state(s: TopicState, text: &str, cfg: &ColorConfig) -> String {
     if !cfg.enabled {
-        return label.to_owned();
+        // BORROW: owned `String` so both branches return the same type.
+        return text.to_owned();
     }
     let code = state_sgr(s);
-    format!("\x1b[{code}m{label}\x1b[0m")
+    format!("\x1b[{code}m{text}\x1b[0m")
+}
+
+/// Strip SGR sequences (`ESC [ ... m`) so tests can compare column
+/// offsets on the visible text. Lives beside the painters that emit them.
+#[cfg(test)]
+pub(crate) fn strip_sgr(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            for t in chars.by_ref() {
+                if t == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Lower-case kebab label for `state`, mirroring [`TopicState`]'s
@@ -423,16 +465,27 @@ pub fn paint_accent_glyph(accent: &Field, glyph: &str, cfg: &ColorConfig) -> Str
     }
 }
 
+/// Plain label for a [`crate::state::Priority`].
+#[must_use]
+pub(crate) const fn priority_label(p: crate::state::Priority) -> &'static str {
+    match p {
+        crate::state::Priority::High => "high",
+        crate::state::Priority::Normal => "normal",
+        crate::state::Priority::Low => "low",
+    }
+}
+
 /// Paint a [`Field`] value as a styled string.
 ///
-/// Mirrors the [`crate::ux::render::human::HumanRenderer`]'s field
-/// rendering so transition labels in one-line success summaries use the
-/// same colour roles as the full-document renderer:
+/// The ONE `Field` painter: [`crate::ux::render::human::HumanRenderer`]
+/// delegates here, and one-line success summaries use it directly, so
+/// every surface shares the same colour roles:
 ///
 /// | [`Field`] variant        | Rendered as                                    |
 /// |--------------------------|------------------------------------------------|
 /// | `State(s)`               | per-state colour via [`paint_state`]           |
 /// | `Priority(p)`            | muted label via [`paint_muted`]                |
+/// | `StatedId { text, st }`  | `st`'s state colour, or muted when `None`      |
 /// | `Count(n)`, `Id(s)`, …   | plain string (no colour wrapping)              |
 /// | `Severity { text, sev }` | tier colour matching `sev`                     |
 ///
@@ -442,16 +495,15 @@ pub fn paint_field(field: &Field, cfg: &ColorConfig) -> String {
     use crate::ux::render::doc::Severity;
     match field {
         Field::State(s) => paint_state(*s, cfg),
-        Field::Priority(p) => {
-            let label = match p {
-                crate::state::Priority::High => "high",
-                crate::state::Priority::Normal => "normal",
-                crate::state::Priority::Low => "low",
-            };
-            paint_muted(label, cfg)
-        }
+        Field::Priority(p) => paint_muted(priority_label(*p), cfg),
         Field::Count(n) => n.to_string(),
         Field::Id(s) => paint_muted(s, cfg),
+        // The ONE `StatedId` painting arm: the state's own SGR, or muted
+        // when there is no state.
+        Field::StatedId { text, state } => match state {
+            Some(s) => paint_in_state(*s, text, cfg),
+            None => paint_muted(text, cfg),
+        },
         Field::Path(p) => paint_path(p, cfg),
         Field::Outcome(s) | Field::Plain(s) => s.clone(),
         Field::Severity { text, severity } => {

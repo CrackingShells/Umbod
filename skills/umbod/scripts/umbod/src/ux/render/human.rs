@@ -28,10 +28,10 @@
 //! field every emitted line is prefixed with the `m.gutter` bar `▏`
 //! painted in the accent's colour and one space (`l.gutter-pad`).
 
-use crate::state::{Priority, TopicState};
+use crate::state::TopicState;
 use crate::ux::color::{
-    paint_accent_glyph, paint_h1, paint_h2, paint_label, paint_muted, paint_path, paint_state,
-    ColorConfig,
+    paint_accent_glyph, paint_field, paint_h1, paint_h2, paint_label, paint_muted, paint_state,
+    priority_label, ColorConfig,
 };
 use crate::ux::render::doc::{Block, DiffLine, Document, Field, Severity};
 use crate::ux::render::markdown::render_markdown;
@@ -391,26 +391,7 @@ impl<'a> HumanRenderer<'a> {
 
     /// Render a [`Field`] to its styled string, using `self.color`.
     fn render_field(&self, field: &Field) -> String {
-        use crate::ux::render::doc::Severity as DocSeverity;
-        match field {
-            Field::State(s) => paint_state(*s, self.color),
-            Field::Priority(p) => paint_muted(priority_label(*p), self.color),
-            Field::Count(n) => n.to_string(),
-            Field::Id(s) => paint_muted(s, self.color),
-            Field::Path(p) => paint_path(p, self.color),
-            Field::Outcome(s) | Field::Plain(s) => s.clone(),
-            Field::Severity { text, severity } => {
-                use crate::ux::color::Tier;
-                // Severity → Tier: Ok→Active, Warn→Warn, Bad→Bad, Info→Plain
-                let tier = match severity {
-                    DocSeverity::Ok => Tier::Active,
-                    DocSeverity::Warn => Tier::Warn,
-                    DocSeverity::Bad => Tier::Bad,
-                    DocSeverity::Info => Tier::Plain,
-                };
-                self.color.paint_tier(tier, text)
-            }
-        }
+        paint_field(field, self.color)
     }
 
     /// Plain (unstyled) string for a [`Field`], used for column-width math.
@@ -420,6 +401,7 @@ impl<'a> HumanRenderer<'a> {
             Field::Priority(p) => priority_label(*p).to_owned(),
             Field::Count(n) => n.to_string(),
             Field::Id(s) | Field::Outcome(s) | Field::Plain(s) => s.clone(),
+            Field::StatedId { text, .. } => text.clone(),
             Field::Path(p) => p.display().to_string(),
             Field::Severity { text, .. } => text.clone(),
         }
@@ -562,16 +544,6 @@ const fn state_plain(state: TopicState) -> &'static str {
     }
 }
 
-/// Plain label for a [`Priority`].
-const fn priority_label(p: Priority) -> &'static str {
-    match p {
-        Priority::High => "high",
-        Priority::Normal => "normal",
-        Priority::Low => "low",
-    }
-}
-
-
 // ===========================================================================
 // Unit tests
 // ===========================================================================
@@ -580,12 +552,12 @@ const fn priority_label(p: Priority) -> &'static str {
 mod tests {
     use super::*;
     use crate::state::TopicState;
-    use crate::ux::color::{detect_for_writer, ColorConfig};
+    use crate::ux::color::ColorConfig;
     use crate::ux::render::doc::{Block, DiffLine, Document, Field, RETIRED_GLYPHS, Severity};
     use std::path::PathBuf;
 
     fn color_on() -> ColorConfig {
-        detect_for_writer(false, true)
+        ColorConfig::forced()
     }
 
     fn color_off() -> ColorConfig {
