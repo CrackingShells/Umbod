@@ -2,7 +2,7 @@
 
 **Goal**: One adversarial verifier attacks the integrated branch and returns findings with reproductions, not an all-clear.
 **Pre-conditions**:
-- [ ] `short_flags_and_guard` and `docs_sync` merged `--no-ff` into the integration branch, coordinator's integration review done
+- [x] `short_flags_and_guard` and `docs_sync` merged `--no-ff` into the integration branch, coordinator's integration review done
 **Success Gates**:
 - ⬜ A findings list where every item has a reproduction (command, observed vs expected), or, per attack, what was run and why it failed to break the change [behavioral]
 - ⬜ Every CONFIRMED finding is fixed on the integration branch or recorded under campaign Gotchas as accepted, with the coordinator's rationale [static]

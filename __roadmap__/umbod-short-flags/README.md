@@ -41,9 +41,9 @@ Full letter map: a append, A author, c cycle, C directory, d detailed, e explain
 ## Status
 ```mermaid
 graph TD
-    short_flags_and_guard[Short Flags And Guard]:::planned
-    docs_sync[Docs Sync]:::planned
-    next[Next]:::planned
+    short_flags_and_guard[Short Flags And Guard]:::done
+    docs_sync[Docs Sync]:::done
+    next[Next]:::inprogress
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -54,9 +54,9 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `short_flags_and_guard.md` | 📄 Leaf Task | ⬜ Planned |
-| `docs_sync.md` | 📄 Leaf Task | ⬜ Planned |
-| `next/` | 📁 Directory | ⬜ Planned |
+| `short_flags_and_guard.md` | 📄 Leaf Task | ✅ Done |
+| `docs_sync.md` | 📄 Leaf Task | ✅ Done |
+| `next/` | 📁 Directory | 🔄 In Progress |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
@@ -65,3 +65,5 @@ graph TD
 ## Progress
 | Node | Branch | Commits | Notes |
 |:-----|:-------|:--------|:------|
+| `short_flags_and_guard.md` | `claude/umbod-short-flags-leaf-flags` | 2 (5048f49, 22a9a32), merge 87055b8 | probe answered No-then-Yes (see leaf); guard seen red x3 |
+| `docs_sync.md` | `claude/umbod-short-flags-leaf-docs` | 1 (7265f27), merge af47cc8 | gate amended to the file's `-x, --long` convention; regen check deferred to integrated gates |

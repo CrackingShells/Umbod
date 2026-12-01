@@ -15,7 +15,7 @@ Attack the integrated short flags and close every confirmed finding.
 ## Status
 ```mermaid
 graph TD
-    verify_integrated[Verify Integrated]:::planned
+    verify_integrated[Verify Integrated]:::inprogress
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -26,7 +26,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `verify_integrated.md` | 📄 Leaf Task | ⬜ Planned |
+| `verify_integrated.md` | 📄 Leaf Task | 🔄 In Progress |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
