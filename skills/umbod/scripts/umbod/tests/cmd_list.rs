@@ -293,6 +293,9 @@ fn list_unhealthy_projects_do_not_abort() {
     // Break each fixture AFTER registration — `project --add` itself
     // validates existence + `__threads__/`, so these must be arranged
     // post-hoc to reach `list`'s own health checks at all.
+    // The healthy project's only topic is closed: the lowest-ranked state
+    // still rolls up (it is not dropped as "nothing to show").
+    force_state(&ok_root, "healthy-topic", TopicState::Closed);
     fs::remove_dir_all(&missing_path).unwrap();
     fs::remove_dir_all(not_a_project_path.join("__threads__")).unwrap();
     fs::write(
@@ -316,18 +319,28 @@ fn list_unhealthy_projects_do_not_abort() {
     let (code, stdout, stderr) = run_umbod(config_dir.path(), cwd.path(), &["list", "--json"]);
     assert_eq!(code, 0, "{stderr}");
     let rows: Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(rows.as_array().unwrap().len(), 4, "all four rows must still appear: {stdout}");
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 4, "all four rows must still appear: {stdout}");
 
-    // `umbod project` shares the walk: it must not abort either, and every
-    // unhealthy entry reports `state: null` (key present).
+    // `umbod project` shares the walk: it must not abort either, every
+    // unhealthy entry reports `state: null` (key present), the closed-only
+    // project reports `closed`, and both commands agree on every name.
     let (code, stdout, stderr) = run_umbod(config_dir.path(), cwd.path(), &["project", "--json"]);
     assert_eq!(code, 0, "project must not abort on a bad entry: {stderr}");
     let view: Value = serde_json::from_str(&stdout).unwrap();
     let entries = view["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 4, "all four entries must still appear: {stdout}");
+    let entry_of = |name: &str| {
+        entries.iter().find(|e| e["name"] == name).unwrap_or_else(|| panic!("{name}: {stdout}"))
+    };
     for name in ["will-vanish", "will-lose-threads", "will-corrupt"] {
-        let e = entries.iter().find(|e| e["name"] == name).unwrap_or_else(|| panic!("{name}: {stdout}"));
+        let e = entry_of(name);
         assert!(e.get("state").is_some_and(Value::is_null), "`{name}` state must be null: {e}");
+    }
+    assert_eq!(entry_of("healthy")["state"], "closed", "closed-only project must roll up to closed");
+    for row in rows {
+        let name = row["name"].as_str().unwrap();
+        assert_eq!(entry_of(name)["state"], row["state"], "project and list disagree on `{name}`");
     }
 }
 

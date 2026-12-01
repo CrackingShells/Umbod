@@ -354,6 +354,23 @@ fn json_mode_round_trips_the_view() {
         "entries[0] must carry a null `state`: {}",
         entries[0]
     );
+
+    // A hand-edited relative entry (`add` always absolutizes) keeps its
+    // REGISTERED path in `--json`, not the config-dir-resolved one.
+    let toml = config_dir.path().join("projects.toml");
+    let mut registry = std::fs::read_to_string(&toml).expect("add wrote projects.toml");
+    registry.push_str("\n[projects.rel]\npath = \"rel/proj\"\n");
+    std::fs::write(&toml, registry).unwrap();
+    let (code, stdout, stderr) = run_umbod(config_dir.path(), &["--json", "project"]);
+    assert_eq!(code, 0, "json list must succeed; stderr={stderr}");
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).expect("json list parses");
+    let rel = parsed["entries"]
+        .as_array()
+        .expect("entries must be an array")
+        .iter()
+        .find(|e| e["name"] == "rel")
+        .unwrap_or_else(|| panic!("`rel` entry missing: {stdout}"));
+    assert_eq!(rel["path"], "rel/proj", "path must be the registered path as stored");
 }
 
 #[test]
