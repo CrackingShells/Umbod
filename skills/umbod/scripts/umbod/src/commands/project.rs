@@ -150,7 +150,13 @@ impl ProjectView {
                 });
                 if let Some(entry) = self.entries.first() {
                     doc.push(Block::KeyValues(vec![
-                        ("name".to_owned(), Field::Id(entry.name.clone())),
+                        (
+                            "name".to_owned(),
+                            Field::StatedId {
+                                text: entry.name.clone(),
+                                state: entry.state,
+                            },
+                        ),
                         (
                             "path".to_owned(),
                             Field::Path(PathBuf::from(&entry.path)),
@@ -498,6 +504,7 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ux::color::strip_sgr;
     use crate::ux::render::doc::RETIRED_GLYPHS;
     use crate::ux::render::human::HumanRenderer;
     use crate::ux::render::llm::LlmRenderer;
@@ -508,24 +515,6 @@ mod tests {
             path: path.to_owned(),
             state: None,
         }
-    }
-
-    /// Strip SGR sequences (`ESC [ ... m`) so offsets compare on visible text.
-    fn strip_sgr(s: &str) -> String {
-        let mut out = String::new();
-        let mut chars = s.chars();
-        while let Some(c) = chars.next() {
-            if c == '\u{1b}' {
-                for t in chars.by_ref() {
-                    if t == 'm' {
-                        break;
-                    }
-                }
-            } else {
-                out.push(c);
-            }
-        }
-        out
     }
 
     fn assert_no_retired_glyphs(doc: &Document) {
@@ -631,6 +620,15 @@ mod tests {
             Block::KeyValues(kvs) => {
                 let state = kvs.iter().find(|(k, _)| k == "state").expect("a `state` row");
                 assert_eq!(state.1, Field::State(TopicState::NeedsPiReview));
+                // The name is painted by the same state as in list mode.
+                let name = kvs.iter().find(|(k, _)| k == "name").expect("a `name` row");
+                assert_eq!(
+                    name.1,
+                    Field::StatedId {
+                        text: "alpha".to_owned(),
+                        state: Some(TopicState::NeedsPiReview),
+                    }
+                );
             }
             other => panic!("expected KeyValues block, got {other:?}"),
         }

@@ -276,12 +276,40 @@ pub fn parse_ls_colors_str(raw: &str) -> HashMap<String, String> {
 /// `false`, matching `umbod status --no-color`.
 #[must_use]
 pub fn paint_state(s: TopicState, cfg: &ColorConfig) -> String {
-    let label = state_label(s);
+    paint_in_state(s, state_label(s), cfg)
+}
+
+/// Paint arbitrary `text` in `s`'s state colour ([`state_sgr`]): the one
+/// place a state SGR is wrapped around text, shared by [`paint_state`]
+/// (the state's own label) and [`paint_field`]'s `StatedId` arm (a
+/// project name). Bare `text` when [`ColorConfig::enabled`] is `false`.
+fn paint_in_state(s: TopicState, text: &str, cfg: &ColorConfig) -> String {
     if !cfg.enabled {
-        return label.to_owned();
+        // BORROW: owned `String` so both branches return the same type.
+        return text.to_owned();
     }
     let code = state_sgr(s);
-    format!("\x1b[{code}m{label}\x1b[0m")
+    format!("\x1b[{code}m{text}\x1b[0m")
+}
+
+/// Strip SGR sequences (`ESC [ ... m`) so tests can compare column
+/// offsets on the visible text. Lives beside the painters that emit them.
+#[cfg(test)]
+pub(crate) fn strip_sgr(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            for t in chars.by_ref() {
+                if t == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Lower-case kebab label for `state`, mirroring [`TopicState`]'s
@@ -473,8 +501,7 @@ pub fn paint_field(field: &Field, cfg: &ColorConfig) -> String {
         // The ONE `StatedId` painting arm: the state's own SGR, or muted
         // when there is no state.
         Field::StatedId { text, state } => match state {
-            Some(s) if cfg.enabled => format!("\x1b[{}m{text}\x1b[0m", state_sgr(*s)),
-            Some(_) => text.clone(),
+            Some(s) => paint_in_state(*s, text, cfg),
             None => paint_muted(text, cfg),
         },
         Field::Path(p) => paint_path(p, cfg),

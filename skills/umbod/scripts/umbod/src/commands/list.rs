@@ -284,6 +284,7 @@ pub fn run(here: Option<&Path>, mode: OutputMode, color: &ColorConfig) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ux::color::strip_sgr;
     use crate::ux::render::doc::RETIRED_GLYPHS;
     use crate::ux::render::human::HumanRenderer;
     use crate::ux::render::llm::LlmRenderer;
@@ -407,25 +408,6 @@ mod tests {
         assert!(line_of("alpha").contains("state=needs-pi-review"), "{llm}");
         assert!(line_of("a-much-longer-project-name").contains("state=none"), "{llm}");
         assert_no_retired_glyphs(&doc);
-    }
-
-    /// Strip SGR sequences (`ESC [ ... m`) so offsets can be compared on
-    /// the visible text.
-    fn strip_sgr(s: &str) -> String {
-        let mut out = String::new();
-        let mut chars = s.chars();
-        while let Some(c) = chars.next() {
-            if c == '\u{1b}' {
-                for t in chars.by_ref() {
-                    if t == 'm' {
-                        break;
-                    }
-                }
-            } else {
-                out.push(c);
-            }
-        }
-        out
     }
 
     #[test]
