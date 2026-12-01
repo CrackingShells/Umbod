@@ -73,10 +73,10 @@ const UMBOD_VERSION: &str = env!("UMBOD_VERSION");
 /// - `--no-color`: disables ANSI colors regardless of terminal capability.
 /// - `--json`: switches mutating-command summaries to machine-readable JSON
 ///   (back-compat alias for `--format json`).
-/// - `--format`: selects the output mode (`human` / `json` / `llm`);
+/// - `-F/--format`: selects the output mode (`human` / `json` / `llm`);
 ///   defaults to `human`. `--json` wins when both are present.
-/// - `--directory`: root directory to operate on (default `.`).
-/// - `--project`: named project from the cross-project registry
+/// - `-C/--directory`: root directory to operate on (default `.`).
+/// - `-p/--project`: named project from the cross-project registry
 ///   (`~/.config/umbod/projects.toml`); when given, it overrides
 ///   `--directory`. Both flags are resolved once, in
 ///   `main::dispatch`, via `main::resolve_project_root` — for every
@@ -111,7 +111,7 @@ pub struct Cli {
     ///
     /// Defaults to `human`. `--json` is an alias for `--format json` and
     /// takes precedence when both flags are present.
-    #[arg(long, global = true, value_enum, default_value = "human")]
+    #[arg(short = 'F', long, global = true, value_enum, default_value = "human")]
     pub format: OutputFormat,
 
     /// Root directory to operate on (default: `.`).
@@ -120,7 +120,7 @@ pub struct Cli {
     /// in `main::dispatch` via `main::resolve_project_root` for every
     /// subcommand except `project` and `discover` (see [`Command::Project`]
     /// / [`Command::Discover`]), which never consult this flag.
-    #[arg(long, global = true)]
+    #[arg(short = 'C', long, global = true)]
     pub directory: Option<PathBuf>,
 
     /// Named project from the cross-project registry
@@ -129,7 +129,7 @@ pub struct Cli {
     /// `main::resolve_project_root` for every subcommand except
     /// `project` and `discover` (see [`Command::Project`] /
     /// [`Command::Discover`]), which never consult this flag.
-    #[arg(long, global = true)]
+    #[arg(short = 'p', long, global = true)]
     pub project: Option<String>,
 
     #[command(subcommand)]
@@ -267,7 +267,7 @@ pub enum Command {
         /// Topic slug (kebab-case, used for branch and worktree names).
         topic_slug: String,
         /// Override the commit author as `"Name <email>"` (default: git `user.*`).
-        #[arg(long)]
+        #[arg(short = 'A', long)]
         author: Option<String>,
     },
 
@@ -276,7 +276,7 @@ pub enum Command {
     Pause {
         topic: String,
         /// Override the commit author as `"Name <email>"` (default: git `user.*`).
-        #[arg(long)]
+        #[arg(short = 'A', long)]
         author: Option<String>,
     },
 
@@ -285,7 +285,7 @@ pub enum Command {
     Resume {
         topic: String,
         /// Override the commit author as `"Name <email>"` (default: git `user.*`).
-        #[arg(long)]
+        #[arg(short = 'A', long)]
         author: Option<String>,
     },
 
@@ -297,7 +297,7 @@ pub enum Command {
         #[arg(long)]
         confirm: bool,
         /// Override the commit author as `"Name <email>"` (default: git `user.*`).
-        #[arg(long)]
+        #[arg(short = 'A', long)]
         author: Option<String>,
     },
 
@@ -306,7 +306,7 @@ pub enum Command {
     Close {
         topic: String,
         /// Override the commit author as `"Name <email>"` (default: git `user.*`).
-        #[arg(long)]
+        #[arg(short = 'A', long)]
         author: Option<String>,
     },
 
@@ -317,7 +317,7 @@ pub enum Command {
         #[arg(value_enum)]
         level: PriorityLevel,
         /// Override the commit author as `"Name <email>"` (default: git `user.*`).
-        #[arg(long)]
+        #[arg(short = 'A', long)]
         author: Option<String>,
     },
 
@@ -342,7 +342,7 @@ pub enum Command {
     )]
     Status {
         /// Include per-topic STATUS frontmatter.
-        #[arg(long)]
+        #[arg(short = 'd', long)]
         detailed: bool,
     },
 
@@ -357,7 +357,7 @@ pub enum Command {
     #[command(next_help_heading = "PI read", about = "[PI] Predict next selection target")]
     Next {
         /// Print the ranking inputs and per-candidate selection rationale.
-        #[arg(long)]
+        #[arg(short = 'e', long)]
         explain: bool,
     },
 
@@ -370,7 +370,7 @@ pub enum Command {
     Log {
         topic: String,
         /// Specific cycle number; default = latest cycle.
-        #[arg(long)]
+        #[arg(short = 'c', long)]
         cycle: Option<u32>,
     },
 
@@ -378,7 +378,7 @@ pub enum Command {
     #[command(next_help_heading = "PI read", about = "[Shared] Search __reports__/")]
     SearchReports {
         query: String,
-        #[arg(long)]
+        #[arg(short = 't', long)]
         topic: Option<String>,
         #[arg(long, value_enum, name = "type")]
         report_type: Option<ReportType>,
@@ -390,7 +390,7 @@ pub enum Command {
     Ack {
         topic: String,
         /// Override the commit author as `"Name <email>"` (default: git `user.*`).
-        #[arg(long)]
+        #[arg(short = 'A', long)]
         author: Option<String>,
     },
 
@@ -399,7 +399,7 @@ pub enum Command {
     Inbox {
         topic: String,
         /// Text to append to INBOX.md.
-        #[arg(long)]
+        #[arg(short = 'a', long)]
         append: String,
         /// Reference an earlier cycle when adding context retroactively.
         #[arg(long)]
@@ -409,7 +409,7 @@ pub enum Command {
     /// Cross-topic question dashboard (read-only).
     ///
     /// Renders the digest (bare invocation) or a flat filtered table
-    /// (`-t`/`-i`/`--status`/`--show`, freely combinable). Pass `--full`
+    /// (`-t`/`-i`/`-s`/`--show`, freely combinable). Pass `-f/--full`
     /// for a per-question card reading view instead of the table — `--show`
     /// narrows the cards the same way it narrows the table (human output
     /// only; `--json` / `--format llm` are unaffected).
@@ -422,9 +422,9 @@ pub enum Command {
         long_about = "Cross-topic question dashboard (read-only).\n\
                       \n\
                       - Bare invocation → digest (per-topic grouping, next_decision, open Qs).\n\
-                      - Any of -t/-i/--status/--show → flat filtered table.\n\
-                      - --full → per-question cards instead of the table. Composes with\n\
-                      -t/-i/--status for filtering; --show narrows the cards the same way it\n\
+                      - Any of -t/-i/-s/--show → flat filtered table.\n\
+                      - -f/--full → per-question cards instead of the table. Composes with\n\
+                      -t/-i/-s for filtering; --show narrows the cards the same way it\n\
                       narrows the table — `--show question` keeps the prompt only, `--show\n\
                       answer` keeps the answer (or its placeholder) plus the dismissal reason,\n\
                       which travels with the answer half. --json and --format llm are\n\
@@ -447,13 +447,13 @@ pub enum Command {
         /// pattern would land on a real, currently-visible question, the
         /// empty-result banner names it (`did you mean Q-001?`); it
         /// stays silent when no padding would help or the padded id is
-        /// hidden by `--status`/`-t`.
+        /// hidden by `-s/--status`/`-t`.
         #[arg(short = 'i', long = "id")]
         id: Option<String>,
         /// Restrict to one or more statuses; comma-separated and/or
         /// repeatable (e.g. `--status open,answered`). Default (unset)
         /// is `open`. `all` expands to open+answered+dismissed.
-        #[arg(long = "status", value_delimiter = ',')]
+        #[arg(short = 's', long = "status", value_delimiter = ',')]
         status: Vec<QuestionStatusArg>,
         /// Choose what to render: the question+answer pair (default),
         /// only the question, or only the answer. A render filter only —
@@ -464,7 +464,7 @@ pub enum Command {
         /// of the flat table. `--show` narrows the cards the same way it
         /// narrows the table (human output only; `--json` / `--format llm`
         /// are byte-identical with or without this flag).
-        #[arg(long)]
+        #[arg(short = 'f', long)]
         full: bool,
     },
 
@@ -545,7 +545,7 @@ pub enum Command {
         #[arg(long)]
         abort_prior: bool,
         /// Override the commit author as "Name <email>" (default: git umbod.agent.*).
-        #[arg(long)]
+        #[arg(short = 'A', long)]
         author: Option<String>,
     },
 
@@ -554,10 +554,10 @@ pub enum Command {
     FinishCycle {
         topic: String,
         /// Cycle outcome (drives FSM transition).
-        #[arg(long, value_enum)]
+        #[arg(short = 'o', long, value_enum)]
         outcome: CycleOutcome,
         /// Concise next-cycle decision pointer for HANDOFF.
-        #[arg(long)]
+        #[arg(short = 'n', long)]
         next_decision: String,
         /// Comma-separated artifact paths (reports, code, etc.).
         #[arg(long, value_delimiter = ',')]
@@ -572,7 +572,7 @@ pub enum Command {
         #[arg(long)]
         no_tag: bool,
         /// Override the commit author as "Name <email>" (default: git umbod.agent.*).
-        #[arg(long)]
+        #[arg(short = 'A', long)]
         author: Option<String>,
     },
 
@@ -717,7 +717,7 @@ pub enum Command {
         #[arg(long, num_args = 1.., value_delimiter = ',')]
         items: Vec<String>,
         /// Override the commit author as "Name <email>" (default: git umbod.agent.*).
-        #[arg(long)]
+        #[arg(short = 'A', long)]
         author: Option<String>,
     },
 
@@ -783,7 +783,7 @@ pub enum Command {
         /// Root path to search under.
         path: PathBuf,
         /// Search subdirectories recursively.
-        #[arg(long)]
+        #[arg(short = 'r', long)]
         recursive: bool,
         /// Number of threads for the recursive walk (only affects
         /// `--recursive`). Defaults to `min(4, available CPUs)`; must
@@ -829,5 +829,45 @@ mod tests {
     fn output_mode_default_resolves_to_human() {
         let cli = Cli::try_parse_from(["umbod", "status"]).unwrap();
         assert_eq!(cli.output_mode(), OutputMode::Human);
+    }
+
+    /// One letter must mean one long name across the whole CLI, and one
+    /// long name must carry the same short (or none) on every command.
+    #[test]
+    fn short_flags_map_one_letter_to_one_long_name() {
+        use std::collections::BTreeMap;
+
+        fn walk(
+            cmd: &clap::Command,
+            path: &str,
+            by_short: &mut BTreeMap<char, BTreeMap<String, Vec<String>>>,
+            by_long: &mut BTreeMap<String, BTreeMap<Option<char>, Vec<String>>>,
+        ) {
+            for arg in cmd.get_arguments() {
+                let Some(long) = arg.get_long() else { continue };
+                let short = arg.get_short();
+                if let Some(c) = short {
+                    by_short.entry(c).or_default().entry(long.to_owned()).or_default().push(path.to_owned());
+                }
+                by_long.entry(long.to_owned()).or_default().entry(short).or_default().push(path.to_owned());
+            }
+            for sub in cmd.get_subcommands() {
+                walk(sub, &format!("{path} {}", sub.get_name()), by_short, by_long);
+            }
+        }
+
+        let mut cmd = <Cli as clap::CommandFactory>::command();
+        // Also what makes clap's debug assert catch within-command and
+        // global-vs-command collisions (see the leaf's probe record).
+        cmd.build();
+        let (mut by_short, mut by_long) = (BTreeMap::new(), BTreeMap::new());
+        walk(&cmd, "umbod", &mut by_short, &mut by_long);
+
+        for (c, longs) in &by_short {
+            assert!(longs.len() == 1, "short -{c} maps to several long names: {longs:?}");
+        }
+        for (long, shorts) in &by_long {
+            assert!(shorts.len() == 1, "long --{long} carries different shorts: {shorts:?}");
+        }
     }
 }
