@@ -1024,7 +1024,7 @@ are additive (AND, not mutually exclusive):
   these the glob/prefix READ axis vs. the exact/canonical MUTATION
   axis), but it is easy to get bitten by typing `-i Q-1` here expecting
   the same exact-match behavior `umbod answer -i Q-1` gives you.
-- `--status <open|answered|dismissed|all>` — comma-separated and/or
+- `-s/--status <open|answered|dismissed|all>` — comma-separated and/or
   repeatable (e.g. `--status open,answered`). Unset defaults to `open`
   only. `all` expands to all three.
 - `--show <pair|question|answer>` — a render filter, not a row filter:
@@ -1035,7 +1035,7 @@ are additive (AND, not mutually exclusive):
 necessarily silent. If zero-padding the typed pattern (the same
 rewrite `umbod answer`/`umbod ask` apply via `canonicalize_q_id`)
 lands on a question id that (a) actually exists and (b) would still be
-visible under every other active filter (`-t`, `--status`), the empty
+visible under every other active filter (`-t`, `-s`), the empty
 banner names it:
 
     $ umbod questions -i Q-1
@@ -1246,7 +1246,7 @@ the pattern would have hit a real, currently-visible question. Typing
 `umbod answer -i Q-1` always targets `Q-001` exactly; typing `umbod
 questions -i Q-1` in a project with fewer than 100 questions returns
 nothing (with a hint naming `Q-001`, unless the default open-only
-`--status` filter or `-t` would hide it too).
+`-s` filter or `-t` would hide it too).
 
 Requires HEAD to be on the PI working branch (default `main`; see
 `umbod.pi.branch`) — the same PI-signaling gate as `umbod inbox` /
