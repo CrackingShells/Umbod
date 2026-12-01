@@ -47,12 +47,14 @@ Color every project name in `umbod project` and `umbod list` by the rolled-up to
 **TEST PLAN ADJUSTMENT (coordinator, at authoring).** R01 placed guards G2/G3 in `tests/e2e/07_project_discover.sh`. `tests/cmd_list.rs` already spawns the real binary against fixtures built with real `umbod init` + `force_state` (the same consumer scope, without hand-rolled STATUS.md in bash), so G2/G3 strengthen `tests/cmd_list.rs` / `tests/cmd_project.rs` in place instead. Same scope, fewer fixtures, no duplicate scenario.
 **UNREACHABLE MUTATION (L2 spec defect, accepted).** `project_wiring` named "propagate `resolved_path()?`" as the abort-path mutation. It cannot fire: `ProjectEntry::resolved_path` only errors when the config dir cannot be resolved, and then `ProjectRegistry::load` has already failed. The abort-path guard was checked with panic mutations in `summarize_entry` instead. The coordinator also ran the two mutations L2 left unexercised: dropping `; state=` in `llm.rs` turned `project::tests::list_view_nonempty_produces_table` red (G5 for project), and `#[serde(skip)]` on `ProjectEntryView.state` turned `cmd_project::json_mode_round_trips_the_view` red.
 **INTEGRATION REVIEW (coordinator, after L2).** `list.rs` and `project.rs` contain no `enumerate_topics`, `parse_questions`, `count_open`, `rollup` or `effective_state`; both reach `state` only through `summarize_registry` (list modes) and `summarize_entry` (project show mode).
+**VERIFIER OUTCOME (L3, coordinator adjudication).** No implementation bug; all binary outputs matched v0.11.0 apart from the intended `state` additions. Fixed on the integration branch: the show-mode name was muted while the docs said it was state-colored (`fix(project)`, which also routes `paint_state` and `StatedId` through one `paint_in_state` and moves the duplicated `strip_sgr` test helper into `ux::color`); two mutations survived, dropping `closed` in `project` and using the resolved path in `project --json`, and both are now guarded and seen red (`test(list,project)`). Accepted, not changed: (1) "width math on styled length" survived only because the injected mutation shifted every row alike; the real alignment mutation (pad the styled string) is red. (2) Show mode prints `state: -` and LLM tables print `state=none` for no state; `-` is the key-value absent convention, `--json` gives `null`. (3) `(here)` is part of the `StatedId` text, so the single painter colors it with the name by construction; checked by hand under a pty. (4) A corrupt QUESTIONS.md in a closed topic makes the whole project `unreadable` (null, grey): pre-existing in v0.11.0, consistent with surfacing parse errors. (5) `blocked` and `stalled` tie at the top rank and the first topic wins, so JSON can say either for a project holding both; both paint red, and the lock says they share the rank.
+**FORMATTING.** `cargo fmt --check` reports diffs in about 100 files this campaign never touched; the crate is not fmt-clean and fmt is not a gate here.
 
 ## Status
 ```mermaid
 graph TD
     shared_summary_and_render[Shared Summary And Render]:::done
-    next[Next]:::planned
+    next[Next]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -64,7 +66,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `shared_summary_and_render.md` | 📄 Leaf Task | ✅ Done |
-| `next/` | 📁 Directory | ⬜ Planned |
+| `next/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
