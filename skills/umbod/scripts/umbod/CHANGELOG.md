@@ -3,6 +3,23 @@
 All notable changes to the `umbod` skill are documented here.
 Only commits that touch `skills/umbod/` (the crate source and skill docs) are included.
 
+## [0.12.0] - 2026-12-01
+
+### Bug Fixes
+
+- *(project)* Paint the show-mode name by its topic state
+
+### Features
+
+- *(list)* Color project names by their most urgent topic state
+- *(project)* Color project names by their most urgent topic state
+- *(cli)* Add short flags for common arguments
+
+### Refactor
+
+- *(list)* Move the per-project summary into a shared module
+- *(list)* Roll topic states up to one project state
+- *(render)* Make the human renderer delegate to the one field painter
 ## [0.11.0] - 2026-10-18
 
 ### Bug Fixes
