@@ -80,6 +80,20 @@ impl ColorConfig {
         }
     }
 
+    /// Build a config with styling forced on and no `LS_COLORS` palette.
+    ///
+    /// The deterministic counterpart of [`detect_for_writer`]`(false, true)`
+    /// for tests and fixtures: it never reads the environment, so output
+    /// does not depend on the ambient `LS_COLORS` of whoever runs the
+    /// suite ([`paint_path`] falls back to its canonical colour).
+    #[must_use]
+    pub const fn forced() -> Self {
+        Self {
+            enabled: true,
+            ls_colors: None,
+        }
+    }
+
     /// Paint `text` with the canon SGR colour for `tier`.
     ///
     /// Returns `text` unchanged when `self.enabled` is `false` or

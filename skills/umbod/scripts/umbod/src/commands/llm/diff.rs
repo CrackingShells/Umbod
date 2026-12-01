@@ -283,11 +283,11 @@ fn build_diff_hunks(from_text: &str, to_text: &str) -> Vec<DiffLine> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ux::color::{detect_for_writer, ColorConfig};
+    use crate::ux::color::ColorConfig;
     use crate::ux::render::doc::{Block, RETIRED_GLYPHS};
 
     fn color_on() -> ColorConfig {
-        detect_for_writer(false, true)
+        ColorConfig::forced()
     }
 
     fn view_with_changes() -> DiffView {

@@ -580,12 +580,12 @@ const fn priority_label(p: Priority) -> &'static str {
 mod tests {
     use super::*;
     use crate::state::TopicState;
-    use crate::ux::color::{detect_for_writer, ColorConfig};
+    use crate::ux::color::ColorConfig;
     use crate::ux::render::doc::{Block, DiffLine, Document, Field, RETIRED_GLYPHS, Severity};
     use std::path::PathBuf;
 
     fn color_on() -> ColorConfig {
-        detect_for_writer(false, true)
+        ColorConfig::forced()
     }
 
     fn color_off() -> ColorConfig {

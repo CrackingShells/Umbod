@@ -23,7 +23,7 @@ use umbod::commands::pi::status::run_status_to;
 use umbod::cycles::{create_cycle_dir, cycle_dir_path, write_cycle_files, FinishCycleArgs, Outcome};
 use umbod::state::{write_stall_counter, Priority, StatusFrontmatter, TopicState};
 use umbod::topics::enumerate_topics;
-use umbod::ux::color::{detect_for_writer, ColorConfig};
+use umbod::ux::color::ColorConfig;
 use umbod::ux::error::UmbodError;
 use umbod::ux::render::doc::RETIRED_GLYPHS;
 
@@ -441,7 +441,7 @@ fn cmd_status_near_stall_word_is_yellow_when_colour_enabled() {
     write_stall_counter(&topic_root, 2).unwrap();
 
     // Force colour on (bypassing the isatty probe so the test env captures it).
-    let color = detect_for_writer(false, true);
+    let color = ColorConfig::forced();
     let mut buf: Vec<u8> = Vec::new();
     run_status_to(dir.path(), false, OutputMode::Human, &color, &mut buf)
         .expect("status must succeed");

@@ -197,9 +197,7 @@ mod tests {
     use crate::ux::color::ColorConfig;
 
     fn color_on() -> ColorConfig {
-        // EXPLICIT: `detect_for_writer(false, true)` forces colour on even
-        // in the test harness where stdout is not a TTY.
-        crate::ux::color::detect_for_writer(false, true)
+        ColorConfig::forced()
     }
 
     fn color_off() -> ColorConfig {
