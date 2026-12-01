@@ -28,7 +28,7 @@ use std::time::SystemTime;
 use serde::Serialize;
 
 use crate::commands::pi::status::compute_age_days;
-use crate::config::ProjectRegistry;
+use crate::config::{ProjectEntry, ProjectRegistry};
 use crate::questions::count_open_and_hard;
 use crate::state::TopicState;
 use crate::topics::{enumerate_topics, is_umbod_project};
@@ -279,30 +279,34 @@ pub fn rollup(effective: impl IntoIterator<Item = TopicState>) -> Option<TopicSt
         .reduce(|best, next| if rank(next) > rank(best) { next } else { best })
 }
 
-/// Walk every registry entry (sorted by name) and summarize it.
+/// Resolve and summarize ONE registry entry. The per-entry step of
+/// [`summarize_registry`], also called directly by single-project views
+/// so no command re-implements resolution or summarizing.
 ///
 /// An entry whose path cannot be resolved becomes an `Unreadable`
-/// summary carrying the error text; it never aborts the walk.
+/// summary carrying the error text; it never fails.
+#[must_use]
+pub(crate) fn summarize_entry(name: &str, entry: &ProjectEntry, now: SystemTime) -> RegisteredSummary {
+    let (resolved, summary) = match entry.resolved_path() {
+        Ok(p) => {
+            let s = summarize_project(&p, now);
+            (Some(p), s)
+        }
+        Err(e) => (None, unhealthy(ProjectHealth::Unreadable, Some(e.to_string()))),
+    };
+    RegisteredSummary {
+        name: name.to_owned(),
+        registered_path: entry.path.clone(),
+        resolved,
+        summary,
+    }
+}
+
+/// Walk every registry entry (sorted by name) and summarize it with
+/// [`summarize_entry`]; one bad entry never aborts the walk.
 #[must_use]
 pub(crate) fn summarize_registry(registry: &ProjectRegistry, now: SystemTime) -> Vec<RegisteredSummary> {
-    registry
-        .list()
-        .map(|(name, entry)| {
-            let (resolved, summary) = match entry.resolved_path() {
-                Ok(p) => {
-                    let s = summarize_project(&p, now);
-                    (Some(p), s)
-                }
-                Err(e) => (None, unhealthy(ProjectHealth::Unreadable, Some(e.to_string()))),
-            };
-            RegisteredSummary {
-                name: name.to_owned(),
-                registered_path: entry.path.clone(),
-                resolved,
-                summary,
-            }
-        })
-        .collect()
+    registry.list().map(|(name, entry)| summarize_entry(name, entry, now)).collect()
 }
 
 #[cfg(test)]
