@@ -219,6 +219,19 @@ fn list_state_overlay_counts_hard_not_soft_questions() {
     };
     assert_eq!(state_of("soft-proj"), "active", "soft question must not block: {rows}");
     assert_eq!(state_of("hard-proj"), "blocked", "hard question must overlay blocked: {rows}");
+
+    // Cross-command: `project --json` reports the same name -> state map.
+    let (code, stdout, stderr) = run_umbod(config_dir.path(), cwd.path(), &["project", "--json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let view: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let entries = view["entries"].as_array().unwrap();
+    for name in ["soft-proj", "hard-proj"] {
+        let e = entries
+            .iter()
+            .find(|e| e["name"] == name)
+            .unwrap_or_else(|| panic!("entry {name} missing: {view}"));
+        assert_eq!(e["state"], state_of(name), "project and list disagree on `{name}`");
+    }
 }
 
 #[test]
@@ -304,6 +317,18 @@ fn list_unhealthy_projects_do_not_abort() {
     assert_eq!(code, 0, "{stderr}");
     let rows: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(rows.as_array().unwrap().len(), 4, "all four rows must still appear: {stdout}");
+
+    // `umbod project` shares the walk: it must not abort either, and every
+    // unhealthy entry reports `state: null` (key present).
+    let (code, stdout, stderr) = run_umbod(config_dir.path(), cwd.path(), &["project", "--json"]);
+    assert_eq!(code, 0, "project must not abort on a bad entry: {stderr}");
+    let view: Value = serde_json::from_str(&stdout).unwrap();
+    let entries = view["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 4, "all four entries must still appear: {stdout}");
+    for name in ["will-vanish", "will-lose-threads", "will-corrupt"] {
+        let e = entries.iter().find(|e| e["name"] == name).unwrap_or_else(|| panic!("{name}: {stdout}"));
+        assert!(e.get("state").is_some_and(Value::is_null), "`{name}` state must be null: {e}");
+    }
 }
 
 // ---------------------------------------------------------------------------

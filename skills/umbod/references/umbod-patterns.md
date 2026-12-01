@@ -303,7 +303,7 @@ canonical detail see `../scripts/umbod/docs/cli.md`.
 | `umbod priority <slug> <high\|normal\|low>` | PI | Adjusts `umbod next`'s ranking. |
 | `umbod ack <slug>` | PI | "I reviewed, looks good, continue" — sets `needs-pi-review → pi-reviewed` (selection-eligible like `active`, consumed back to `active` at `begin-cycle`) without forcing a content edit. The only way a `needs-pi-review` topic becomes eligible again. |
 | `umbod inbox <slug> --append "..."` | PI | Atomic append to INBOX.md. |
-| `umbod list` | PI | Cross-project dashboard: health + needs-you per registered project; zoom in with `status`, then `show`. |
+| `umbod list` | PI | Cross-project dashboard: health + needs-you per registered project; zoom in with `status`, then `show`. The project name is colored by its most urgent topic state (blocked/stalled, then needs-pi-review, active, pi-reviewed, paused, closed); `--json` rows carry `state` (kebab or `null`). |
 | `umbod status` | PI | Per-topic dashboard of one project ("morning-coffee command"); zoom in further with `show <slug>`. |
 | `umbod show <slug>` | Shared | Full topic detail (state, last cycle, open Qs, branch, recent commits). The agent reads this during the manifest step (§1); the PI reads it during review. |
 | `umbod questions` | Shared | Cross-topic question dashboard, read-only. Bare invocation shows the digest (per-topic open Qs + next_decision). Any of `-t`/`-i`/`--status`/`--show` switches to a filtered flat table; `--full` renders reading cards. |
@@ -311,7 +311,7 @@ canonical detail see `../scripts/umbod/docs/cli.md`.
 | `umbod validate` | PI | Read-only sanity check of every topic; exits 1 and lists the violations when any are found. |
 | `umbod log <slug> [--cycle N]` | Shared | Render a cycle's WORKLOG/HANDOFF without filesystem nav. |
 | `umbod search-reports <query>` | Shared | Scan `__reports__/`. |
-| `umbod project [<name>] [--add/--remove/--rename/--reassign] [--confirm]` | PI | CRUD on the cross-project registry (`~/.config/umbod/projects.toml`) so `--project <name>` (see below) can find a project by name instead of a path. Dry-run by default; `--confirm` applies. |
+| `umbod project [<name>] [--add/--remove/--rename/--reassign] [--confirm]` | PI | CRUD on the cross-project registry (`~/.config/umbod/projects.toml`) so `--project <name>` (see below) can find a project by name instead of a path. Dry-run by default; `--confirm` applies. In list and show mode the name is colored by its most urgent topic state (same precedence as `umbod list`) and `--json` entries carry `state` (kebab or `null`). |
 | `umbod discover <path> [--recursive] [--confirm]` | PI | Batch-scans `path` for candidate project roots (dirs with a `__threads__/`) and registers the non-colliding ones in one shot — the fast way to populate the registry `umbod project` manages. |
 
 Two global flags ride alongside every subcommand and are just as much a

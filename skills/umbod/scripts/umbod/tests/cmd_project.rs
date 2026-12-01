@@ -347,6 +347,13 @@ fn json_mode_round_trips_the_view() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["name"], "foo");
     assert_eq!(entries[0]["path"], project_path_str);
+    // The fixture has no topics, so the rolled-up state is `null`, but the
+    // key is always present.
+    assert!(
+        entries[0].get("state").is_some_and(serde_json::Value::is_null),
+        "entries[0] must carry a null `state`: {}",
+        entries[0]
+    );
 }
 
 #[test]

@@ -2076,6 +2076,7 @@ once; register (or reassign to) a path only after initializing it.
     info: project `demo-project`
       name: demo-project
       path: registered-projects/demo-project
+      state: -
 
     $ umbod project demo-project --reassign registered-projects/demo-project-moved --confirm
     umbod project
