@@ -92,6 +92,9 @@ pub struct ProjectSummary {
     /// Count of topics per stored state (including `closed`). `None`
     /// unless `health` is `Ok`.
     pub by_state: Option<BTreeMap<String, u64>>,
+    /// Most urgent effective topic state (see [`rollup`]). `None` for an
+    /// unhealthy project and for a healthy project with zero topics.
+    pub state: Option<TopicState>,
     /// Human-readable detail for an `Unreadable` project (the underlying
     /// error). Internal to the `to_document` builders.
     pub detail: Option<String>,
@@ -148,6 +151,7 @@ fn unhealthy(health: ProjectHealth, detail: Option<String>) -> ProjectSummary {
         open_questions: None,
         idle_days: None,
         by_state: None,
+        state: None,
         detail,
     }
 }
@@ -173,16 +177,19 @@ pub fn summarize_project(path: &Path, now: SystemTime) -> ProjectSummary {
     let mut open_questions: u64 = 0;
     let mut idle_days: Option<u64> = None;
     let mut by_state: BTreeMap<String, u64> = BTreeMap::new();
+    let mut effective: Vec<TopicState> = Vec::with_capacity(topics.len());
 
     for topic in &topics {
         let state = topic.status.state;
         *by_state.entry(state.to_string()).or_insert(0) += 1;
 
         // ONE parse of QUESTIONS.md yields both counts.
-        let (oq, _open_hard) = match count_open_and_hard(topic) {
+        let (oq, open_hard) = match count_open_and_hard(topic) {
             Ok(n) => n,
             Err(e) => return unhealthy(ProjectHealth::Unreadable, Some(e.to_string())),
         };
+
+        effective.push(effective_state(state, open_hard));
 
         if state == TopicState::Closed {
             // Closed topics are excluded from `open`/`needs_you`/
@@ -211,8 +218,65 @@ pub fn summarize_project(path: &Path, now: SystemTime) -> ProjectSummary {
         open_questions: Some(open_questions),
         idle_days,
         by_state: Some(by_state),
+        state: rollup(effective),
         detail: None,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Rollup
+// ---------------------------------------------------------------------------
+
+/// Urgency rank of a topic state: higher is more urgent. `Blocked` and
+/// `Stalled` share the top rank.
+///
+/// Locked precedence (campaign Gotchas): blocked/stalled > needs-pi-review
+/// > active > pi-reviewed > paused > closed.
+// EXHAUSTIVE: the FSM's seven states are a closed set; a new state must
+// deliberately take a place in the precedence.
+const fn rank(state: TopicState) -> u8 {
+    match state {
+        TopicState::Blocked | TopicState::Stalled => 5,
+        TopicState::NeedsPiReview => 4,
+        TopicState::Active => 3,
+        TopicState::PiReviewed => 2,
+        TopicState::Paused => 1,
+        TopicState::Closed => 0,
+    }
+}
+
+/// A topic's effective state: `Blocked` when its stored state is `Active`
+/// or `PiReviewed` and it has at least one open HARD question (the derived
+/// overlay `show`/`next` render), otherwise the stored state.
+///
+/// Mirrors `selection::topic_eligibility`: only the two selection-eligible
+/// states are overlaid. Soft questions never change the state, so callers
+/// pass the open-hard count only.
+// EXHAUSTIVE: only these two states are overlaid; every other state keeps
+// its stored value, named here so a new state forces a decision.
+#[must_use]
+pub fn effective_state(stored: TopicState, open_hard: usize) -> TopicState {
+    match stored {
+        TopicState::Active | TopicState::PiReviewed if open_hard > 0 => TopicState::Blocked,
+        TopicState::Active
+        | TopicState::PiReviewed
+        | TopicState::Blocked
+        | TopicState::NeedsPiReview
+        | TopicState::Paused
+        | TopicState::Stalled
+        | TopicState::Closed => stored,
+    }
+}
+
+/// The most urgent state among `effective` topic states (closed included,
+/// so closed wins only when everything is closed); `None` for no topics.
+/// On a rank tie the first state met wins, so the result is deterministic
+/// in topic enumeration order.
+#[must_use]
+pub fn rollup(effective: impl IntoIterator<Item = TopicState>) -> Option<TopicState> {
+    effective
+        .into_iter()
+        .reduce(|best, next| if rank(next) > rank(best) { next } else { best })
 }
 
 /// Walk every registry entry (sorted by name) and summarize it.
@@ -266,5 +330,57 @@ mod tests {
         assert!(needs_you(TopicState::Active, 1));
         assert!(!needs_you(TopicState::PiReviewed, 0));
         assert!(needs_you(TopicState::PiReviewed, 1));
+    }
+
+    // --- rollup / effective state ----------------------------------------
+
+    /// G1. Expected winners come from the campaign's locked precedence
+    /// (blocked/stalled > needs-pi-review > active > pi-reviewed > paused >
+    /// closed), written out pair by pair, never derived from `rank`.
+    #[test]
+    fn rollup_picks_most_urgent_effective_state() {
+        use TopicState::{Active, Blocked, Closed, NeedsPiReview, Paused, PiReviewed, Stalled};
+        // (winner, loser): each ADJACENT pair of the precedence chain.
+        let pairs = [
+            (Blocked, NeedsPiReview),
+            (Stalled, NeedsPiReview),
+            (NeedsPiReview, Active),
+            (Active, PiReviewed),
+            (PiReviewed, Paused),
+            (Paused, Closed),
+        ];
+        for (winner, loser) in pairs {
+            assert_eq!(rollup([winner, loser]), Some(winner), "{winner} then {loser}");
+            assert_eq!(rollup([loser, winner]), Some(winner), "{loser} then {winner}");
+        }
+        // Blocked and Stalled share the top rank: the first one met wins.
+        assert_eq!(rollup([Blocked, Stalled]), Some(Blocked));
+        assert_eq!(rollup([Stalled, Blocked]), Some(Stalled));
+        // Closed only wins when everything is closed.
+        assert_eq!(rollup([Closed, Closed]), Some(Closed));
+        // No topics: no state.
+        assert_eq!(rollup(std::iter::empty()), None);
+    }
+
+    /// Only the two selection-eligible states are overlaid by a hard
+    /// question (as in `selection::topic_eligibility`); soft questions are
+    /// never passed in, so they cannot change the state.
+    #[test]
+    fn effective_state_overlays_hard_questions_only_on_selectable_states() {
+        use TopicState::{Active, Blocked, Closed, NeedsPiReview, Paused, PiReviewed, Stalled};
+        let rows = [
+            (Active, 1, Blocked),
+            (PiReviewed, 1, Blocked),
+            (Active, 0, Active),
+            (PiReviewed, 0, PiReviewed),
+            (NeedsPiReview, 1, NeedsPiReview),
+            (Stalled, 1, Stalled),
+            (Paused, 1, Paused),
+            (Closed, 1, Closed),
+            (Blocked, 0, Blocked),
+        ];
+        for (stored, hard, want) in rows {
+            assert_eq!(effective_state(stored, hard), want, "{stored} with {hard} hard");
+        }
     }
 }
