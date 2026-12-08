@@ -1,0 +1,124 @@
+# umbod-publish-as-plugin
+
+## Context
+Campaign root, built on `de6664a` (`main`, tag `v0.12.0`). Umbod has been local-only until now: no
+remote, no CI, no LICENSE, no CONTRIBUTING, and a release process that is a manual runbook
+(`skills/umbod/scripts/umbod/docs/release.md`). It already carries 552 skill-touching commits, 21
+tags (`v0.1.0`…`v0.12.0`), a working git-cliff bump policy, and two agent skills. This campaign
+publishes it: a GitHub remote at `CrackingShells/Umbod`, history and releases compliant with
+`writing-history` and `writing-release`, the repository packaged as a hub-mode plugin for Claude
+Code, Codex and Agent Plugins 1.0 clients, and the plugin listed in `CrackingShells/Nest`.
+
+## Reference Documents
+- [R01 campaign plan](/Users/hacker/.copilot/session-state/ca5079a0-dc5f-43c4-8304-fbd01855765c/plan.md) — decisions, file inventory, delegation table; mirrored in Gotchas, which is authoritative for implementers
+- [R02 release runbook](../../skills/umbod/scripts/umbod/docs/release.md) — the manual procedure this campaign replaces with CI
+- [R03 semver policy](../../skills/umbod/scripts/umbod/docs/semver-policy.md) — the bump mapping and its two amendments
+- [R04 former campaign](../umbod-short-flags/README.md) — this repository's campaign shape, gates and Gotchas style
+
+## Goal
+Umbod is published at `CrackingShells/Umbod`, released by CI on every merge to `main`, and installable as `umbod@cracking-shells` from Nest.
+
+## Pre-conditions
+- [ ] Working tree clean on `main` at `de6664a`; `git status --porcelain` empty
+- [ ] `git-cliff` 2.13.1, `cargo` 1.99, `gh`, `claude`, `python3` on `PATH`; `cog` installed or absent (the commit-msg hook fails open, CI checks ranges instead)
+- [ ] The active `gh` token carries the `workflow` scope — otherwise stop and ask the PI before any push of `.github/workflows/**`
+- [ ] `CrackingShells/Umbod` does not exist yet (`gh repo view CrackingShells/Umbod` fails)
+- [ ] `CrackingShells/Nest` is cloneable and its marketplace name is `cracking-shells`, owned by Nest alone
+
+## Success Gates
+- ✅ `git ls-remote origin` shows `main` and tags `v0.1.0`…`v0.13.0`, and no topic branch [run]
+- ✅ `python3 tools/check_plugin.py --root . --spec plugin.spec.json` exits 0 and `claude plugin validate .claude-plugin/plugin.json` passes [run]
+- ✅ `tools/plugin_install_check.sh` installs the plugin from a scratch marketplace and `claude plugin list` shows it [run]
+- ✅ The campaign PR's gates, commit-range check and PR-title check are green on the merged head [run]
+- ✅ The release job produced bump commit `chore(release): 0.13.0 [skip ci]`, annotated tag `v0.13.0`, and a GitHub Release; `plugin.json` version = `Cargo.toml` version = tag [static]
+- ✅ `CHANGELOG.md` at the repository root contains the `0.13.0` section and every pre-`0.13.0` section unchanged except for the two `umbod-setup` commits [static]
+- ✅ A second `workflow_dispatch` run of the release job reports nothing to release [run]
+- ✅ `umbod` is listed in both Nest catalogues (`.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`) in the same order, with a matching README row [static]
+- ✅ `claude plugin marketplace update cracking-shells && claude plugin install umbod@cracking-shells` succeeds and both bundled skills resolve from the plugin cache [run]
+- ✅ The two dangling `~/.claude/skills/umbod*` symlinks are removed and nothing else under `~/.claude/skills` was touched [static]
+- ✅ `make hooks` installs the commit-msg hook and a subject without a scope is rejected [run]
+- ✅ No worktree registered by another repository was inspected or removed [static]
+- ✅ Every README and leaf in this campaign passes `dirtree-rdm validate`, and every directory's Nodes table maps 1:1 onto its filesystem entries [run]
+
+## Gotchas
+**LOCKED DECISIONS (decided with the PI 2026-12-07; report a defect rather than redesign).**
+License: `AGPL-3.0-or-later` (matches Pinion, Plumage, colgrep-mcp) in `LICENSE`, `Cargo.toml` and
+every manifest. Release scope: the whole of `skills/umbod/**` (crate **and** `SKILL.md`,
+`references/**`, `docs/**`), widened to `skills/**` because the plugin ships `umbod-setup` too;
+`CHANGELOG.md` moves to the repository root. Commit checker: **cocogitto 7.0.0** (the org's Rust
+precedent, `Candler/cog.toml` and `Candler/.github/workflows/pr-title.yml`), never commitizen or
+commitlint. Bump tool: **git-cliff** behind a unit descriptor in `tools/release.py` — release-plz
+cannot see a `SKILL.md`-only change (a package changes only when files under the package directory
+change), and a version that does not move means Codex silently never reinstalls. release-plz takes
+over the crate line, as Candler configures it, when the CLI leaves the skill and is published
+(`umbod-v*` tags); the plugin keeps the git-cliff skill line (`v*` tags). `main` is **unprotected**
+with merge-commit-only settings; the Direct lane stays real for `__reports__/`, `__roadmap__/`,
+`__canons__/`, `README.md`, `CONTRIBUTING.md`. One plugin, `umbod`, with `skills: "./skills/"`.
+Hub mode: no local marketplace file is ever written — Nest owns `cracking-shells`.
+**WHAT MUST BE TRACKED (it must travel into every worktree).** `cog.toml` (the commit-msg hook script
+lives inside it), `cliff.toml`, `plugin.spec.json`, `plugin.json`, `.claude-plugin/plugin.json`,
+`tools/**`, `.github/workflows/**`, `Makefile`, `CONTRIBUTING.md`, `LICENSE`, `CHANGELOG.md`, and
+this roadmap. `.gitignore` gains only `.claude/worktrees/`, `.claire/worktrees/`, `dist/` — a
+directory-level `.claude/` rule would hide committed agent config from fresh worktrees. Nothing here
+uses Node; `node_modules/` is not ignored because it never exists. `cog install-hook` writes into
+the common git dir, so one install serves every linked worktree; CI installs nothing and checks the
+commit range instead.
+**WORKTREES.** Only worktrees registered by **this** repository may be pruned, and only after
+`git worktree list` plus `git -C <path> status --porcelain` prove they belong here and are clean.
+Anything dirty is reported and left in place. A worktree registered by another repository is never
+inspected or removed.
+**DELEGATION (see the campaign plan's table; changes need the PI).** `Agentic-Medium` (`low`) takes
+`packaging`, `release_scope`, `local_verification` step 1 and `nest_listing` steps 1–2;
+`Reasoning-Medium` (`low`) drafts `policy_docs`; `Reasoning-Large` (`max`) is the read-only
+adversarial verifier. In-house: `release_pipeline`, `landing`, `housekeeping`, `remote_bootstrap`,
+`nest_listing` step 3, `install_and_uninstall`. A delegated PASS is a claim, not evidence — the
+orchestrator re-runs every gate before merging. No token ever enters a subagent prompt.
+**BRANCHES AND INTEGRATION.** `milestone/umbod-publish-as-plugin` off `main` once
+`remote_bootstrap` has pushed; each leaf on `task/<leaf-name>` off the milestone tip; integrate
+rebase → re-verify → `git merge --no-ff` with `merge(<leaf>): <what lands>`. Exception:
+`remote_bootstrap` runs on `main` (it creates the remote; its only commit is roadmap bookkeeping on
+a non-released path). The milestone branch is the campaign's single PR, titled
+`merge(plugin): publish umbod to the CrackingShells marketplace`, self-merged on green; a refused
+self-merge is handed to the PI, never worked around.
+**COMMITS.** Vocabulary: `feat`, `fix`, `perf`, `refactor`, `style`, `test`, `docs`, `build`, `ci`,
+`chore`, `revert`, `merge`, `rdm`, `report`, `design`. Scope is mandatory and names the topic.
+Roadmap bookkeeping uses `rdm(umbod-publish-as-plugin): …`. Trailer:
+`Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`.
+**VERSIONING.** First CI release is `0.13.0`, cut by the `feat(plugin)` commit. No leaf bumps the
+version by hand; `tools/release.py` moves `Cargo.toml`, `Cargo.lock`, `plugin.json` and
+`.claude-plugin/plugin.json` together.
+**FORMATTING.** The crate is not `cargo fmt`-clean (~120 files differ under rustfmt 1.99) and
+`cargo clippy -D warnings` reports 3 findings. Neither is a gate in this campaign; never reformat a
+file you do not otherwise touch.
+
+## Status
+```mermaid
+graph TD
+    housekeeping[Housekeeping]:::planned
+    remote_bootstrap[Remote Bootstrap]:::planned
+    packaging[Packaging]:::planned
+    release_scope[Release Scope]:::planned
+    rollout[Rollout]:::planned
+    classDef done       fill:#166534,color:#bbf7d0
+    classDef inprogress fill:#854d0e,color:#fef08a
+    classDef planned    fill:#374151,color:#e5e7eb
+    classDef amendment  fill:#1e3a5f,color:#bfdbfe
+    classDef blocked    fill:#7f1d1d,color:#fecaca
+```
+
+## Nodes
+| Node | Type | Status |
+|:-----|:-----|:-------|
+| `housekeeping.md` | 📄 Leaf Task | ⬜ Planned |
+| `remote_bootstrap.md` | 📄 Leaf Task | ⬜ Planned |
+| `packaging.md` | 📄 Leaf Task | ⬜ Planned |
+| `release_scope.md` | 📄 Leaf Task | ⬜ Planned |
+| `rollout/` | 📁 Directory | ⬜ Planned |
+
+## Amendment Log
+| ID | Date | Source | Nodes Added | Rationale |
+|:---|:-----|:-------|:------------|:----------|
+
+## Progress
+| Node | Branch | Commits | Notes |
+|:-----|:-------|:--------|:------|
