@@ -1,7 +1,7 @@
 {
   "name": "umbod",
   "displayName": "Umbod",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "FSM-governed asynchronous delegated work between a principal and an agent, driven by the umbod CLI.",
   "author": {
     "name": "Eliott Jacopin",

@@ -3,6 +3,11 @@
 All notable changes to the `umbod` plugin are documented here.
 Only commits that touch the plugin — `skills/**` and the root manifests — are included.
 
+## [0.13.0] - 2026-12-08
+
+### Features
+
+- *(plugin)* Ship umbod as a plugin for three agent ecosystems
 ## [0.12.0] - 2026-12-01
 
 ### Bug Fixes
