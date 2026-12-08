@@ -6,7 +6,7 @@
 **Success Gates**:
 - ⬜ `SKILL.md` + `references/*` describe the `umbod next → begin-cycle` path and the ack-gated `needs-pi-review` semantics [static]
 - ⬜ no `umbod wake` reference in `skills/umbod/SKILL.md` or `skills/umbod/references/*` [static]
-**References**: [R01 §Surface 2 umbod skill docs](/Users/hacker/.claude/plans/serialized-weaving-otter.md) — file list and line anchors
+**References**: [R01 §Surface 2 umbod skill docs](~/.claude/plans/serialized-weaving-otter.md) — file list and line anchors
 
 ## Step 1: Rewrite SKILL.md + references
 **Goal**: One consistent selection story across the skill.

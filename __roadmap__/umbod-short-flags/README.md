@@ -4,7 +4,7 @@
 Campaign root, built on `52558e3` (tip of the unmerged `claude/project-name-topic-colors-afa7e9`) on integration branch `claude/umbod-short-flags-b863b9`. umbod has only three short flags today (`-t/--topic`, `-i/--id`, `-j/--jobs`), and `-t` is already inconsistent: `search-reports --topic` has none. This campaign gives short flags to the arguments worth one, coherently across the CLI, and guards that coherence. Ships unreleased in the next version together with the state-colored names: NO version bump in this campaign.
 
 ## Reference Documents
-- [R01 approved plan](/Users/hacker/.claude/plans/system-reminder-you-are-operating-happy-hennessy.md) — inventory, letter table, exclusion reasons, test plan (one guard, one probe); mirrored in Gotchas, which is authoritative for implementers
+- [R01 approved plan](~/.claude/plans/system-reminder-you-are-operating-happy-hennessy.md) — inventory, letter table, exclusion reasons, test plan (one guard, one probe); mirrored in Gotchas, which is authoritative for implementers
 - [R02 previous campaign](../umbod-project-state-color/README.md) — environment contract, baseline clippy warnings, regen_docs gotchas reused here
 
 ## Goal

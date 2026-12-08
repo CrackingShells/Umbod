@@ -8,7 +8,7 @@
 - ⬜ `skills/working-async-setup/references/routine-prompt.md` exists; TOC if > 100 lines [static]
 - ⬜ It carries the coordinator-loop template (KT artifact D) with `<PROJECT>`/`<PATH>` as the only edits, and a per-verb `wkas <verb> --help` validation reminder (verb-drift hazard) [static]
 - ⬜ It encodes cadence self-gating (loop skips topics whose last cycle is newer than their declared cadence) and a runtime-agnostic scheduling methodology with NO hardcoded MCP tool names [static]
-**References**: [KT usd-bio v1 §Artifacts D, E and §Open Questions (c)](/Users/hacker/Documents/explore/async_work_style/__reports__/kt_from_use_cases/async_setup_usd-bio/01-knowledge_transfer_v1.md) — routine template, schedule params, the self-gating resolution · [Approved plan §A7, A8 and §Decisions locked (cadence, scheduling)](/Users/hacker/.claude/plans/the-latest-commit-on-misty-donut.md) — verb re-validation, self-gating, runtime-agnostic scheduling · [wkas-patterns](/Users/hacker/Documents/explore/async_work_style/skills/working-async/references/wkas-patterns.md) — the real cycle verbs the template must use
+**References**: [KT usd-bio v1 §Artifacts D, E and §Open Questions (c)](<old-checkout>/__reports__/kt_from_use_cases/async_setup_usd-bio/01-knowledge_transfer_v1.md) — routine template, schedule params, the self-gating resolution · [Approved plan §A7, A8 and §Decisions locked (cadence, scheduling)](~/.claude/plans/the-latest-commit-on-misty-donut.md) — verb re-validation, self-gating, runtime-agnostic scheduling · [wkas-patterns](<old-checkout>/skills/working-async/references/wkas-patterns.md) — the real cycle verbs the template must use
 
 ## Step 1: Author the coordinator-loop template with verb-validation
 

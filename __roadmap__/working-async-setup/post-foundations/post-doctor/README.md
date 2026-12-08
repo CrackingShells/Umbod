@@ -4,7 +4,7 @@
 Runs after `wkas doctor` (A-2) exists. Holds two children that both depend only on A-2 and run in parallel: the doctor-state tests (A-4) and the whole Track B setup-skill subgraph. A-4 hardens the doctor surface; `setup-skill/` builds the skill that consumes A-2's `doctor` and A-0's verb-surface check.
 
 ## Reference Documents
-- [R01 Approved plan §Track A · A-4 and §Track B](/Users/hacker/.claude/plans/the-latest-commit-on-misty-donut.md) — the four doctor states to test; Track B depends only on A-2
+- [R01 Approved plan §Track A · A-4 and §Track B](~/.claude/plans/the-latest-commit-on-misty-donut.md) — the four doctor states to test; Track B depends only on A-2
 - [R10 wkas tests suite](../../../../skills/working-async/scripts/wkas/tests) — the existing test conventions A-4 must match (cmd_* integration tests, tempfile repos)
 
 ## Goal

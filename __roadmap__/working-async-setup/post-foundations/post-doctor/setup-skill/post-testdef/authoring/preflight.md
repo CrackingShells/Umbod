@@ -8,7 +8,7 @@
 - ⬜ `skills/working-async-setup/references/preflight.md` exists; TOC if > 100 lines [static]
 - ⬜ It reproduces the 5-point pre-flight checklist (KT artifact F) and explains reading `wkas doctor` (exit 0 healthy / non-zero → rebuild per its STALE line) [static]
 - ⬜ It includes the per-verb `wkas <verb> --help` exit-code surface check (verb-drift) and the run-once pre-approval + liveness caveat (autonomous-run permission trap) [static]
-**References**: [KT usd-bio v1 §Artifact F (pre-flight checklist)](/Users/hacker/Documents/explore/async_work_style/__reports__/kt_from_use_cases/async_setup_usd-bio/01-knowledge_transfer_v1.md) — the 5-point gate · [Approved plan §A0, A9 and §Preflight decision](/Users/hacker/.claude/plans/the-latest-commit-on-misty-donut.md) — `wkas doctor` staleness, verb-surface validation, run-once pre-approval · [doctor.md (A-2)](../../../doctor.md) — the `wkas doctor` surface this reference reads
+**References**: [KT usd-bio v1 §Artifact F (pre-flight checklist)](<old-checkout>/__reports__/kt_from_use_cases/async_setup_usd-bio/01-knowledge_transfer_v1.md) — the 5-point gate · [Approved plan §A0, A9 and §Preflight decision](~/.claude/plans/the-latest-commit-on-misty-donut.md) — `wkas doctor` staleness, verb-surface validation, run-once pre-approval · [doctor.md (A-2)](../../../doctor.md) — the `wkas doctor` surface this reference reads
 
 ## Step 1: Author the doctor-reading and verb-surface checks
 

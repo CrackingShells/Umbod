@@ -1,7 +1,7 @@
 # umbod-next-standardization
 
 ## Context
-Retires the drifted `umbod wake` command (a no-argument, all-topics STATUS mutator) and makes read-only `umbod next → umbod begin-cycle` the single operational cycle path. Depends only on `main` (greenfield refactor on `milestone/umbod-next-standardization`); produces a wake-free CLI plus realigned skill docs and setup routines, consumed by PIs and the cycle-running LLM. Full rationale: `/Users/hacker/.claude/plans/serialized-weaving-otter.md`.
+Retires the drifted `umbod wake` command (a no-argument, all-topics STATUS mutator) and makes read-only `umbod next → umbod begin-cycle` the single operational cycle path. Depends only on `main` (greenfield refactor on `milestone/umbod-next-standardization`); produces a wake-free CLI plus realigned skill docs and setup routines, consumed by PIs and the cycle-running LLM. Full rationale: `~/.claude/plans/serialized-weaving-otter.md`.
 
 ## Goal
 Standardize topic selection on `umbod next`; delete `wake`, the `auto_flip` mutation engine, and the dead FSM machinery; require explicit `umbod ack` for reactivation.

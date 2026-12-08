@@ -10,7 +10,7 @@
 - ⬜ The Codex entry carries `policy` with `installation: AVAILABLE` and `authentication: ON_INSTALL`, plus a `category`
 - ⬜ `claude plugin validate .` passes in the Nest checkout
 - ⬜ Nest's README table has a row for `umbod`
-**References**: [R01 §"Phase 3"](/Users/hacker/.copilot/session-state/ca5079a0-dc5f-43c4-8304-fbd01855765c/plan.md); Nest's own "Adding a plugin" section
+**References**: [R01 §"Phase 3"](~/.copilot/session-state/ca5079a0-dc5f-43c4-8304-fbd01855765c/plan.md); Nest's own "Adding a plugin" section
 
 ## Step 1: List the plugin in both catalogues
 **Goal**: One catalogue entry per client, ordered identically, that a client can resolve without a version pin.

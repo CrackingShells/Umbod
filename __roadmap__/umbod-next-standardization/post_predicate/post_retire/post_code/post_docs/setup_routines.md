@@ -7,7 +7,7 @@
 - ⬜ `routine-prompt.md` / `preflight.md` select topics via `umbod next`; no `umbod wake <slug>` correction blocks remain [static]
 - ⬜ `evals/evals.json` exercises the `next`/`begin-cycle` surface (no `wake`) [static]
 - ⬜ every `umbod <verb>` referenced in `skills/umbod-setup/references/*` passes `--help` (exit 0) [run]
-**References**: [R01 §Surface 3 setup routines](/Users/hacker/.claude/plans/serialized-weaving-otter.md) — in-repo skill; `~/.claude/skills/umbod-setup` is a symlink
+**References**: [R01 §Surface 3 setup routines](~/.claude/plans/serialized-weaving-otter.md) — in-repo skill; `~/.claude/skills/umbod-setup` is a symlink
 
 ## Step 1: Realign routines + evals
 **Goal**: The scheduled-routine authoring path uses `umbod next`.

@@ -8,7 +8,7 @@
 - ⬜ `skills/working-async-setup/SKILL.md` exists; body < 500 lines; description is third-person and disambiguated from `working-async` [static]
 - ⬜ SKILL.md encodes actions A0–A10 with falsifiable pre-/post-conditions for mechanical steps and explicit `[PI-OWNED]` flags on A1/A4/A5 whose gates are structural-only (the PI owns content correctness; the skill must elicit, never invent) [static]
 - ⬜ References point exactly one level deep (`references/…`, `assets/…`); no bundled `.sh`; forward-slash paths only [static]
-**References**: [Approved plan §The action spine](/Users/hacker/.claude/plans/the-latest-commit-on-misty-donut.md) — A0–A10 with their pre-/post-conditions and `[PI-OWNED]` tags; the guiding principle (LLM = enhanced keyboard) · [working-async SKILL.md](/Users/hacker/Documents/explore/async_work_style/skills/working-async/SKILL.md) — the terse-orchestrator style and the handoff target · [skill-creator] best-practices (<500 lines, refs one level deep, third-person description)
+**References**: [Approved plan §The action spine](~/.claude/plans/the-latest-commit-on-misty-donut.md) — A0–A10 with their pre-/post-conditions and `[PI-OWNED]` tags; the guiding principle (LLM = enhanced keyboard) · [working-async SKILL.md](<old-checkout>/skills/working-async/SKILL.md) — the terse-orchestrator style and the handoff target · [skill-creator] best-practices (<500 lines, refs one level deep, third-person description)
 
 ## Step 1: Author SKILL.md frontmatter and orchestrator body
 

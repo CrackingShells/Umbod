@@ -7,7 +7,7 @@
 **Success Gates**:
 - ⬜ `skills/working-async-setup/assets/INTENT.template.md` exists with the frontmatter (`topic`, `created`) and the five Brief sections: Purpose, Deliverable(s), Scope boundaries, Done definition, Embedded context [static]
 - ⬜ The Embedded-context section instructs pasting external data verbatim (self-containment); the template is a skeleton with placeholders, NOT pre-filled content — the PI authors it (A4 is `[PI-OWNED]`; this gate is structural only) [static]
-**References**: [KT usd-bio v1 §Artifact C (INTENT skeleton)](/Users/hacker/Documents/explore/async_work_style/__reports__/kt_from_use_cases/async_setup_usd-bio/01-knowledge_transfer_v1.md) — the exact skeleton · [Approved plan §A4 + §Track B structure](/Users/hacker/.claude/plans/the-latest-commit-on-misty-donut.md) — INTENT.template.md is `[PI-OWNED]`; the PI authors, the LLM transcribes a dictated draft · [folder-spec §2](/Users/hacker/Documents/explore/async_work_style/skills/working-async/references/folder-spec.md) — INTENT is PI-write-only
+**References**: [KT usd-bio v1 §Artifact C (INTENT skeleton)](<old-checkout>/__reports__/kt_from_use_cases/async_setup_usd-bio/01-knowledge_transfer_v1.md) — the exact skeleton · [Approved plan §A4 + §Track B structure](~/.claude/plans/the-latest-commit-on-misty-donut.md) — INTENT.template.md is `[PI-OWNED]`; the PI authors, the LLM transcribes a dictated draft · [folder-spec §2](<old-checkout>/skills/working-async/references/folder-spec.md) — INTENT is PI-write-only
 
 ## Step 1: Author the INTENT template skeleton
 

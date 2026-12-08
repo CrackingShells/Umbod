@@ -163,7 +163,7 @@ pre-experiment state regardless of where the experiment chain might have stopped
 The corrected Step 3 gate command, using captured-SHA reset to avoid over-reset:
 
 ```sh
-cd /Users/hacker/Documents/explore/async_work_style/.claude/worktrees/distracted-panini-a5e253 && \
+cd <old-checkout>/.claude/worktrees/distracted-panini-a5e253 && \
 start=$(git rev-parse HEAD) && \
 base=$(git cliff --bumped-version --include-path "skills/umbod/scripts/umbod/**" 2>/dev/null) && \
 touch __reports__/_synthetic_test.md && git add __reports__/_synthetic_test.md && \

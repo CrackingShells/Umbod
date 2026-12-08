@@ -10,10 +10,10 @@ Run `migrating-to-umbod` (L3) against each target repo, one implementer per repo
 
 ## Targets
 
-- `/Users/hacker/Documents/src/CrackingShells/Hatchling`
-- `/Users/hacker/Documents/career/Projects/CRPs_async`
-- `/Users/hacker/Documents/src/LittleCoinCoin/usd-bio`
-- `/Users/hacker/Documents/explore/llm_gen_robot_protocol`
+- `~/Documents/src/CrackingShells/Hatchling`
+- `~/Documents/career/Projects/CRPs_async`
+- `~/Documents/src/LittleCoinCoin/usd-bio`
+- `~/Documents/explore/llm_gen_robot_protocol`
 
 Precondition: each target must actually be `wkas`-initialized (has `wkas.*`
 config and/or `.wkas/` dirs); if a target is not initialized, record "nothing

@@ -7,7 +7,7 @@
 **Success Gates**:
 - ⬜ `cargo test` covers all four doctor states and provenance embedding, and is green [run]
 - ⬜ The STALE test asserts a non-zero exit and a rebuild line naming `cargo install --path <source>` (directly exercises the stale-binary hazard) [run] [behavioral]
-**References**: [Approved plan §Track A · A-4 and §Verification](/Users/hacker/.claude/plans/the-latest-commit-on-misty-donut.md) — the four states and the commit-without-rebuild → non-zero check · [wkas tests](../../../../skills/working-async/scripts/wkas/tests) — `cmd_*` integration-test style with `tempfile` git repos
+**References**: [Approved plan §Track A · A-4 and §Verification](~/.claude/plans/the-latest-commit-on-misty-donut.md) — the four states and the commit-without-rebuild → non-zero check · [wkas tests](../../../../skills/working-async/scripts/wkas/tests) — `cmd_*` integration-test style with `tempfile` git repos
 
 ## Step 1: Test the OK, WARN-dirty, and UNKNOWN states + provenance
 

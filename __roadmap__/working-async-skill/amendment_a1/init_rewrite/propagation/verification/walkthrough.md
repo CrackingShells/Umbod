@@ -24,7 +24,7 @@
 
 **Implementation Logic**:
 1. Pick a low-stakes topic (e.g., `weekly-arxiv-protein-folding-scan` or similar — should be something the user actually cares about, low enough stakes that wrong output doesn't hurt).
-2. Project root: `/Users/hacker/Documents/explore/async_work_style/` (or a fresh project — choose at execution time).
+2. Project root: `<old-checkout>/` (or a fresh project — choose at execution time).
 3. Walk the 12 verification steps from R01:
    1. Project init (`git init` + create `__threads__/`, `__reports__/`)
    2. Topic creation: `wkas init <slug>`; PI fills INTENT, optionally seeds INBOX

@@ -5,7 +5,7 @@
 - [ ] `skills/umbod/scripts/umbod/src/config.rs`'s `absolutize_if_relative` (lines ~144-152) and `src/commands/discover.rs`'s `absolutize_for_comparison` (lines ~256-270) both still exist as near-duplicate private helpers (confirmed this session)
 **Success Gates**:
 - ⬜ `cargo test --lib` passes with new unit tests covering `paths::absolutize`'s relative-path branch and `paths::require_existing_dir`'s both outcomes
-**References**: plan file `/Users/hacker/.claude/plans/this-is-a-session-idempotent-orbit.md` — design section 3; `__reports__/umbod-path-validation/00-notice_v0.md`
+**References**: plan file `~/.claude/plans/this-is-a-session-idempotent-orbit.md` — design section 3; `__reports__/umbod-path-validation/00-notice_v0.md`
 
 ## Step 1: Add the module
 **Goal**: Land `src/paths.rs` with `absolutize` and `require_existing_dir`, wired into the crate's module tree.

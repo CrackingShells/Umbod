@@ -11,7 +11,7 @@
 - ⬜ `origin/main` carries the merge commit followed by `chore(release): 0.13.0 [skip ci]`
 - ⬜ Tag `v0.13.0` is annotated, points at the bump commit, and has a GitHub Release
 - ⬜ A second `workflow_dispatch` run reports nothing to release
-**References**: [R01 §"Landing"](/Users/hacker/.copilot/session-state/ca5079a0-dc5f-43c4-8304-fbd01855765c/plan.md) — lane choice and the self-merge fallback
+**References**: [R01 §"Landing"](~/.copilot/session-state/ca5079a0-dc5f-43c4-8304-fbd01855765c/plan.md) — lane choice and the self-merge fallback
 
 ## Step 1: Push the milestone branch and open the pull request
 **Goal**: Put the campaign in front of the gates once, with a title and body that will read correctly in `git log`.

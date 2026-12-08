@@ -7,7 +7,7 @@
 - ⬜ full `cargo test --release` green [run]
 - ⬜ new tests: `needs-pi-review` excluded until `ack`; open-hard-Q topic excluded; `next → begin-cycle → finish-cycle` happy path [run]
 - ⬜ no test references `run_wake_to` or `auto_flip` [static]
-**References**: [R01 §1e Test realignment](/Users/hacker/.claude/plans/serialized-weaving-otter.md) — files to re-home and new coverage
+**References**: [R01 §1e Test realignment](~/.claude/plans/serialized-weaving-otter.md) — files to re-home and new coverage
 
 ## Step 1: Restore coverage of surviving behavior dropped by the L2 trims
 **Goal**: Re-add unit coverage that the wake/auto_flip deletion removed for code that still exists.

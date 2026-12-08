@@ -9,7 +9,7 @@
 - ⬜ `umbod status` surfaces the cross-topic orphan-cycle advisory (test) [run]
 - ⬜ no `umbod wake` string remains in `src/cli.rs` help text [static]
 - ⬜ `cargo test --release` and `cargo clippy` green [run]
-**References**: [R01 §1b Retire wake + auto_flip + its display surface](/Users/hacker/.claude/plans/serialized-weaving-otter.md) — deletion list and orphan re-home
+**References**: [R01 §1b Retire wake + auto_flip + its display surface](~/.claude/plans/serialized-weaving-otter.md) — deletion list and orphan re-home
 
 ## Step 1: Delete the `wake` command surface
 **Goal**: Remove the command, its dispatch, module, and handler file.

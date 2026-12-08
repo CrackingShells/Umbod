@@ -9,7 +9,7 @@
 - ⬜ After a source commit without rebuild, `wkas doctor` exits non-zero and prints a STALE line naming `cargo install --path <BUILD_SOURCE_DIR>` [run] [behavioral]
 - ⬜ `wkas doctor --format json` emits a schema consistent with other `--format json` commands (no colour bytes, single-line envelope) [run] [static]
 - ⬜ `wkas doctor` honours the ubiquitous `--format human|json|llm` flags and matches the canon: status as a coloured word (not a glyph), `▏` gutter, Title-case headings, no emoji [static]
-**References**: [Approved plan §Track A · A-2](/Users/hacker/.claude/plans/the-latest-commit-on-misty-donut.md) — the doctor check-procedure pseudocode and UX-conformance mandate · [wkas-output-ux guidelines](../../../__canons__/wkas-output-ux/00-guidelines_v0.md) §Ch2 (output modes), §Ch4 (gutter & markers) · [tokens](../../../__canons__/wkas-output-ux/00-tokens_v0.md) (`c.active`/`c.attention`/`c.halted`, `m.gutter ▏`) · [wkas CLI](../../../skills/working-async/scripts/wkas/docs/cli.md) §2 (global flags), §3 (exit-code taxonomy)
+**References**: [Approved plan §Track A · A-2](~/.claude/plans/the-latest-commit-on-misty-donut.md) — the doctor check-procedure pseudocode and UX-conformance mandate · [wkas-output-ux guidelines](../../../__canons__/wkas-output-ux/00-guidelines_v0.md) §Ch2 (output modes), §Ch4 (gutter & markers) · [tokens](../../../__canons__/wkas-output-ux/00-tokens_v0.md) (`c.active`/`c.attention`/`c.halted`, `m.gutter ▏`) · [wkas CLI](../../../skills/working-async/scripts/wkas/docs/cli.md) §2 (global flags), §3 (exit-code taxonomy)
 
 ## Step 1: Implement the `doctor` check procedure
 

@@ -4,7 +4,7 @@
 Runs after `authoring/` is fully done (all five artifacts + the consistency gate). Holds the finalization chain: evals (B-2) → install/verify (B-3) → description-opt (B-4). These are strictly sequential — each depends on the previous step's output — so they nest by depth rather than sit as siblings.
 
 ## Reference Documents
-- [R01 Approved plan §Development methodology steps 4–7 and §Verification (Track B)](/Users/hacker/.claude/plans/the-latest-commit-on-misty-donut.md) — the Claude A/B loop, symlink, end-to-end dry-run, description-last sequence
+- [R01 Approved plan §Development methodology steps 4–7 and §Verification (Track B)](~/.claude/plans/the-latest-commit-on-misty-donut.md) — the Claude A/B loop, symlink, end-to-end dry-run, description-last sequence
 - [R11 B-0 test-definition leaf](../test-definition.md) — the scenarios the evals and dry-run exercise
 
 ## Goal

@@ -9,7 +9,7 @@
 - ⬜ `git cliff --bumped-version --include-path "skills/**"` run from the root prints `v0.12.0` before the campaign's release-type commit lands
 - ⬜ `CHANGELOG.md` sits at the root and its `0.12.0` section is byte-identical to the pre-move copy
 - ⬜ Regenerating the changelog twice produces no diff
-**References**: [R03 semver policy](/Users/hacker/Documents/src/CrackingShells/Umbod/skills/umbod/scripts/umbod/docs/semver-policy.md) — the path-scoped bump experiment and its two amendments
+**References**: [R03 semver policy](<repo>/skills/umbod/scripts/umbod/docs/semver-policy.md) — the path-scoped bump experiment and its two amendments
 
 ## Step 1: Move the changelog configuration to the repository root
 **Goal**: Make the bump policy runnable from the root, where `tools/release.py` and CI already stand.

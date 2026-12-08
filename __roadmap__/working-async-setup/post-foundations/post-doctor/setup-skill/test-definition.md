@@ -8,7 +8,7 @@
 - ⬜ A test-definition report exists under `__reports__/working-async-setup/` with a risk-driven test matrix and fixtures strategy [static]
 - ⬜ The matrix explicitly covers: cold-start (no `wkas` history), mid-flight (existing closed cycle vs empty INTENT), non-`main` PI branch, and an assumed-intent probe (skill must refuse to invent topic/INTENT/cadence) [static]
 - ⬜ The report names the fixtures (throwaway git repo) and the verb-drift injection case (`wkas next --explain`) used downstream by evals (B-2) [static]
-**References**: [Approved plan §Development methodology · step 2](/Users/hacker/.claude/plans/the-latest-commit-on-misty-donut.md) — test-definition replaces hand-waved "evals-first"; the cold-start/mid-flight/non-main sketch is a hypothesis to investigate · [KT usd-bio v1 §Pain Points, §Open Questions](../../../../__reports__/kt_from_use_cases/async_setup_usd-bio/01-knowledge_transfer_v1.md) — the topic-state ambiguity and assumed-input hazards · `/writing-reports` (test-definition type)
+**References**: [Approved plan §Development methodology · step 2](~/.claude/plans/the-latest-commit-on-misty-donut.md) — test-definition replaces hand-waved "evals-first"; the cold-start/mid-flight/non-main sketch is a hypothesis to investigate · [KT usd-bio v1 §Pain Points, §Open Questions](../../../../__reports__/kt_from_use_cases/async_setup_usd-bio/01-knowledge_transfer_v1.md) — the topic-state ambiguity and assumed-input hazards · `/writing-reports` (test-definition type)
 
 ## Step 1: Author the test-definition report
 

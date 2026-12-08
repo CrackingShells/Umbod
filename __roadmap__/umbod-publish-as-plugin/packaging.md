@@ -10,7 +10,7 @@
 - ⬜ `python3 tools/check_plugin.py --root . --spec plugin.spec.json` exits 0
 - ⬜ Neither `.claude-plugin/marketplace.json` nor `.agents/plugins/marketplace.json` exists (hub mode suppresses both)
 - ⬜ `LICENSE` is the AGPL-3.0 text and `cargo metadata` reports `agpl-3.0-or-later`
-**References**: [R01 §"Decisions"](/Users/hacker/.copilot/session-state/ca5079a0-dc5f-43c4-8304-fbd01855765c/plan.md) — license, plugin shape, hub mode; campaign Gotchas §LOCKED DECISIONS
+**References**: [R01 §"Decisions"](~/.copilot/session-state/ca5079a0-dc5f-43c4-8304-fbd01855765c/plan.md) — license, plugin shape, hub mode; campaign Gotchas §LOCKED DECISIONS
 
 ## Step 1: License umbod under AGPL-3.0-or-later
 **Goal**: Give the published repository the same license as every other CrackingShells plugin, before any manifest cites one.

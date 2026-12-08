@@ -9,7 +9,7 @@
 - ⬜ `cargo test --locked`, `cargo run --example regen_docs -- --check`, `python3 tools/check_plugin.py --root . --spec plugin.spec.json` and `claude plugin validate .claude-plugin/plugin.json` all pass on the integrated HEAD
 - ⬜ An independent read-only verifier returned a findings list in which every item has a reproduction, or states what it ran and why it failed to break the change
 - ⬜ Every confirmed finding is fixed on the branch or recorded in the campaign Gotchas as accepted, with the reason
-**References**: [R01 §"Verification checklist"](/Users/hacker/.copilot/session-state/ca5079a0-dc5f-43c4-8304-fbd01855765c/plan.md); campaign Gotchas §DELEGATION
+**References**: [R01 §"Verification checklist"](~/.copilot/session-state/ca5079a0-dc5f-43c4-8304-fbd01855765c/plan.md); campaign Gotchas §DELEGATION
 
 ## Step 1: Check the plugin installs from a scratch marketplace
 **Goal**: Make the install-path claim repeatable instead of a one-off manual experiment.

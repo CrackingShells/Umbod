@@ -9,7 +9,7 @@
 - ⬜ `git branch | wc -l` is 3: `main` plus the two unmerged `claude/*` branches
 - ⬜ `.gitignore` lists `.claude/worktrees/`, `.claire/worktrees/` and `dist/`, and nothing that would hide committed agent config
 - ⬜ No path outside this repository was read, moved or deleted
-**References**: [R01 §"Worktrees"](/Users/hacker/.copilot/session-state/ca5079a0-dc5f-43c4-8304-fbd01855765c/plan.md) — ownership rule; campaign Gotchas §WORKTREES
+**References**: [R01 §"Worktrees"](~/.copilot/session-state/ca5079a0-dc5f-43c4-8304-fbd01855765c/plan.md) — ownership rule; campaign Gotchas §WORKTREES
 
 ## Step 1: Ignore local agent state, narrowly
 **Goal**: Keep worktree copies and build output out of git without hiding configuration that agents need in a fresh worktree.

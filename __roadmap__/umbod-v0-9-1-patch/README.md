@@ -9,7 +9,7 @@ shared by all four lifecycle verbs (`close`/`pause`/`resume`/`reopen`) via `stat
 that the path-validation fix needs a new shared helper plus a fail-fast policy at both the project
 registry and the global `--directory`/`--project` flags, deliberately excluding `init`/`doctor` to
 avoid a chicken-and-egg break. Full narrative and decisions: plan file
-`/Users/hacker/.claude/plans/this-is-a-session-idempotent-orbit.md`.
+`~/.claude/plans/this-is-a-session-idempotent-orbit.md`.
 
 ## Goal
 Ship v0.9.1: correct `E_REFUSED` exit codes for all four PI lifecycle refusal paths, fix the stale canon-path comment, and make project-path validation fail fast with two distinguishable typed errors, doc-regenerated to match.

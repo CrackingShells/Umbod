@@ -8,8 +8,8 @@ The implemented `umbod init` makes the worktree-per-active-topic mechanism visib
 
 Reproduced on `2026-05-07` in `tests/test_1/` (a fresh sandbox set up exactly per the validation operations procedure). Sequence:
 
-1. `cd /Users/hacker/Documents/explore/async_work_style/tests/test_1`
-2. `umbod init crp` → output: `✓ initialized topic crp: branch topic/crp, worktree /Users/hacker/Documents/explore/async_work_style/tests/test_1/.umbod/worktrees/crp`
+1. `cd <old-checkout>/tests/test_1`
+2. `umbod init crp` → output: `✓ initialized topic crp: branch topic/crp, worktree <old-checkout>/tests/test_1/.umbod/worktrees/crp`
 3. `ls __threads__/crp/` → `gls: cannot access '__threads__/': No such file or directory` (no `__threads__/` exists at project root)
 4. `ls .umbod/worktrees/crp/__threads__/crp/` → `INBOX.md  INTENT.md  QUESTIONS.md  STATUS.md` (the four files exist only in the worktree)
 5. `git branch -v` (in main tree) → `* main 64760ab chore: scaffold test_1 sandbox baseline` and `+ topic/crp c45cfc8 feat(crp): scaffold topic`

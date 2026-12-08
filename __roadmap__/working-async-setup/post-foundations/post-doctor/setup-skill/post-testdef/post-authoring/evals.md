@@ -7,7 +7,7 @@
 **Success Gates**:
 - ⬜ Skill-creator evals exist, seeded from the B-0 test matrix, and a baseline is recorded [run]
 - ⬜ A fresh-instance (Claude B) run on the B-0 scenarios confirms the skill elicits — never invents — topic/INTENT/INBOX/cadence (assumed-intent hazard) [behavioral]
-**References**: [Approved plan §Development methodology step 4 (Claude A/B loop)](/Users/hacker/.claude/plans/the-latest-commit-on-misty-donut.md) — refine with one instance, test with a fresh one; watch the elicit-not-invent behavior · [B-0 test-definition report](../test-definition.md) — the scenario source · [skill-creator] — evals harness
+**References**: [Approved plan §Development methodology step 4 (Claude A/B loop)](~/.claude/plans/the-latest-commit-on-misty-donut.md) — refine with one instance, test with a fresh one; watch the elicit-not-invent behavior · [B-0 test-definition report](../test-definition.md) — the scenario source · [skill-creator] — evals harness
 
 ## Step 1: Build skill-creator evals from the test matrix
 

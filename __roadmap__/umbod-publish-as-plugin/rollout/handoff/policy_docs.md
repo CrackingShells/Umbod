@@ -9,7 +9,7 @@
 - ⬜ `skills/umbod/scripts/umbod/docs/release.md` describes no local release command as the way to cut a release
 - ⬜ `README.md` shows `claude plugin marketplace add CrackingShells/Nest` and `claude plugin install umbod@cracking-shells`, and states which ecosystems were actually verified
 - ⬜ `grep -rn 'Documents/explore/async_work_style' skills/ README.md` returns nothing
-**References**: [R01 §"Files"](/Users/hacker/.copilot/session-state/ca5079a0-dc5f-43c4-8304-fbd01855765c/plan.md) — what each document must say; [R03 semver policy](/Users/hacker/Documents/src/CrackingShells/Umbod/skills/umbod/scripts/umbod/docs/semver-policy.md)
+**References**: [R01 §"Files"](~/.copilot/session-state/ca5079a0-dc5f-43c4-8304-fbd01855765c/plan.md) — what each document must say; [R03 semver policy](<repo>/skills/umbod/scripts/umbod/docs/semver-policy.md)
 
 ## Step 1: State the vocabulary, the lanes and the release lifecycle
 **Goal**: Give the next author one file that answers "what type is this commit, which lane is this change, and how does it get released".
@@ -38,7 +38,7 @@ Add an Install section to `README.md` generated from `spawn_plugin.py install-sn
 ## Step 4: Point the walkthrough at repository-relative paths
 **Goal**: Make the manual testing walkthrough usable from any clone.
 **Implementation Logic**:
-Replace every absolute path in `skills/umbod/docs/testing-walkthrough.md` (`/Users/hacker/Documents/explore/async_work_style/...`) with a path relative to the repository root, and say that commands are run from the repository root. The walkthrough is the only ground-truth procedure for driving a validation cycle by hand, and a path that no clone has makes it unusable — it already points at a directory that no longer exists.
+Replace every absolute path in `skills/umbod/docs/testing-walkthrough.md` (`<old-checkout>/...`) with a path relative to the repository root, and say that commands are run from the repository root. The walkthrough is the only ground-truth procedure for driving a validation cycle by hand, and a path that no clone has makes it unusable — it already points at a directory that no longer exists.
 **Deliverables**: `skills/umbod/docs/testing-walkthrough.md` — every command path repository-relative
-**Consistency Checks**: `! grep -q '/Users/hacker' skills/umbod/docs/testing-walkthrough.md` (expected: PASS)
+**Consistency Checks**: `! grep -q '~' skills/umbod/docs/testing-walkthrough.md` (expected: PASS)
 **Commit**: `docs(walkthrough): point the walkthrough at repository-relative paths`

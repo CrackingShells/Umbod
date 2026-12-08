@@ -10,7 +10,7 @@ publishes it: a GitHub remote at `CrackingShells/Umbod`, history and releases co
 Code, Codex and Agent Plugins 1.0 clients, and the plugin listed in `CrackingShells/Nest`.
 
 ## Reference Documents
-- [R01 campaign plan](/Users/hacker/.copilot/session-state/ca5079a0-dc5f-43c4-8304-fbd01855765c/plan.md) — decisions, file inventory, delegation table; mirrored in Gotchas, which is authoritative for implementers
+- [R01 campaign plan](~/.copilot/session-state/ca5079a0-dc5f-43c4-8304-fbd01855765c/plan.md) — decisions, file inventory, delegation table; mirrored in Gotchas, which is authoritative for implementers
 - [R02 release runbook](../../skills/umbod/scripts/umbod/docs/release.md) — the manual procedure this campaign replaces with CI
 - [R03 semver policy](../../skills/umbod/scripts/umbod/docs/semver-policy.md) — the bump mapping and its two amendments
 - [R04 former campaign](../umbod-short-flags/README.md) — this repository's campaign shape, gates and Gotchas style

@@ -5,7 +5,7 @@
 - [ ] `skills/umbod/scripts/umbod/src/commands/pi/reopen.rs:62` and `state_change.rs:62-66` still use bare `anyhow!(...)` (confirmed this session)
 **Success Gates**:
 - ⬜ `cargo test --test cmd_state_transitions` passes with all five refusal tests asserting exit code 7 / `UmbodError::Refused`, not string-contains
-**References**: `__reports__/umbod-cli/03-reopen_refused_code_and_canon_path_v0.md` — bug A; plan file `/Users/hacker/.claude/plans/this-is-a-session-idempotent-orbit.md` — design section 1
+**References**: `__reports__/umbod-cli/03-reopen_refused_code_and_canon_path_v0.md` — bug A; plan file `~/.claude/plans/this-is-a-session-idempotent-orbit.md` — design section 1
 
 ## Step 1: Tighten existing refusal tests to assert the exit code
 **Goal**: Prove the current bug with an exit-code assertion before fixing it.

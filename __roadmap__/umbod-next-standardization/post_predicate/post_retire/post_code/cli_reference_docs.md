@@ -7,7 +7,7 @@
 - ⬜ `docs/cli.md` has no `wake` command section; documents `next` and `begin-cycle` as the operational path [static]
 - ⬜ every `umbod <verb>` documented in `docs/cli.md` passes `umbod <verb> --help` (exit 0) [run]
 - ⬜ `CHANGELOG.md` has an entry noting the breaking `wake` removal [static]
-**References**: [R01 §Surface 2 (CLI reference)](/Users/hacker/.claude/plans/serialized-weaving-otter.md) — cli.md anchors
+**References**: [R01 §Surface 2 (CLI reference)](~/.claude/plans/serialized-weaving-otter.md) — cli.md anchors
 
 ## Step 1: Rewrite cli.md + CHANGELOG
 **Goal**: The CLI reference matches the shipped verb surface.

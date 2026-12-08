@@ -11,7 +11,7 @@
 - ✅ `umbod list --json` rows each carry a `state` key (kebab value or `null`); all pre-existing `cmd_list` tests still pass unchanged except where strengthened in place [run]
 - ✅ G1, G4 (list), G5 (list) and the list half of G2/G3 each seen red under the mutation named in its step; mutations listed in the leaf report [behavioral]
 - ✅ `cargo test --no-fail-fast` 0 failed; `cargo clippy --all-targets` only the 4 baseline warnings [run]
-**References**: [Campaign Gotchas](README.md) — locked design and consolidation rules; [R01 §Test plan](/Users/hacker/.claude/plans/i-want-a-little-gleaming-thompson.md) — guards G1–G5 with their mutations
+**References**: [Campaign Gotchas](README.md) — locked design and consolidation rules; [R01 §Test plan](~/.claude/plans/i-want-a-little-gleaming-thompson.md) — guards G1–G5 with their mutations
 
 ## Step 1: Move the per-project summary into a shared module
 **Goal**: Give `list` and (next leaf) `project` one summary code path, with no behaviour change for `list`.
