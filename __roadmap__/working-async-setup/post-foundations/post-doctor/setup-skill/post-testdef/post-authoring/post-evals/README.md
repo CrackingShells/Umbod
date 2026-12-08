@@ -4,7 +4,7 @@
 Runs after evals (B-2) pass. Holds install/verify (B-3) and then description-opt (B-4). B-3 symlinks the skill and runs the end-to-end dry-run; B-4 (deeper) optimizes the description last, once behavior is settled.
 
 ## Reference Documents
-- [R01 Approved plan §Development methodology steps 6–7 and §Verification (Track B)](/Users/hacker/.claude/plans/the-latest-commit-on-misty-donut.md) — symlink, end-to-end dry-run in a throwaway repo, description-last
+- [R01 Approved plan §Development methodology steps 6–7 and §Verification (Track B)](~/.claude/plans/the-latest-commit-on-misty-donut.md) — symlink, end-to-end dry-run in a throwaway repo, description-last
 - [R11 B-0 test-definition leaf](../../test-definition.md) — the dry-run scenarios
 
 ## Goal

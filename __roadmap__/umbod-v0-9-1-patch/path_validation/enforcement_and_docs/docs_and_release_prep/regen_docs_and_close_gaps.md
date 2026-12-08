@@ -5,7 +5,7 @@
 - [ ] Every other leaf in this campaign merged to the integration branch
 **Success Gates**:
 - ⬜ `cargo run --example regen_docs -- --check` passes; the stale `close` Note at `docs/cli.md:410-413` is gone or rewritten; `pause`/`resume`/`reopen` sections carry real captured refusal examples; `umbod project`'s Exit codes table includes the new `E_NOTFOUND`/`E_ARGUMENT` rows
-**References**: plan file `/Users/hacker/.claude/plans/this-is-a-session-idempotent-orbit.md` — design section 7
+**References**: plan file `~/.claude/plans/this-is-a-session-idempotent-orbit.md` — design section 7
 
 ## Step 1: Fix the generator's capture logic
 **Goal**: Make `examples/regen_docs.rs` capture real refusal examples for all four lifecycle verbs and remove stale disclaimers.

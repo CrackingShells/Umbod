@@ -11,7 +11,7 @@
 - ⬜ Both workflow files parse as YAML and every `uses:` is pinned to a 40-character commit SHA with the tag in a comment
 - ⬜ The `release` job is the only job with `contents: write`, and `concurrency` cancels pull-request runs only
 - ⬜ `make -n check`, `make -n test`, `make -n docs`, `make -n hooks` each print the documented command
-**References**: [R01 §"Release pipeline shape"](/Users/hacker/.copilot/session-state/ca5079a0-dc5f-43c4-8304-fbd01855765c/plan.md) — job graph, tokens, what each workflow owns; [R02 runbook](/Users/hacker/Documents/src/CrackingShells/Umbod/skills/umbod/scripts/umbod/docs/release.md) — the procedure being automated
+**References**: [R01 §"Release pipeline shape"](~/.copilot/session-state/ca5079a0-dc5f-43c4-8304-fbd01855765c/plan.md) — job graph, tokens, what each workflow owns; [R02 runbook](<repo>/skills/umbod/scripts/umbod/docs/release.md) — the procedure being automated
 
 ## Step 1: Script the release runbook for CI
 **Goal**: Turn the manual runbook into one idempotent command whose unit descriptor can grow a second release line without a rewrite.

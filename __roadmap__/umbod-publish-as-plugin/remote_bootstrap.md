@@ -1,16 +1,16 @@
 # Remote Bootstrap
 
-**Goal**: `CrackingShells/Umbod` exists on GitHub with `main`, all 21 release tags and merge-commit-only settings.
+**Goal**: `CrackingShells/Umbod` exists on GitHub with `main`, all 25 release tags and merge-commit-only settings.
 **Pre-conditions**:
 - [ ] `gh auth status` shows the active account carrying the `workflow` scope; if it does not, stop and ask the PI rather than pushing
 - [ ] `gh repo view CrackingShells/Umbod` fails (the repository is absent)
-- [ ] Local `main` is clean and already contains the roadmap-authoring commit; `git tag | wc -l` is 21
+- [ ] Local `main` is clean and already contains the roadmap-authoring commit; `git tag | wc -l` is 25
 **Success Gates**:
 - ⬜ `gh repo view CrackingShells/Umbod --json visibility --jq .visibility` is `PUBLIC`
-- ⬜ `git ls-remote --tags origin | grep -c 'refs/tags/v'` is at least 21
+- ⬜ `git ls-remote --tags origin | grep -c 'refs/tags/v'` is at least 25
 - ⬜ `gh api repos/CrackingShells/Umbod --jq '[.allow_merge_commit,.allow_squash_merge,.allow_rebase_merge,.merge_commit_title,.merge_commit_message,.delete_branch_on_merge] | @csv'` is `true,false,false,"PR_TITLE","PR_BODY",true`
 - ⬜ `git ls-remote --heads origin` lists `main` only
-**References**: [R01 §"Phase 1"](/Users/hacker/.copilot/session-state/ca5079a0-dc5f-43c4-8304-fbd01855765c/plan.md) — repository settings and why only merge commits are allowed
+**References**: [R01 §"Phase 1"](~/.copilot/session-state/ca5079a0-dc5f-43c4-8304-fbd01855765c/plan.md) — repository settings and why only merge commits are allowed
 
 ## Step 1: Create the remote, publish the baseline, apply the merge settings
 **Goal**: One origin holding exactly `main` and the release tags, configured so every merge is a merge commit whose message is the PR title and body.

@@ -8,7 +8,7 @@
 - ⬜ A `needs-pi-review` topic with a resolution-shaped edit is NOT selected (test) [run]
 - ⬜ An `active`/`pi-reviewed` topic with an open hard question is excluded from selection (test) [run]
 - ⬜ `cargo test --release` and `cargo clippy` green [run]
-**References**: [R01 §1a Single read-only selection predicate](/Users/hacker/.claude/plans/serialized-weaving-otter.md) — semantics and surviving predicates
+**References**: [R01 §1a Single read-only selection predicate](~/.claude/plans/serialized-weaving-otter.md) — semantics and surviving predicates
 
 ## Step 1: Extract the shared read-only eligibility predicate
 **Goal**: One source of truth for topic eligibility + ranking, consuming only content predicates (no reactivation).

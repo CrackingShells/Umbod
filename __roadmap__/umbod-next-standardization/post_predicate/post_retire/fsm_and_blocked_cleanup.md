@@ -8,7 +8,7 @@
 - ⬜ `can_transition` has no `Blocked`-producing edge and no dead-trigger edge into/out of `Blocked` (the `(Blocked, UmbodPause)→Paused` and `(Blocked, UmbodClose)→Closed` edges are RETAINED so a legacy on-disk `blocked` topic stays pausable/closable) [static]
 - ⬜ `TopicState::Blocked` variant and `SignalClass::{QuestionAnswered,IntentRevised,InboxReCycle}` are kept [static]
 - ⬜ `cargo clippy` clean (no `dead_code`); `cargo test --release` green [run]
-**References**: [R01 §1c FSM cleanup + doc hygiene](/Users/hacker/.claude/plans/serialized-weaving-otter.md) — dead-trigger list and doc sweep
+**References**: [R01 §1c FSM cleanup + doc hygiene](~/.claude/plans/serialized-weaving-otter.md) — dead-trigger list and doc sweep
 
 ## Step 1: Remove dead triggers + Blocked FSM edges
 **Goal**: Prune the FSM to only live triggers.

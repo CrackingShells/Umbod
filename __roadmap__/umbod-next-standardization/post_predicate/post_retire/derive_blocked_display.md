@@ -7,7 +7,7 @@
 - ⬜ `umbod show` on a topic with an open hard question renders a blocked accent/row (test) [run]
 - ⬜ `umbod questions` digest shows that topic as blocked (test) [run]
 - ⬜ `cargo test --release` green [run]
-**References**: [R01 §1d Derive-blocked display](/Users/hacker/.claude/plans/serialized-weaving-otter.md) — the two silent-loss sites; shared color tables unchanged
+**References**: [R01 §1d Derive-blocked display](~/.claude/plans/serialized-weaving-otter.md) — the two silent-loss sites; shared color tables unchanged
 
 ## Step 1: Derive blocked-ness in `umbod show`
 **Goal**: Show's accent + a status row reflect derived blocked-ness, not persisted state.

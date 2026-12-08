@@ -163,7 +163,7 @@ pre-experiment state regardless of where the experiment chain might have stopped
 The corrected Step 3 gate command, using captured-SHA reset to avoid over-reset:
 
 ```sh
-cd /Users/hacker/Documents/explore/async_work_style/.claude/worktrees/distracted-panini-a5e253 && \
+cd <old-checkout>/.claude/worktrees/distracted-panini-a5e253 && \
 start=$(git rev-parse HEAD) && \
 base=$(git cliff --bumped-version --include-path "skills/umbod/scripts/umbod/**" 2>/dev/null) && \
 touch __reports__/_synthetic_test.md && git add __reports__/_synthetic_test.md && \
@@ -177,3 +177,13 @@ r=$?; git reset -q --hard "$start"; \
 git clean -qf __reports__/_synthetic_test.md skills/umbod/scripts/umbod/src/_synthetic_feat.rs 2>/dev/null; \
 [ $r -eq 0 ]
 ```
+
+> **Amendment (2026-12-07):** releases are cut by CI after a merge, not by a
+> maintainer following a runbook. The unit is the **plugin**, not the crate or
+> the skill: the filtered paths are `skills/**` plus the root manifests
+> (`plugin.json`, `.claude-plugin/**`), the changelog lives at the repository
+> root, the bump commit is `chore(release): <version> [skip ci]`, and the tag
+> stays `v<version>`. `tools/release.py` implements the mapping above unchanged;
+> what changed is who runs it and where the file it writes lives. The
+> crate-only baseline experiment above is preserved as the
+> falsifiable record of the type + path-filter mechanics.

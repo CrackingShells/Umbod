@@ -4,7 +4,7 @@
 Campaign root, built on v0.11.0 (`d689558`) on integration branch `claude/project-name-topic-colors-afa7e9`. `umbod project` and `umbod list` paint every project name as `Field::Id` (muted grey, `src/ux/render/human.rs:399`), so the PI cannot see at a glance which project needs attention. The v0.10.0 decision to keep `umbod project` a pure registry view is reversed by the PI. This campaign colors each name with the state color of its most urgent topic and carries the same state as a word in machine output. Produces unreleased content for the next version: NO version bump in this campaign.
 
 ## Reference Documents
-- [R01 approved plan](/Users/hacker/.claude/plans/i-want-a-little-gleaming-thompson.md) — decisions taken with the PI and the test plan (guards G1–G5, probe P1); mirrored in Gotchas, which is authoritative for implementers
+- [R01 approved plan](~/.claude/plans/i-want-a-little-gleaming-thompson.md) — decisions taken with the PI and the test plan (guards G1–G5, probe P1); mirrored in Gotchas, which is authoritative for implementers
 - [R02 output tokens canon](../../__canons__/wkas-output-ux/00-tokens_v0.md) — no glyphs or emoji; status is a colored word
 - [R03 v0.10.0 list campaign](../umbod-v0-10-0-list-discover/README.md) — origin of `summarize_project`, `needs_you`, the `health` taxonomy and the `project --json` lock this campaign lifts
 

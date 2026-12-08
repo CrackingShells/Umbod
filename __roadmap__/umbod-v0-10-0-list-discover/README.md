@@ -4,7 +4,7 @@
 Root of the v0.10.0 minor campaign, built on v0.9.2 (`fb66435`). The project registry shipped in v0.9.0, but its listing hides under bare `umbod project` — the PI forgot it existed, which is the evidence that the cross-project level of the CLI is not discoverable. Separately, `umbod discover --recursive` is a single sequential `walkdir` pass (`src/commands/discover.rs:203`) that prints nothing until done. This campaign adds `umbod list` as the top rung of a zoom ladder (`list` → `status` → `show`) and gives `discover` a parallel walk with `-j/--jobs` and a stderr progress line. Produces the v0.10.0 release content.
 
 ## Reference Documents
-- [R01 approved plan](/Users/hacker/.claude/plans/system-reminder-you-are-operating-functional-panda.md) — locked design decisions taken with the PI, outside the repo; mirrored in Gotchas, which is authoritative for implementers
+- [R01 approved plan](~/.claude/plans/system-reminder-you-are-operating-functional-panda.md) — locked design decisions taken with the PI, outside the repo; mirrored in Gotchas, which is authoritative for implementers
 - [R02 semver policy](../../skills/umbod/scripts/umbod/docs/semver-policy.md) — `feat` bumps minor; this campaign targets v0.10.0, so `feat` is allowed
 - [R03 release runbook](../../skills/umbod/scripts/umbod/docs/release.md) — the bump/tag sequence run on `main` after merge
 - [R04 output tokens canon](../../__canons__/wkas-output-ux/00-tokens_v0.md) — no glyphs or emoji; status is a coloured word; ASCII `...` truncation

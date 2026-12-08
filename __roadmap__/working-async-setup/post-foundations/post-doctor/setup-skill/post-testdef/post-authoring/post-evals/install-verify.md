@@ -8,7 +8,7 @@
 - ⬜ `skills/working-async-setup/` is symlinked into `~/.claude/skills/working-async-setup/`; a source pull propagates [run]
 - ⬜ `quick_validate skills/working-async-setup` passes; folder name == frontmatter `name`; description < 1024 chars [run]
 - ⬜ A dry-run in a throwaway git repo walks A0–A10, the skill elicits (not invents) topic/INTENT/INBOX/cadence, `wkas init`+`wkas ack` produce the four-file skeleton on `topic/<slug>` and a `pi-ack(<slug>)` commit, A7 rejects an injected `wkas next --explain`, A8 text uses no hardcoded MCP tool names [run] [behavioral]
-**References**: [Approved plan §Development methodology step 6 + §Verification (Track B) 1–4](/Users/hacker/.claude/plans/the-latest-commit-on-misty-donut.md) — symlink + the dry-run checklist · [wkas CLI §init, §ack](/Users/hacker/Documents/explore/async_work_style/skills/working-async/scripts/wkas/docs/cli.md) — the four-file skeleton and `pi-ack` commit · [B-0 test-definition report](../../test-definition.md)
+**References**: [Approved plan §Development methodology step 6 + §Verification (Track B) 1–4](~/.claude/plans/the-latest-commit-on-misty-donut.md) — symlink + the dry-run checklist · [wkas CLI §init, §ack](<old-checkout>/skills/working-async/scripts/wkas/docs/cli.md) — the four-file skeleton and `pi-ack` commit · [B-0 test-definition report](../../test-definition.md)
 
 ## Step 1: Symlink-install and quick_validate
 

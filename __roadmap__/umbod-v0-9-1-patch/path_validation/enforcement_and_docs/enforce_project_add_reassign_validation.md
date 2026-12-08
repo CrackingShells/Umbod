@@ -5,7 +5,7 @@
 - [ ] `add_shared_path_validation_helper.md` merged — `paths::require_existing_dir` available
 **Success Gates**:
 - ⬜ `cargo test --test cmd_project` passes with new tests for both rejection tiers and every existing happy-path test upgraded to a real `__threads__/`-containing fixture
-**References**: `__reports__/umbod-path-validation/00-notice_v0.md`; plan file `/Users/hacker/.claude/plans/this-is-a-session-idempotent-orbit.md` — design section 4
+**References**: `__reports__/umbod-path-validation/00-notice_v0.md`; plan file `~/.claude/plans/this-is-a-session-idempotent-orbit.md` — design section 4
 
 ## Step 1: Upgrade test fixtures and add rejection tests
 **Goal**: Prove the current silent-accept bug and set up fixtures for the fix.

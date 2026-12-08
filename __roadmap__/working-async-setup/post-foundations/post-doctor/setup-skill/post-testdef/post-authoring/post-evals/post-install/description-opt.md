@@ -7,7 +7,7 @@
 **Success Gates**:
 - ⬜ The description is third-person, specific, < 1024 chars, and disambiguated from `working-async` [static]
 - ⬜ A triggering check confirms the skill fires on "set up working async in this project" and `working-async` does NOT fire for that phrase [behavioral]
-**References**: [Approved plan §Development methodology step 7 + §Verification (Track B) 5](/Users/hacker/.claude/plans/the-latest-commit-on-misty-donut.md) — description-last; triggering + non-misfire requirement · [working-async SKILL.md](/Users/hacker/Documents/explore/async_work_style/skills/working-async/SKILL.md) — the description to disambiguate against · [skill-creator] — description-optimization tooling
+**References**: [Approved plan §Development methodology step 7 + §Verification (Track B) 5](~/.claude/plans/the-latest-commit-on-misty-donut.md) — description-last; triggering + non-misfire requirement · [working-async SKILL.md](<old-checkout>/skills/working-async/SKILL.md) — the description to disambiguate against · [skill-creator] — description-optimization tooling
 
 ## Step 1: Optimize and validate the description
 

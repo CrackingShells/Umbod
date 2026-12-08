@@ -124,7 +124,7 @@ only admits the conventional-commit types, so the Commit field below reads `docs
 `report(umbod-cli): close round 04 — exit-code campaign resolved in v0.9.2` for the ACTUAL commit. Both
 types are non-bumping, so the v0.9.2 target is unaffected either way.
 **Deliverables**: `__reports__/umbod-cli/04-*.md` — frontmatter status updated; `__reports__/umbod-cli/README.md` — Round 04 bullets and Status section recording the resolution and the three corrected premises
-**Consistency Checks**: `bash /Users/hacker/.claude/skills/managing-roadmaps/scripts/dirtree-rdm.sh validate __roadmap__/umbod-v0-9-2-exit-codes/` (expected: PASS)
+**Consistency Checks**: `bash ~/.claude/skills/managing-roadmaps/scripts/dirtree-rdm.sh validate __roadmap__/umbod-v0-9-2-exit-codes/` (expected: PASS)
 **Commit**: `docs(umbod-cli): close round 04 — exit-code campaign resolved in v0.9.2`
 
 ## Step 5: Prove every remaining claim is backed

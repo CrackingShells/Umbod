@@ -4,10 +4,10 @@
 Track B — the `working-async-setup` skill itself. Depends only on A-2 (`wkas doctor`), so it runs in parallel with the doctor tests (A-4). It begins with a test-definition report (B-0) that rigorously derives the representative scenarios, then everything downstream: authoring the skill, evals, install/verify, and description optimization. The whole subgraph is governed by the PI-ownership guardrail — the skill elicits the PI's topic/INTENT/INBOX/cadence, never invents them.
 
 ## Reference Documents
-- [R01 Approved plan §Track B](/Users/hacker/.claude/plans/the-latest-commit-on-misty-donut.md) — the action spine A0–A10, the skill folder structure, best-practices constraints, the development methodology
+- [R01 Approved plan §Track B](~/.claude/plans/the-latest-commit-on-misty-donut.md) — the action spine A0–A10, the skill folder structure, best-practices constraints, the development methodology
 - [R02 KT report usd-bio v1](../../../../__reports__/kt_from_use_cases/async_setup_usd-bio/01-knowledge_transfer_v1.md) — artifacts A–G (interview, cadence→cron, INTENT skeleton, routine template, pre-flight checklist) and the elicit-vs-execute principle
 - [R04 working-async SKILL.md](../../../../skills/working-async/SKILL.md) — the cycle-runner this skill hands off to; the description must disambiguate from it
-- [R09 writing-reports and managing-roadmaps skills](/Users/hacker/.claude/skills/managing-roadmaps/SKILL.md) — writing-reports (test-definition type) used by B-0; managing-roadmaps drives execution
+- [R09 writing-reports and managing-roadmaps skills](~/.claude/skills/managing-roadmaps/SKILL.md) — writing-reports (test-definition type) used by B-0; managing-roadmaps drives execution
 
 ## Goal
 Build the `working-async-setup` skill end-to-end: derive its test matrix (B-0), author it (B-1), evaluate (B-2), install and verify (B-3), and optimize its description last (B-4).

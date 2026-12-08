@@ -19,8 +19,8 @@ A reader can derive the commit vocabulary, the integration lanes and the release
 ## Status
 ```mermaid
 graph TD
-    policy_docs[Policy Docs]:::planned
-    delivery[Delivery]:::planned
+    policy_docs[Policy Docs]:::done
+    delivery[Delivery]:::inprogress
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -31,8 +31,8 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `policy_docs.md` | 📄 Leaf Task | ⬜ Planned |
-| `delivery/` | 📁 Directory | ⬜ Planned |
+| `policy_docs.md` | 📄 Leaf Task | ✅ Done |
+| `delivery/` | 📁 Directory | 🔄 In Progress |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

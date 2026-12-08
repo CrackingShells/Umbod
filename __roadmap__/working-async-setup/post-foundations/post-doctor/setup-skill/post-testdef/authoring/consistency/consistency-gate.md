@@ -7,7 +7,7 @@
 **Success Gates**:
 - ⬜ Every `references/…` and `assets/…` path referenced by SKILL.md resolves to an existing file [run] [static]
 - ⬜ Every distinct `wkas <verb>` token across SKILL.md and the references passes `wkas <verb> --help` with exit 0 [run] [behavioral]
-**References**: [Approved plan §A7 + §Three hazards](/Users/hacker/.claude/plans/the-latest-commit-on-misty-donut.md) — verb-drift killed by per-verb `--help` exit-code check · [dirtree-authoring §Dependency Signals](/Users/hacker/.claude/skills/managing-roadmaps/references/dirtree-authoring.md) — the verification-gate pattern · [wkas-patterns](/Users/hacker/Documents/explore/async_work_style/skills/working-async/references/wkas-patterns.md) — canonical verb list
+**References**: [Approved plan §A7 + §Three hazards](~/.claude/plans/the-latest-commit-on-misty-donut.md) — verb-drift killed by per-verb `--help` exit-code check · [dirtree-authoring §Dependency Signals](~/.claude/skills/managing-roadmaps/references/dirtree-authoring.md) — the verification-gate pattern · [wkas-patterns](<old-checkout>/skills/working-async/references/wkas-patterns.md) — canonical verb list
 
 ## Step 1: Verify SKILL.md link integrity
 

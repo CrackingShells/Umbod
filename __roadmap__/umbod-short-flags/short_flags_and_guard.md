@@ -10,7 +10,7 @@
 - ✅ The leaf report quotes the guard's failure message under injection (1) and under injection (2), and the probe's answer with clap's panic text [behavioral]
 - ✅ `git diff <dispatch-base>..HEAD --stat` touches only `skills/umbod/scripts/umbod/src/cli.rs` [static]
 **Probe record (2026-12-01)**: No for the pre-change tests, which build only the invoked subcommand (clap asserts lazily); yes once the full tree is built, which the guard does: `Command ask: Short option names must be unique for each argument, but '-p' is in use by both 'priority' and 'project'` (clap_builder 4.6.0, `debug_asserts.rs:125`). Decision: no within-command assertion; the guard's root `.build()` reaches clap's assert, seen red as a third injection. Guard failure texts: (1) `short -t maps to several long names: {"recursive": ["umbod discover"], "topic": [...]}`; (2) `long --topic carries different shorts: {None: ["umbod search-reports"], Some('t'): [...]}`. Tests 1479 passed (cli.rs compiles into the lib and bin test binaries, so the guard runs twice).
-**References**: [Campaign Gotchas](README.md) — the locked table, exclusions and test plan; [R01 plan](/Users/hacker/.claude/plans/system-reminder-you-are-operating-happy-hennessy.md) — inventory with per-argument reasons
+**References**: [Campaign Gotchas](README.md) — the locked table, exclusions and test plan; [R01 plan](~/.claude/plans/system-reminder-you-are-operating-happy-hennessy.md) — inventory with per-argument reasons
 
 ## Step 1: Add the short flags
 **Goal**: Every argument in the locked table gets its letter; help strings that list flags name the new shorts.

@@ -7,7 +7,7 @@ Root of the v0.11.0 campaign, built on v0.10.0 (`ee798af`) plus the round-07 rep
 - [R01 round-07 findings](../../__reports__/umbod-cli/07-repair_retirement_and_state_damage_findings_v0.md) — evidence tables, reproduced vs agent-reported damage, decisions taken with the PI
 - [R02 repro corpus](../../__reports__/umbod-cli/07-repro/README.md) — `UMBOD_BIN=<bin> bash <script>`; the L2 verifier reruns it against the integrated binary
 - [R03 deferred aggregate rows notice](../../__reports__/umbod-cli/07-aggregate_invalid_rows_notice_v0.md) — what per_topic_isolation deliberately does NOT do (v0.12.0)
-- [R04 approved plan](/Users/hacker/.claude/plans/plan-for-your-recommendations-fizzy-kazoo.md) — outside the repo; mirrored in Gotchas, which is authoritative for implementers
+- [R04 approved plan](~/.claude/plans/plan-for-your-recommendations-fizzy-kazoo.md) — outside the repo; mirrored in Gotchas, which is authoritative for implementers
 - [R05 release runbook](../../skills/umbod/scripts/umbod/docs/release.md) — bump/tag sequence run on `main` after the merge
 - [R06 output tokens canon](../../__canons__/wkas-output-ux/00-tokens_v0.md) — no glyphs or emoji; status is a coloured word
 

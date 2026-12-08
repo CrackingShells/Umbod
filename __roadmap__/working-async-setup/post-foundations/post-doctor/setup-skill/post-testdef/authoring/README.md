@@ -4,11 +4,11 @@
 B-1 — authoring the skill's artifacts. The five leaves are the SKILL.md orchestrator spine plus the three references (setup-interview, routine-prompt, preflight) and the INTENT template asset; they are authored in parallel because they are independent files that only cross-*reference* each other (SKILL.md links the three references and the INTENT template). Per the "parallel siblings + verification gate" pattern, the `consistency/` subdir runs one level deeper to check those cross-references actually resolve and the verbs/terms agree — it is where the prompt↔CLI verb-drift hazard is killed against the live `wkas --help`.
 
 ## Reference Documents
-- [R01 Approved plan §Track B structure + §The action spine](/Users/hacker/.claude/plans/the-latest-commit-on-misty-donut.md) — the exact file layout, the A0–A10 STRIPS spine, the [PI-OWNED] flags, the best-practices constraints (<500-line SKILL.md, refs one level deep, forward-slash paths, no bundled .sh)
-- [R02 KT usd-bio v1 §Artifacts A–G](/Users/hacker/Documents/explore/async_work_style/__reports__/kt_from_use_cases/async_setup_usd-bio/01-knowledge_transfer_v1.md) — verbatim source for the interview, cadence→cron map, INTENT skeleton, routine template, pre-flight checklist
-- [R05 wkas CLI reference](/Users/hacker/Documents/explore/async_work_style/skills/working-async/scripts/wkas/docs/cli.md) — the exact, current verb surface every authored artifact must match
-- [R08 wkas-patterns](/Users/hacker/Documents/explore/async_work_style/skills/working-async/references/wkas-patterns.md) — the LLM cookbook verbs the routine prompt must use
-- [R04 working-async SKILL.md](/Users/hacker/Documents/explore/async_work_style/skills/working-async/SKILL.md) — the handoff target and the disambiguation reference for the description
+- [R01 Approved plan §Track B structure + §The action spine](~/.claude/plans/the-latest-commit-on-misty-donut.md) — the exact file layout, the A0–A10 STRIPS spine, the [PI-OWNED] flags, the best-practices constraints (<500-line SKILL.md, refs one level deep, forward-slash paths, no bundled .sh)
+- [R02 KT usd-bio v1 §Artifacts A–G](<old-checkout>/__reports__/kt_from_use_cases/async_setup_usd-bio/01-knowledge_transfer_v1.md) — verbatim source for the interview, cadence→cron map, INTENT skeleton, routine template, pre-flight checklist
+- [R05 wkas CLI reference](<old-checkout>/skills/working-async/scripts/wkas/docs/cli.md) — the exact, current verb surface every authored artifact must match
+- [R08 wkas-patterns](<old-checkout>/skills/working-async/references/wkas-patterns.md) — the LLM cookbook verbs the routine prompt must use
+- [R04 working-async SKILL.md](<old-checkout>/skills/working-async/SKILL.md) — the handoff target and the disambiguation reference for the description
 
 ## Goal
 Author SKILL.md + the three references + the INTENT template as parallel artifacts, then gate their mutual consistency.

@@ -9,7 +9,7 @@
 - ⬜ `claude plugin list` shows `umbod`, and both the `umbod` and `umbod-setup` skills resolve from the plugin cache
 - ⬜ `~/.claude/skills/umbod` and `~/.claude/skills/umbod-setup` no longer exist, and nothing else under `~/.claude/skills` changed
 - ⬜ Every campaign node is `done` or `blocked` with a reason, and the campaign README's Success Gates are all applied
-**References**: [R01 §"Phase 3"](/Users/hacker/.copilot/session-state/ca5079a0-dc5f-43c4-8304-fbd01855765c/plan.md)
+**References**: [R01 §"Phase 3"](~/.copilot/session-state/ca5079a0-dc5f-43c4-8304-fbd01855765c/plan.md)
 
 ## Step 1: Record the catalogue install
 **Goal**: Prove the published artifact installs the way a user will install it, before removing the local copy.

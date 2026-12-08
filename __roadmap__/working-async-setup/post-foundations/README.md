@@ -4,7 +4,7 @@
 Runs after the two Track-A foundation leaves (`provenance.md` A-1, `semver.md` A-3) are done. It holds `wkas doctor` (A-2), which consumes the provenance A-1 embedded, and everything downstream of doctor: the doctor tests (A-4) and the whole Track B skill subgraph. Nothing here can start until provenance and semver are complete.
 
 ## Reference Documents
-- [R01 Approved plan §Track A](/Users/hacker/.claude/plans/the-latest-commit-on-misty-donut.md) — A-2 doctor check procedure + UX-conformance mandate; the sequencing of A-2 before Track B's A0/A7
+- [R01 Approved plan §Track A](~/.claude/plans/the-latest-commit-on-misty-donut.md) — A-2 doctor check procedure + UX-conformance mandate; the sequencing of A-2 before Track B's A0/A7
 - [R06 wkas-output-ux guidelines](../../../__canons__/wkas-output-ux/00-guidelines_v0.md) — the canon doctor must conform to (modes, colour, gutter)
 - [R07 wkas-output-ux tokens](../../../__canons__/wkas-output-ux/00-tokens_v0.md) — the token vocabulary doctor's renderer reuses
 - [R05 wkas CLI reference](../../../skills/working-async/scripts/wkas/docs/cli.md) — ubiquitous flags and the existing command surface doctor must read as part of

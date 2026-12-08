@@ -20,7 +20,7 @@ Date: 2026-06-18
 
 ## Pain Points
 
-1. **Stale binary silently broke `umbod inbox`.** The `umbod-pi-branch-config` feature was merged to source the morning of setup, but the installed binary at `/Users/hacker/.cargo/bin/umbod` was never rebuilt. The error message — `must run on 'main' (current: 'dev')` — looked like a config bug, not a staleness bug, because `umbod.pi.branch=dev` was correctly set and `umbod init` had already succeeded.
+1. **Stale binary silently broke `umbod inbox`.** The `umbod-pi-branch-config` feature was merged to source the morning of setup, but the installed binary at `~/.cargo/bin/umbod` was never rebuilt. The error message — `must run on 'main' (current: 'dev')` — looked like a config bug, not a staleness bug, because `umbod.pi.branch=dev` was correctly set and `umbod init` had already succeeded.
 
 2. **`_errands` slug rejected by validator.** SKILL.md and `folder-spec.md` §9 both document `__threads__/_errands/` as the conventional first topic. The CLI slug validator (`^[a-z][a-z0-9_-]*$`) rejects the underscore-prefixed form. The correct slug is `errands`.
 
@@ -87,8 +87,8 @@ These are the concrete steps that a dedicated **`umbod-project-setup`** skill sh
 
 | Artifact | Path |
 |---|---|
-| Setup plan (full step-by-step with rationale) | [`/Users/hacker/.claude/plans/we-will-be-tackling-optimized-anchor.md`](/Users/hacker/.claude/plans/we-will-be-tackling-optimized-anchor.md) |
-| Hatchling routine prompt | [`/Users/hacker/.claude/scheduled-tasks/hatchling-dev-daily/SKILL.md`](/Users/hacker/.claude/scheduled-tasks/hatchling-dev-daily/SKILL.md) |
+| Setup plan (full step-by-step with rationale) | [`~/.claude/plans/we-will-be-tackling-optimized-anchor.md`](~/.claude/plans/we-will-be-tackling-optimized-anchor.md) |
+| Hatchling routine prompt | [`~/.claude/scheduled-tasks/hatchling-dev-daily/SKILL.md`](~/.claude/scheduled-tasks/hatchling-dev-daily/SKILL.md) |
 | Three existing routines (reference for prompt style) | `~/.claude/scheduled-tasks/crp-project-daily/`, `usd-bio-daily-async-cycles/`, `bio-protocols-to-robots-daily/` |
 | `errands` INTENT.md | [`__threads__/errands/INTENT.md`](../../__threads__/errands/INTENT.md) |
 | `errands` INBOX.md (two pre-rebuild entries) | [`__threads__/errands/INBOX.md`](../../__threads__/errands/INBOX.md) |

@@ -22,7 +22,7 @@ Make every exit code `docs/cli.md` documents either actually fire or stop being 
 
 ## Pre-conditions
 - [x] Integration branch `claude/v0-9-2-bug-fixes-696d33` exists and is level with `main`
-- [x] Environment contract measured: `cargo metadata --no-deps` reports `workspace_root` = the task worktree's own `skills/umbod/scripts/umbod`, never the `~/.claude/skills/umbod` symlink (which resolves to the main checkout at `/Users/hacker/Documents/explore/async_work_style/skills/umbod`)
+- [x] Environment contract measured: `cargo metadata --no-deps` reports `workspace_root` = the task worktree's own `skills/umbod/scripts/umbod`, never the `~/.claude/skills/umbod` symlink (which resolves to the main checkout at `<old-checkout>/skills/umbod`)
 - [x] Three round-04 reports read; their three false premises recorded in Gotchas
 - [x] Baseline `cargo test --no-fail-fast` green on the integration branch: 1284 passed, zero `test result: FAILED`, measured 2026-08-27 before any dispatch
 

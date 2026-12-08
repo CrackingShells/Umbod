@@ -4,7 +4,7 @@
 Runs after the test-definition report (B-0). Holds the two phases that consume it: `authoring/` (write SKILL.md + 3 references + INTENT template + a consistency gate) and `post-authoring/` (evals, install/verify, description-opt). Authoring runs first because the evals and install steps need the authored artifacts; the test matrix from B-0 is the input to both.
 
 ## Reference Documents
-- [R01 Approved plan §Track B structure and §Development methodology](/Users/hacker/.claude/plans/the-latest-commit-on-misty-donut.md) — skill folder layout, best-practices constraints, author→eval→install→describe sequence
+- [R01 Approved plan §Track B structure and §Development methodology](~/.claude/plans/the-latest-commit-on-misty-donut.md) — skill folder layout, best-practices constraints, author→eval→install→describe sequence
 - [R11 B-0 test-definition leaf](../test-definition.md) — the leaf whose report seeds authoring's coverage and the evals baseline
 
 ## Goal

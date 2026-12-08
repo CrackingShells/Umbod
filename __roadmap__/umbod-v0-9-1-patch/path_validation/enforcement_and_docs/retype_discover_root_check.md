@@ -5,7 +5,7 @@
 - [ ] `add_shared_path_validation_helper.md` merged — `paths::require_existing_dir`/`paths::absolutize` available
 **Success Gates**:
 - ⬜ `cargo test --test cmd_discover` passes unchanged (existing substring assertions keep matching the new message)
-**References**: `__reports__/umbod-path-validation/00-notice_v0.md`; plan file `/Users/hacker/.claude/plans/this-is-a-session-idempotent-orbit.md` — design section 5
+**References**: `__reports__/umbod-path-validation/00-notice_v0.md`; plan file `~/.claude/plans/this-is-a-session-idempotent-orbit.md` — design section 5
 
 ## Step 1: Retype the root check and consolidate the duplicate helper
 **Goal**: Replace the bare `anyhow!` and the duplicated absolutize helper with the shared module.

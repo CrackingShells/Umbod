@@ -1,0 +1,48 @@
+{
+  "name": "umbod",
+  "displayName": "Umbod",
+  "description": "FSM-governed asynchronous delegated work between a principal and an agent, driven by the umbod CLI.",
+  "author": {
+    "name": "Eliott Jacopin",
+    "email": "eliott.jacopin@riken.jp"
+  },
+  "homepage": "https://github.com/CrackingShells/Umbod",
+  "repository": "https://github.com/CrackingShells/Umbod",
+  "license": "AGPL-3.0-or-later",
+  "keywords": [
+    "umbod",
+    "fsm",
+    "delegation",
+    "workflow",
+    "agents"
+  ],
+  "version_from": "cargo:skills/umbod/scripts/umbod/Cargo.toml",
+  "ecosystems": [
+    "claude",
+    "codex",
+    "agent-plugins"
+  ],
+  "skills": "./skills/",
+  "codex": {
+    "marketplace_name": "cracking-shells",
+    "marketplace_displayName": "CrackingShells",
+    "category": "Productivity",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "shortDescription": "Enforces an FSM over delegated work cycles between a principal and an agent.",
+    "longDescription": "Ships the umbod CLI and its two agent skills: a finite-state machine over work cycles, with state persistence, asynchronous principal-agent communication, cycle sealing and a verifier handoff. The CLI is the structural enforcer, so no cycle artifact is hand-edited. A setup skill bootstraps a new project.",
+    "defaultPrompt": [
+      "Start a umbod cycle for this topic.",
+      "Show the next topic to work on."
+    ]
+  },
+  "claude_marketplace": {
+    "name": "cracking-shells",
+    "description": "CrackingShells marketplace. Here: umbod, the FSM-driven delegated-work CLI and its two agent skills."
+  },
+  "marketplace": {
+    "hub": "https://github.com/CrackingShells/Nest"
+  }
+}

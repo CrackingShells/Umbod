@@ -1,193 +1,96 @@
-# umbod Release Runbook
+# umbod release lifecycle
 
-This document describes the complete, locked release procedure for the `umbod` binary.
-Tooling is `git-cliff` + plain `git tag`. `cargo-release` is intentionally not used
-(see rationale below).
+A release is a consequence of merging, not a ceremony. The `release` job in
+`.github/workflows/ci.yml` runs on every push to `main` (and on
+`workflow_dispatch`) after the gates and the commit-range check pass, and calls
+`tools/release.py`. Nothing is released by hand, from a laptop, ever.
 
-## When and where to run
+## What CI does
 
-Version bumps are **manual** and **decoupled from merging**. No git hook or CI runs
-this runbook — nothing fires on merge to `main`. Merges to `main` simply accumulate
-unreleased commits; you cut a release only when you choose to, by running this runbook
-yourself. (If you ever want bump-on-merge, that is a deliberate future addition — a CI
-workflow running git-cliff on push to `main` — not wired up today.)
+`tools/release.py` executes, in order:
 
-Run the release **on `main`, after merging the feature work**, so the bump commit, the
-`CHANGELOG.md` entry, and the `v*` tag land on the canonical branch's history:
+1. **Decide.** `git cliff --bumped-version` over the unit's paths — `skills/**`,
+   `plugin.json`, `.claude-plugin/**`. No release-type commit in that window, or
+   a tag that already exists, means **nothing to release**, and the run exits 0
+   without touching the tree. This is what makes a re-run safe.
+2. **Regenerate the changelog.** `git cliff --tag v<next> --output CHANGELOG.md`
+   over the same paths.
+3. **Move the version** in `skills/umbod/scripts/umbod/Cargo.toml`,
+   `Cargo.lock`, `plugin.json` and `.claude-plugin/plugin.json`. All four, or a
+   manifest would advertise a version the crate does not have — and a manifest
+   whose version does not move tells Codex that nothing changed.
+4. **Verify.** `tools/check_plugin.py --spec plugin.spec.json`, then that the
+   three version files agree.
+5. **Commit** `chore(release): <version> [skip ci]` — the marker stops the bump
+   from triggering a run that would find nothing to release.
+6. **Tag** `v<version>` (annotated) and **push** the commit and the tag.
+7. **Publish** the GitHub Release with generated notes.
 
-```sh
-# 1. Merge your feature branch into main.
-git checkout main && git merge --no-ff <feature-branch>
+Guards run before any write: a dirty worktree refuses, and outside CI the local
+branch must be `main` (in CI, `GITHUB_REF` must be `refs/heads/main`).
 
-# 2. On main, run the Release steps below (compute version → changelog → bump → commit → tag).
+## Verifying a release
 
-# 3. Reinstall the binary from the CANONICAL checkout so `umbod` on PATH is fresh.
-cargo install --path skills/umbod/scripts/umbod --force
+Verify artifacts, not the job log:
 
-# 4. If the umbod-setup skill is symlink-installed, re-point it at the canonical checkout.
-ln -sfn "$PWD/skills/umbod-setup" ~/.claude/skills/umbod-setup
+```bash
+git pull --tags
+git log -1 --format=%s                 # chore(release): <version> [skip ci]
+git describe --tags --exact-match      # v<version>
+gh release view v<version>             # the Release and its notes
 ```
 
-Steps 3–4 matter because the binary embeds the path of the tree it was built from
-(for `umbod doctor`'s staleness check). Installing or symlinking from a temporary git
-worktree leaves `umbod doctor` reporting STALE/UNKNOWN once that worktree is removed —
-always deploy from the canonical checkout.
+Then check that the version agrees everywhere:
 
-## Prerequisites
-
-- `git-cliff` 2.x installed and on `PATH`
-- Working copy on the campaign working branch (`main` or configured `umbod.pi.branch`)
-- All leaf tasks for the release merged
-
-## Release steps
-
-All commands are run from **inside the crate directory** so git-cliff auto-detects the
-`cliff.toml`. Path scoping is applied by the explicit `--include-path "skills/umbod/**"`
-flag on each command (repo-root-relative), which counts the whole skill — crate source
-plus skill docs.
-
-```sh
-cd skills/umbod/scripts/umbod
+```bash
+grep -m1 '^version' skills/umbod/scripts/umbod/Cargo.toml
+python3 -c "import json; print(json.load(open('plugin.json'))['version'])"
+python3 -c "import json; print(json.load(open('.claude-plugin/plugin.json'))['version'])"
 ```
 
-### 1. Compute the next version
+All three print the same version, and it matches the tag. To prove a re-run is
+harmless, dispatch the workflow again on `main`; the script must print
+`nothing to release`.
 
-```sh
-NEXT=$(git cliff --bumped-version --include-path "skills/umbod/**")
-echo "Next version: $NEXT"
+## Recovery
+
+- **No release appeared after a release-type merge.** Check the run:
+  `gh run list --branch main --limit 3`. If the job failed, read
+  `gh run view <id> --log-failed`.
+- **The job failed and a bump commit may exist.** Compare `origin/main` with the
+  tag list. If the bump commit landed but the tag did not, run the workflow
+  again with **workflow_dispatch**, not the "re-run" button: a re-run uses the
+  original SHA, which is now behind `main`.
+- **The bump push was rejected** because another push landed first: nothing was
+  published for this run, and the next run releases both changes together.
+- **A tag exists but its Release does not.** `gh release create v<version>
+  --generate-notes` is the only manual step ever needed, and it is a repair, not
+  a release.
+
+## Why git-cliff, and when release-plz takes over
+
+The version tracks the **plugin**, so a change to `SKILL.md` or `references/**`
+must move it. release-plz — the tool the org's Rust repository uses — decides a
+package changed only from files under that package's directory, and its knobs
+filter commit types or merge other *packages*; they cannot widen the path. A
+plugin version that ignores skill prose is a plugin Codex never reinstalls.
+
+git-cliff is already the repository's machinery and expresses the scope exactly.
+`tools/release.py` keeps the unit in a descriptor (`UNITS`) rather than in code,
+so the split is a config change:
+
+| Stage | Units | Tool | Tags |
+|:--|:--|:--|:--|
+| Now | the plugin (skills plus manifests) | git-cliff + `tools/release.py` | `v<version>` |
+| CLI extracted and published | the crate, and the plugin | release-plz for the crate (as Candler configures it), git-cliff for the plugin | `umbod-v<version>`, `v<version>` |
+
+## Local commands
+
+```bash
+make release-dry     # print the next version, write nothing
 ```
 
-`--bumped-version` consults the `cliff.toml` `commit_parsers` and `[bump]` config to
-derive the correct SemVer increment from commits since the last `v*` tag that touch
-the skill path.  `--include-path` scopes the commit window to the umbod skill (crate
-source plus skill docs), so `feat:` commits elsewhere in the monorepo do NOT advance
-the version.
-
-If there are no bumping commits since the last tag, `git cliff --bumped-version` exits
-non-zero and prints nothing — do not release in that case.
-
-### 2. Regenerate the changelog
-
-```sh
-git cliff --tag "$NEXT" --output CHANGELOG.md --include-path "skills/umbod/**"
-```
-
-This overwrites `CHANGELOG.md` with the full history since `v0.1.0`, grouped by
-release. Run from the crate root so `cliff.toml` is picked up automatically.
-
-Pass `--tag "$NEXT"` so the new section is labeled `## [<version>]` rather than
-`## [unreleased]` — the `v<NEXT>` tag does not exist yet at this point (it is created
-in step 6), so without `--tag` git-cliff cannot know the pending version and labels
-the section "unreleased".
-
-### 3. Bump the version in Cargo.toml
-
-```sh
-python3 -c "
-import re, pathlib
-p = pathlib.Path('Cargo.toml')
-t = p.read_text()
-t = re.sub(r'^version = \"[^\"]+\"', f'version = \"{NEXT.lstrip(\"v\")}\"', t, count=1, flags=re.MULTILINE)
-p.write_text(t)
-"
-```
-
-Or with `sed` (macOS/BSD compatible):
-
-```sh
-sed -i '' "s/^version = \"[^\"]*\"/version = \"${NEXT#v}\"/" Cargo.toml
-```
-
-Verify the edit:
-
-```sh
-grep '^version' Cargo.toml
-```
-
-### 4. Prove the CLI doc is a real capture
-
-```sh
-cargo build --release
-cargo run --example regen_docs -- --check
-```
-
-`docs/cli.md`'s `**Examples**:` blocks are generated, not hand-typed — the
-`regen_docs` example drives the just-bumped tree's own compiled binary against a
-throwaway sandbox repo and diffs the result against what is committed (see that
-file's module header for the determinism contract and the exact normalization
-rules). The `cargo build --release` first is not optional: `regen_docs` runs
-`target/release/umbod` as-is and does not detect a stale binary, so without a
-fresh build the gate would silently check the doc against a *previous* build's
-output — a false verdict either way. Building first makes the captured binary the
-one this release actually ships. Running it here, right after the version bump and right before the bump
-commit, is what makes "the doc matches this release" a checked fact instead of a
-hope: a doc that drifted since the last edit fails loudly, with a diff, instead of
-silently riding along into the tagged commit. This gate exists precisely because
-the doc used to drift — hand-maintained examples carried a retired output glyph
-and a missing render-canon gutter that no reviewer caught before this generator
-did. On failure, run `cargo run --example regen_docs -- --write`, review the diff
-(it touches only `**Examples**:` blocks — see the file header), and stage the
-result into the bump commit below.
-
-### 5. Commit the changelog and version bump
-
-```sh
-git add CHANGELOG.md Cargo.toml Cargo.lock docs/cli.md
-git commit -m "chore(umbod-semver): bump to $NEXT"
-```
-
-`Cargo.lock` is **not** optional here: it records the crate's own version, so the
-next `cargo build` rewrites it whether or not you staged it. Omit it and the
-release build stamps `umbod --version` with a `dirty` suffix from a tree that is
-only dirty because of the bump you just made — and `umbod doctor`'s staleness
-check reads that same stamp. The `v0.8.0` bump commit staged all three files;
-this line previously named only two, which is how a `dirty` v0.8.1 build was
-produced and then had to be amended. `docs/cli.md` joins the staged set for the
-same reason `Cargo.lock` does: step 4 may have rewritten it, and leaving a
-regenerated-but-uncommitted doc out of the bump commit is exactly the kind of gap
-step 4 exists to close.
-
-### 6. Tag the release commit
-
-```sh
-git tag -a "$NEXT" -m "release: $NEXT"
-```
-
-The tag must be annotated (`-a`) so `git cliff` finds it correctly as a release
-boundary in future runs.
-
-### 7. Verify the build
-
-```sh
-cargo build 2>&1 | tail -5
-```
-
-Confirm the binary compiles at the new version before pushing.
-
----
-
-## Rationale: why not cargo-release?
-
-`cargo-release` adds a crates.io network call (`cargo publish` dry-run) and a
-`git commit -am` footgun that stages all tracked files, both with zero benefit for a
-crate marked `publish = false`.  The replacement — a one-liner `sed`/`python` to set
-`version` in `Cargo.toml` plus `git tag -a v<NEXT>` — is simpler, auditable, and
-requires no extra tooling dependency.
-
-## Rationale: why `--include-path`?
-
-The repository is a monorepo. Without `--include-path`, git-cliff counts every
-`feat:` commit across the entire repo history, which inflates the version and
-breaks the principle that the version tracks umbod-skill-touching changes only.
-The filter is `skills/umbod/**` — the crate source plus the skill docs
-(`SKILL.md`, `references/**`), since the prose is the agent-facing contract and a
-doc `refactor` is as user-relevant as a crate one (see `semver-policy.md`,
-amendment 2026-07-04).
-
-## Baseline tag: v0.1.0
-
-The `v0.1.0` tag is anchored on commit `a327bcf`
-(`feat(umbod): migrate cargo scaffold and state module from playbook`) — the
-commit that introduced the crate.  The repo started with roadmap documentation commits;
-using the repo's first commit as the baseline would inflate the commit window and make
-pre-crate history count toward the version.
+That is the only local command. `tools/release.py` also accepts `--no-push` for
+a maintainer rehearsal on `main`; it writes a commit and an annotated tag and
+publishes nothing, so it cannot produce a release — but it must never be used to
+"finish" one: push and publish belong to CI.

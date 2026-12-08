@@ -7,7 +7,7 @@
 **Success Gates**:
 - ⬜ `wkas --version` output contains a 7+ char SHA matching the source HEAD it was built from [run]
 - ⬜ `wkas --version` also surfaces the build timestamp and a dirty-tree indicator when built from an uncommitted tree [run]
-**References**: [Approved plan §Track A · A-1](/Users/hacker/.claude/plans/the-latest-commit-on-misty-donut.md) — provenance env vars and the `0.1.0 (a1b2c3d, 2026-06-18)` target shape · [wkas Cargo.toml](../../skills/working-async/scripts/wkas/Cargo.toml) — current deps and `version = "0.1.0"`
+**References**: [Approved plan §Track A · A-1](~/.claude/plans/the-latest-commit-on-misty-donut.md) — provenance env vars and the `0.1.0 (a1b2c3d, 2026-06-18)` target shape · [wkas Cargo.toml](../../skills/working-async/scripts/wkas/Cargo.toml) — current deps and `version = "0.1.0"`
 
 ## Step 1: Add build-time provenance via build.rs + vergen
 

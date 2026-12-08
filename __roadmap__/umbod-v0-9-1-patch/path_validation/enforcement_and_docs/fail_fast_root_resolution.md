@@ -5,7 +5,7 @@
 - [ ] `add_shared_path_validation_helper.md` merged — `paths::require_existing_dir` available
 **Success Gates**:
 - ⬜ `cargo test --test cmd_root_resolution` passes: `init`/`doctor` still succeed against a fresh `__threads__/`-less directory; every other command now rejects a missing directory (exit 4) and an uninitialized-but-existing directory (exit 8) distinctly
-**References**: plan file `/Users/hacker/.claude/plans/this-is-a-session-idempotent-orbit.md` — design section 6, including the dedicated chicken-and-egg investigation
+**References**: plan file `~/.claude/plans/this-is-a-session-idempotent-orbit.md` — design section 6, including the dedicated chicken-and-egg investigation
 
 ## Step 1: Add existence check to resolve_project_root
 **Goal**: Every branch of `resolve_project_root` fails fast on a missing/non-directory target.

@@ -3,7 +3,7 @@ name = "umbod"
 version = "0.12.0"
 edition = "2021"
 description = "umbod CLI: enforces topic FSM and folder protocol for delegated-agency async work cycles"
-license = "MIT OR Apache-2.0"
+license = "AGPL-3.0-or-later"
 publish = false
 
 [lib]

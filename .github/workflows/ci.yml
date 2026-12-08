@@ -1,0 +1,157 @@
+# The gates of CONTRIBUTING and the commit check, on every pull request and
+# every push to main; on a push to main that passes both, the release.
+name: ci
+
+on:
+  push:
+    branches:
+      - main
+  # The pull request title is checked by pr-title.yml, which also runs when the
+  # title changes; a title edit does not re-run these jobs.
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # A run on main may be releasing, so it always finishes.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Decides whether the Rust and plugin gates run. A pull request touching only
+  # reports, roadmaps, design canons or loose markdown skips them; a push to
+  # main always runs them, because the release job depends on their result.
+  changes:
+    name: Changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ github.event_name != 'pull_request' || steps.filter.outputs.code }}
+    steps:
+      - name: List what the pull request changes, through the API
+        id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
+        with:
+          # A file is code when it matches every pattern, so the `!` patterns
+          # exclude; with the default `some`, `**` matches all.
+          predicate-quantifier: every
+          filters: |
+            code:
+              - '**'
+              - '!**/*.md'
+              - '!__reports__/**'
+              - '!__roadmap__/**'
+              - '!__canons__/**'
+
+  gates:
+    name: Gates
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install the toolchain the release was verified on
+        uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99
+        with:
+          toolchain: 1.99
+      - name: Cache the cargo registry and build outputs
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # Pull requests read main's cache and save none of their own.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: skills/umbod/scripts/umbod
+      - name: Test the crate
+        run: cargo test --locked --manifest-path skills/umbod/scripts/umbod/Cargo.toml
+      - name: Build the binary the documentation check runs
+        run: cargo build --release --manifest-path skills/umbod/scripts/umbod/Cargo.toml
+      - name: Check the generated CLI examples against the binary
+        working-directory: skills/umbod/scripts/umbod
+        run: cargo run --quiet --example regen_docs -- --check
+      - name: Check the plugin tree against its spec
+        run: python3 tools/check_plugin.py --root . --spec plugin.spec.json
+
+  commits:
+    name: Commit messages
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the full history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install cocogitto 7.0.0
+        uses: cocogitto/cocogitto-action@52d0023b4396897f1815648e553db2ab8d782f3a # v4.2.0
+        with:
+          install-only: true
+      - name: Give cog the author identity cog verify reads
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+      - name: Check the pushed range
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          set -eu
+          if [ "$EVENT" = pull_request ]; then
+            cog check "$PR_BASE..$PR_HEAD"
+          elif [ "$EVENT" = push ] && [ "$PUSH_BEFORE" != 0000000000000000000000000000000000000000 ]; then
+            cog check "$PUSH_BEFORE..$PUSH_AFTER"
+          else
+            # A first push or a manual run has no base: check the head commit.
+            if git rev-parse --verify --quiet "$PUSH_AFTER^" >/dev/null 2>&1; then
+              cog check "$PUSH_AFTER^..$PUSH_AFTER"
+            else
+              git log -1 --format=%B "$PUSH_AFTER" > "$RUNNER_TEMP/root-message"
+              cog verify --file "$RUNNER_TEMP/root-message"
+            fi
+          fi
+
+  release:
+    name: Release
+    needs: [changes, gates, commits]
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the full history and tags
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          # The bump commit and the tag are pushed with the git CLI.
+          persist-credentials: true
+      - name: Install git-cliff, the version the changelog was regenerated with
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: git-cliff@2.13.1
+      - name: Install the toolchain the gates ran on
+        uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99
+        with:
+          toolchain: 1.99
+      - name: Give git the identity the bump commit and the tag need
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+      - name: Cut the release, if the new commits warrant one
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 tools/release.py

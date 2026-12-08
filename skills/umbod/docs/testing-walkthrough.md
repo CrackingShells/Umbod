@@ -3,7 +3,8 @@
 This document is the canonical reference for manually driving an umbod
 validation cycle against a sandbox in this repo. The commands here are the
 ground-truth procedure; keep them in sync with any changes to the tool
-invocation surface or MCP configuration.
+invocation surface or MCP configuration. Every path below is relative to the
+repository root, so the procedure works from any clone.
 
 ## Prerequisites
 
@@ -20,10 +21,10 @@ Inside a sandbox (run from `tests/test_<N>/`):
 export PATH="$PWD/.claude/skills/umbod/scripts/umbod/target/release:$PATH"
 ```
 
-Or the canonical form (works from anywhere, including outside any sandbox):
+Or the canonical form (run from the repository root, works from anywhere):
 
 ```bash
-export PATH="/Users/hacker/Documents/explore/async_work_style/skills/umbod/scripts/umbod/target/release:$PATH"
+export PATH="$PWD/skills/umbod/scripts/umbod/target/release:$PATH"
 ```
 
 Same binary either way — the sandbox path resolves through the symlink to
@@ -34,8 +35,13 @@ the canonical one.
 ## Rebuild `umbod`
 
 ```bash
-cd /Users/hacker/Documents/explore/async_work_style/skills/umbod/scripts/umbod
-cargo build --release
+make docs   # builds target/release/umbod, then checks docs/cli.md against it
+```
+
+Or, without make:
+
+```bash
+cd skills/umbod/scripts/umbod && cargo build --release
 ```
 
 ---
@@ -43,7 +49,7 @@ cargo build --release
 ## Analyse a cycle stream
 
 ```bash
-python3 /Users/hacker/Documents/explore/async_work_style/tests/_tools/analyze_cycle_stream.py \
+python3 tests/_tools/analyze_cycle_stream.py \
     tests/test_<N>/__reports__/umbod_skill_e2e/cycle-NNN.stream.jsonl
 ```
 
@@ -75,7 +81,7 @@ reproduced here so it can be reconstructed from the repo alone:
     },
     "arxiv": {
       "command": "uv",
-      "args": ["tool", "run", "arxiv-mcp-server", "--storage-path", "/Users/hacker/Documents/papers/arxiv-mcp-server"]
+      "args": ["tool", "run", "arxiv-mcp-server", "--storage-path", "<an absolute path of your own>"]
     }
   }
 }
@@ -85,7 +91,7 @@ claude.ai's OAuth resolves through the parent binary's session, so the two
 HTTP-URL entries above need no secrets — auth flows through transparently.
 
 ```bash
-PROJECT_ROOT=/Users/hacker/Documents/explore/async_work_style
+PROJECT_ROOT="$PWD"
 SANDBOX="$PROJECT_ROOT/tests/test_<N>"      # bump <N> per attempt
 CYCLE_N=<NNN>                                # zero-padded; bump per cycle
 MCP_CONFIG="$PROJECT_ROOT/tests/_tools/umbod-mcp-config.json"

@@ -8,23 +8,77 @@ In the exercised pattern, the principal is a human agent while the secondary is 
 - A agent skill (`umbod`) that the agent loads to drive a cycle: reading the current FSM state, executing the next work step, and emitting structured output for the principal's review.
 - A companion setup agent skill (`umbod-setup`) for bootstrapping a new project.
 
+The repository is also an agent plugin, published for Claude Code, Codex and
+Agent Plugins 1.0 clients (`Cursor`, GitHub Copilot, VS Code, Kiro).
+
+---
+
+## Install
+
+Umbod is listed in [`CrackingShells/Nest`](https://github.com/CrackingShells/Nest),
+the organization's single plugin catalogue.
+
+### Claude Code
+
+```bash
+claude plugin marketplace add CrackingShells/Nest
+claude plugin install umbod@cracking-shells
+```
+
+### Codex
+
+```bash
+codex plugin marketplace add CrackingShells/Nest
+codex plugin add umbod@cracking-shells
+```
+
+### Agent Plugins 1.0 clients
+
+The [Agent Plugins 1.0 specification](https://agent-plugins.org/specification)
+defines the package and leaves installation to each client. In VS Code:
+Command Palette, **Chat: Install Plugin from Source**, this repository.
+
+### Requirements
+
+The skills drive a Rust CLI that is built from source, not published to a
+registry, so a machine that will run a cycle needs a Rust toolchain:
+
+```bash
+cargo build --release --manifest-path skills/umbod/scripts/umbod/Cargo.toml
+export PATH="$PWD/skills/umbod/scripts/umbod/target/release:$PATH"
+umbod --version
+```
+
+If `cargo` is missing, build nothing else first: the skill escalates rather than
+improvising a cycle.
+
+### What was verified
+
+Claude Code is verified end to end: marketplace add, install, both skills
+resolving from the plugin cache. Codex and Agent Plugins 1.0 clients are written
+to their published manifests and checked structurally by `tools/check_plugin.py`;
+they were not exercised with a live client here.
+
 ---
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| `skills/umbod/` | The umbod Claude Code skill (SKILL.md + references) |
+| `skills/umbod/` | The umbod skill (SKILL.md + references) |
 | `skills/umbod/scripts/umbod/` | Rust crate — source for the `umbod` CLI binary |
 | `skills/umbod-setup/` | Companion setup skill |
-| `tests/test_<N>/` | Validation sandboxes (each symlinks the live skill) |
-| `tests/_tools/` | Helper scripts (`analyze_cycle_stream.py`, MCP config) |
+| `plugin.spec.json` | The plugin's identity, the file the manifests are generated from |
+| `plugin.json`, `.claude-plugin/plugin.json` | Generated manifests (Agent Plugins 1.0 / Codex, Claude Code) |
+| `tools/` | `release.py` (CI release driver), `check_plugin.py` + `spawn_plugin.py` (structure and generation) |
+| `.github/workflows/` | `ci.yml` (gates + release), `pr-title.yml` |
+| `CONTRIBUTING.md`, `CHANGELOG.md`, `cliff.toml`, `cog.toml` | Conventions, changelog, bump policy, commit checker |
+| `__roadmap__/`, `__reports__/`, `__canons__/` | Campaign roadmaps, reports, design canons |
+| `tests/test_<N>/` | Validation sandboxes, local only: `/tests/` is ignored, so a clone has none |
+| `tests/_tools/` | Helper scripts (`analyze_cycle_stream.py`, MCP config), local only |
 
-Each sandbox under `tests/test_<N>/` carries a symlinked copy of the live skill (`tests/test_<N>/.claude/skills/umbod → skills/umbod`), so any rebuild of the crate is immediately visible inside every sandbox.
+A sandbox under `tests/test_<N>/` is created by hand, outside version control, and points its own `.claude/skills/umbod` at the live `skills/umbod`, so a rebuild of the crate is immediately visible inside it.
 
-> **Note:** The working directory on disk is named `async_work_style`. That name is historical and is not being renamed; all absolute paths in scripts and commands reflect it as-is.
-
----
 
 ## Testing & validation
 
@@ -32,6 +86,24 @@ Manual cycle invocation, PATH setup, binary rebuild, stream analysis, and the
 MCP configuration JSON are documented in:
 
 [`skills/umbod/docs/testing-walkthrough.md`](skills/umbod/docs/testing-walkthrough.md)
+
+---
+
+## Releases
+
+A merge to `main` is the release. CI regenerates `CHANGELOG.md`, moves the
+version in `Cargo.toml`, `Cargo.lock` and both manifests together, commits
+`chore(release): <version> [skip ci]`, tags `v<version>` and publishes the
+GitHub Release. Nothing is released from a laptop; the procedure, verification
+and recovery steps are in
+[`skills/umbod/scripts/umbod/docs/release.md`](skills/umbod/scripts/umbod/docs/release.md).
+
+`make test`, `make check`, `make docs`, `make hooks` and `make release-dry` run
+the same checks CI runs, plus `claude plugin validate` when that CLI is present.
+
+## License
+
+AGPL-3.0-or-later; see [`LICENSE`](LICENSE).
 
 ---
 

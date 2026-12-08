@@ -6,7 +6,7 @@ Builds the `working-async` skill — a substrate-neutral protocol for asymmetric
 
 ## Reference Documents
 
-- [R01 design plan](/Users/hacker/.claude/plans/yeah-but-i-told-sequential-whale.md) — Approved design plan covering the FSM, folder protocol, `wkas` CLI surface, team-leader methodology, runtime compatibility, and verification walkthrough.
+- [R01 design plan](~/.claude/plans/yeah-but-i-told-sequential-whale.md) — Approved design plan covering the FSM, folder protocol, `wkas` CLI surface, team-leader methodology, runtime compatibility, and verification walkthrough.
 - [R02 create-reporting-skill](../create-reporting-skill/) — House-style precedent for skill-creation campaigns in this playbook.
 - [R03 managing-roadmaps SKILL](../../skills/managing-roadmaps/SKILL.md) — Status FSM and `dirtree-rdm` patterns this skill composes with.
 - [R04 committing-changes SKILL](../../skills/committing-changes/SKILL.md) — Commit-message discipline the cycle protocol delegates to.
