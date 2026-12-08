@@ -60,13 +60,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Check out the repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The action takes the toolchain from the ref it is pinned to, not from an
+      # input: this SHA is the tip of its `1.99` branch.
       - name: Install the toolchain the release was verified on
         uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99
-        with:
-          toolchain: 1.99
       - name: Cache the cargo registry and build outputs
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -89,7 +89,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Check out the full history
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -134,7 +134,7 @@ jobs:
       contents: write
     steps:
       - name: Check out the full history and tags
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           # The bump commit and the tag are pushed with the git CLI.
@@ -145,8 +145,6 @@ jobs:
           tool: git-cliff@2.13.1
       - name: Install the toolchain the gates ran on
         uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99
-        with:
-          toolchain: 1.99
       - name: Give git the identity the bump commit and the tag need
         run: |
           git config user.name "github-actions[bot]"
