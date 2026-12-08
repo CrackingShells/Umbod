@@ -27,15 +27,15 @@ Umbod is published at `CrackingShells/Umbod`, released by CI on every merge to `
 
 ## Success Gates
 - ✅ `git ls-remote origin` shows `main` and every tag up to `v0.12.0`, and no topic branch [run]
-- ⬜ `git ls-remote origin` shows tag `v0.13.0` — blocked on the PR #1 merge and the release job
+- ✅ `git ls-remote origin` shows tag `v0.13.0` [run]
 - ✅ `python3 tools/check_plugin.py --root . --spec plugin.spec.json` exits 0 and `claude plugin validate .claude-plugin/plugin.json` passes [run]
 - ✅ `tools/plugin_install_check.sh` installs the plugin from a scratch marketplace and `claude plugin list` shows it [run]
-- ⬜ The campaign PR's gates, commit-range check and PR-title check are green on the merged head — green on the pushed head; merging is refused in this session, so "merged" is unmet
-- ⬜ The release job produced bump commit `chore(release): 0.13.0 [skip ci]`, annotated tag `v0.13.0`, and a GitHub Release; `plugin.json` version = `Cargo.toml` version = tag [static] — blocked on the merge
-- ⬜ `CHANGELOG.md` at the repository root contains the `0.13.0` section — blocked on the merge
-- ⬜ A second `workflow_dispatch` run of the release job reports nothing to release [run] — blocked on the first release
-- ⬜ `umbod` is listed in both Nest catalogues (`.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`) in the same order, with a matching README row [static] — blocked on the release
-- ⬜ `claude plugin marketplace update cracking-shells && claude plugin install umbod@cracking-shells` succeeds and both bundled skills resolve from the plugin cache [run] — blocked on the Nest listing
+- ✅ The campaign PR's gates, commit-range check and PR-title check were green before the PI merged it as `72b9f35` [run]
+- ✅ The release job produced bump commit `d60725e chore(release): 0.13.0 [skip ci]`, annotated tag `v0.13.0`, and a GitHub Release; `plugin.json` version = `Cargo.toml` version = tag [static]
+- ✅ `CHANGELOG.md` at the repository root contains the `0.13.0` section [static]
+- ✅ A second `workflow_dispatch` run of the release job reports nothing to release [run]
+- ✅ `umbod` is listed in both Nest catalogues (`.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`) in the same order, with a matching README row — PR CrackingShells/Nest#1, open for the PI [static]
+- ⬜ `claude plugin marketplace update cracking-shells && claude plugin install umbod@cracking-shells` succeeds and both bundled skills resolve from the plugin cache [run] — the same entry shape was proven from a throwaway marketplace at `0.13.0`; the catalogue itself needs Nest#1 merged
 - ⬜ The two dangling `~/.claude/skills/umbod*` symlinks are removed and nothing else under `~/.claude/skills` was touched [static] — blocked on the catalogue install proof
 - ✅ `make hooks` installs the commit-msg hook and a subject without a scope is rejected [run]
 - ✅ No worktree registered by another repository was inspected or removed [static]
@@ -132,3 +132,5 @@ graph TD
 | `local_verification.md` | --- | 6 | `52ea5b5` scratch-marketplace install check (first run exposed a source path climbing out of the marketplace), `d573b52` bytecode untracked, `8168110` tag recovery plus four loud-failure guards, `73452ea` document claims corrected; independent verifier (`Reasoning-Large`, max) returned 3 CONFIRMED + 3 MINOR + 2 NOTE, all fixed: missing-tag deadlock (recovery replayed in a clone: `0.13.0 is already committed; completing the missing tag`), false README sandbox claim, silent Cargo no-op, lock double-entry, `--no-push` branch bypass, local-release wording. Gates on the fixed head: cargo test, regen_docs, check_plugin, plugin validate, install check, cog check, release dry run all pass |
 | `remote_bootstrap.md` | --- | 1 | Repository created at https://github.com/CrackingShells/Umbod (public), `main` pushed at `9add558`, all 25 tags pushed, topics set, settings read back `true,false,false,PR_TITLE,PR_BODY,true`; deviation: created without `--source --push` because `--push` would have published the current branch as the default, so `origin` was added and `main` pushed explicitly |
 | `landing.md` | `milestone/umbod-publish-as-plugin` | 2 | Steps 1–2 done: branch pushed, PR https://github.com/CrackingShells/Umbod/pull/1 opened with the campaign title and body; checks on head `d160955` green (Changed paths, Commit messages, Gates 3m26s, Pull request title; Release correctly skipped on a pull request). Step 3 BLOCKED: `gh pr merge 1 --merge` was refused twice by the execution policy ("merge authorized only on green; CI status unverified", then "same PR merge refused earlier; no later human grant"); per the self-merge fallback the green pull request is handed to the PI and nothing was retried or worked around. Steps 4 onward follow the PI's merge |
+| `landing.md` | --- | 0 | PI merged PR #1 as `72b9f35`; release run 48028145212 produced `d60725e`, `v0.13.0` and its Release; dispatch run 48028957237 printed `nothing to release`; two workflow annotations recorded as follow-ups |
+| `nest_listing.md` | feat/add-umbod | 2 | CrackingShells/Nest#1 (`f36c716` entries, `8c0c8d1` README row), `claude plugin validate .` passes; the `url`-shaped entry was proven by installing `umbod` at `0.13.0` from a throwaway marketplace with both skills resolving from the cache |

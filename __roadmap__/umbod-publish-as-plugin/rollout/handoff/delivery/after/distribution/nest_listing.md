@@ -6,10 +6,10 @@
 - [ ] `CrackingShells/Nest` cloned on a branch off its `main`, with the `claude` CLI available for validation
 - [ ] The catalogue files still name `cracking-shells` and carry no `version`, `ref` or `sha` on any entry
 **Success Gates**:
-- ⬜ `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json` each contain one `umbod` entry, at the same position, sourced from `https://github.com/CrackingShells/Umbod.git`
-- ⬜ The Codex entry carries `policy` with `installation: AVAILABLE` and `authentication: ON_INSTALL`, plus a `category`
-- ⬜ `claude plugin validate .` passes in the Nest checkout
-- ⬜ Nest's README table has a row for `umbod`
+- ✅ `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json` each contain one `umbod` entry, at the same position, sourced from `https://github.com/CrackingShells/Umbod.git`
+- ✅ The Codex entry carries `policy` with `installation: AVAILABLE` and `authentication: ON_INSTALL`, plus a `category`
+- ✅ `claude plugin validate .` passes in the Nest checkout
+- ✅ Nest's README table has a row for `umbod`
 **References**: [R01 §"Phase 3"](~/.copilot/session-state/ca5079a0-dc5f-43c4-8304-fbd01855765c/plan.md); Nest's own "Adding a plugin" section
 
 ## Step 1: List the plugin in both catalogues
@@ -35,3 +35,26 @@ Run `claude plugin validate .` in the Nest checkout and fix anything it reports.
 **Deliverables**: the Nest pull request; this leaf's record of its URL
 **Consistency Checks**: `gh pr view --repo CrackingShells/Nest --json title --jq .title | grep -qx 'merge(catalogue): list the umbod plugin'` (expected: PASS)
 **Commit**: `rdm(umbod-publish-as-plugin): record the nest pull request`
+
+## Outcome (2026-12-08)
+
+Pull request: https://github.com/CrackingShells/Nest/pull/1, branch `feat/add-umbod`, two
+commits (`f36c716` the two catalogue entries, `8c0c8d1` the README row).
+
+`claude plugin validate .` passes on the Nest checkout. The catalogue consistency check
+passes: `umbod` appears exactly once in each file at the same position (before
+`colgrep-mcp`), both sources are `{"source": "url", "url":
+"https://github.com/CrackingShells/Umbod.git"}`, the Codex entry carries `policy`
+`AVAILABLE`/`ON_INSTALL`, no entry in either file grew a `version` pin, and every name
+the two lists share appears in the same order (the Codex list legitimately omits
+`murmuration`, which is Claude Code only).
+
+The entry shape was proven before merge, without waiting for it: a throwaway marketplace
+carrying exactly this `url`-shaped entry installed `umbod` from GitHub at `0.13.0`, and
+both `skills/umbod/SKILL.md` and `skills/umbod-setup/SKILL.md` resolved from the plugin
+cache under `~/.claude/plugins/cache/umbod-url-probe/umbod/0.13.0/`. The probe was then
+uninstalled and its marketplace removed.
+
+Merging Nest's pull request is the PI's: this session does not merge another repository's
+machinery change.
+

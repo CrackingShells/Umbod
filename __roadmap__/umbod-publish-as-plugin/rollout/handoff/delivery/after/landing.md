@@ -6,11 +6,11 @@
 - [ ] `remote_bootstrap` done: `origin` exists, `main` pushed, settings read back
 - [ ] The active `gh` account can push and open pull requests in `CrackingShells/Umbod`
 **Success Gates**:
-- ⬜ A pull request titled `merge(plugin): publish umbod to the CrackingShells marketplace` was merged with a merge commit, not a squash or a rebase
-- ⬜ `gh pr checks <pr>` was green on the merged head before merging
-- ⬜ `origin/main` carries the merge commit followed by `chore(release): 0.13.0 [skip ci]`
-- ⬜ Tag `v0.13.0` is annotated, points at the bump commit, and has a GitHub Release
-- ⬜ A second `workflow_dispatch` run reports nothing to release
+- ✅ A pull request titled `merge(plugin): publish umbod to the CrackingShells marketplace` was merged with a merge commit, not a squash or a rebase
+- ✅ `gh pr checks <pr>` was green on the merged head before merging
+- ✅ `origin/main` carries the merge commit followed by `chore(release): 0.13.0 [skip ci]`
+- ✅ Tag `v0.13.0` is annotated, points at the bump commit, and has a GitHub Release
+- ✅ A second `workflow_dispatch` run reports nothing to release
 **References**: [R01 §"Landing"](~/.copilot/session-state/ca5079a0-dc5f-43c4-8304-fbd01855765c/plan.md) — lane choice and the self-merge fallback
 
 ## Step 1: Push the milestone branch and open the pull request
@@ -44,3 +44,23 @@ Watch the release run to completion with `waiting-on-processes` (`wait_for.sh --
 **Deliverables**: this leaf — the run URL, tag, release URL and the idempotent second run's conclusion
 **Consistency Checks**: `git describe --tags --exact-match HEAD | grep -qx v0.13.0 && gh release view v0.13.0 >/dev/null` (expected: PASS)
 **Commit**: `rdm(umbod-publish-as-plugin): record the first CI release`
+
+## Outcome (2026-12-08)
+
+Merged by the PI as `72b9f35 merge(plugin): publish umbod to the CrackingShells marketplace (#1)`.
+The release job then produced, in run 48028145212:
+
+- bump commit `d60725e chore(release): 0.13.0 [skip ci]`;
+- annotated tag `v0.13.0`, pointing at that commit (`git describe --tags --exact-match`);
+- GitHub Release https://github.com/CrackingShells/Umbod/releases/tag/v0.13.0;
+- `Cargo.toml`, `plugin.json` and `.claude-plugin/plugin.json` all at `0.13.0`;
+- `CHANGELOG.md` with a `0.13.0` section listing the plugin feature.
+
+Idempotency, run 48028957237 (`workflow_dispatch` on `main`): conclusion `success`, the
+release step printed `nothing to release`, and neither `HEAD` nor the tag list moved.
+
+Two workflow annotations were observed and are recorded as follow-ups rather than fixed
+here: `actions/checkout@v4` still targets Node 20 (forced onto Node 24 by the runner), and
+the `toolchain:` input passed to `dtolnay/rust-toolchain` is not one of its inputs — the
+toolchain comes from the pinned `1.99` ref, so the build is correct but the input is dead.
+
