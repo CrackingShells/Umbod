@@ -74,10 +74,10 @@ they were not exercised with a live client here.
 | `.github/workflows/` | `ci.yml` (gates + release), `pr-title.yml` |
 | `CONTRIBUTING.md`, `CHANGELOG.md`, `cliff.toml`, `cog.toml` | Conventions, changelog, bump policy, commit checker |
 | `__roadmap__/`, `__reports__/`, `__canons__/` | Campaign roadmaps, reports, design canons |
-| `tests/test_<N>/` | Validation sandboxes (each symlinks the live skill) |
-| `tests/_tools/` | Helper scripts (`analyze_cycle_stream.py`, MCP config) |
+| `tests/test_<N>/` | Validation sandboxes, local only: `/tests/` is ignored, so a clone has none |
+| `tests/_tools/` | Helper scripts (`analyze_cycle_stream.py`, MCP config), local only |
 
-Each sandbox under `tests/test_<N>/` carries a symlinked copy of the live skill (`tests/test_<N>/.claude/skills/umbod → skills/umbod`), so any rebuild of the crate is immediately visible inside every sandbox.
+A sandbox under `tests/test_<N>/` is created by hand, outside version control, and points its own `.claude/skills/umbod` at the live `skills/umbod`, so a rebuild of the crate is immediately visible inside it.
 
 
 ## Testing & validation
@@ -99,7 +99,7 @@ and recovery steps are in
 [`skills/umbod/scripts/umbod/docs/release.md`](skills/umbod/scripts/umbod/docs/release.md).
 
 `make test`, `make check`, `make docs`, `make hooks` and `make release-dry` run
-the same gates CI runs.
+the same checks CI runs, plus `claude plugin validate` when that CLI is present.
 
 ## License
 

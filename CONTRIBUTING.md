@@ -92,8 +92,8 @@ it is published) will be added.
 
 ## Local gates
 
-`make test`, `make check`, `make docs`, `make hooks`, `make release-dry` run
-exactly what CI runs. Nothing here reformats the tree: the crate is not
+`make test`, `make check`, `make docs`, `make hooks`, `make release-dry` run the
+same checks CI runs, plus `claude plugin validate` when that CLI is present. Nothing here reformats the tree: the crate is not
 `cargo fmt`-clean today, and a formatting run is a separate decision.
 
 ## Licensing

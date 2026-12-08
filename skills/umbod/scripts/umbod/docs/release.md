@@ -88,7 +88,9 @@ so the split is a config change:
 
 ```bash
 make release-dry     # print the next version, write nothing
-python3 tools/release.py --no-push   # commit and tag locally, for a rehearsal
 ```
 
-A local release is never pushed: CI is the only path to a tag.
+That is the only local command. `tools/release.py` also accepts `--no-push` for
+a maintainer rehearsal on `main`; it writes a commit and an annotated tag and
+publishes nothing, so it cannot produce a release — but it must never be used to
+"finish" one: push and publish belong to CI.
