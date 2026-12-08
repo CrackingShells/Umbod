@@ -1,0 +1,21 @@
+{
+  "name": "umbod",
+  "displayName": "Umbod",
+  "version": "0.12.0",
+  "description": "FSM-governed asynchronous delegated work between a principal and an agent, driven by the umbod CLI.",
+  "author": {
+    "name": "Eliott Jacopin",
+    "email": "eliott.jacopin@riken.jp"
+  },
+  "homepage": "https://github.com/CrackingShells/Umbod",
+  "repository": "https://github.com/CrackingShells/Umbod",
+  "license": "AGPL-3.0-or-later",
+  "keywords": [
+    "umbod",
+    "fsm",
+    "delegation",
+    "workflow",
+    "agents"
+  ],
+  "skills": "./skills/"
+}
