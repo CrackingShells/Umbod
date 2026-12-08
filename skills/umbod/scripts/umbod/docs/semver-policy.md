@@ -177,3 +177,13 @@ r=$?; git reset -q --hard "$start"; \
 git clean -qf __reports__/_synthetic_test.md skills/umbod/scripts/umbod/src/_synthetic_feat.rs 2>/dev/null; \
 [ $r -eq 0 ]
 ```
+
+> **Amendment (2026-12-07):** releases are cut by CI after a merge, not by a
+> maintainer following a runbook. The unit is the **plugin**, not the crate or
+> the skill: the filtered paths are `skills/**` plus the root manifests
+> (`plugin.json`, `.claude-plugin/**`), the changelog lives at the repository
+> root, the bump commit is `chore(release): <version> [skip ci]`, and the tag
+> stays `v<version>`. `tools/release.py` implements the mapping above unchanged;
+> what changed is who runs it and where the file it writes lives. The
+> crate-only baseline experiment above is preserved as the
+> falsifiable record of the type + path-filter mechanics.
