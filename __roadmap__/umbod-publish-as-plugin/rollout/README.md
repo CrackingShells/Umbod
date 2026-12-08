@@ -20,7 +20,7 @@ Every release is cut by one script that CI runs after a merge, and every gate th
 ## Status
 ```mermaid
 graph TD
-    release_pipeline[Release Pipeline]:::planned
+    release_pipeline[Release Pipeline]:::done
     handoff[Handoff]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -32,7 +32,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `release_pipeline.md` | 📄 Leaf Task | ⬜ Planned |
+| `release_pipeline.md` | 📄 Leaf Task | ✅ Done |
 | `handoff/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log

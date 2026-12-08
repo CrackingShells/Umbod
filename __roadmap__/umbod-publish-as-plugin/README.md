@@ -99,7 +99,7 @@ graph TD
     remote_bootstrap[Remote Bootstrap]:::planned
     packaging[Packaging]:::done
     release_scope[Release Scope]:::done
-    rollout[Rollout]:::planned
+    rollout[Rollout]:::inprogress
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -114,7 +114,7 @@ graph TD
 | `remote_bootstrap.md` | 📄 Leaf Task | ⬜ Planned |
 | `packaging.md` | 📄 Leaf Task | ✅ Done |
 | `release_scope.md` | 📄 Leaf Task | ✅ Done |
-| `rollout/` | 📁 Directory | ⬜ Planned |
+| `rollout/` | 📁 Directory | 🔄 In Progress |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
@@ -126,3 +126,4 @@ graph TD
 | `housekeeping.md` | --- | 2 | `a035ce9` ignores worktree copies and build output; 3 dead worktrees removed (agent-a67c89de584b594b5, agent-aa681af6e4161a8f4, nifty-herschel-932ebb), 81 merged branches deleted, the 2 unmerged kept. Preserved and reported: `.claude/worktrees/sleepy-visvesvaraya-64176d` (3 untracked reports plus an unmerged branch; its broken registration was pruned, its files were not touched), the two external registrations under `~/Documents/tmp/claude-worktrees/async_work_style`, and `.claire/` (its removal was not authorized) |
 | `packaging.md` | --- | 4 | `147bc06` AGPL-3.0 license, `cffb7ec` hub-mode spec, `82564cf` generated manifests (the release-type commit), `ae0a6a6` vendored checker plus its `spawn_plugin` sibling; `check_plugin.py --spec` clean |
 | `release_scope.md` | --- | 2 | `3bccb0e` moved `cliff.toml` to the root, `d10c4d6` regenerated `CHANGELOG.md` there without `--tag` (pinning it re-dated the last release); four dropped sections recovered, no entry lost, second run identical |
+| `release_pipeline.md` | --- | 6 | `6c40953` `tools/release.py` (dry run `next v0.13.0`, full `--no-push` run proved in a scratch clone: bump commit, five files, annotated tag, then `nothing to release`), `d71296b` `cog.toml` (hook exercised: good rc=0, no-scope rc=1, 84-char rc=1, fixup rc=0; `cog check main..HEAD` clean), `aadbb2e` `ci.yml`, `782d360` `pr-title.yml` (title shape and length simulated), `c0974bb` `Makefile` (`make check`, `make hooks` run) |
