@@ -1,19 +1,21 @@
-# git-cliff ~ configuration file for umbod crate
-# Skill-scoped semver: only commits touching skills/umbod/** (the crate source
-# AND the skill docs — SKILL.md, references/**) advance the version.
+# git-cliff ~ configuration file for the umbod plugin
+# Plugin-scoped semver: the version tracks the umbod plugin — both skills
+# (skills/**) AND the plugin manifests at the repository root (plugin.json,
+# .claude-plugin/**). A version that does not move when a SKILL.md changes
+# means Codex never reinstalls the plugin.
 # bump policy: feat -> minor, fix/perf/refactor -> patch, breaking -> major
 # non-bumping types (skip = true): report, rdm, design, chore, docs, style, test
 #
-# Always invoke with the explicit skill-scoped path filter (it is a CLI flag,
-# not read from this file), from repo root or the crate dir:
-#   git cliff --bumped-version --include-path "skills/umbod/**"
+# Always invoke with the explicit path filter (it is a CLI flag, not read from
+# this file), from the repository root:
+#   git cliff --bumped-version --include-path "skills/**" --include-path "plugin.json" --include-path ".claude-plugin/**"
 
 [changelog]
 # Header section for the changelog file.
 header = """
 # Changelog\n
-All notable changes to the `umbod` skill are documented here.
-Only commits that touch `skills/umbod/` (the crate source and skill docs) are included.\n
+All notable changes to the `umbod` plugin are documented here.
+Only commits that touch the plugin — `skills/**` and the root manifests — are included.\n
 """
 # A Tera template rendered for each release.
 body = """
