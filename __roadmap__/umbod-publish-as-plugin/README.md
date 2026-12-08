@@ -3,7 +3,7 @@
 ## Context
 Campaign root, built on `de6664a` (`main`, tag `v0.12.0`). Umbod has been local-only until now: no
 remote, no CI, no LICENSE, no CONTRIBUTING, and a release process that is a manual runbook
-(`skills/umbod/scripts/umbod/docs/release.md`). It already carries 552 skill-touching commits, 21
+(`skills/umbod/scripts/umbod/docs/release.md`). It already carries 552 skill-touching commits, 25
 tags (`v0.1.0`…`v0.12.0`), a working git-cliff bump policy, and two agent skills. This campaign
 publishes it: a GitHub remote at `CrackingShells/Umbod`, history and releases compliant with
 `writing-history` and `writing-release`, the repository packaged as a hub-mode plugin for Claude
@@ -96,7 +96,7 @@ file you do not otherwise touch.
 ```mermaid
 graph TD
     housekeeping[Housekeeping]:::done
-    remote_bootstrap[Remote Bootstrap]:::planned
+    remote_bootstrap[Remote Bootstrap]:::done
     packaging[Packaging]:::done
     release_scope[Release Scope]:::done
     rollout[Rollout]:::inprogress
@@ -111,7 +111,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `housekeeping.md` | 📄 Leaf Task | ✅ Done |
-| `remote_bootstrap.md` | 📄 Leaf Task | ⬜ Planned |
+| `remote_bootstrap.md` | 📄 Leaf Task | ✅ Done |
 | `packaging.md` | 📄 Leaf Task | ✅ Done |
 | `release_scope.md` | 📄 Leaf Task | ✅ Done |
 | `rollout/` | 📁 Directory | 🔄 In Progress |
@@ -129,3 +129,4 @@ graph TD
 | `release_pipeline.md` | --- | 6 | `6c40953` `tools/release.py` (dry run `next v0.13.0`, full `--no-push` run proved in a scratch clone: bump commit, five files, annotated tag, then `nothing to release`), `d71296b` `cog.toml` (hook exercised: good rc=0, no-scope rc=1, 84-char rc=1, fixup rc=0; `cog check main..HEAD` clean), `aadbb2e` `ci.yml`, `782d360` `pr-title.yml` (title shape and length simulated), `c0974bb` `Makefile` (`make check`, `make hooks` run) |
 | `policy_docs.md` | --- | 4 | `bca6b40` `CONTRIBUTING.md` (four lifecycle sections), `7d5a28d` CI release lifecycle plus the semver-policy amendment, `925fdd2` README install/layout/release/license, `dd36d90` walkthrough made relative; `make check` warns only about the README install line, which this leaf added |
 | `local_verification.md` | --- | 6 | `52ea5b5` scratch-marketplace install check (first run exposed a source path climbing out of the marketplace), `d573b52` bytecode untracked, `8168110` tag recovery plus four loud-failure guards, `73452ea` document claims corrected; independent verifier (`Reasoning-Large`, max) returned 3 CONFIRMED + 3 MINOR + 2 NOTE, all fixed: missing-tag deadlock (recovery replayed in a clone: `0.13.0 is already committed; completing the missing tag`), false README sandbox claim, silent Cargo no-op, lock double-entry, `--no-push` branch bypass, local-release wording. Gates on the fixed head: cargo test, regen_docs, check_plugin, plugin validate, install check, cog check, release dry run all pass |
+| `remote_bootstrap.md` | --- | 1 | Repository created at https://github.com/CrackingShells/Umbod (public), `main` pushed at `9add558`, all 25 tags pushed, topics set, settings read back `true,false,false,PR_TITLE,PR_BODY,true`; deviation: created without `--source --push` because `--push` would have published the current branch as the default, so `origin` was added and `main` pushed explicitly |
