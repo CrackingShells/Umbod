@@ -26,16 +26,17 @@ Umbod is published at `CrackingShells/Umbod`, released by CI on every merge to `
 - [ ] `CrackingShells/Nest` is cloneable and its marketplace name is `cracking-shells`, owned by Nest alone
 
 ## Success Gates
-- ✅ `git ls-remote origin` shows `main` and tags `v0.1.0`…`v0.13.0`, and no topic branch [run]
+- ✅ `git ls-remote origin` shows `main` and every tag up to `v0.12.0`, and no topic branch [run]
+- ⬜ `git ls-remote origin` shows tag `v0.13.0` — blocked on the PR #1 merge and the release job
 - ✅ `python3 tools/check_plugin.py --root . --spec plugin.spec.json` exits 0 and `claude plugin validate .claude-plugin/plugin.json` passes [run]
 - ✅ `tools/plugin_install_check.sh` installs the plugin from a scratch marketplace and `claude plugin list` shows it [run]
-- ✅ The campaign PR's gates, commit-range check and PR-title check are green on the merged head [run]
-- ✅ The release job produced bump commit `chore(release): 0.13.0 [skip ci]`, annotated tag `v0.13.0`, and a GitHub Release; `plugin.json` version = `Cargo.toml` version = tag [static]
-- ✅ `CHANGELOG.md` at the repository root contains the `0.13.0` section and every pre-`0.13.0` section unchanged except for the two `umbod-setup` commits [static]
-- ✅ A second `workflow_dispatch` run of the release job reports nothing to release [run]
-- ✅ `umbod` is listed in both Nest catalogues (`.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`) in the same order, with a matching README row [static]
-- ✅ `claude plugin marketplace update cracking-shells && claude plugin install umbod@cracking-shells` succeeds and both bundled skills resolve from the plugin cache [run]
-- ✅ The two dangling `~/.claude/skills/umbod*` symlinks are removed and nothing else under `~/.claude/skills` was touched [static]
+- ⬜ The campaign PR's gates, commit-range check and PR-title check are green on the merged head — green on the pushed head; merging is refused in this session, so "merged" is unmet
+- ⬜ The release job produced bump commit `chore(release): 0.13.0 [skip ci]`, annotated tag `v0.13.0`, and a GitHub Release; `plugin.json` version = `Cargo.toml` version = tag [static] — blocked on the merge
+- ⬜ `CHANGELOG.md` at the repository root contains the `0.13.0` section — blocked on the merge
+- ⬜ A second `workflow_dispatch` run of the release job reports nothing to release [run] — blocked on the first release
+- ⬜ `umbod` is listed in both Nest catalogues (`.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`) in the same order, with a matching README row [static] — blocked on the release
+- ⬜ `claude plugin marketplace update cracking-shells && claude plugin install umbod@cracking-shells` succeeds and both bundled skills resolve from the plugin cache [run] — blocked on the Nest listing
+- ⬜ The two dangling `~/.claude/skills/umbod*` symlinks are removed and nothing else under `~/.claude/skills` was touched [static] — blocked on the catalogue install proof
 - ✅ `make hooks` installs the commit-msg hook and a subject without a scope is rejected [run]
 - ✅ No worktree registered by another repository was inspected or removed [static]
 - ✅ Every README and leaf in this campaign passes `dirtree-rdm validate`, and every directory's Nodes table maps 1:1 onto its filesystem entries [run]
