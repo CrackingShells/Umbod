@@ -19,7 +19,7 @@ The campaign is on `main` through one merge commit, and the first CI release is 
 ## Status
 ```mermaid
 graph TD
-    landing[Landing]:::planned
+    landing[Landing]:::blocked
     distribution[Distribution]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -31,7 +31,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `landing.md` | 📄 Leaf Task | ⬜ Planned |
+| `landing.md` | 📄 Leaf Task | 🚫 Blocked |
 | `distribution/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
