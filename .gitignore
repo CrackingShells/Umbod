@@ -4,3 +4,10 @@ skills/umbod/scripts/umbod/target/
 # Root-level throwaway sandbox dirs only (test_1/, test_2/, ...).
 # Anchored to root so it does NOT match the crate's own skills/.../tests/.
 /tests/
+# Agent worktree copies, never the committed `.claude` configuration itself:
+# these rules travel with the repository into every worktree, so a directory
+# rule here would also hide settings a fresh worktree needs.
+.claude/worktrees/
+.claire/worktrees/
+# Packaged plugin artifacts.
+dist/
