@@ -26,3 +26,18 @@ Remove only the two dangling symlinks (`rm ~/.claude/skills/umbod ~/.claude/skil
 **Deliverables**: this leaf — the closure record; the campaign README — every gate applied and the Gotchas verification note
 **Consistency Checks**: `[ ! -e "$HOME/.claude/skills/umbod" ] && [ ! -e "$HOME/.claude/skills/umbod-setup" ]` (expected: PASS)
 **Commit**: `rdm(umbod-publish-as-plugin): close the campaign`
+
+## State (2026-12-08)
+
+Blocked on https://github.com/CrackingShells/Nest/pull/1 merging: `cracking-shells` still
+resolves to the catalogue without `umbod`, so `claude plugin install umbod@cracking-shells`
+cannot succeed yet. The install path itself is already proven — the identical `url`-shaped
+entry installed `umbod` at `0.13.0` from a throwaway marketplace, with both skills resolving
+from `~/.claude/plugins/cache/`, and the probe was removed afterwards.
+
+Both dangling symlinks (`~/.claude/skills/umbod`, `~/.claude/skills/umbod-setup`) point at
+the vanished `<old-checkout>` and are still in place. They are inert — they resolve to
+nothing — so removing them before the catalogue install would buy nothing and would lose the
+one piece of evidence that those two entries were dangling rather than working. They are
+removed in step 2, after step 1 succeeds.
+
