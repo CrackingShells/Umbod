@@ -73,6 +73,7 @@ inspected or removed.
 adversarial verifier. In-house: `release_pipeline`, `landing`, `housekeeping`, `remote_bootstrap`,
 `nest_listing` step 3, `install_and_uninstall`. A delegated PASS is a claim, not evidence — the
 orchestrator re-runs every gate before merging. No token ever enters a subagent prompt.
+**DEVIATION (2026-12-08).** With one contributor and one campaign PR, each leaf's commits went directly on `milestone/umbod-publish-as-plugin` instead of a `task/<leaf>` branch: a per-leaf branch would be rebased and merged only to land in the same pull request, adding merge records nobody reads. The campaign's merge commit remains the unit boundary. Per-leaf branches return as soon as a leaf needs independent review.
 **BRANCHES AND INTEGRATION.** `milestone/umbod-publish-as-plugin` off `main` once
 `remote_bootstrap` has pushed; each leaf on `task/<leaf-name>` off the milestone tip; integrate
 rebase → re-verify → `git merge --no-ff` with `merge(<leaf>): <what lands>`. Exception:
@@ -96,8 +97,8 @@ file you do not otherwise touch.
 graph TD
     housekeeping[Housekeeping]:::done
     remote_bootstrap[Remote Bootstrap]:::planned
-    packaging[Packaging]:::planned
-    release_scope[Release Scope]:::planned
+    packaging[Packaging]:::done
+    release_scope[Release Scope]:::done
     rollout[Rollout]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -111,8 +112,8 @@ graph TD
 |:-----|:-----|:-------|
 | `housekeeping.md` | 📄 Leaf Task | ✅ Done |
 | `remote_bootstrap.md` | 📄 Leaf Task | ⬜ Planned |
-| `packaging.md` | 📄 Leaf Task | ⬜ Planned |
-| `release_scope.md` | 📄 Leaf Task | ⬜ Planned |
+| `packaging.md` | 📄 Leaf Task | ✅ Done |
+| `release_scope.md` | 📄 Leaf Task | ✅ Done |
 | `rollout/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
@@ -123,3 +124,5 @@ graph TD
 | Node | Branch | Commits | Notes |
 |:-----|:-------|:--------|:------|
 | `housekeeping.md` | --- | 2 | `a035ce9` ignores worktree copies and build output; 3 dead worktrees removed (agent-a67c89de584b594b5, agent-aa681af6e4161a8f4, nifty-herschel-932ebb), 81 merged branches deleted, the 2 unmerged kept. Preserved and reported: `.claude/worktrees/sleepy-visvesvaraya-64176d` (3 untracked reports plus an unmerged branch; its broken registration was pruned, its files were not touched), the two external registrations under `~/Documents/tmp/claude-worktrees/async_work_style`, and `.claire/` (its removal was not authorized) |
+| `packaging.md` | --- | 4 | `147bc06` AGPL-3.0 license, `cffb7ec` hub-mode spec, `82564cf` generated manifests (the release-type commit), `ae0a6a6` vendored checker plus its `spawn_plugin` sibling; `check_plugin.py --spec` clean |
+| `release_scope.md` | --- | 2 | `3bccb0e` moved `cliff.toml` to the root, `d10c4d6` regenerated `CHANGELOG.md` there without `--tag` (pinning it re-dated the last release); four dropped sections recovered, no entry lost, second run identical |

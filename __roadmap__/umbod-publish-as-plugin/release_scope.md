@@ -22,7 +22,7 @@
 ## Step 2: Regenerate the changelog for the whole plugin
 **Goal**: One changelog at the root whose history matches the tags, with no release note lost in the move.
 **Implementation Logic**:
-`git mv skills/umbod/scripts/umbod/CHANGELOG.md CHANGELOG.md`, then regenerate with the last tag pinned (`git cliff --tag v0.12.0 --output CHANGELOG.md --include-path "skills/**"`), so the top section is labelled `0.12.0` instead of "unreleased". Diff the result against the pre-move file: the only additions may be the two `umbod-setup` commits (the widened scope now sees them) — anything else means the scope flag is wrong. Regenerate a second time and require an empty diff; a generator that is not idempotent cannot be run by CI.
+`git mv skills/umbod/scripts/umbod/CHANGELOG.md CHANGELOG.md`, then regenerate **without** `--tag`: the newest section is already a real tag, and passing it re-dates that section to the day of the run (observed: `0.12.0` moved from 2026-12-01 to the run date). The release script passes `--tag` only for the version it is cutting. Diff the result against the pre-move file: the header prose changes, four older sections the crate-scoped file had dropped reappear, and the widened scope adds the `wkas-async-setup` entries — no existing entry may disappear. Regenerate a second time and require an empty diff; a generator that is not idempotent cannot be run by CI.
 **Deliverables**: `CHANGELOG.md` — sections `0.1.0` through `0.12.0`
 **Consistency Checks**: `cp CHANGELOG.md /tmp/changelog.once && git cliff --tag v0.12.0 --output CHANGELOG.md --include-path "skills/**" && diff -q CHANGELOG.md /tmp/changelog.once` (expected: PASS)
 **Commit**: `build(release): regenerate the changelog for the whole plugin`

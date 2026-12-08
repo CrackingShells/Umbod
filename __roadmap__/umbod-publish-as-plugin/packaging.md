@@ -40,7 +40,7 @@ This step is the campaign's release-type commit (`feat(plugin)`), and it only bu
 ## Step 4: Vendor the structure checker
 **Goal**: Make the drift guard runnable by anyone who clones the repository, without the plugin skill installed.
 **Implementation Logic**:
-Copy `check_plugin.py` from the installed `spawning-agent-plugins` skill to `tools/check_plugin.py` verbatim (it is pytest-collectable and has no dependencies). It must be invoked with `--spec plugin.spec.json`: without it, dev-plugin checks silently skip in exactly this tree shape. Record the invocation in the leaf so CI and a human run the same command.
-**Deliverables**: `tools/check_plugin.py` — `collect_problems`, `main`
+Copy `check_plugin.py` from the installed `spawning-agent-plugins` skill to `tools/check_plugin.py` verbatim, and its sibling `spawn_plugin.py` beside it: the spec-aware path of the checker imports `spawn_plugin` from its own directory, so the copy alone exits with `ModuleNotFoundError` the moment `--spec` is passed. Run the checker with `--spec plugin.spec.json`; without it, dev-plugin checks silently skip in exactly this tree shape. Record the invocation so CI and a human run the same command.
+**Deliverables**: `tools/check_plugin.py` — `collect_problems`, `main`; `tools/spawn_plugin.py` — `load_spec`, `plugin_entries` (the vendored checker imports them)
 **Consistency Checks**: `python3 tools/check_plugin.py --root . --spec plugin.spec.json` (expected: PASS)
 **Commit**: `test(plugin): vendor the plugin structure checker`
