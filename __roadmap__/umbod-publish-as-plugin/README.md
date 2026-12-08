@@ -94,7 +94,7 @@ file you do not otherwise touch.
 ## Status
 ```mermaid
 graph TD
-    housekeeping[Housekeeping]:::planned
+    housekeeping[Housekeeping]:::done
     remote_bootstrap[Remote Bootstrap]:::planned
     packaging[Packaging]:::planned
     release_scope[Release Scope]:::planned
@@ -109,7 +109,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `housekeeping.md` | 📄 Leaf Task | ⬜ Planned |
+| `housekeeping.md` | 📄 Leaf Task | ✅ Done |
 | `remote_bootstrap.md` | 📄 Leaf Task | ⬜ Planned |
 | `packaging.md` | 📄 Leaf Task | ⬜ Planned |
 | `release_scope.md` | 📄 Leaf Task | ⬜ Planned |
@@ -122,3 +122,4 @@ graph TD
 ## Progress
 | Node | Branch | Commits | Notes |
 |:-----|:-------|:--------|:------|
+| `housekeeping.md` | --- | 2 | `a035ce9` ignores worktree copies and build output; 3 dead worktrees removed (agent-a67c89de584b594b5, agent-aa681af6e4161a8f4, nifty-herschel-932ebb), 81 merged branches deleted, the 2 unmerged kept. Preserved and reported: `.claude/worktrees/sleepy-visvesvaraya-64176d` (3 untracked reports plus an unmerged branch; its broken registration was pruned, its files were not touched), the two external registrations under `~/Documents/tmp/claude-worktrees/async_work_style`, and `.claire/` (its removal was not authorized) |
