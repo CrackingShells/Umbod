@@ -1,0 +1,55 @@
+# Commit convention (CONTRIBUTING.md, "Commit messages"). `cog verify` and
+# `cog check` read the types below; releases belong to tools/release.py and
+# cliff.toml, so there are no changelog or bump settings here.
+#
+# No `scopes` list: an umbod scope names a campaign, a leaf task or a module,
+# and the next campaign's name is not knowable when this file is written. A
+# closed list would reject it at commit time, and the checker's job here is the
+# type, the scope's presence and the subject's length.
+
+tag_prefix = "v"
+
+# Merge subjects are written in the vocabulary (`merge(<scope>): ...`), so they
+# are verified like any other commit.
+ignore_merge_commits = false
+
+[commit_types]
+feat = { changelog_title = "Features" }
+fix = { changelog_title = "Fixes" }
+perf = { changelog_title = "Performance" }
+refactor = { changelog_title = "Refactoring" }
+style = { changelog_title = "Style" }
+test = { changelog_title = "Tests" }
+docs = { changelog_title = "Documentation" }
+build = { changelog_title = "Build" }
+ci = { changelog_title = "CI" }
+chore = { changelog_title = "Chores" }
+revert = { changelog_title = "Reverts" }
+merge = { changelog_title = "Merges" }
+rdm = { changelog_title = "Roadmaps" }
+report = { changelog_title = "Reports" }
+design = { changelog_title = "Designs" }
+
+# `cog verify` checks the type and the scope but does not require a scope, so
+# the hook checks the subject's `type(scope):` shape and length first. A
+# checkout without cog.toml has no convention to check, and a machine without
+# `cog` is never blocked; autosquash subjects pass because autosquash folds
+# them into the commit they name.
+[git_hooks.commit-msg]
+script = '''#!/bin/sh
+set -e
+[ -f cog.toml ] || exit 0
+subject=$(head -n 1 "$1")
+printf '%s\n' "$subject" | grep -Eq '^(fixup|squash|amend)! ' && exit 0
+command -v cog >/dev/null 2>&1 || exit 0
+printf '%s\n' "$subject" | grep -Eq '^[a-z]+\([a-z0-9-]+\)!?: ' || {
+    echo "commit-msg: the subject needs a scope: <type>(<scope>): <subject>" >&2
+    exit 1
+}
+length=$(printf '%s' "$subject" | LC_ALL=C.UTF-8 wc -m | tr -d ' ')
+[ "$length" -le 72 ] || {
+    echo "commit-msg: the subject has $length characters; at most 72 are allowed" >&2
+    exit 1
+}
+cog verify --file "$1"
+'''
