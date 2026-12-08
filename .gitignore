@@ -11,3 +11,5 @@ skills/umbod/scripts/umbod/target/
 .claire/worktrees/
 # Packaged plugin artifacts.
 dist/
+# Python bytecode from the vendored tools.
+__pycache__/
