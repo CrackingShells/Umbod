@@ -15,6 +15,9 @@ PLUGIN="$MARKET/umbod"
 cleanup() {
     claude plugin uninstall umbod >/dev/null 2>&1 || true
     claude plugin marketplace remove "$NAME" >/dev/null 2>&1 || true
+    # Removing a marketplace leaves its fetched copy behind; a check that litters
+    # the user's plugin cache is not repeatable.
+    rm -rf "$HOME/.claude/plugins/cache/$NAME" "$HOME/.claude/plugins/marketplaces/$NAME"
     rm -rf "$WORK"
 }
 trap cleanup EXIT INT TERM
