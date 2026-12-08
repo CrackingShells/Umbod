@@ -20,7 +20,7 @@ The campaign merges only after every machine-checkable gate passed and one indep
 ```mermaid
 graph TD
     local_verification[Local Verification]:::done
-    after[After]:::inprogress
+    after[After]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -32,7 +32,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `local_verification.md` | 📄 Leaf Task | ✅ Done |
-| `after/` | 📁 Directory | 🔄 In Progress |
+| `after/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

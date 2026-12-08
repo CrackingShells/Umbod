@@ -20,7 +20,7 @@ The campaign is on `main` through one merge commit, and the first CI release is 
 ```mermaid
 graph TD
     landing[Landing]:::done
-    distribution[Distribution]:::inprogress
+    distribution[Distribution]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -32,7 +32,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `landing.md` | 📄 Leaf Task | ✅ Done |
-| `distribution/` | 📁 Directory | 🔄 In Progress |
+| `distribution/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

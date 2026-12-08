@@ -34,9 +34,9 @@ Umbod is published at `CrackingShells/Umbod`, released by CI on every merge to `
 - ✅ The release job produced bump commit `d60725e chore(release): 0.13.0 [skip ci]`, annotated tag `v0.13.0`, and a GitHub Release; `plugin.json` version = `Cargo.toml` version = tag [static]
 - ✅ `CHANGELOG.md` at the repository root contains the `0.13.0` section [static]
 - ✅ A second `workflow_dispatch` run of the release job reports nothing to release [run]
-- ✅ `umbod` is listed in both Nest catalogues (`.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`) in the same order, with a matching README row — PR CrackingShells/Nest#1, open for the PI [static]
-- ⬜ `claude plugin marketplace update cracking-shells && claude plugin install umbod@cracking-shells` succeeds and both bundled skills resolve from the plugin cache [run] — the same entry shape was proven from a throwaway marketplace at `0.13.0`; the catalogue itself needs Nest#1 merged
-- ⬜ The two dangling `~/.claude/skills/umbod*` symlinks are removed and nothing else under `~/.claude/skills` was touched [static] — blocked on the catalogue install proof
+- ✅ `umbod` is listed in both Nest catalogues (`.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`) in the same order, with a matching README row — CrackingShells/Nest#1 merged as `7ddd837` [static]
+- ✅ `claude plugin marketplace update cracking-shells && claude plugin install umbod@cracking-shells` succeeds and both bundled skills resolve from the plugin cache [run]
+- ✅ No `umbod*` entry remains under `~/.claude/skills` and nothing else there was touched — the two symlinks were already absent when the step ran; the plugin cache is the only copy [static]
 - ✅ `make hooks` installs the commit-msg hook and a subject without a scope is rejected [run]
 - ✅ No worktree registered by another repository was inspected or removed [static]
 - ✅ Every README and leaf in this campaign passes `dirtree-rdm validate`, and every directory's Nodes table maps 1:1 onto its filesystem entries [run]
@@ -92,6 +92,7 @@ version by hand; `tools/release.py` moves `Cargo.toml`, `Cargo.lock`, `plugin.js
 **FORMATTING.** The crate is not `cargo fmt`-clean (~120 files differ under rustfmt 1.99) and
 `cargo clippy -D warnings` reports 3 findings. Neither is a gate in this campaign; never reformat a
 file you do not otherwise touch.
+**CLOSED (2026-12-08).** Every node is `done`. The repository is published, released by CI at `v0.13.0`, listed in Nest and installable as `umbod@cracking-shells`. Open follow-ups live in the PR bodies and the campaign plan: `cargo fmt`/clippy cleanup, a `SessionStart` staleness hook, and release-plz taking over the crate line when the CLI is extracted and published.
 
 ## Status
 ```mermaid
@@ -100,7 +101,7 @@ graph TD
     remote_bootstrap[Remote Bootstrap]:::done
     packaging[Packaging]:::done
     release_scope[Release Scope]:::done
-    rollout[Rollout]:::inprogress
+    rollout[Rollout]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -115,7 +116,7 @@ graph TD
 | `remote_bootstrap.md` | 📄 Leaf Task | ✅ Done |
 | `packaging.md` | 📄 Leaf Task | ✅ Done |
 | `release_scope.md` | 📄 Leaf Task | ✅ Done |
-| `rollout/` | 📁 Directory | 🔄 In Progress |
+| `rollout/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
@@ -136,3 +137,4 @@ graph TD
 | `nest_listing.md` | feat/add-umbod | 2 | CrackingShells/Nest#1 (`f36c716` entries, `8c0c8d1` README row), `claude plugin validate .` passes; the `url`-shaped entry was proven by installing `umbod` at `0.13.0` from a throwaway marketplace with both skills resolving from the cache |
 | `install_and_uninstall.md` | --- | 0 | Blocked: Nest#1 unmerged, so `cracking-shells` does not yet list `umbod`. Install path already proven with the same `url` entry at `0.13.0`; the two dangling symlinks are left in place until then |
 | `ci/fix-workflow-inputs` | ci/fix-workflow-inputs | 2 | Follow-up PR #2 (`06cdd56` dead `toolchain:` input and `actions/checkout` v7, `62e6c91` probe cache cleanup): green on Changed paths, Commit messages, Gates 2m7s and the title check; merge left to the PI |
+| `install_and_uninstall.md` | --- | 0 | Nest#1 merged `7ddd837`; marketplace updated, `umbod@cracking-shells` installed at `0.13.0` (user scope, enabled), `claude plugin details` lists both skills, both resolve from the plugin cache. The two `~/.claude/skills/umbod*` symlinks were already absent — not removed here; the rest of that directory is unchanged |

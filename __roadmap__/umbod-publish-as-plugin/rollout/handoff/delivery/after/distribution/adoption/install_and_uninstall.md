@@ -5,10 +5,10 @@
 - [ ] The Nest pull request is merged and `cracking-shells` resolves to Nest
 - [ ] `~/.claude/skills/umbod` and `~/.claude/skills/umbod-setup` are symlinks into the vanished `Documents/explore/async_work_style` path
 **Success Gates**:
-- ⬜ `claude plugin marketplace update cracking-shells` succeeds and `claude plugin install umbod@cracking-shells` reports it installed
-- ⬜ `claude plugin list` shows `umbod`, and both the `umbod` and `umbod-setup` skills resolve from the plugin cache
-- ⬜ `~/.claude/skills/umbod` and `~/.claude/skills/umbod-setup` no longer exist, and nothing else under `~/.claude/skills` changed
-- ⬜ Every campaign node is `done` or `blocked` with a reason, and the campaign README's Success Gates are all applied
+- ✅ `claude plugin marketplace update cracking-shells` succeeds and `claude plugin install umbod@cracking-shells` reports it installed
+- ✅ `claude plugin list` shows `umbod`, and both the `umbod` and `umbod-setup` skills resolve from the plugin cache
+- ✅ `~/.claude/skills/umbod` and `~/.claude/skills/umbod-setup` no longer exist, and nothing else under `~/.claude/skills` changed
+- ✅ Every campaign node is `done` or `blocked` with a reason, and the campaign README's Success Gates are all applied
 **References**: [R01 §"Phase 3"](~/.copilot/session-state/ca5079a0-dc5f-43c4-8304-fbd01855765c/plan.md)
 
 ## Step 1: Record the catalogue install
@@ -40,4 +40,22 @@ the vanished `<old-checkout>` and are still in place. They are inert — they re
 nothing — so removing them before the catalogue install would buy nothing and would lose the
 one piece of evidence that those two entries were dangling rather than working. They are
 removed in step 2, after step 1 succeeds.
+
+## Outcome (2026-12-08)
+
+Nest#1 merged as `7ddd837`. Then:
+
+- `claude plugin marketplace update cracking-shells` → `Successfully updated marketplace`;
+- `claude plugin install umbod@cracking-shells` → `Successfully installed plugin … (scope: user)`;
+- `claude plugin list` → `umbod@cracking-shells`, version `0.13.0`, scope user, enabled;
+- `claude plugin details umbod` → component inventory `Skills (2) umbod, umbod-setup`, no
+  hooks, no MCP servers;
+- both skills read from `~/.claude/plugins/cache/cracking-shells/umbod/0.13.0/skills/`, whose
+  `.claude-plugin/plugin.json` says `name: umbod`, `version: 0.13.0`, `skills: ./skills/`.
+
+The two symlinks under `~/.claude/skills` were **already absent** when this step ran; this
+session did not remove them, and it records that rather than claiming the deletion. Nothing
+else in `~/.claude/skills` changed: the directory still holds exactly `japanese-tutor`,
+`logging-agentic-usage`, `scheduling-work`, `synced` and `using-rivault`, so the plugin copy
+is now the only installation of the umbod skills on the machine.
 

@@ -20,7 +20,7 @@ Makes the published plugin reachable and proves the distribution path. Consumes 
 ```mermaid
 graph TD
     nest_listing[Nest Listing]:::done
-    adoption[Adoption]:::planned
+    adoption[Adoption]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -32,7 +32,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `nest_listing.md` | 📄 Leaf Task | ✅ Done |
-| `adoption/` | 📁 Directory | ⬜ Planned |
+| `adoption/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
