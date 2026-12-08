@@ -90,9 +90,9 @@ def require_clean_tree() -> None:
 
 
 def require_release_checkout() -> None:
-    """A push may only come from main, whether checked out locally or by CI."""
-    ref = os.environ.get("GITHUB_REF", "")
-    if ref:
+    """A release, or a rehearsal of one, may only run from main."""
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        ref = os.environ.get("GITHUB_REF", "")
         if ref != "refs/heads/main":
             fail(f"CI is releasing from {ref}, not refs/heads/main")
         return
@@ -106,7 +106,11 @@ def set_cargo_version(path: Path, version: str) -> None:
     package = re.search(r"^\[package\]\n(.*?)(?=^\[|\Z)", text, re.S | re.M)
     if not package:
         fail(f"{path} has no [package] table")
-    block = re.sub(r'^version = "[^"]+"', f'version = "{version}"', package.group(1), count=1, flags=re.M)
+    block, count = re.subn(
+        r'^version = "[^"]+"', f'version = "{version}"', package.group(1), count=1, flags=re.M
+    )
+    if count != 1:
+        fail(f"{path} has no double-quoted version line in its [package] table")
     path.write_text(text[: package.start(1)] + block + text[package.end(1) :])
 
 
@@ -116,9 +120,9 @@ def set_lock_version(path: Path, name: str, version: str) -> None:
         r'(^\[\[package\]\]\nname = "' + re.escape(name) + r'"\nversion = ")[^"]+(")',
         re.M,
     )
-    new, count = pattern.subn(rf"\g<1>{version}\g<2>", text, count=1)
+    new, count = pattern.subn(rf"\g<1>{version}\g<2>", text)
     if count != 1:
-        fail(f"{path} has no [[package]] entry named {name!r}")
+        fail(f"{path} has {count} [[package]] entries named {name!r}; exactly one is expected")
     path.write_text(new)
 
 
@@ -169,9 +173,44 @@ def verify_tree() -> None:
             (ROOT / "skills/umbod/scripts/umbod/Cargo.toml").read_text(),
             re.M,
         ).group(1),
+        "Cargo.lock": re.search(
+            r'^\[\[package\]\]\nname = "umbod"\nversion = "([^"]+)"',
+            (ROOT / "skills/umbod/scripts/umbod/Cargo.lock").read_text(),
+            re.M,
+        ).group(1),
     }
     if len(set(versions.values())) != 1:
         fail(f"the version files disagree: {versions}")
+
+
+def already_bumped(unit: dict, version: str) -> bool:
+    """The bump commit landed but its tag did not: finish the tag, do not re-bump.
+
+    Recomputing here would find the same version, stage nothing, and fail on an
+    empty commit, leaving the tag missing for every later run too.
+    """
+    for rel in unit["version_files"]:
+        path = ROOT / rel
+        if rel.endswith("Cargo.toml"):
+            text = path.read_text()
+            package = re.search(r"^\[package\]\n(.*?)(?=^\[|\Z)", text, re.S | re.M)
+            found = package and re.search(r'^version = "([^"]+)"', package.group(1), re.M)
+        elif rel.endswith("Cargo.lock"):
+            found = re.search(
+                r'^\[\[package\]\]\nname = "' + re.escape(unit["name"]) + r'"\nversion = "([^"]+)"',
+                path.read_text(),
+                re.M,
+            )
+        else:
+            data = json.loads(path.read_text())
+            return_version = data.get("version")
+            if return_version != version:
+                return False
+            continue
+        if not found or found.group(1) != version:
+            return False
+    subject = git("log", "-1", "--format=%s").stdout.strip()
+    return subject == f"chore(release): {version} [skip ci]"
 
 
 def commit_release(unit: dict, version: str) -> None:
@@ -228,14 +267,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     require_clean_tree()
-    if not args.no_push:
-        require_release_checkout()
+    require_release_checkout()
 
     plain = version.lstrip("v")
-    regenerate_changelog(unit, plain)
-    bump_versions(unit, plain)
-    verify_tree()
-    commit_release(unit, plain)
+    if already_bumped(unit, plain):
+        print(f"{plain} is already committed; completing the missing tag")
+    else:
+        regenerate_changelog(unit, plain)
+        bump_versions(unit, plain)
+        verify_tree()
+        commit_release(unit, plain)
     tag = tag_release(unit, plain)
     if args.no_push:
         print(f"prepared {tag} locally; push and publish skipped")
