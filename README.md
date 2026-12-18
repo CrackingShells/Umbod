@@ -116,12 +116,18 @@ MCP configuration JSON are documented in:
 A merge to `main` is the release. CI regenerates `CHANGELOG.md`, moves the
 version in `Cargo.toml`, `Cargo.lock` and both manifests together, commits
 `chore(release): <version> [skip ci]`, tags `v<version>` and publishes the
-GitHub Release. Nothing is released from a laptop; the procedure, verification
-and recovery steps are in
+GitHub Release. A second CI job then publishes the same version of the crate to
+crates.io through Trusted Publishing, and skips a version that is already there,
+so a re-run is harmless. Nothing is released from a laptop; the one exception is
+the first publish of the crate, which the maintainer does by hand, once, before
+CI takes over. The `crates-io` GitHub environment, limited to `main`, is what
+lets a job publish. That bootstrap, the `PUBLISH_CRATE` switch that turns CI's
+publishing on, the verification and the recovery steps are in
 [`skills/umbod/scripts/umbod/docs/release.md`](skills/umbod/scripts/umbod/docs/release.md).
 
-`make test`, `make check`, `make docs`, `make hooks` and `make release-dry` run
-the same checks CI runs, plus `claude plugin validate` when that CLI is present.
+`make test`, `make check`, `make docs`, `make package`, `make hooks` and
+`make release-dry` run the same checks CI runs, plus `claude plugin validate`
+when that CLI is present.
 
 ## License
 

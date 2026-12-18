@@ -6,9 +6,11 @@ Every release now comes from here: compute the next version from the commits tha
 touch the plugin, regenerate the changelog, move the version in every file that
 carries it, verify the tree, commit, tag, push and publish the GitHub Release.
 
-Units are listed in ``UNITS`` rather than hard-coded, so the day the CLI leaves
-the skill and is published as a crate, that line is added here (with its own
-tags) instead of forcing a rewrite of the pipeline.
+The crate ``umbod`` shares the plugin's version and tag, so its version files are
+in the one unit; CI's ``publish`` job publishes it to crates.io after this script
+ran. Units are listed in ``UNITS`` rather than hard-coded, so versioning the
+crate apart from the plugin later means another line here (with its own tags),
+not a rewrite of the pipeline.
 
 Guards, all before anything is written:
   * a tag that already exists means this release happened: exit 0, do nothing;

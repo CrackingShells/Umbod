@@ -75,6 +75,11 @@ jobs:
           workspaces: skills/umbod/scripts/umbod
       - name: Test the crate
         run: cargo test --locked --manifest-path skills/umbod/scripts/umbod/Cargo.toml
+      # Builds the crate from its own tarball, so a file missing from `include`
+      # fails the pull request and not the release. No --allow-dirty: the
+      # checkout is clean.
+      - name: Package the crate
+        run: cargo package --locked --manifest-path skills/umbod/scripts/umbod/Cargo.toml
       - name: Build the binary the documentation check runs
         run: cargo build --release --manifest-path skills/umbod/scripts/umbod/Cargo.toml
       - name: Check the generated CLI examples against the binary
@@ -140,7 +145,7 @@ jobs:
           # The bump commit and the tag are pushed with the git CLI.
           persist-credentials: true
       - name: Install git-cliff, the version the changelog was regenerated with
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: git-cliff@2.13.1
       - name: Install the toolchain the gates ran on
@@ -153,3 +158,106 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 tools/release.py
+
+  # Publishes the version in Cargo.toml to crates.io, once, with a token that
+  # Trusted Publishing mints for this job and the action revokes when it ends.
+  #
+  # This is the only job with `id-token: write`, and it is unreachable from a
+  # pull request: the `if` excludes the event and `release` is skipped for it.
+  # `PUBLISH_CRATE` is the maintainer's switch: until the first version has been
+  # published by hand and the Trusted Publisher configured (see the one-time
+  # bootstrap in skills/umbod/scripts/umbod/docs/release.md), the job is
+  # skipped, which is not a failure.
+  #
+  # `needs: [release]` with the implicit `success()` is the condition wanted.
+  # `release` is green when it cut a release and green when it found nothing to
+  # release, so `publish` runs in both cases and the version check below makes
+  # the second a no-op. `release` is skipped only when `gates` or `commits`
+  # failed, and fails when the bump did: `publish` is then skipped too, so
+  # nothing is published from a run whose gates or release did not pass. Do not
+  # add `always()` here.
+  publish:
+    name: Publish
+    needs: [release]
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.PUBLISH_CRATE == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    # Two publishes never overlap; a queued one waits instead of cancelling a
+    # publish that is running. Publishing is idempotent, so a replaced queued
+    # run loses nothing.
+    concurrency:
+      group: publish-crate
+      cancel-in-progress: false
+    steps:
+      # The tip of main at job time, not github.sha: it carries the bump commit
+      # `release` just pushed, and on a run that released nothing it is the
+      # pushed commit.
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Read the crate version
+        id: version
+        run: |
+          set -eu
+          version=$(python3 -c "import tomllib; print(tomllib.load(open('skills/umbod/scripts/umbod/Cargo.toml','rb'))['package']['version'])")
+          case "$version" in
+            ''|*[!0-9A-Za-z.+-]*) echo "::error::unexpected crate version '$version'"; exit 1 ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # Exit 0 means published, 1 means absent, anything else means the index
+      # could not be read: that fails the job and never reads as "absent".
+      - name: Skip a version crates.io already has
+        id: published
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -u
+          status=0
+          python3 tools/crate_published.py umbod "$VERSION" || status=$?
+          case "$status" in
+            0) echo "umbod $VERSION already published"; echo "published=true" >> "$GITHUB_OUTPUT" ;;
+            1) echo "published=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::could not tell whether umbod $VERSION is published"; exit 1 ;;
+          esac
+      # A push can land on main between `release` and this checkout. Publishing
+      # is irreversible, so publish the commit the release tagged, not whatever
+      # main has become; the tag exists once `release` has succeeded.
+      - name: Check out the commit the release tagged
+        if: steps.published.outputs.published == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -eu
+          git fetch --no-tags --depth=1 origin "refs/tags/v$VERSION:refs/tags/v$VERSION"
+          git checkout --detach "refs/tags/v$VERSION^{commit}"
+          tagged=$(python3 -c "import tomllib; print(tomllib.load(open('skills/umbod/scripts/umbod/Cargo.toml','rb'))['package']['version'])")
+          if [ "$tagged" != "$VERSION" ]; then
+            echo "::error::tag v$VERSION carries crate version $tagged"
+            exit 1
+          fi
+      - name: Install the toolchain the gates ran on
+        if: steps.published.outputs.published == 'false'
+        uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99
+      # Compiling runs the dependencies' build scripts and proc-macros, so it
+      # happens before any token exists: `cargo package` builds the crate from
+      # its own tarball, which is the verification `cargo publish` would do.
+      - name: Package and verify the crate, before any token exists
+        if: steps.published.outputs.published == 'false'
+        run: cargo package --locked --manifest-path skills/umbod/scripts/umbod/Cargo.toml
+      - name: Mint a short-lived crates.io token
+        if: steps.published.outputs.published == 'false'
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      # The only step that holds the token, and it compiles nothing: the build
+      # was verified above.
+      - name: Publish the crate
+        if: steps.published.outputs.published == 'false'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked --no-verify --manifest-path skills/umbod/scripts/umbod/Cargo.toml
