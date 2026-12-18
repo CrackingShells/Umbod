@@ -84,15 +84,18 @@ def is_published(
     ``fetch`` maps a URL to the body, or to None for a missing crate, and raises
     IndexUnavailable when the answer is unknown. A line that is not a JSON
     object with a ``vers`` string means the body cannot be trusted: unless the
-    version was found first, that is IndexUnavailable too, never False.
+    version was found first, that is IndexUnavailable too, never False. So is a
+    body with no line at all.
     """
     body = fetch(f"{INDEX_URL}/{index_path(crate)}")
     if body is None:
         return False
     malformed = 0
-    for line in body.splitlines():
-        if not line.strip():
-            continue
+    lines = [line for line in body.splitlines() if line.strip()]
+    if not lines:
+        # A crate in the index has at least one line; an empty 200 is a broken answer.
+        raise IndexUnavailable(f"{crate}: the index answered with an empty body")
+    for line in lines:
         try:
             entry = json.loads(line)
             vers = entry["vers"]
