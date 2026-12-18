@@ -1,8 +1,18 @@
-//! `umbod doctor` — binary staleness and environment-sanity diagnostics.
+//! `umbod doctor` — install provenance, update status, binary staleness and
+//! environment-sanity diagnostics.
 //!
-//! Runs two checks against compile-time provenance data embedded by
-//! `build.rs` and live git state, then returns a [`DoctorReport`] that
-//! the three output-mode renderers (human / json / llm) derive from.
+//! Runs its checks against compile-time provenance data embedded by
+//! `build.rs`, live git state and (for a registry install, unless
+//! `--offline`) the crates.io sparse index, then returns a [`DoctorReport`]
+//! that the three output-mode renderers (human / json / llm) derive from.
+//!
+//! ## Behaviour per install source
+//!
+//! | Source | Staleness | Update |
+//! |---|---|---|
+//! | `registry` | `NotApplicable` (no source tree) | crates.io lookup, `Skipped` when offline |
+//! | `local` | SHA-vs-HEAD check below | `Skipped` |
+//! | `unknown` | SHA-vs-HEAD check below | `Skipped` |
 //!
 //! ## Check procedure (from A-2 spec)
 //!
@@ -24,7 +34,7 @@
 //!
 //! | Staleness | Exit code |
 //! |---|---|
-//! | `Ok` / `Warn` | 0 (healthy; `Warn` is advisory only) |
+//! | `Ok` / `Warn` / `NotApplicable` | 0 (healthy; `Warn` is advisory only) |
 //! | `Stale` / `Unknown` | non-zero via [`UmbodError::Refused`] |
 //!
 //! The `Warn` case emits a coloured warning word and exits 0, matching
@@ -70,9 +80,9 @@ const CRATE_VERSION: &str = env!("CRATE_VERSION");
 
 /// Staleness severity for Check 1.
 ///
-/// The ordinal maps directly to the exit-code policy: `Ok` and `Warn`
-/// resolve to exit 0; `Stale` and `Unknown` resolve to non-zero.
-// EXHAUSTIVE: four states cover the full staleness decision space; a new
+/// The ordinal maps directly to the exit-code policy: `Ok`, `Warn` and
+/// `NotApplicable` resolve to exit 0; `Stale` and `Unknown` resolve to non-zero.
+// EXHAUSTIVE: the five states cover the full staleness decision space; a new
 // variant would require a new exit-code policy decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -85,6 +95,9 @@ pub enum Staleness {
     Stale,
     /// Source directory is absent or is not a git repository.
     Unknown,
+    /// Registry install: there is no source tree to compare against.
+    #[serde(rename = "not_applicable")]
+    NotApplicable,
 }
 
 /// Where the running binary came from, classified once by `build.rs`.
@@ -169,6 +182,15 @@ pub fn check_install() -> InstallReport {
     }
 }
 
+/// Plain facts about the tools an update or a rebuild would use.
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolsReport {
+    /// `git --version` succeeds.
+    pub git_on_path: bool,
+    /// The cargo bin directory (`$CARGO_HOME/bin`, default `~/.cargo/bin`) is a `PATH` entry.
+    pub cargo_bin_on_path: bool,
+}
+
 /// Outcome of the crates.io update lookup.
 // EXHAUSTIVE: every lookup ends in exactly one of these; none of them changes
 // the exit code, so a new variant needs no exit-policy decision.
@@ -236,6 +258,12 @@ pub struct EnvReport {
 /// The single ViewModel returned by [`run`] and consumed by all three renderers.
 #[derive(Debug, Clone, Serialize)]
 pub struct DoctorReport {
+    /// How the binary was installed and what else on `PATH` could shadow it.
+    pub install: InstallReport,
+    /// Result of the update lookup (registry installs only; else `Skipped`).
+    pub update: UpdateReport,
+    /// Plain facts about the tools an update or rebuild needs.
+    pub tools: ToolsReport,
     /// Result of Check 1 (staleness probe).
     pub staleness: Staleness,
     /// Human-readable staleness message (e.g. the `cargo install` hint on STALE).
@@ -257,9 +285,14 @@ pub struct DoctorReport {
 ///
 /// Returns [`UmbodError::Refused`] (exit `E_REFUSED`, code 7) when
 /// staleness is `Stale` or `Unknown`, signalling to `main.rs` that the
-/// process should exit non-zero.
-pub fn run(project_root: &Path, mode: OutputMode, color: &ColorConfig) -> Result<()> {
-    let report = build_report(project_root)?;
+/// process should exit non-zero. A registry install never does.
+pub fn run(
+    project_root: &Path,
+    mode: OutputMode,
+    color: &ColorConfig,
+    offline: bool,
+) -> Result<()> {
+    let report = build_report(project_root, offline)?;
     let output = render(&report, mode, color);
     print!("{output}");
     staleness_exit(report.staleness, &report.staleness_message)
@@ -278,12 +311,13 @@ pub fn run(project_root: &Path, mode: OutputMode, color: &ColorConfig) -> Result
 ///
 /// Returns [`UmbodError::Refused`] (`E_REFUSED`, exit 7) for `Stale` and
 /// `Unknown`; `Ok`/`Warn` succeed, a dirty build tree being a warning rather
-/// than a failure.
+/// than a failure, and `NotApplicable` succeeds because a registry install
+/// has no source tree that could go stale.
 // EXHAUSTIVE: the Staleness taxonomy is closed; a new verdict must make a
 // deliberate exit-code choice here rather than defaulting.
 pub fn staleness_exit(staleness: Staleness, message: &str) -> Result<()> {
     match staleness {
-        Staleness::Ok | Staleness::Warn => Ok(()),
+        Staleness::Ok | Staleness::Warn | Staleness::NotApplicable => Ok(()),
         Staleness::Stale | Staleness::Unknown => {
             Err(UmbodError::Refused(message.to_owned()).into())
         }
@@ -292,20 +326,76 @@ pub fn staleness_exit(staleness: Staleness, message: &str) -> Result<()> {
 
 /// Build the report without rendering it.
 ///
-/// Public so integration tests can inspect the model without I/O.
+/// Public so integration tests can inspect the model without I/O (apart from
+/// the index lookup a registry install makes unless `offline`).
+///
+/// - **registry**: staleness is `NotApplicable`; the update comes from
+///   [`assess_update`] over [`fetch_latest`], or is `Skipped` when `offline`.
+/// - **local** / **unknown**: the SHA-vs-HEAD check, update `Skipped`.
 ///
 /// # Errors
 ///
 /// Infallible in the current implementation — errors inside git calls
-/// are absorbed into the `Unknown` sentinel.
-pub fn build_report(project_root: &Path) -> Result<DoctorReport> {
-    let (staleness, staleness_message) = check_staleness();
+/// are absorbed into the `Unknown` sentinel and a failed lookup into
+/// `UpdateStatus::Unreachable`.
+pub fn build_report(project_root: &Path, offline: bool) -> Result<DoctorReport> {
+    let install = check_install();
+    let (staleness, staleness_message, update) = match install.source {
+        InstallSource::Registry => {
+            let update = if offline {
+                UpdateReport::skipped("offline: crates.io lookup skipped")
+            } else {
+                assess_update(CRATE_VERSION, fetch_latest())
+            };
+            (
+                Staleness::NotApplicable,
+                "installed from crates.io; no source tree to compare".to_owned(),
+                update,
+            )
+        }
+        InstallSource::Local => {
+            let (s, m) = check_staleness();
+            (s, m, UpdateReport::skipped("local build"))
+        }
+        InstallSource::Unknown => {
+            let (s, m) = check_staleness();
+            (s, m, UpdateReport::skipped("install source unknown"))
+        }
+    };
+    let tools = check_tools(&std::env::var("PATH").unwrap_or_default());
     let env = check_env(project_root);
     Ok(DoctorReport {
+        install,
+        update,
+        tools,
         staleness,
         staleness_message,
         env,
     })
+}
+
+/// Collect the [`ToolsReport`] facts against `path_var`.
+fn check_tools(path_var: &str) -> ToolsReport {
+    let git_on_path = Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    let cargo_home = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".cargo")));
+    ToolsReport {
+        git_on_path,
+        cargo_bin_on_path: cargo_home
+            .is_some_and(|home| dir_on_path(path_var, &home.join("bin"))),
+    }
+}
+
+/// Return `true` when `dir` is an entry of `path_var` (canonicalised comparison).
+#[must_use]
+pub fn dir_on_path(path_var: &str, dir: &Path) -> bool {
+    let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let want = canon(dir);
+    std::env::split_paths(path_var).any(|entry| canon(&entry) == want)
 }
 
 /// Check 1: compare `BUILD_GIT_SHA` against the live HEAD of `BUILD_SOURCE_DIR`.
@@ -365,7 +455,9 @@ pub fn assess_staleness(built_sha: &str, built_dirty: &str, source_dir: &str) ->
         || built_sha.starts_with(&current_sha[..current_sha.len().min(7)]);
 
     if !sha_matches {
-        let hint = format!("rebuild: cargo install --path {source_dir}");
+        let hint = format!(
+            "rebuild: cargo install --path {source_dir}   (or move to the release: cargo install umbod --locked)"
+        );
         return (Staleness::Stale, hint);
     }
 
@@ -642,6 +734,7 @@ const fn staleness_to_severity(s: Staleness) -> Severity {
     match s {
         Staleness::Ok => Severity::Ok,
         Staleness::Warn => Severity::Warn,
+        Staleness::NotApplicable => Severity::Info,
         Staleness::Stale | Staleness::Unknown => Severity::Bad,
     }
 }
@@ -653,6 +746,7 @@ const fn staleness_tier_and_word(s: Staleness) -> (Tier, &'static str) {
         Staleness::Warn => (Tier::Warn, "warn"),
         Staleness::Stale => (Tier::Bad, "stale"),
         Staleness::Unknown => (Tier::Bad, "unknown"),
+        Staleness::NotApplicable => (Tier::Muted, "not applicable"),
     }
 }
 
@@ -745,5 +839,6 @@ const fn staleness_label(s: Staleness) -> &'static str {
         Staleness::Warn => "warn",
         Staleness::Stale => "stale",
         Staleness::Unknown => "unknown",
+        Staleness::NotApplicable => "not_applicable",
     }
 }

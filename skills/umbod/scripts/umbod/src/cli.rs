@@ -322,18 +322,33 @@ pub enum Command {
     },
 
     // ----- Shared / PI read -----
-    /// Diagnose binary staleness and environment sanity.
+    /// Diagnose the install, its update status and environment sanity.
     ///
-    /// Checks whether the installed binary matches the current HEAD of
-    /// its source directory and reports environment sanity (PI branch,
-    /// agent identity, current branch). Exits 0 when healthy or when
-    /// the only issue is a dirty-tree warning; exits non-zero when the
-    /// binary is stale or its source directory is unknown.
+    /// Reports how this binary was installed (crates.io, a local build, or
+    /// unknown), whether a newer release exists, and environment sanity (PI
+    /// branch, agent identity, current branch). A local build is compared
+    /// with the HEAD of its source directory; a registry install has no
+    /// source tree, so it asks the crates.io index for a newer release
+    /// instead (3 second timeout; unreachable is a warning, never a failure).
+    /// Exits 0 when healthy, when the only issue is a dirty-tree warning, or
+    /// for any registry install; exits non-zero when a local build is stale
+    /// or its source directory is unknown.
     #[command(
         next_help_heading = "PI read",
-        about = "[Shared] Diagnose binary staleness and environment"
+        about = "[Shared] Diagnose the install, update status and environment"
     )]
-    Doctor,
+    Doctor {
+        /// Skip the crates.io lookup; make no network call.
+        ///
+        /// `UMBOD_OFFLINE` set to `1`, `true`, `yes` or `on` has the same effect.
+        #[arg(
+            short = 'O',
+            long,
+            env = "UMBOD_OFFLINE",
+            value_parser = clap::builder::BoolishValueParser::new()
+        )]
+        offline: bool,
+    },
 
     /// Per-topic dashboard ("the morning-coffee command").
     #[command(

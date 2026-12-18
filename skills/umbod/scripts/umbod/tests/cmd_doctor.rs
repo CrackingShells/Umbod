@@ -30,7 +30,7 @@ use std::process::Command;
 
 use tempfile::tempdir;
 use umbod::commands::doctor::{
-    assess_staleness, assess_update, parse_index, shadowed_by, staleness_exit, InstallSource,
+    assess_staleness, assess_update, dir_on_path, parse_index, shadowed_by, staleness_exit, InstallSource,
     Staleness, UpdateStatus,
 };
 
@@ -453,4 +453,89 @@ fn update_not_found_is_unreachable() {
     assert_eq!(report.status, UpdateStatus::Unreachable, "a 404 is never Current");
     assert_eq!(report.latest, None);
     assert!(report.message.contains("not found"));
+}
+
+// ---------------------------------------------------------------------------
+// Exit policy per install source, the local rebuild hint, the flag
+// ---------------------------------------------------------------------------
+
+/// A registry install has no source tree, so it can never be refused (exit 7).
+#[test]
+fn registry_install_never_exits_refused() {
+    assert!(staleness_exit(
+        Staleness::NotApplicable,
+        "installed from crates.io; no source tree to compare"
+    )
+    .is_ok());
+    assert_eq!(
+        serde_json::to_string(&Staleness::NotApplicable).unwrap(),
+        "\"not_applicable\""
+    );
+    // The four existing verdicts keep their wire names.
+    for (verdict, wire) in [
+        (Staleness::Ok, "ok"),
+        (Staleness::Warn, "warn"),
+        (Staleness::Stale, "stale"),
+        (Staleness::Unknown, "unknown"),
+    ] {
+        assert_eq!(serde_json::to_string(&verdict).unwrap(), format!("\"{wire}\""));
+    }
+}
+
+/// A stale local build is told both ways out: rebuild here, or take the release.
+#[test]
+fn local_stale_hint_names_both_commands() {
+    if Command::new("git").arg("--version").output().is_err() {
+        eprintln!("skipping local_stale_hint_names_both_commands: git CLI not on PATH");
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let built = init_git_repo_with_commit(dir.path());
+    advance_head(dir.path());
+    let source_dir = dir.path().to_str().unwrap();
+
+    let (staleness, message) = assess_staleness(&built[..7], "false", source_dir);
+    assert_eq!(staleness, Staleness::Stale);
+    assert!(message.contains(&format!("cargo install --path {source_dir}")), "{message}");
+    assert!(message.contains("cargo install umbod --locked"), "{message}");
+}
+
+#[test]
+fn dir_on_path_matches_entries_only() {
+    let a = tempdir().unwrap();
+    let b = tempdir().unwrap();
+    assert!(dir_on_path(&path_of(&[a.path(), b.path()]), b.path()));
+    assert!(!dir_on_path(&path_of(&[a.path()]), b.path()));
+    assert!(!dir_on_path("", b.path()));
+}
+
+/// Run `umbod doctor -F json` from a scratch directory and parse its stdout.
+///
+/// Always passes `--offline` or `UMBOD_OFFLINE`, so the spawned binary makes
+/// no network call whatever its install source.
+fn doctor_json(args: &[&str], offline_env: Option<&str>) -> serde_json::Value {
+    let scratch = tempdir().unwrap();
+    let mut cmd = Command::new(common::umbod_bin());
+    cmd.args(["doctor", "-F", "json", "-C"])
+        .arg(scratch.path())
+        .args(args)
+        .env_remove("UMBOD_OFFLINE");
+    if let Some(v) = offline_env {
+        cmd.env("UMBOD_OFFLINE", v);
+    }
+    let out = cmd.output().expect("spawn umbod doctor");
+    let text = String::from_utf8(out.stdout).expect("utf8");
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("doctor json: {e}\n{text}"))
+}
+
+#[test]
+fn offline_flag_and_env_skip_the_lookup() {
+    for (args, env) in [(vec!["--offline"], None), (vec!["-O"], None), (vec![], Some("1"))] {
+        let v = doctor_json(&args, env);
+        assert_eq!(v["update"]["status"], "skipped", "args {args:?} env {env:?}");
+        assert!(v["install"]["source"].is_string());
+        assert!(v["tools"]["git_on_path"].is_boolean());
+        assert!(v["tools"]["cargo_bin_on_path"].is_boolean());
+        assert!(v["staleness"].is_string() && v["env"].is_object());
+    }
 }
