@@ -49,14 +49,28 @@ is stored in the repository. The `publish` job runs after `release`, in the
    and 2 when the index could not be read. On 0 the job prints
    `umbod <version> already published` and stops; on 2 it fails and publishes
    nothing.
-4. **Publish** the commit the release tagged (`v<version>`), not whatever `main`
-   has become since, with `cargo publish --locked`.
+4. **Package and publish.** The job checks out the commit the release tagged
+   (`v<version>`), not whatever `main` has become since, and builds the crate
+   with `cargo package --locked` before any token exists, because compiling runs
+   the dependencies' build scripts. Only then does it mint the token and run
+   `cargo publish --locked --no-verify`, the one step that holds it.
 
 `publish` runs after a run that cut a release and after a run that found nothing
 to release, and the check in step 3 turns the second into a no-op. It does not
 run when `gates`, `commits` or `release` failed. It sits outside `release` on
 purpose: dispatching the workflow on `main` retries a failed publish without
 cutting another release, and two publishes never overlap.
+
+**The `crates-io` environment is the security boundary.** The `if` guard above
+lives in a workflow file, and a branch can edit a workflow file, so a workflow
+edited on another branch would skip the guard and ask crates.io for a token.
+crates.io's Trusted Publisher match checks the repository, the workflow file
+name and the environment, and carries no branch claim. What stops that branch is
+the environment: its deployment branches are limited to `main`, so GitHub
+refuses to run any job that names `crates-io` from another ref and the OIDC
+token is never issued. Required reviewers on the environment are an optional
+second lock. Without the branch restriction, anyone who can push a branch can
+publish.
 
 ## Verifying a release
 
@@ -112,6 +126,11 @@ python3 tools/crate_published.py umbod <version>  # exit 0 once it is there
   `gh run view <id> --log-failed`, fix the cause and dispatch the workflow on
   `main`. A published version can never be published again, so a crate that
   needs a fix needs a new release.
+- **A newer release was cut before the retry.** `publish` only ever publishes
+  the version at the tip of `main`, the tagged commit. The version that failed
+  stays unpublished on crates.io although its tag and its GitHub Release exist.
+  That gap is accepted: versions are cheap, and the newer version carries the
+  same changes.
 
 ## Why git-cliff, and when release-plz takes over
 
@@ -153,22 +172,28 @@ exists, so the maintainer publishes the first version by hand. Neither CI nor an
 agent does this: the maintainer runs these steps, in this order, and sets
 `PUBLISH_CRATE` last.
 
-1. Sign in to crates.io and create an API token with only the `publish-new`
-   scope and a short expiry.
-2. `cargo login`, and paste the token.
-3. On the commit CI already tagged, run `cargo publish --dry-run --locked`, then
-   `cargo publish --locked`, both with
+1. Sign in to crates.io and create an API token with the `publish-new` scope
+   only, restricted to the crate pattern `umbod`, expiring in one day.
+2. On the commit CI already tagged, run `cargo publish --dry-run --locked`; it
+   needs no token. Then publish for real, passing the token for this one command
+   and typing it yourself, never into a chat or a file:
+   `CARGO_REGISTRY_TOKEN=<token> cargo publish --locked`. Both commands take
    `--manifest-path skills/umbod/scripts/umbod/Cargo.toml`. This publishes the
-   version in `Cargo.toml`, which must be the version of the latest tag.
-4. In the crate's settings on crates.io, add a Trusted Publisher: owner
+   version in `Cargo.toml`, which must be the version of the latest tag. Do not
+   run `cargo login`: it leaves the token in `~/.cargo/credentials.toml`.
+3. In the crate's settings on crates.io, add a Trusted Publisher: owner
    `CrackingShells`, repository `Umbod`, workflow `ci.yml`, environment
    `crates-io`.
-5. Revoke the token from step 1.
-6. On GitHub, create the environment `crates-io` (Settings, Environments), and
-   limit its deployment branches to `main`.
-7. Set the repository variable `PUBLISH_CRATE` to `true`.
-8. Dispatch the workflow on `main`. The `publish` job must print
-   `umbod <version> already published`.
+4. Revoke the token from step 1.
+5. On GitHub, create the environment `crates-io` (Settings, Environments) and
+   limit its deployment branches to `main`. This is required, not a hardening
+   extra: it is the only thing that keeps another branch from publishing (see
+   the security boundary above). Required reviewers are optional.
+6. Set the repository variable `PUBLISH_CRATE` to `true`.
+7. Dispatch the workflow on `main` and read the `publish` job. If the tip of
+   `main` is still the version you published by hand, it prints
+   `umbod <version> already published`. If another release was cut in between,
+   it publishes that newer version for real, which is the design working.
 
 From then on every release publishes itself, and removing the variable (or
 setting it to anything but `true`) switches publication off again.
