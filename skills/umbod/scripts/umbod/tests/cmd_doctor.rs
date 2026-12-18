@@ -29,7 +29,9 @@ use std::path::Path;
 use std::process::Command;
 
 use tempfile::tempdir;
-use umbod::commands::doctor::{assess_staleness, staleness_exit, Staleness};
+use umbod::commands::doctor::{
+    assess_staleness, shadowed_by, staleness_exit, InstallSource, Staleness,
+};
 
 // ---------------------------------------------------------------------------
 // Git repo fixture helpers
@@ -300,4 +302,80 @@ fn doctor_ok_and_warn_do_not_fail() {
     // A dirty build tree is documented as a warning, not a failure — exit 0.
     assert!(staleness_exit(Staleness::Ok, "up to date").is_ok());
     assert!(staleness_exit(Staleness::Warn, "built from a dirty tree").is_ok());
+}
+
+// ---------------------------------------------------------------------------
+// Install source and PATH shadowing (pure seams, no network)
+// ---------------------------------------------------------------------------
+
+/// Join directories into a `PATH`-style string the platform understands.
+fn path_of(dirs: &[&Path]) -> String {
+    std::env::join_paths(dirs)
+        .expect("join PATH")
+        .into_string()
+        .expect("utf8 PATH")
+}
+
+/// Create `<dir>/umbod` (an empty file) and return its path.
+fn touch_umbod(dir: &Path) -> std::path::PathBuf {
+    let p = dir.join(format!("umbod{}", std::env::consts::EXE_SUFFIX));
+    fs::write(&p, b"").expect("write umbod stand-in");
+    p
+}
+
+#[test]
+fn install_source_from_build_str() {
+    assert_eq!(InstallSource::from_build_str("registry"), InstallSource::Registry);
+    assert_eq!(InstallSource::from_build_str("local"), InstallSource::Local);
+    assert_eq!(InstallSource::from_build_str("unknown"), InstallSource::Unknown);
+    // Anything unrecognised never claims a provenance.
+    assert_eq!(InstallSource::from_build_str(""), InstallSource::Unknown);
+    assert_eq!(InstallSource::from_build_str("Registry"), InstallSource::Unknown);
+    assert_eq!(
+        serde_json::to_string(&InstallSource::Registry).unwrap(),
+        "\"registry\""
+    );
+}
+
+#[test]
+fn shadowed_by_finds_second_umbod() {
+    let first = tempdir().unwrap();
+    let mine = tempdir().unwrap();
+    let other = touch_umbod(first.path());
+    let me = touch_umbod(mine.path());
+
+    // Another umbod comes first on PATH: it shadows the running binary.
+    let found = shadowed_by(&path_of(&[first.path(), mine.path()]), &me);
+    assert_eq!(found, Some(other));
+
+    // The running binary is not on PATH at all: the PATH one still wins.
+    let found = shadowed_by(&path_of(&[first.path()]), &me);
+    assert_eq!(found, Some(first.path().join(format!("umbod{}", std::env::consts::EXE_SUFFIX))));
+}
+
+#[test]
+fn shadowed_by_ignores_self() {
+    let mine = tempdir().unwrap();
+    let later = tempdir().unwrap();
+    let empty = tempdir().unwrap();
+    let me = touch_umbod(mine.path());
+    touch_umbod(later.path());
+
+    assert_eq!(shadowed_by(&path_of(&[mine.path()]), &me), None);
+    // A copy behind the running binary shadows nothing.
+    assert_eq!(shadowed_by(&path_of(&[mine.path(), later.path()]), &me), None);
+    // No umbod on PATH at all.
+    assert_eq!(shadowed_by(&path_of(&[empty.path()]), &me), None);
+    assert_eq!(shadowed_by("", &me), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn shadowed_by_treats_a_symlink_to_self_as_self() {
+    let mine = tempdir().unwrap();
+    let linkdir = tempdir().unwrap();
+    let me = touch_umbod(mine.path());
+    std::os::unix::fs::symlink(&me, linkdir.path().join("umbod")).unwrap();
+
+    assert_eq!(shadowed_by(&path_of(&[linkdir.path()]), &me), None);
 }

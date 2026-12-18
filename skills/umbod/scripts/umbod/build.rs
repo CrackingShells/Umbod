@@ -2,7 +2,7 @@
 //!
 //! Embeds git provenance (SHA, dirty-flag, source directory, build
 //! timestamp, crate version) into the binary at compile time via
-//! `cargo:rustc-env` instructions.  Five variables are emitted:
+//! `cargo:rustc-env` instructions.  Six variables are emitted:
 //!
 //! | Variable | Contents |
 //! | --- | --- |
@@ -11,11 +11,13 @@
 //! | `BUILD_SOURCE_DIR` | `CARGO_MANIFEST_DIR` at compile time |
 //! | `BUILD_TIMESTAMP` | ISO-8601 UTC timestamp of the build |
 //! | `CRATE_VERSION` | `Cargo.toml` version string |
+//! | `BUILD_INSTALL_SOURCE` | `registry` / `local` / `unknown` (see [`install_source`]) |
 //!
 //! The script is intentionally infallible: if a git command fails (no
 //! repo, no git binary, detached HEAD, CI sandbox) the sentinel value
 //! `unknown` is used so the build still succeeds.
 
+use std::path::Path;
 use std::process::Command;
 
 use vergen_gitcl::{BuildBuilder, Emitter, GitclBuilder};
@@ -59,6 +61,7 @@ fn emit_provenance_vars() {
     let source_dir = std::env::var("CARGO_MANIFEST_DIR")
         .unwrap_or_else(|_| "unknown".to_owned());
     let timestamp = build_timestamp();
+    let install_source = install_source();
     // CARGO_PKG_VERSION is always set by cargo; unwrap is safe here.
     let version = std::env::var("CARGO_PKG_VERSION")
         .unwrap_or_else(|_| "0.0.0".to_owned());
@@ -76,11 +79,41 @@ fn emit_provenance_vars() {
     println!("cargo:rustc-env=BUILD_SOURCE_DIR={source_dir}");
     println!("cargo:rustc-env=BUILD_TIMESTAMP={timestamp}");
     println!("cargo:rustc-env=CRATE_VERSION={version}");
+    println!("cargo:rustc-env=BUILD_INSTALL_SOURCE={install_source}");
     println!("cargo:rustc-env=UMBOD_VERSION={umbod_version}");
 
     // Trigger a rebuild when the HEAD pointer or checked-out ref changes.
     println!("cargo:rerun-if-changed=.git/HEAD");
     println!("cargo:rerun-if-changed=.git/refs/");
+    println!("cargo:rerun-if-changed=.cargo_vcs_info.json");
+}
+
+/// Classify how this build was produced: `registry`, `local` or `unknown`.
+///
+/// Order matters.  Cargo writes `.cargo_vcs_info.json` into every packaged
+/// crate, including the verification build `cargo publish` runs, and that
+/// build sits inside the repository's own git tree, so git must not be
+/// asked first.  The file present in `CARGO_MANIFEST_DIR` means `registry`;
+/// otherwise a git work tree containing the manifest directory means
+/// `local`; anything else (including every failure) means `unknown`.
+fn install_source() -> &'static str {
+    let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") else {
+        return "unknown";
+    };
+    let dir = Path::new(&manifest_dir);
+    if dir.join(".cargo_vcs_info.json").is_file() {
+        return "registry";
+    }
+    let inside = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "true")
+        .unwrap_or(false);
+    if inside { "local" } else { "unknown" }
 }
 
 /// Return the 7-char short HEAD SHA, or `None` if git is unavailable.

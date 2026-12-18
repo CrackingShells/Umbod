@@ -31,7 +31,7 @@
 //! the existing convention where `UmbodError::Refused` is reserved for
 //! states that require action before the tool can proceed.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::Result;
@@ -57,6 +57,12 @@ const BUILD_GIT_DIRTY: &str = env!("BUILD_GIT_DIRTY");
 /// Absolute path to the crate source directory at build time (`CARGO_MANIFEST_DIR`).
 const BUILD_SOURCE_DIR: &str = env!("BUILD_SOURCE_DIR");
 
+/// How this binary was built: `registry`, `local` or `unknown` (see `build.rs`).
+const BUILD_INSTALL_SOURCE: &str = env!("BUILD_INSTALL_SOURCE");
+
+/// The crate version (`Cargo.toml`), also the `User-Agent` suffix of the index lookup.
+const CRATE_VERSION: &str = env!("CRATE_VERSION");
+
 // ---------------------------------------------------------------------------
 // Public model
 // ---------------------------------------------------------------------------
@@ -78,6 +84,88 @@ pub enum Staleness {
     Stale,
     /// Source directory is absent or is not a git repository.
     Unknown,
+}
+
+/// Where the running binary came from, classified once by `build.rs`.
+// EXHAUSTIVE: the three provenance classes are closed; every consumer picks
+// its behaviour per class (staleness check, update lookup, wording).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InstallSource {
+    /// Built from a published crate (`cargo install umbod`).
+    Registry,
+    /// Built from a git checkout (`cargo install --path`, `cargo build`).
+    Local,
+    /// Neither a packaged crate nor a git work tree.
+    Unknown,
+}
+
+impl InstallSource {
+    /// Parse the value `build.rs` embeds in `BUILD_INSTALL_SOURCE`.
+    ///
+    /// Anything other than `registry` or `local` is `Unknown`, so a build
+    /// script that could not classify never claims a provenance it lacks.
+    #[must_use]
+    pub fn from_build_str(raw: &str) -> Self {
+        match raw {
+            "registry" => Self::Registry,
+            "local" => Self::Local,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// Install-provenance facts for the running binary.
+#[derive(Debug, Clone, Serialize)]
+pub struct InstallReport {
+    /// How the binary was built.
+    pub source: InstallSource,
+    /// Crate version (`CRATE_VERSION`).
+    pub version: String,
+    /// Path of the running executable, or `"unknown"` when it cannot be read.
+    pub binary: String,
+    /// Another `umbod` that `PATH` resolves to instead of this binary, if any.
+    pub shadowed_by: Option<String>,
+}
+
+/// Return the first `umbod` on `path_var` when it is not `current_exe`.
+///
+/// `None` means the running binary is the one `PATH` resolves to (or no
+/// `umbod` is on `PATH` at all). Paths are compared canonicalised, so a
+/// symlink to the running binary is not a competitor. A later copy behind
+/// the running binary shadows nothing and is ignored.
+#[must_use]
+pub fn shadowed_by(path_var: &str, current_exe: &Path) -> Option<PathBuf> {
+    let name = format!("umbod{}", std::env::consts::EXE_SUFFIX);
+    let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let me = canon(current_exe);
+    for dir in std::env::split_paths(path_var) {
+        let candidate = dir.join(&name);
+        if !candidate.is_file() {
+            continue;
+        }
+        // The first `umbod` on PATH is the one a shell runs.
+        return if canon(&candidate) == me { None } else { Some(candidate) };
+    }
+    None
+}
+
+/// Collect the install facts for the running process.
+#[must_use]
+pub fn check_install() -> InstallReport {
+    let exe = std::env::current_exe().ok();
+    let path_var = std::env::var("PATH").unwrap_or_default();
+    InstallReport {
+        source: InstallSource::from_build_str(BUILD_INSTALL_SOURCE),
+        version: CRATE_VERSION.to_owned(),
+        binary: exe
+            .as_deref()
+            .map_or_else(|| "unknown".to_owned(), |p| p.to_string_lossy().into_owned()),
+        shadowed_by: exe
+            .as_deref()
+            .and_then(|e| shadowed_by(&path_var, e))
+            .map(|p| p.to_string_lossy().into_owned()),
+    }
 }
 
 /// Environment-sanity result for Check 2.
