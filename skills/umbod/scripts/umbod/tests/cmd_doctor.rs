@@ -30,9 +30,10 @@ use std::process::Command;
 
 use tempfile::tempdir;
 use umbod::ux::color::ColorConfig;
-use umbod::cli::OutputMode;
+use clap::Parser;
+use umbod::cli::{Cli, Command as CliCommand, OutputMode};
 use umbod::commands::doctor::{
-    assess_staleness, assess_update, dir_on_path, parse_index, render, DoctorReport, EnvReport,
+    assess_staleness, assess_update, build_report_with, dir_on_path, parse_index, render, DoctorReport, EnvReport,
     InstallReport, ToolsReport, UpdateReport, shadowed_by, staleness_exit, InstallSource,
     Staleness, UpdateStatus,
 };
@@ -715,4 +716,112 @@ fn json_keeps_staleness_and_env_keys() {
         6,
         "exactly staleness, staleness_message, env, install, update, tools: {keys:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The offline flag reaches the command, and the registry branch honours it.
+// ---------------------------------------------------------------------------
+
+/// Parse `umbod doctor <args>` and return the `offline` field.
+fn parsed_offline(args: &[&str]) -> bool {
+    let mut argv = vec!["umbod", "doctor"];
+    argv.extend_from_slice(args);
+    match Cli::try_parse_from(argv).expect("doctor args parse").command {
+        CliCommand::Doctor { offline } => offline,
+        other => panic!("not Doctor: {other:?}"),
+    }
+}
+
+/// `UMBOD_OFFLINE` is process-global, so everything that reads it lives in
+/// this one test and runs sequentially.
+#[test]
+fn doctor_offline_flag_and_env_parse() {
+    std::env::remove_var("UMBOD_OFFLINE");
+    assert!(!parsed_offline(&[]), "absent: lookup on");
+    assert!(parsed_offline(&["--offline"]));
+    assert!(parsed_offline(&["-O"]));
+
+    std::env::set_var("UMBOD_OFFLINE", "1");
+    assert!(parsed_offline(&[]), "UMBOD_OFFLINE=1: offline");
+    std::env::set_var("UMBOD_OFFLINE", "true");
+    assert!(parsed_offline(&[]));
+    std::env::set_var("UMBOD_OFFLINE", "maybe");
+    assert!(parsed_offline(&[]), "an unknown value fails safe to offline");
+    std::env::set_var("UMBOD_OFFLINE", "");
+    assert!(!parsed_offline(&[]), "empty: lookup on");
+    std::env::set_var("UMBOD_OFFLINE", "0");
+    assert!(!parsed_offline(&[]));
+    std::env::set_var("UMBOD_OFFLINE", "false");
+    assert!(!parsed_offline(&[]));
+    std::env::remove_var("UMBOD_OFFLINE");
+}
+
+fn install_of(source: InstallSource) -> InstallReport {
+    InstallReport {
+        source,
+        version: "0.14.0".to_owned(),
+        binary: "/x/umbod".to_owned(),
+        shadowed_by: None,
+    }
+}
+
+fn versions(list: &[&str]) -> Vec<semver::Version> {
+    list.iter().map(|v| semver::Version::parse(v).unwrap()).collect()
+}
+
+/// Registry + offline: update is Skipped and `fetch` is never called.
+#[test]
+fn registry_offline_skips_and_never_fetches() {
+    let scratch = tempdir().unwrap();
+    let report = build_report_with(
+        scratch.path(),
+        install_of(InstallSource::Registry),
+        true,
+        || panic!("offline must not call fetch"),
+    )
+    .unwrap();
+    assert_eq!(report.update.status, UpdateStatus::Skipped);
+    assert_eq!(report.staleness, Staleness::NotApplicable);
+    assert_eq!(report.install.source, InstallSource::Registry);
+}
+
+/// Registry + online: the injected lookup decides the update verdict, and
+/// staleness stays NotApplicable (exit 0) whatever it says.
+#[test]
+fn registry_online_uses_the_lookup() {
+    let scratch = tempdir().unwrap();
+    let run = |fetch: Result<Vec<_>, String>| {
+        build_report_with(scratch.path(), install_of(InstallSource::Registry), false, move || fetch)
+            .unwrap()
+    };
+
+    let newer = run(Ok(versions(&["0.14.0", "0.15.0"])));
+    assert_eq!(newer.update.status, UpdateStatus::Available);
+    assert_eq!(newer.update.latest.as_deref(), Some("0.15.0"));
+    assert_eq!(newer.staleness, Staleness::NotApplicable);
+
+    let same = run(Ok(versions(&["0.13.0", "0.14.0"])));
+    assert_eq!(same.update.status, UpdateStatus::Current);
+
+    let failed = run(Err("crate not found on the index".to_owned()));
+    assert_eq!(failed.update.status, UpdateStatus::Unreachable);
+    for r in [&newer, &same, &failed] {
+        assert!(staleness_exit(r.staleness, &r.staleness_message).is_ok());
+    }
+}
+
+/// A local or unknown build never consults the index, offline or not.
+#[test]
+fn local_and_unknown_never_fetch() {
+    let scratch = tempdir().unwrap();
+    for source in [InstallSource::Local, InstallSource::Unknown] {
+        for offline in [false, true] {
+            let report = build_report_with(scratch.path(), install_of(source), offline, || {
+                panic!("{source:?} must not call fetch")
+            })
+            .unwrap();
+            assert_eq!(report.update.status, UpdateStatus::Skipped);
+            assert_ne!(report.staleness, Staleness::NotApplicable);
+        }
+    }
 }

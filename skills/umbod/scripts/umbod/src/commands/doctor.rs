@@ -339,13 +339,33 @@ pub fn staleness_exit(staleness: Staleness, message: &str) -> Result<()> {
 /// are absorbed into the `Unknown` sentinel and a failed lookup into
 /// `UpdateStatus::Unreachable`.
 pub fn build_report(project_root: &Path, offline: bool) -> Result<DoctorReport> {
-    let install = check_install();
+    build_report_with(project_root, check_install(), offline, fetch_latest)
+}
+
+/// [`build_report`] with the install facts and the index lookup injected.
+///
+/// The seam that lets a test drive the registry branch (and prove `offline`
+/// never calls `fetch`) without a registry-built binary or a socket. `fetch`
+/// is called only for a registry install that is not `offline`.
+///
+/// # Errors
+///
+/// Infallible, like [`build_report`].
+pub fn build_report_with<F>(
+    project_root: &Path,
+    install: InstallReport,
+    offline: bool,
+    fetch: F,
+) -> Result<DoctorReport>
+where
+    F: FnOnce() -> Result<Vec<semver::Version>, String>,
+{
     let (staleness, staleness_message, update) = match install.source {
         InstallSource::Registry => {
             let update = if offline {
                 UpdateReport::skipped("offline: crates.io lookup skipped")
             } else {
-                assess_update(CRATE_VERSION, fetch_latest())
+                assess_update(&install.version, fetch())
             };
             (
                 Staleness::NotApplicable,
