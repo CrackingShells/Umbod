@@ -5,11 +5,11 @@
 - [ ] `install_aware_doctor` merged: `umbod doctor --help` shows the offline flag and `docs/cli.md` describes the install source
 - [ ] A grep inventory of every instruction to build from the checkout exists in the leaf's Progress notes before the first edit
 **Success Gates**:
-- ⬜ `grep -c 'cargo install umbod --locked' README.md skills/umbod/SKILL.md skills/umbod-setup/SKILL.md skills/umbod-setup/references/preflight.md CONTRIBUTING.md` reports a non-zero count for each of the five files [static]
-- ⬜ `grep -rn 'cargo build --release\|cargo install --path\|target/release' README.md skills CONTRIBUTING.md --include='*.md' --include='*.json'` returns only lines under a contributor or local-build heading, or lines that say they are the contributor path [static]
-- ⬜ `python3 tools/check_plugin.py --root . --spec plugin.spec.json` and `make check` exit 0 [run]
-- ⬜ `make docs` and `make test` exit 0 [run]
-- ⬜ The PI read the diff and sanctioned it in chat [static]
+- ✅ `grep -c 'cargo install umbod --locked' README.md skills/umbod/SKILL.md skills/umbod-setup/SKILL.md skills/umbod-setup/references/preflight.md CONTRIBUTING.md` reports a non-zero count for each of the five files [static]
+- ✅ `grep -rn 'cargo build --release\|cargo install --path\|target/release' README.md skills CONTRIBUTING.md --include='*.md' --include='*.json'` returns only lines under a contributor or local-build heading, or lines that say they are the contributor path [static]
+- ✅ `python3 tools/check_plugin.py --root . --spec plugin.spec.json` and `make check` exit 0 [run]
+- ✅ `make docs` and `make test` exit 0 [run]
+- ✅ The PI read the diff and sanctioned it in chat [static]
 **References**: [R01 §E](~/.claude/plans/i-have-kept-umbod-delightful-platypus.md) — what each file says; [R05 preflight](../../../skills/umbod-setup/references/preflight.md) — today's A0 procedure
 
 ## Step 1: Refactor the root README around the registry install

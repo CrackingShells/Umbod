@@ -6,11 +6,11 @@
 - [ ] `make package` exists and passes on the integration branch
 - [ ] Network access to `https://index.crates.io` and to `api.github.com` (for pinning action SHAs with `gh api`)
 **Success Gates**:
-- ⬜ `python3 tools/crate_published.py serde 1.0.0` exits 0, `python3 tools/crate_published.py umbod 99.0.0` exits 1, and `python3 tools/crate_published.py` with no arguments exits 2 [run]
-- ⬜ A `python3` check over `.github/workflows/ci.yml` shows: top-level `permissions` equals `{'contents': 'read'}`; `id-token` is `write` on `publish` and on no other job; `publish` has `needs` containing `release`, `environment` equal to `crates-io`, and an `if` containing `github.ref == 'refs/heads/main'`, `github.event_name != 'pull_request'` and `vars.PUBLISH_CRATE == 'true'`; every `uses:` is pinned to a 40-character SHA [static]
-- ⬜ `actionlint .github/workflows/ci.yml` exits 0 when `actionlint` is installed; otherwise the same YAML check is the evidence [run]
-- ⬜ The `gates` job runs `cargo package --locked --manifest-path skills/umbod/scripts/umbod/Cargo.toml` after the tests [static]
-- ⬜ `skills/umbod/scripts/umbod/docs/release.md` and the root README `Releases` section describe the crate publication, the idempotent re-run, the `PUBLISH_CRATE` switch and the bootstrap, and `python3 tools/release.py --dry-run` still prints `nothing to release` or a `next vX.Y.Z` line [run]
+- ✅ `python3 tools/crate_published.py serde 1.0.0` exits 0, `python3 tools/crate_published.py umbod 99.0.0` exits 1, and `python3 tools/crate_published.py` with no arguments exits 2 [run]
+- ✅ A `python3` check over `.github/workflows/ci.yml` shows: top-level `permissions` equals `{'contents': 'read'}`; `id-token` is `write` on `publish` and on no other job; `publish` has `needs` containing `release`, `environment` equal to `crates-io`, and an `if` containing `github.ref == 'refs/heads/main'`, `github.event_name != 'pull_request'` and `vars.PUBLISH_CRATE == 'true'`; every `uses:` is pinned to a 40-character SHA [static]
+- ✅ `actionlint .github/workflows/ci.yml` exits 0 when `actionlint` is installed; otherwise the same YAML check is the evidence [run]
+- ✅ The `gates` job runs `cargo package --locked --manifest-path skills/umbod/scripts/umbod/Cargo.toml` after the tests [static]
+- ✅ `skills/umbod/scripts/umbod/docs/release.md` and the root README `Releases` section describe the crate publication, the idempotent re-run, the `PUBLISH_CRATE` switch and the bootstrap, and `python3 tools/release.py --dry-run` still prints `nothing to release` or a `next vX.Y.Z` line [run]
 **References**: [R01 §D](~/.claude/plans/i-have-kept-umbod-delightful-platypus.md) — job shape; [R03 ci.yml](../../../../.github/workflows/ci.yml) — `gates` and `release`; [R02 release.md](../../../../skills/umbod/scripts/umbod/docs/release.md) — the lifecycle text to extend
 
 ## Step 1: Gate the package on every pull request
