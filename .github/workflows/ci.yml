@@ -75,6 +75,11 @@ jobs:
           workspaces: skills/umbod/scripts/umbod
       - name: Test the crate
         run: cargo test --locked --manifest-path skills/umbod/scripts/umbod/Cargo.toml
+      # Builds the crate from its own tarball, so a file missing from `include`
+      # fails the pull request and not the release. No --allow-dirty: the
+      # checkout is clean.
+      - name: Package the crate
+        run: cargo package --locked --manifest-path skills/umbod/scripts/umbod/Cargo.toml
       - name: Build the binary the documentation check runs
         run: cargo build --release --manifest-path skills/umbod/scripts/umbod/Cargo.toml
       - name: Check the generated CLI examples against the binary
