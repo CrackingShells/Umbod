@@ -506,16 +506,20 @@ for neither. What the rest of the report checks depends on it:
 |---|---|---|---|
 | `registry` | `not_applicable` (no source tree to compare) | asks the crates.io sparse index for a newer stable release; `skipped` with `--offline` | always 0 |
 | `local` | compares the build SHA with the HEAD of its source directory | `skipped` | 0 or 7, see below |
-| `unknown` | as `local` | `skipped` | 0 or 7, see below |
+| `unknown` | as `local`; when the source cannot be found the message adds `cargo install umbod --locked` | `skipped` | 0 or 7, see below |
 
 The update lookup is one HTTPS GET of `https://index.crates.io/um/bo/umbod`
 with a 3 second overall timeout and a `User-Agent: umbod/<version>`
-header, nothing else. Yanked releases and pre-releases are ignored. Its
-verdict is `current`, `available` (the report then names the newest
-version and the command `cargo install umbod --locked`), `unreachable`
-(timeout, DNS or TLS failure, a malformed index, or a crate the index does
-not know yet, or one that lists no installable release) or `skipped`. `unreachable` is a warning, never a failure,
-and is never reported as `current`.
+header, nothing else. It honours the proxy environment variables
+(`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`, in either case), and
+it adds up to 3 seconds to a registry `doctor` run unless `--offline`.
+Yanked releases and pre-releases are ignored. Its verdict is `current`,
+`available` (the report then names the newest version and the command
+`cargo install umbod --locked`), `unreachable` (timeout, DNS or TLS
+failure, a malformed index, a crate the index does not know yet, or an
+index that lists no installable release) or `skipped`. `unreachable` is a
+warning, never a failure, and is never reported as `current`. An install
+newer than the newest published release is `current` and says so.
 
 The report also lists the `umbod` that `PATH` resolves to when it is not
 this binary (`shadowed-by`), and plain facts about `git` and the cargo bin

@@ -33,7 +33,7 @@ use umbod::ux::color::ColorConfig;
 use clap::Parser;
 use umbod::cli::{Cli, Command as CliCommand, OutputMode};
 use umbod::commands::doctor::{
-    assess_staleness, assess_update, build_report_with, dir_on_path, parse_index, render, DoctorReport, EnvReport,
+    assess_staleness, assess_update, build_report_with, dir_on_path, parse_index, render, with_release_hint, DoctorReport, EnvReport,
     InstallReport, ToolsReport, UpdateReport, shadowed_by, staleness_exit, InstallSource,
     Staleness, UpdateStatus,
 };
@@ -823,5 +823,17 @@ fn local_and_unknown_never_fetch() {
             assert_eq!(report.update.status, UpdateStatus::Skipped);
             assert_ne!(report.staleness, Staleness::NotApplicable);
         }
+    }
+}
+
+/// An unknown install source with no findable source tree is pointed at the release.
+#[test]
+fn unknown_source_hint_names_the_release_install() {
+    let hinted = with_release_hint(Staleness::Unknown, "source not at /x".to_owned());
+    assert!(hinted.starts_with("source not at /x"), "{hinted}");
+    assert!(hinted.contains("cargo install umbod --locked"), "{hinted}");
+
+    for other in [Staleness::Ok, Staleness::Warn, Staleness::Stale, Staleness::NotApplicable] {
+        assert_eq!(with_release_hint(other, "m".to_owned()), "m", "{other:?} passes through");
     }
 }

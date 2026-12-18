@@ -379,6 +379,7 @@ where
         }
         InstallSource::Unknown => {
             let (s, m) = check_staleness();
+            let m = with_release_hint(s, m);
             (s, m, UpdateReport::skipped("install source unknown"))
         }
     };
@@ -392,6 +393,20 @@ where
         staleness_message,
         env,
     })
+}
+
+/// For a build of unknown provenance whose source cannot be found, point at
+/// the registry install, which needs no source tree.
+///
+/// Other verdicts pass through unchanged. The result is also the text of the
+/// exit-7 refusal, so the hint reaches the terminal either way.
+#[must_use]
+pub fn with_release_hint(staleness: Staleness, message: String) -> String {
+    if staleness == Staleness::Unknown {
+        format!("{message}   (or install the release: cargo install umbod --locked)")
+    } else {
+        message
+    }
 }
 
 /// Collect the [`ToolsReport`] facts against `path_var`.
