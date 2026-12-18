@@ -649,6 +649,105 @@ pub fn render(report: &DoctorReport, mode: OutputMode, color: &ColorConfig) -> S
     }
 }
 
+/// One `key: value` line of a report section, with the tier a human render paints it in.
+struct Row {
+    key: &'static str,
+    value: String,
+    tier: Tier,
+}
+
+impl Row {
+    fn new(key: &'static str, value: impl Into<String>, tier: Tier) -> Self {
+        Self { key, value: value.into(), tier }
+    }
+}
+
+/// A titled group of [`Row`]s; the human and llm renderers print the same groups.
+struct Section {
+    title: &'static str,
+    rows: Vec<Row>,
+}
+
+/// Build the section list every text renderer prints, in print order:
+/// Install, Update, Staleness, Environment, Tools. Json serialises the
+/// report itself and does not use this.
+fn sections(report: &DoctorReport) -> Vec<Section> {
+    let registry = report.install.source == InstallSource::Registry;
+
+    let mut install = vec![
+        Row::new("source", install_label(report.install.source), Tier::Plain),
+        Row::new("version", report.install.version.clone(), Tier::Plain),
+        Row::new("binary", report.install.binary.clone(), Tier::Plain),
+    ];
+    if let Some(other) = &report.install.shadowed_by {
+        install.push(Row::new("shadowed-by", other.clone(), Tier::Warn));
+    }
+
+    let (update_tier, update_word) = update_tier_and_word(report.update.status);
+    let mut update = vec![Row::new("status", update_word, update_tier)];
+    if let Some(latest) = &report.update.latest {
+        update.push(Row::new("latest", latest.clone(), Tier::Plain));
+    }
+    if let Some(command) = &report.update.command {
+        update.push(Row::new("command", command.clone(), Tier::Plain));
+    }
+    if matches!(report.update.status, UpdateStatus::Unreachable | UpdateStatus::Skipped) {
+        update.push(Row::new("reason", report.update.message.clone(), Tier::Plain));
+    }
+
+    let (stale_tier, stale_word) = staleness_tier_and_word(report.staleness);
+    let mut staleness = vec![
+        Row::new("status", stale_word, stale_tier),
+        Row::new("message", report.staleness_message.clone(), Tier::Plain),
+    ];
+    // A registry install has no commit or source tree to point at.
+    if !registry {
+        staleness.push(Row::new("built-from", BUILD_GIT_SHA, Tier::Plain));
+        staleness.push(Row::new("source-dir", BUILD_SOURCE_DIR, Tier::Plain));
+    }
+
+    let env = &report.env;
+    let environment = vec![
+        Row::new("pi-branch", env.pi_branch.clone(), Tier::Plain),
+        Row::new(
+            "current-branch",
+            env.current_branch.clone(),
+            if env.on_pi_branch { Tier::Active } else { Tier::Warn },
+        ),
+        Row::new(
+            "agent-identity",
+            if env.agent_identity_set { "set" } else { "not set" },
+            if env.agent_identity_set { Tier::Active } else { Tier::Warn },
+        ),
+    ];
+
+    let tools = vec![
+        Row::new(
+            "git",
+            if report.tools.git_on_path { "on PATH" } else { "not on PATH" },
+            if report.tools.git_on_path { Tier::Active } else { Tier::Warn },
+        ),
+        Row::new(
+            "cargo-bin",
+            if report.tools.cargo_bin_on_path { "on PATH" } else { "not on PATH" },
+            match (report.tools.cargo_bin_on_path, registry) {
+                (true, _) => Tier::Active,
+                // A registry install lands in the cargo bin dir; off PATH it cannot be run by name.
+                (false, true) => Tier::Warn,
+                (false, false) => Tier::Muted,
+            },
+        ),
+    ];
+
+    vec![
+        Section { title: "Install", rows: install },
+        Section { title: "Update", rows: update },
+        Section { title: "Staleness", rows: staleness },
+        Section { title: "Environment", rows: environment },
+        Section { title: "Tools", rows: tools },
+    ]
+}
+
 // ---------------------------------------------------------------------------
 // Human renderer
 // ---------------------------------------------------------------------------
@@ -656,77 +755,54 @@ pub fn render(report: &DoctorReport, mode: OutputMode, color: &ColorConfig) -> S
 /// Render `report` as canon-compliant ANSI output.
 ///
 /// Layout:
-/// - `▏` gutter coloured by staleness severity.
-/// - `Staleness` section heading (t.h2, bold).
-/// - KV pairs: dim key, severity-coloured status word.
-/// - `Environment` section heading.
-/// - KV pairs: dim key, plain/coloured values.
+/// - `▏` gutter coloured by the worst severity of the staleness and update checks.
+/// - One heading per section (t.h2, bold): `Install`, `Update`, `Staleness`,
+///   `Environment`, `Tools`, separated by a blank line.
+/// - KV pairs: dim key, tier-coloured value (`Available` and `Unreachable`
+///   in the warn tier, `Skipped` and `not applicable` dim).
 #[must_use]
 fn render_human(report: &DoctorReport, color: &ColorConfig) -> String {
     let mut out = String::new();
 
-    let (gutter_tier, status_word) = staleness_tier_and_word(report.staleness);
     // Gutter accent field — Severity variant so paint_accent_glyph picks the right hue.
-    let accent_sev = staleness_to_severity(report.staleness);
     let accent = Field::Severity {
         text: String::new(),
-        severity: accent_sev,
+        severity: worst_severity(
+            staleness_to_severity(report.staleness),
+            update_to_severity(report.update.status),
+        ),
     };
     let gutter = paint_accent_glyph(&accent, "▏", color);
-    let gutter_pad = " ";
 
-    // --- Staleness section ---
-    let heading = paint_h2("Staleness", color);
-    out.push_str(&format!("{gutter}{gutter_pad}{heading}\n"));
-
-    // status: <coloured word>
-    let status_painted = color.paint_tier(gutter_tier, status_word);
-    let status_key = paint_label("status:", color);
-    out.push_str(&format!("{gutter}{gutter_pad}  {status_key} {status_painted}\n"));
-
-    // message: <plain text>
-    let msg_key = paint_label("message:", color);
-    out.push_str(&format!(
-        "{gutter}{gutter_pad}  {msg_key} {}\n",
-        report.staleness_message
-    ));
-    // built-from: <sha>
-    let sha_key = paint_label("built-from:", color);
-    out.push_str(&format!("{gutter}{gutter_pad}  {sha_key} {BUILD_GIT_SHA}\n"));
-    // source-dir: <path>
-    let src_key = paint_label("source-dir:", color);
-    out.push_str(&format!("{gutter}{gutter_pad}  {src_key} {BUILD_SOURCE_DIR}\n"));
-
-    // blank line between sections (l.section-gap)
-    out.push('\n');
-
-    // --- Environment section ---
-    let env_heading = paint_h2("Environment", color);
-    out.push_str(&format!("{gutter}{gutter_pad}{env_heading}\n"));
-
-    let pi_key = paint_label("pi-branch:", color);
-    out.push_str(&format!(
-        "{gutter}{gutter_pad}  {pi_key} {}\n",
-        report.env.pi_branch
-    ));
-
-    let branch_key = paint_label("current-branch:", color);
-    let branch_val = if report.env.on_pi_branch {
-        color.paint_tier(Tier::Active, &report.env.current_branch)
-    } else {
-        color.paint_tier(Tier::Warn, &report.env.current_branch)
-    };
-    out.push_str(&format!("{gutter}{gutter_pad}  {branch_key} {branch_val}\n"));
-
-    let agent_key = paint_label("agent-identity:", color);
-    let agent_val = if report.env.agent_identity_set {
-        color.paint_tier(Tier::Active, "set")
-    } else {
-        color.paint_tier(Tier::Warn, "not set")
-    };
-    out.push_str(&format!("{gutter}{gutter_pad}  {agent_key} {agent_val}\n"));
-
+    for (n, section) in sections(report).iter().enumerate() {
+        if n > 0 {
+            // blank line between sections (l.section-gap)
+            out.push('\n');
+        }
+        let heading = paint_h2(section.title, color);
+        out.push_str(&format!("{gutter} {heading}\n"));
+        for row in &section.rows {
+            let key = paint_label(&format!("{}:", row.key), color);
+            let value = color.paint_tier(row.tier, &row.value);
+            out.push_str(&format!("{gutter}   {key} {value}\n"));
+        }
+    }
     out
+}
+
+/// Rank for [`worst_severity`]: `Info` < `Ok` < `Warn` < `Bad`.
+const fn severity_rank(s: Severity) -> u8 {
+    match s {
+        Severity::Info => 0,
+        Severity::Ok => 1,
+        Severity::Warn => 2,
+        Severity::Bad => 3,
+    }
+}
+
+/// The more urgent of two severities.
+const fn worst_severity(a: Severity, b: Severity) -> Severity {
+    if severity_rank(b) > severity_rank(a) { b } else { a }
 }
 
 /// Map [`Staleness`] to the canon [`Severity`] for gutter colouring.
@@ -736,6 +812,15 @@ const fn staleness_to_severity(s: Staleness) -> Severity {
         Staleness::Warn => Severity::Warn,
         Staleness::NotApplicable => Severity::Info,
         Staleness::Stale | Staleness::Unknown => Severity::Bad,
+    }
+}
+
+/// Map [`UpdateStatus`] to the canon [`Severity`]; an update is never worse than a warning.
+const fn update_to_severity(s: UpdateStatus) -> Severity {
+    match s {
+        UpdateStatus::Current => Severity::Ok,
+        UpdateStatus::Available | UpdateStatus::Unreachable => Severity::Warn,
+        UpdateStatus::Skipped => Severity::Info,
     }
 }
 
@@ -750,13 +835,33 @@ const fn staleness_tier_and_word(s: Staleness) -> (Tier, &'static str) {
     }
 }
 
+/// Map [`UpdateStatus`] to a `(Tier, word)` pair for the status KV line.
+const fn update_tier_and_word(s: UpdateStatus) -> (Tier, &'static str) {
+    match s {
+        UpdateStatus::Current => (Tier::Active, "current"),
+        UpdateStatus::Available => (Tier::Warn, "available"),
+        UpdateStatus::Unreachable => (Tier::Warn, "unreachable"),
+        UpdateStatus::Skipped => (Tier::Muted, "skipped"),
+    }
+}
+
+/// Lower-case label for [`InstallSource`].
+const fn install_label(s: InstallSource) -> &'static str {
+    match s {
+        InstallSource::Registry => "registry",
+        InstallSource::Local => "local",
+        InstallSource::Unknown => "unknown",
+    }
+}
+
 // ---------------------------------------------------------------------------
 // JSON renderer
 // ---------------------------------------------------------------------------
 
-/// Render `report` as a single-line compact JSON envelope.
+/// Render `report` as a pretty-printed JSON envelope.
 ///
-/// No colour bytes are emitted (canon Ch.2 prohibition).
+/// No colour bytes are emitted (canon Ch.2 prohibition). The `staleness` and
+/// `env` keys keep their shapes; `install`, `update` and `tools` are additive.
 ///
 /// # Errors
 ///
@@ -778,57 +883,31 @@ fn render_json(report: &DoctorReport) -> String {
 /// Render `report` as terse, uncoloured `key: value` lines.
 ///
 /// Uses the shared [`LlmRenderer`] infrastructure via a [`Document`]
-/// to keep the render identical to the existing pattern.
+/// to keep the render identical to the existing pattern. The staleness
+/// status keeps its snake-case wire word (`not_applicable`).
 #[must_use]
 fn render_llm(report: &DoctorReport) -> String {
     use crate::ux::render::doc::{Block, Document};
 
     let mut doc = Document::new(Some("umbod doctor".to_owned()));
-
-    // Staleness section
-    doc.push(Block::Section {
-        title: "Staleness".to_owned(),
-        blocks: vec![Block::KeyValues(vec![
-            (
-                "status".to_owned(),
-                Field::Plain(staleness_label(report.staleness).to_owned()),
-            ),
-            (
-                "message".to_owned(),
-                Field::Plain(report.staleness_message.clone()),
-            ),
-            (
-                "built-from".to_owned(),
-                Field::Plain(BUILD_GIT_SHA.to_owned()),
-            ),
-            (
-                "source-dir".to_owned(),
-                Field::Plain(BUILD_SOURCE_DIR.to_owned()),
-            ),
-        ])],
-        accent: None,
-    });
-
-    // Environment section
-    doc.push(Block::Section {
-        title: "Environment".to_owned(),
-        blocks: vec![Block::KeyValues(vec![
-            (
-                "pi-branch".to_owned(),
-                Field::Plain(report.env.pi_branch.clone()),
-            ),
-            (
-                "current-branch".to_owned(),
-                Field::Plain(report.env.current_branch.clone()),
-            ),
-            (
-                "agent-identity".to_owned(),
-                Field::Plain(if report.env.agent_identity_set { "set" } else { "not set" }.to_owned()),
-            ),
-        ])],
-        accent: None,
-    });
-
+    for section in sections(report) {
+        let pairs = section
+            .rows
+            .into_iter()
+            .map(|row| {
+                let value = match (section.title, row.key) {
+                    ("Staleness", "status") => staleness_label(report.staleness).to_owned(),
+                    _ => row.value,
+                };
+                (row.key.to_owned(), Field::Plain(value))
+            })
+            .collect();
+        doc.push(Block::Section {
+            title: section.title.to_owned(),
+            blocks: vec![Block::KeyValues(pairs)],
+            accent: None,
+        });
+    }
     LlmRenderer::new().render(&doc)
 }
 

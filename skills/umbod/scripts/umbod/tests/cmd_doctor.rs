@@ -29,8 +29,11 @@ use std::path::Path;
 use std::process::Command;
 
 use tempfile::tempdir;
+use umbod::ux::color::ColorConfig;
+use umbod::cli::OutputMode;
 use umbod::commands::doctor::{
-    assess_staleness, assess_update, dir_on_path, parse_index, shadowed_by, staleness_exit, InstallSource,
+    assess_staleness, assess_update, dir_on_path, parse_index, render, DoctorReport, EnvReport,
+    InstallReport, ToolsReport, UpdateReport, shadowed_by, staleness_exit, InstallSource,
     Staleness, UpdateStatus,
 };
 
@@ -538,4 +541,155 @@ fn offline_flag_and_env_skip_the_lookup() {
         assert!(v["tools"]["cargo_bin_on_path"].is_boolean());
         assert!(v["staleness"].is_string() && v["env"].is_object());
     }
+}
+
+// ---------------------------------------------------------------------------
+// Renderers: build `DoctorReport` values directly, assert on uncoloured text.
+// Nothing here calls `build_report` or `fetch_latest`, so nothing opens a socket.
+// ---------------------------------------------------------------------------
+
+fn report_for(
+    source: InstallSource,
+    staleness: Staleness,
+    staleness_message: &str,
+    update: UpdateReport,
+) -> DoctorReport {
+    DoctorReport {
+        install: InstallReport {
+            source,
+            version: "0.14.0".to_owned(),
+            binary: "/home/u/.cargo/bin/umbod".to_owned(),
+            shadowed_by: None,
+        },
+        update,
+        tools: ToolsReport { git_on_path: true, cargo_bin_on_path: true },
+        staleness,
+        staleness_message: staleness_message.to_owned(),
+        env: EnvReport {
+            pi_branch: "main".to_owned(),
+            agent_identity_set: true,
+            current_branch: "main".to_owned(),
+            on_pi_branch: true,
+        },
+    }
+}
+
+fn human(report: &DoctorReport) -> String {
+    render(report, OutputMode::Human, &ColorConfig::disabled())
+}
+
+#[test]
+fn render_registry_available() {
+    let update = assess_update(
+        "0.14.0",
+        parse_index(&index_body(&[("0.14.0", false), ("0.15.0", false)])),
+    );
+    let mut report = report_for(
+        InstallSource::Registry,
+        Staleness::NotApplicable,
+        "installed from crates.io; no source tree to compare",
+        update,
+    );
+    report.install.shadowed_by = Some("/usr/local/bin/umbod".to_owned());
+
+    let text = human(&report);
+    assert!(!text.contains('\x1b'), "disabled colour must emit no escapes");
+    for needle in [
+        "Install",
+        "source: registry",
+        "version: 0.14.0",
+        "shadowed-by: /usr/local/bin/umbod",
+        "Update",
+        "status: available",
+        "latest: 0.15.0",
+        "command: cargo install umbod --locked",
+        "Staleness",
+        "status: not applicable",
+        "no source tree to compare",
+        "Environment",
+        "Tools",
+        "git: on PATH",
+    ] {
+        assert!(text.contains(needle), "human render lacks {needle:?}:\n{text}");
+    }
+    assert!(!text.contains("built-from"), "a registry install has no commit to show");
+
+    let llm = render(&report, OutputMode::Llm, &ColorConfig::disabled());
+    for needle in ["Install", "Update", "Tools", "not_applicable", "latest", "0.15.0"] {
+        assert!(llm.contains(needle), "llm render lacks {needle:?}:\n{llm}");
+    }
+}
+
+#[test]
+fn render_registry_unreachable() {
+    let update = assess_update("0.14.0", Err("crate not found on the index".to_owned()));
+    let report = report_for(
+        InstallSource::Registry,
+        Staleness::NotApplicable,
+        "installed from crates.io; no source tree to compare",
+        update,
+    );
+
+    let text = human(&report);
+    assert!(text.contains("status: unreachable"), "{text}");
+    assert!(text.contains("reason: crate not found on the index"), "{text}");
+    assert!(!text.contains("command:"), "no update command when nothing is available");
+    assert!(!text.contains("latest:"), "{text}");
+
+    let llm = render(&report, OutputMode::Llm, &ColorConfig::disabled());
+    assert!(llm.contains("unreachable") && llm.contains("crate not found on the index"), "{llm}");
+}
+
+#[test]
+fn render_local_skipped() {
+    let report = report_for(
+        InstallSource::Local,
+        Staleness::Ok,
+        "binary is up to date",
+        UpdateReport::skipped("local build"),
+    );
+
+    let text = human(&report);
+    assert!(text.contains("source: local"), "{text}");
+    assert!(text.contains("status: skipped"), "{text}");
+    assert!(text.contains("reason: local build"), "{text}");
+    assert!(text.contains("status: ok"), "{text}");
+    assert!(text.contains("built-from:") && text.contains("source-dir:"), "{text}");
+
+    let llm = render(&report, OutputMode::Llm, &ColorConfig::disabled());
+    assert!(llm.contains("skipped") && llm.contains("local build"), "{llm}");
+}
+
+#[test]
+fn json_keeps_staleness_and_env_keys() {
+    let report = report_for(
+        InstallSource::Registry,
+        Staleness::NotApplicable,
+        "installed from crates.io; no source tree to compare",
+        UpdateReport::skipped("offline: crates.io lookup skipped"),
+    );
+    let v: serde_json::Value =
+        serde_json::from_str(&render(&report, OutputMode::Json, &ColorConfig::disabled()))
+            .expect("json render parses");
+
+    // Existing keys and shapes, unchanged.
+    assert_eq!(v["staleness"], "not_applicable");
+    assert!(v["staleness_message"].is_string());
+    assert_eq!(v["env"]["pi_branch"], "main");
+    assert_eq!(v["env"]["agent_identity_set"], true);
+    assert_eq!(v["env"]["current_branch"], "main");
+    assert_eq!(v["env"]["on_pi_branch"], true);
+    // Additive keys.
+    assert_eq!(v["install"]["source"], "registry");
+    assert_eq!(v["install"]["version"], "0.14.0");
+    assert!(v["install"]["shadowed_by"].is_null());
+    assert_eq!(v["update"]["status"], "skipped");
+    assert_eq!(v["tools"]["git_on_path"], true);
+    assert_eq!(v["tools"]["cargo_bin_on_path"], true);
+    let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(
+        keys.len(),
+        6,
+        "exactly staleness, staleness_message, env, install, update, tools: {keys:?}"
+    );
 }
