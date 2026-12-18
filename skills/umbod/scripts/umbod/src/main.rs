@@ -417,7 +417,7 @@ fn dispatch(args: Cli) -> Result<()> {
         let skip_threads_check = matches!(
             args.command,
             Command::Init { .. }
-                | Command::Doctor
+                | Command::Doctor { .. }
                 | Command::Project { .. }
                 | Command::Discover { .. }
                 | Command::List
@@ -459,7 +459,7 @@ fn dispatch(args: Cli) -> Result<()> {
         }
 
         // PI read (shared)
-        Command::Doctor => commands::doctor::run(require_root(&root), mode, &color),
+        Command::Doctor { offline } => commands::doctor::run(require_root(&root), mode, &color, offline),
 
         Command::Status { detailed } => commands::pi::status(require_root(&root), detailed, mode, &color),
         Command::Show { topic } => commands::pi::show(require_root(&root), &topic, mode, &color),
@@ -666,8 +666,8 @@ mod resolve_project_root_tests {
 
     /// Build a minimal [`Cli`] fixture with the given `directory` /
     /// `project` override and every other field at its default. The
-    /// subcommand is arbitrary (`Command::Doctor`, which carries no
-    /// fields) since [`resolve_project_root`] never inspects `command`.
+    /// subcommand is arbitrary (`Command::Doctor`, whose only field is
+    /// `offline`) since [`resolve_project_root`] never inspects `command`.
     fn cli_with(directory: Option<PathBuf>, project: Option<String>) -> Cli {
         Cli {
             no_color: false,
@@ -675,7 +675,7 @@ mod resolve_project_root_tests {
             format: crate::cli::OutputFormat::Human,
             directory,
             project,
-            command: Command::Doctor,
+            command: Command::Doctor { offline: false },
         }
     }
 

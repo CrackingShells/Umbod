@@ -1,6 +1,7 @@
 .DS_Store
 **/.DS_Store
 skills/umbod/scripts/umbod/target/
+.cargo_vcs_info.json
 # Root-level throwaway sandbox dirs only (test_1/, test_2/, ...).
 # Anchored to root so it does NOT match the crate's own skills/.../tests/.
 /tests/
