@@ -74,7 +74,7 @@ tagged Shared are intended to be useful to both.
 | `reopen` | PI | Re-enter a `closed` topic (requires `--confirm`). |
 | `close` | PI | Mark a topic done (state change only — no merge, no branch deletion). |
 | `priority` | PI | Set `priority: high|normal|low` in STATUS. |
-| `doctor` | Shared | Diagnose binary staleness and environment sanity. |
+| `doctor` | Shared | Diagnose the install, its update status and environment sanity. |
 | `status` | PI | Per-topic dashboard of one project ("morning-coffee command"; zoom in: `show <topic>`). |
 | `show` | PI | Full STATUS, latest cycle outcome, open Qs, recent commits — the innermost rung of `list` → `status` → `show`. |
 | `next` | Shared | Read-only topic-selection step; names the topic the LLM should pass to `begin-cycle`. |
@@ -484,24 +484,71 @@ refused.
 
 ## 5. PI read
 
-### `umbod doctor` — diagnose binary staleness and environment
+### `umbod doctor` — diagnose the install, its update status and the environment
 
 **Audience**: Shared
 
-**Synopsis**: `umbod doctor`
+**Synopsis**: `umbod doctor [-O, --offline]`
 
-**Behavior**: Checks whether the installed binary matches the current
-HEAD of its source directory and reports environment sanity (PI working
-branch, agent identity, current branch). A stale binary is the usual
-cause of prompt↔CLI drift ("unrecognized subcommand / flag"), so this is
-the first thing to run when the CLI behaves unexpectedly.
+**Behavior**: Reports how this binary was installed, whether a newer
+release exists, whether a local build still matches its source, and
+environment sanity (PI working branch, agent identity, current branch).
+A stale binary is the usual cause of prompt↔CLI drift ("unrecognized
+subcommand / flag"), so this is the first thing to run when the CLI
+behaves unexpectedly.
+
+The install source is fixed when the binary is built: `registry` for a
+build of a published crate (`cargo install umbod`), `local` for a build
+inside a git checkout (`cargo install --path`, `cargo build`), `unknown`
+for neither. What the rest of the report checks depends on it:
+
+| Install source | Staleness | Update | Exit |
+|---|---|---|---|
+| `registry` | `not_applicable` (no source tree to compare) | asks the crates.io sparse index for a newer stable release; `skipped` with `--offline` | always 0 |
+| `local` | compares the build SHA with the HEAD of its source directory | `skipped` | 0 or 7, see below |
+| `unknown` | as `local`; when the source cannot be found the message adds `cargo install umbod --locked` | `skipped` | 0 or 7, see below |
+
+The update lookup is one HTTPS GET of `https://index.crates.io/um/bo/umbod`
+with a 3 second overall timeout and a `User-Agent: umbod/<version>`
+header, nothing else. It honours the proxy environment variables
+(`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`, in either case), and
+it adds up to 3 seconds to a registry `doctor` run unless `--offline`.
+Yanked releases and pre-releases are ignored. Its verdict is `current`,
+`available` (the report then names the newest version and the command
+`cargo install umbod --locked`), `unreachable` (timeout, DNS or TLS
+failure, a malformed index, a crate the index does not know yet, or an
+index that lists no installable release) or `skipped`. `unreachable` is a
+warning, never a failure, and is never reported as `current`. An install
+newer than the newest published release is `current` and says so.
+
+The report also lists the `umbod` that `PATH` resolves to when it is not
+this binary (`shadowed-by`), and plain facts about `git` and the cargo bin
+directory (`$CARGO_HOME/bin`, default `~/.cargo/bin`) being on `PATH`.
+
+**Flags**:
+- `-O, --offline`: skip the crates.io lookup and make no network call.
+  Also enabled by the environment variable `UMBOD_OFFLINE`, parsed the
+  way clap's falsey parser reads it: unset, empty, `0`, `false`, `no`,
+  `off`, `n` or `f` leave the lookup on; any other value (`1`, `true`,
+  `yes`, a typo) turns it off, the fail-safe direction (no network).
+
+**Output**: sections `Install`, `Update`, `Staleness`, `Environment` and
+`Tools` in human and `llm` modes. `-F json` keeps the `staleness`,
+`staleness_message` and `env` keys and shapes and adds `install`
+(`source`, `version`, `binary`, `shadowed_by`), `update` (`status`,
+`latest`, `command`, `message`) and `tools` (`git_on_path`,
+`cargo_bin_on_path`). `staleness` is one of `ok`, `warn`, `stale`,
+`unknown`, `not_applicable`; `update.status` is one of `current`,
+`available`, `unreachable`, `skipped`.
 
 **Exit codes**:
-- 0: healthy — or the only issue is a dirty source tree, which is
-  emitted as a warning rather than a failure.
-- 7 (`E_REFUSED`): the binary is stale (its build SHA differs from HEAD
-  at the source dir) or the source directory is unknown; rebuild with
-  `cargo install --path <source>` and re-run.
+- 0: healthy — or the only issue is a dirty source tree, an unreachable
+  index or a newer release, which are emitted as warnings rather than
+  failures. A registry install always exits 0.
+- 7 (`E_REFUSED`): a local or unknown build is stale (its build SHA
+  differs from HEAD at the source dir) or its source directory is
+  unknown; rebuild with `cargo install --path <source>` (or move to the
+  release with `cargo install umbod --locked`) and re-run.
 
 **Examples**:
 

@@ -4,7 +4,16 @@ version = "0.13.0"
 edition = "2021"
 description = "umbod CLI: enforces topic FSM and folder protocol for delegated-agency async work cycles"
 license = "AGPL-3.0-or-later"
-publish = false
+repository = "https://github.com/CrackingShells/Umbod"
+homepage = "https://github.com/CrackingShells/Umbod"
+readme = "README.md"
+keywords = ["agents", "fsm", "workflow", "delegation", "cli"]
+categories = ["command-line-utilities", "development-tools"]
+# The highest rust-version among the locked dependencies (time, vergen-gitcl).
+rust-version = "1.88"
+# tests/ needs git fixtures and docs/ is read by nothing in src/; Cargo.lock
+# stays so `cargo install --locked` reproduces the tested dependency set.
+include = ["src/**", "build.rs", "Cargo.toml", "Cargo.lock", "README.md"]
 
 [lib]
 name = "umbod"
@@ -15,7 +24,7 @@ name = "umbod"
 path = "src/main.rs"
 
 [dependencies]
-clap = { version = "4.5", features = ["derive"] }
+clap = { version = "4.5", features = ["derive", "env"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_yaml = "0.9"
 serde_json = "1.0"
@@ -30,6 +39,13 @@ fs2 = "0.4"
 toml = "0.8"
 dirs = "5"
 ignore = "0.4.33"
+semver = "1.0"
+# rustls with the ring provider and bundled webpki roots: no native-tls or
+# openssl, and no aws-lc (its C build needs NASM on Windows x86_64 and is far
+# larger). No gzip, json, cookies or charset: the lookup reads one small
+# plain-text body. The provider is wired in `doctor::fetch_latest`.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 
 [build-dependencies]
 vergen-gitcl = { version = "9", features = ["build"] }

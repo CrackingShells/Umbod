@@ -15,33 +15,55 @@ Agent Plugins 1.0 clients (`Cursor`, GitHub Copilot, VS Code, Kiro).
 
 ## Install
 
-Umbod is listed in [`CrackingShells/Nest`](https://github.com/CrackingShells/Nest),
-the organization's single plugin catalogue.
+### The binary
 
-### Claude Code
+The skills drive the `umbod` CLI, so a machine that runs a cycle needs it. It
+installs from crates.io and needs a Rust toolchain (1.88 or newer):
+
+```bash
+cargo install umbod --locked
+umbod doctor
+```
+
+`umbod doctor` reports how the binary was installed, whether a newer release
+exists and whether the environment is sane. A healthy run exits 0. A warning
+that a newer release exists, or that crates.io could not be reached, is
+advisory: `doctor` still exits 0. `umbod doctor --offline` skips the lookup.
+
+If `cargo` is missing, install nothing else first: the skills escalate rather
+than improvising a cycle.
+
+### The plugin
+
+Umbod is listed in [`CrackingShells/Nest`](https://github.com/CrackingShells/Nest),
+the organization's single plugin catalogue. A plugin that arrives without the
+binary tells the agent to install it (`Binary missing? Install it` in both
+skills).
+
+#### Claude Code
 
 ```bash
 claude plugin marketplace add CrackingShells/Nest
 claude plugin install umbod@cracking-shells
 ```
 
-### Codex
+#### Codex
 
 ```bash
 codex plugin marketplace add CrackingShells/Nest
 codex plugin add umbod@cracking-shells
 ```
 
-### Agent Plugins 1.0 clients
+#### Agent Plugins 1.0 clients
 
 The [Agent Plugins 1.0 specification](https://agent-plugins.org/specification)
 defines the package and leaves installation to each client. In VS Code:
 Command Palette, **Chat: Install Plugin from Source**, this repository.
 
-### Requirements
+### Building from source (contributors)
 
-The skills drive a Rust CLI that is built from source, not published to a
-registry, so a machine that will run a cycle needs a Rust toolchain:
+This is the contributor path, for testing a work-in-progress checkout. Everyone
+else uses `cargo install umbod --locked`.
 
 ```bash
 cargo build --release --manifest-path skills/umbod/scripts/umbod/Cargo.toml
@@ -49,8 +71,8 @@ export PATH="$PWD/skills/umbod/scripts/umbod/target/release:$PATH"
 umbod --version
 ```
 
-If `cargo` is missing, build nothing else first: the skill escalates rather than
-improvising a cycle.
+`umbod doctor` then reports a `local` build and compares its commit with the
+checkout. [`CONTRIBUTING.md`](CONTRIBUTING.md) has the details.
 
 ### What was verified
 
@@ -66,7 +88,7 @@ they were not exercised with a live client here.
 | Path | Contents |
 |---|---|
 | `skills/umbod/` | The umbod skill (SKILL.md + references) |
-| `skills/umbod/scripts/umbod/` | Rust crate — source for the `umbod` CLI binary |
+| `skills/umbod/scripts/umbod/` | Rust crate, published as `umbod` — source for the CLI binary |
 | `skills/umbod-setup/` | Companion setup skill |
 | `plugin.spec.json` | The plugin's identity, the file the manifests are generated from |
 | `plugin.json`, `.claude-plugin/plugin.json` | Generated manifests (Agent Plugins 1.0 / Codex, Claude Code) |
@@ -94,12 +116,18 @@ MCP configuration JSON are documented in:
 A merge to `main` is the release. CI regenerates `CHANGELOG.md`, moves the
 version in `Cargo.toml`, `Cargo.lock` and both manifests together, commits
 `chore(release): <version> [skip ci]`, tags `v<version>` and publishes the
-GitHub Release. Nothing is released from a laptop; the procedure, verification
-and recovery steps are in
+GitHub Release. A second CI job then publishes the same version of the crate to
+crates.io through Trusted Publishing, and skips a version that is already there,
+so a re-run is harmless. Nothing is released from a laptop; the one exception is
+the first publish of the crate, which the maintainer does by hand, once, before
+CI takes over. The `crates-io` GitHub environment, limited to `main`, is what
+lets a job publish. That bootstrap, the `PUBLISH_CRATE` switch that turns CI's
+publishing on, the verification and the recovery steps are in
 [`skills/umbod/scripts/umbod/docs/release.md`](skills/umbod/scripts/umbod/docs/release.md).
 
-`make test`, `make check`, `make docs`, `make hooks` and `make release-dry` run
-the same checks CI runs, plus `claude plugin validate` when that CLI is present.
+`make test`, `make check`, `make docs`, `make package`, `make hooks` and
+`make release-dry` run the same checks CI runs, plus `claude plugin validate`
+when that CLI is present.
 
 ## License
 
