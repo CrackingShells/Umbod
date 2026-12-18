@@ -18,7 +18,7 @@ Level 2 of `umbod-publish-crates-io`. It starts once `package_the_crate` is merg
 ```mermaid
 graph TD
     install_aware_doctor[Install-aware doctor]:::done
-    docs[Install docs]:::planned
+    docs[Install docs]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -30,7 +30,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `install_aware_doctor.md` | 📄 Leaf Task | ✅ Done |
-| `docs/` | 📁 Directory | ⬜ Planned |
+| `docs/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
