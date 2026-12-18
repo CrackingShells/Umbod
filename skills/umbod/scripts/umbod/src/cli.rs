@@ -339,13 +339,11 @@ pub enum Command {
     )]
     Doctor {
         /// Skip the crates.io lookup; make no network call.
-        ///
-        /// `UMBOD_OFFLINE` set to `1`, `true`, `yes` or `on` has the same effect.
         #[arg(
             short = 'O',
             long,
             env = "UMBOD_OFFLINE",
-            value_parser = clap::builder::BoolishValueParser::new()
+            value_parser = clap::builder::FalseyValueParser::new()
         )]
         offline: bool,
     },

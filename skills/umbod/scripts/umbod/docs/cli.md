@@ -523,8 +523,10 @@ directory (`$CARGO_HOME/bin`, default `~/.cargo/bin`) being on `PATH`.
 
 **Flags**:
 - `-O, --offline`: skip the crates.io lookup and make no network call.
-  Also enabled by the environment variable `UMBOD_OFFLINE` set to `1`,
-  `true`, `yes` or `on` (`0`, `false`, `no`, `off` leave it disabled).
+  Also enabled by the environment variable `UMBOD_OFFLINE`, parsed the
+  way clap's falsey parser reads it: unset, empty, `0`, `false`, `no`,
+  `off`, `n` or `f` leave the lookup on; any other value (`1`, `true`,
+  `yes`, a typo) turns it off, the fail-safe direction (no network).
 
 **Output**: sections `Install`, `Update`, `Staleness`, `Environment` and
 `Tools` in human and `llm` modes. `-F json` keeps the `staleness`,
