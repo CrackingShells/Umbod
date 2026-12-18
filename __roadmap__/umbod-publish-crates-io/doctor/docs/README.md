@@ -17,7 +17,7 @@ Every place that tells a person or an agent how to install umbod says `cargo ins
 ## Status
 ```mermaid
 graph TD
-    install_docs[Install docs and the missing-binary path]:::planned
+    install_docs[Install docs and the missing-binary path]:::inprogress
     publish_pipeline[Publish pipeline]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -29,7 +29,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `install_docs.md` | 📄 Leaf Task | ⬜ Planned |
+| `install_docs.md` | 📄 Leaf Task | 🔄 In Progress |
 | `publish_pipeline/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
