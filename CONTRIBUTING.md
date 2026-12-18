@@ -71,10 +71,11 @@ Releases are cut by CI after a merge to `main`; never run a release locally.
   through `CrackingShells/Nest`.
 - Channels: `main` only.
 
-The version tracks the plugin, not the crate: a `SKILL.md` or `references/**`
-change releases, and so does a change to the root manifests. `tools/release.py`'s
-`UNITS` list is where that scope lives, and where a second line (the crate, once
-it is published) will be added.
+The crate and the plugin share one version: a `SKILL.md` or `references/**`
+change releases, and so does a change to the root manifests, and CI's `publish`
+job then publishes the same version of the crate to crates.io (a code-identical
+patch when only prose changed). `tools/release.py`'s `UNITS` list is where that
+scope lives; its one unit already carries the crate's version files.
 
 ## Branches and integration
 
