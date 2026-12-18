@@ -590,7 +590,19 @@ pub fn assess_update(
 /// Returns a one-line reason: `crate not found on the index` for a 404, the
 /// status for any other non-200 answer, or the transport error text.
 pub fn fetch_latest() -> Result<Vec<semver::Version>, String> {
+    // The ring provider is passed to this agent only; nothing is installed
+    // process-wide. rustls deprecates `ring::default_provider` because ring
+    // offers no post-quantum key exchange, which does not matter for reading
+    // a public index, and ring is chosen over aws-lc to keep the install free
+    // of a NASM/cmake C build.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(std::sync::Arc::new(provider))
+        .build();
     let agent: ureq::Agent = ureq::Agent::config_builder()
+        .tls_config(tls)
         .timeout_global(Some(FETCH_TIMEOUT))
         .user_agent(format!("umbod/{CRATE_VERSION}"))
         .accept("")

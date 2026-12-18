@@ -40,9 +40,12 @@ toml = "0.8"
 dirs = "5"
 ignore = "0.4.33"
 semver = "1.0"
-# rustls only (no native-tls/openssl); no gzip, json, cookies or charset: the
-# lookup reads one small plain-text body.
-ureq = { version = "3.6", default-features = false, features = ["rustls"] }
+# rustls with the ring provider and bundled webpki roots: no native-tls or
+# openssl, and no aws-lc (its C build needs NASM on Windows x86_64 and is far
+# larger). No gzip, json, cookies or charset: the lookup reads one small
+# plain-text body. The provider is wired in `doctor::fetch_latest`.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 
 [build-dependencies]
 vergen-gitcl = { version = "9", features = ["build"] }
