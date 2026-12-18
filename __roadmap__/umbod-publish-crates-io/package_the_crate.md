@@ -5,11 +5,11 @@
 - [ ] Integration branch clean at the campaign's starting commit; `cargo +1.88 --version` works
 - [ ] `https://crates.io/api/v1/crates/umbod` answers 404
 **Success Gates**:
-- ⬜ `python3 -c "import tomllib; p=tomllib.load(open('skills/umbod/scripts/umbod/Cargo.toml','rb'))['package']; assert 'publish' not in p and p['rust-version']=='1.88' and p['readme']=='README.md' and p['repository']=='https://github.com/CrackingShells/Umbod' and 1<=len(p['keywords'])<=5 and p['categories']"` exits 0 [static]
-- ⬜ `cargo package --locked --list --manifest-path skills/umbod/scripts/umbod/Cargo.toml | grep -Ec '^(tests|docs)/'` prints `0` and the same listing contains `src/assets/worklog_template.md`, `build.rs`, `Cargo.lock` and `README.md` [run]
-- ⬜ `make package` exits 0 on a clean tree: it packages and builds the crate from its own tarball [run]
-- ⬜ `cargo +1.88 check --locked --manifest-path skills/umbod/scripts/umbod/Cargo.toml` exits 0, so the declared `rust-version` is true [run]
-- ⬜ `ls -l target/package/umbod-*.crate` (under the shared `CARGO_TARGET_DIR`) shows a file smaller than 400 KiB [run]
+- ✅ `python3 -c "import tomllib; p=tomllib.load(open('skills/umbod/scripts/umbod/Cargo.toml','rb'))['package']; assert 'publish' not in p and p['rust-version']=='1.88' and p['readme']=='README.md' and p['repository']=='https://github.com/CrackingShells/Umbod' and 1<=len(p['keywords'])<=5 and p['categories']"` exits 0 [static]
+- ✅ `cargo package --locked --list --manifest-path skills/umbod/scripts/umbod/Cargo.toml | grep -Ec '^(tests|docs)/'` prints `0` and the same listing contains `src/assets/worklog_template.md`, `build.rs`, `Cargo.lock` and `README.md` [run]
+- ✅ `make package` exits 0 on a clean tree: it packages and builds the crate from its own tarball [run]
+- ✅ `cargo +1.88 check --locked --manifest-path skills/umbod/scripts/umbod/Cargo.toml` exits 0, so the declared `rust-version` is true [run]
+- ✅ `ls -l target/package/umbod-*.crate` (under the shared `CARGO_TARGET_DIR`) shows a file smaller than 400 KiB [run]
 **References**: [R01 §A](~/.claude/plans/i-have-kept-umbod-delightful-platypus.md) — packaging design; [R04 Cargo.toml](../../skills/umbod/scripts/umbod/Cargo.toml) — the manifest being edited
 
 ## Step 1: Describe the crate for crates.io

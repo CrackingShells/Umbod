@@ -164,10 +164,9 @@ jobs:
   #
   # This is the only job with `id-token: write`, and it is unreachable from a
   # pull request: the `if` excludes the event and `release` is skipped for it.
-  # `PUBLISH_CRATE` is the maintainer's switch: until the first version has been
-  # published by hand and the Trusted Publisher configured (see the one-time
-  # bootstrap in skills/umbod/scripts/umbod/docs/release.md), the job is
-  # skipped, which is not a failure.
+  # `PUBLISH_CRATE` is the maintainer's pause switch: unless the repository
+  # variable is `true` the job is skipped, which is not a failure. It cannot be
+  # an environment variable: this `if` runs before the job enters `crates-io`.
   #
   # `needs: [release]` with the implicit `success()` is the condition wanted.
   # `release` is green when it cut a release and green when it found nothing to

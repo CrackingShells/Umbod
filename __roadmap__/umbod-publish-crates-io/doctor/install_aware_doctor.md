@@ -6,12 +6,12 @@
 - [ ] `cargo test --locked` passes before the first edit (baseline: 65 suites, 1479 tests, see the campaign Gotchas)
 - [ ] `~/.cargo/bin/umbod` is not touched: every install in this leaf uses `--root <scratch dir>`
 **Success Gates**:
-- ⬜ `cargo test --locked --manifest-path skills/umbod/scripts/umbod/Cargo.toml` exits 0 and the existing `cmd_doctor` tests still pass unchanged [run]
-- ⬜ `umbod doctor --offline -F json` built from the worktree prints `install.source` equal to `local` and `update.status` equal to `skipped`, and exits as before the campaign (0 when clean, 7 when stale) [run]
-- ⬜ `bash tools/doctor_registry_check.sh` exits 0: the packaged-and-installed binary reports `registry` and exits 0, with `update.status` `unreachable` when the network is denied and `skipped` with `--offline` [run]
-- ⬜ `assess_staleness(sha, dirty, dir)` keeps its three-argument signature and its four verdicts; `Staleness` gains exactly one variant, `NotApplicable`, serialised `not_applicable`, whose exit mapping is 0 [static]
-- ⬜ `cargo run --quiet --manifest-path skills/umbod/scripts/umbod/Cargo.toml --example regen_docs -- --check` exits 0 [run]
-- ⬜ `grep -rn "ureq" skills/umbod/scripts/umbod/src skills/umbod/scripts/umbod/tests` names `doctor::fetch_latest` and nothing else, so no other code path or test opens a socket [static]
+- ✅ `cargo test --locked --manifest-path skills/umbod/scripts/umbod/Cargo.toml` exits 0 and the existing `cmd_doctor` tests still pass unchanged [run]
+- ✅ `umbod doctor --offline -F json` built from the worktree prints `install.source` equal to `local` and `update.status` equal to `skipped`, and exits as before the campaign (0 when clean, 7 when stale) [run]
+- ✅ `bash tools/doctor_registry_check.sh` exits 0: the packaged-and-installed binary reports `registry` and exits 0, with `update.status` `unreachable` when the network is denied and `skipped` with `--offline` [run]
+- ✅ `assess_staleness(sha, dirty, dir)` keeps its three-argument signature and its four verdicts; `Staleness` gains exactly one variant, `NotApplicable`, serialised `not_applicable`, whose exit mapping is 0 [static]
+- ✅ `cargo run --quiet --manifest-path skills/umbod/scripts/umbod/Cargo.toml --example regen_docs -- --check` exits 0 [run]
+- ✅ `grep -rn "ureq" skills/umbod/scripts/umbod/src skills/umbod/scripts/umbod/tests` names `doctor::fetch_latest` and nothing else, so no other code path or test opens a socket [static]
 **References**: [R01 §B and §C](~/.claude/plans/i-have-kept-umbod-delightful-platypus.md) — provenance and behaviour table; [R04 doctor.rs](../../../skills/umbod/scripts/umbod/src/commands/doctor.rs) — `assess_staleness`, `staleness_exit`, `build_report`, the three renderers
 
 ## Step 1: Classify the install source at build time

@@ -118,11 +118,10 @@ version in `Cargo.toml`, `Cargo.lock` and both manifests together, commits
 `chore(release): <version> [skip ci]`, tags `v<version>` and publishes the
 GitHub Release. A second CI job then publishes the same version of the crate to
 crates.io through Trusted Publishing, and skips a version that is already there,
-so a re-run is harmless. Nothing is released from a laptop; the one exception is
-the first publish of the crate, which the maintainer does by hand, once, before
-CI takes over. The `crates-io` GitHub environment, limited to `main`, is what
-lets a job publish. That bootstrap, the `PUBLISH_CRATE` switch that turns CI's
-publishing on, the verification and the recovery steps are in
+so a re-run is harmless. Nothing is released from a laptop. The `crates-io`
+GitHub environment, limited to `main`, is what lets a job publish. The
+`PUBLISH_CRATE` switch that pauses CI's publishing, the verification and the
+recovery steps are in
 [`skills/umbod/scripts/umbod/docs/release.md`](skills/umbod/scripts/umbod/docs/release.md).
 
 `make test`, `make check`, `make docs`, `make package`, `make hooks` and

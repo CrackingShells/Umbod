@@ -4,8 +4,7 @@ A release is a consequence of merging, not a ceremony. The `release` job in
 `.github/workflows/ci.yml` runs on every push to `main` (and on
 `workflow_dispatch`) after the gates and the commit-range check pass, and calls
 `tools/release.py`. A second job, `publish`, then publishes the crate to
-crates.io. Nothing is released by hand, from a laptop, ever; the single
-exception is the one-time bootstrap publish at the end of this page.
+crates.io. Nothing is released by hand, from a laptop, ever.
 
 ## What CI does
 
@@ -40,9 +39,10 @@ is stored in the repository. The `publish` job runs after `release`, in the
 `crates-io` GitHub environment, and is the only job with `id-token: write`.
 
 1. **Guard.** The job runs only on `main`, never for a pull request, and only
-   when the repository variable `PUBLISH_CRATE` is `true`. Until the bootstrap
-   below is finished the variable is unset and the job is skipped, which is not
-   a failure.
+   when the repository variable `PUBLISH_CRATE` is `true`. It is the pause
+   switch: set it to anything else and the job is skipped, which is not a
+   failure. It must be a repository variable, not an environment one, because a
+   job's `if` is evaluated before the job enters its environment.
 2. **Read the version** from `skills/umbod/scripts/umbod/Cargo.toml` on `main`.
 3. **Ask the index.** `tools/crate_published.py umbod <version>` exits 0 when
    crates.io lists the version (a yanked version counts), 1 when it does not,
@@ -118,7 +118,7 @@ python3 tools/crate_published.py umbod <version>  # exit 0 once it is there
   --generate-notes` is the only manual step ever needed, and it is a repair, not
   a release.
 - **The tag and the Release exist but the crate does not.** Dispatch the workflow
-  on `main` (with `PUBLISH_CRATE` set): `release` finds nothing to release and
+  on `main`: `release` finds nothing to release and
   `publish` publishes the version in `Cargo.toml`.
 - **The `publish` job failed, and the index already lists the version.** Nothing
   to do: it was published. A re-run, or a dispatch, prints `already published`.
@@ -164,36 +164,3 @@ That is the only local command. `tools/release.py` also accepts `--no-push` for
 a maintainer rehearsal on `main`; it writes a commit and an annotated tag and
 publishes nothing, so it cannot produce a release — but it must never be used to
 "finish" one: push and publish belong to CI.
-
-## One-time bootstrap
-
-crates.io lets a Trusted Publisher be configured only for a crate that already
-exists, so the maintainer publishes the first version by hand. Neither CI nor an
-agent does this: the maintainer runs these steps, in this order, and sets
-`PUBLISH_CRATE` last.
-
-1. Sign in to crates.io and create an API token with the `publish-new` scope
-   only, restricted to the crate pattern `umbod`, expiring in one day.
-2. On the commit CI already tagged, run `cargo publish --dry-run --locked`; it
-   needs no token. Then publish for real, passing the token for this one command
-   and typing it yourself, never into a chat or a file:
-   `CARGO_REGISTRY_TOKEN=<token> cargo publish --locked`. Both commands take
-   `--manifest-path skills/umbod/scripts/umbod/Cargo.toml`. This publishes the
-   version in `Cargo.toml`, which must be the version of the latest tag. Do not
-   run `cargo login`: it leaves the token in `~/.cargo/credentials.toml`.
-3. In the crate's settings on crates.io, add a Trusted Publisher: owner
-   `CrackingShells`, repository `Umbod`, workflow `ci.yml`, environment
-   `crates-io`.
-4. Revoke the token from step 1.
-5. On GitHub, create the environment `crates-io` (Settings, Environments) and
-   limit its deployment branches to `main`. This is required, not a hardening
-   extra: it is the only thing that keeps another branch from publishing (see
-   the security boundary above). Required reviewers are optional.
-6. Set the repository variable `PUBLISH_CRATE` to `true`.
-7. Dispatch the workflow on `main` and read the `publish` job. If the tip of
-   `main` is still the version you published by hand, it prints
-   `umbod <version> already published`. If another release was cut in between,
-   it publishes that newer version for real, which is the design working.
-
-From then on every release publishes itself, and removing the variable (or
-setting it to anything but `true`) switches publication off again.
