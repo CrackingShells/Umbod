@@ -3,6 +3,19 @@
 All notable changes to the `umbod` plugin are documented here.
 Only commits that touch the plugin — `skills/**` and the root manifests — are included.
 
+## [0.14.0] - 2026-12-18
+
+### Bug Fixes
+
+- *(doctor)* Accept clap's default parsing for UMBOD_OFFLINE
+- *(doctor)* Never call an unverified install the latest release
+
+### Features
+
+- *(doctor)* Classify the install source at build time
+- *(doctor)* Check crates.io for a newer release
+- *(doctor)* Report the install source and the update status
+- *(doctor)* Render the install and update sections
 ## [0.13.0] - 2026-12-08
 
 ### Features
