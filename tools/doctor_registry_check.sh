@@ -32,7 +32,10 @@ cleanup() {
         rm -rf "$PACKAGED.crate" "$PACKAGED"
     fi
 }
-trap cleanup EXIT INT TERM
+# Signals exit (so the EXIT trap runs the cleanup once, with the usual 128+n status).
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 command -v cargo >/dev/null 2>&1 || fail "cargo is not on PATH"
 command -v git >/dev/null 2>&1 || fail "git is not on PATH"
@@ -101,9 +104,10 @@ run_mode() {
     assert_json "$out" "$allowed" || fail "mode '$label' reported the wrong thing"
 }
 
-# Default: the network is available. The crate is not on the index until the
-# first publish, so `unreachable` (a 404) is expected now and `current` after.
-run_mode default "unreachable current" \
+# Default: the network is available. Before the first publish the crate is not
+# on the index, so `unreachable` (a 404) is expected; afterwards `current`, or
+# `available` once a release newer than this checkout exists. All three exit 0.
+run_mode default "unreachable current available" \
     env -u UMBOD_OFFLINE "$BIN" doctor -F json
 
 # Network denied at the sandbox: the lookup cannot connect.
@@ -113,7 +117,7 @@ if command -v sandbox-exec >/dev/null 2>&1 \
     run_mode network-denied "unreachable" \
         env -u UMBOD_OFFLINE sandbox-exec -p "$DENY" "$BIN" doctor -F json
 else
-    echo "doctor_registry_check: sandbox-exec unavailable here; network-denied mode SKIPPED" >&2
+    echo "doctor_registry_check: SKIPPED network-denied mode: sandbox-exec is macOS-only and unusable on $(uname -s) here" >&2
 fi
 
 # --offline: no lookup at all.
