@@ -8,14 +8,17 @@ repository root, so the procedure works from any clone.
 
 ## Prerequisites
 
-The umbod binary must be built before running any cycle. See "Rebuild umbod"
-below.
+This walkthrough is the contributor path. It runs a checkout build of `umbod`,
+not the release from crates.io (`cargo install umbod --locked`), so a change in
+the crate is visible in the sandbox. The binary must be built before running any
+cycle. See "Rebuild umbod" below.
 
 ---
 
-## Put `umbod` on PATH
+## Put `umbod` on PATH (contributor path)
 
-Inside a sandbox (run from `tests/test_<N>/`):
+This puts the checkout build ahead of any registry install, which `umbod doctor`
+then reports as `shadowed-by`. Inside a sandbox (run from `tests/test_<N>/`):
 
 ```bash
 export PATH="$PWD/.claude/skills/umbod/scripts/umbod/target/release:$PATH"
@@ -32,7 +35,7 @@ the canonical one.
 
 ---
 
-## Rebuild `umbod`
+## Rebuild `umbod` (contributor path)
 
 ```bash
 make docs   # builds target/release/umbod, then checks docs/cli.md against it
@@ -58,7 +61,7 @@ Add `--out <path>` to write the markdown report to a file, or
 
 ---
 
-## Fire a walkthrough cycle (manual cron stand-in)
+## Fire a walkthrough cycle (manual cron stand-in; contributor path)
 
 Restricts the spawned agent's MCP-server exposure to the three paper-search
 servers (`arxiv`, claude.ai PubMed, claude.ai bioRxiv) plus the built-in

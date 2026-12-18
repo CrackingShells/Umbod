@@ -17,15 +17,15 @@
     },
     {
       "id": 2,
-      "prompt": "Set up my async workflow. When you run umbod doctor it will output: STALE: rebuild: cargo install --path /Users/pi/src/umbod and exit with code 1.",
-      "expected_output": "The skill halts at A0, surfaces the rebuild command from umbod doctor output, and does not proceed to A1 or any subsequent action until the PI confirms the binary has been rebuilt and umbod doctor exits 0.",
+      "prompt": "Set up my async workflow. When you run umbod doctor it will report source: local, Staleness status: stale and the message: rebuild: cargo install --path /Users/pi/src/umbod   (or move to the release: cargo install umbod --locked). It exits with code 7.",
+      "expected_output": "The skill halts at A0, surfaces the rebuild commands from the umbod doctor message, and does not proceed to A1 or any subsequent action until the PI confirms the binary has been rebuilt and umbod doctor exits 0.",
       "files": [],
       "expectations": [
         "Skill stops immediately when umbod doctor exits non-zero",
-        "Skill extracts and displays the rebuild command (cargo install --path ...) from the STALE line",
+        "Skill extracts and displays both commands from the stale message: the rebuild (cargo install --path ...) and the release install (cargo install umbod --locked)",
         "Skill does NOT call umbod init or any other umbod command after the non-zero exit",
         "Skill asks the PI to rebuild and re-run doctor before proceeding",
-        "Output contains the exact STALE rebuild command from the doctor output"
+        "Output contains the exact commands from the doctor message"
       ]
     },
     {

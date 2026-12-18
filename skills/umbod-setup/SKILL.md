@@ -22,6 +22,22 @@ scaffold (A0/A2/A3/A6), and prepares a validated routine prompt + schedule
 **Not the cycle-runner.** Use `umbod` to run cycles once setup is
 complete.
 
+## Binary missing? Install it
+
+`which umbod` exiting non-zero means the binary is absent. Install it:
+
+```bash
+cargo install umbod --locked
+```
+
+If `cargo` is missing, stop and escalate to the user. Do not start a cycle.
+
+Then run `umbod doctor` and require exit 0. Compare `umbod --version` with the
+`version` in the plugin's `.claude-plugin/plugin.json`. When the binary is
+older, run the same install command: it upgrades. Contributors testing a
+work-in-progress checkout use the `Building from source (contributors)` section
+of the repository README instead.
+
 ## Action Spine (A0–A10)
 
 Each row is one STRIPS-style action. Mechanical actions carry falsifiable

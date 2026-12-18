@@ -67,12 +67,21 @@ back to `active` once you start incorporating the PI's input. See
 each step, and the exact artifacts produced; `references/umbod-patterns.md`
 for copy-paste incantations per task.
 
-## Build bootstrap
+## Binary missing? Install it
 
-If `umbod --version` fails, build the CLI from source: `cd
-skills/umbod/scripts/umbod && cargo build --release && export
-PATH=$PWD/target/release:$PATH`. The user must have a Rust toolchain
-available; if `cargo` is missing, escalate before doing anything else.
+`which umbod` exiting non-zero means the binary is absent. Install it:
+
+```bash
+cargo install umbod --locked
+```
+
+If `cargo` is missing, stop and escalate to the user. Do not start a cycle.
+
+Then run `umbod doctor` and require exit 0. Compare `umbod --version` with the
+`version` in the plugin's `.claude-plugin/plugin.json`. When the binary is
+older, run the same install command: it upgrades. Contributors testing a
+work-in-progress checkout use the `Building from source (contributors)` section
+of the repository README instead.
 
 ## Multi-project usage — usually not your concern
 
