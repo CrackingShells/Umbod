@@ -43,7 +43,7 @@ Publish only `umbod`; no workspace split, no `umbod-core`. Authentication is cra
 ## Status
 ```mermaid
 graph TD
-    package_the_crate[Package the crate for crates.io]:::planned
+    package_the_crate[Package the crate for crates.io]:::done
     doctor[Install-aware doctor]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -55,7 +55,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `package_the_crate.md` | 📄 Leaf Task | ⬜ Planned |
+| `package_the_crate.md` | 📄 Leaf Task | ✅ Done |
 | `doctor/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
