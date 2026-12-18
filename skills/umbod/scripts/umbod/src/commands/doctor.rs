@@ -33,6 +33,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use anyhow::Result;
 use serde::Serialize;
@@ -167,6 +168,57 @@ pub fn check_install() -> InstallReport {
             .map(|p| p.to_string_lossy().into_owned()),
     }
 }
+
+/// Outcome of the crates.io update lookup.
+// EXHAUSTIVE: every lookup ends in exactly one of these; none of them changes
+// the exit code, so a new variant needs no exit-policy decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateStatus {
+    /// No newer stable release exists on the index.
+    Current,
+    /// A newer stable release exists.
+    Available,
+    /// The index could not be read, or does not know the crate.
+    Unreachable,
+    /// No lookup was made (`--offline`, or not a registry install).
+    Skipped,
+}
+
+/// Update-lookup result: the verdict, the newest release, and what to run.
+#[derive(Debug, Clone, Serialize)]
+pub struct UpdateReport {
+    /// The verdict.
+    pub status: UpdateStatus,
+    /// Newest stable, non-yanked version on the index, when one was read.
+    pub latest: Option<String>,
+    /// Command that installs the newer release; set only for `Available`.
+    pub command: Option<String>,
+    /// One line saying why (the reason for `Unreachable` and `Skipped`).
+    pub message: String,
+}
+
+impl UpdateReport {
+    /// A report for a lookup that was deliberately not made.
+    #[must_use]
+    pub fn skipped(message: &str) -> Self {
+        Self {
+            status: UpdateStatus::Skipped,
+            latest: None,
+            command: None,
+            message: message.to_owned(),
+        }
+    }
+}
+
+/// Command that moves a registry install to the newest release.
+const UPDATE_COMMAND: &str = "cargo install umbod --locked";
+
+/// Sparse-index document listing every published version of `umbod`.
+const INDEX_URL: &str = "https://index.crates.io/um/bo/umbod";
+
+/// Overall budget for the index lookup (connect, request and body).
+const FETCH_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Environment-sanity result for Check 2.
 #[derive(Debug, Clone, Serialize)]
@@ -326,6 +378,121 @@ pub fn assess_staleness(built_sha: &str, built_dirty: &str, source_dir: &str) ->
     }
 
     (Staleness::Ok, "binary is up to date".to_owned())
+}
+
+/// One line of the sparse index: only the fields the lookup reads.
+#[derive(serde::Deserialize)]
+struct IndexLine {
+    vers: String,
+    #[serde(default)]
+    yanked: bool,
+}
+
+/// Parse a sparse-index body (one JSON object per line) into the stable,
+/// non-yanked versions it lists.
+///
+/// Blank lines are skipped. Yanked entries and pre-releases are dropped
+/// because neither is something to advise installing. A malformed line, or a
+/// version that is not valid semver, makes the whole body an error: a half-read
+/// index must not be mistaken for "current".
+///
+/// # Errors
+///
+/// Returns a one-line reason naming the offending line.
+pub fn parse_index(body: &str) -> Result<Vec<semver::Version>, String> {
+    let mut versions = Vec::new();
+    for (n, line) in body.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let entry: IndexLine = serde_json::from_str(line)
+            .map_err(|e| format!("malformed index line {}: {e}", n + 1))?;
+        let version = semver::Version::parse(&entry.vers)
+            .map_err(|e| format!("bad version {:?} on index line {}: {e}", entry.vers, n + 1))?;
+        if entry.yanked || !version.pre.is_empty() {
+            continue;
+        }
+        versions.push(version);
+    }
+    Ok(versions)
+}
+
+/// Pure update decision: compare the installed version with what the index lists.
+///
+/// The lookup result is injected so no test and no caller of this function
+/// touches the network; [`fetch_latest`] is the one place that does.
+#[must_use]
+pub fn assess_update(
+    installed: &str,
+    latest: Result<Vec<semver::Version>, String>,
+) -> UpdateReport {
+    let unreachable = |message: String| UpdateReport {
+        status: UpdateStatus::Unreachable,
+        latest: None,
+        command: None,
+        message,
+    };
+    let versions = match latest {
+        Ok(v) => v,
+        Err(reason) => return unreachable(reason),
+    };
+    let installed_v = match semver::Version::parse(installed) {
+        Ok(v) => v,
+        Err(e) => return unreachable(format!("installed version {installed:?} is not semver: {e}")),
+    };
+    let newest = versions.into_iter().max();
+    match newest {
+        Some(newest) if newest > installed_v => UpdateReport {
+            status: UpdateStatus::Available,
+            message: format!("umbod {newest} is available (installed {installed_v})"),
+            latest: Some(newest.to_string()),
+            command: Some(UPDATE_COMMAND.to_owned()),
+        },
+        other => UpdateReport {
+            status: UpdateStatus::Current,
+            message: format!("umbod {installed_v} is the latest release"),
+            latest: other.map(|v| v.to_string()),
+            command: None,
+        },
+    }
+}
+
+/// Fetch the published versions of `umbod` from the crates.io sparse index.
+///
+/// The only function in the crate that opens a socket. One GET with a 3 second
+/// overall timeout and `User-Agent: umbod/<version>`; no `Accept` or
+/// `Accept-Encoding` header and nothing else is sent. HTTP errors are values
+/// here (`http_status_as_error` off) so a 404 can be told apart.
+///
+/// # Errors
+///
+/// Returns a one-line reason: `crate not found on the index` for a 404, the
+/// status for any other non-200 answer, or the transport error text.
+pub fn fetch_latest() -> Result<Vec<semver::Version>, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(FETCH_TIMEOUT))
+        .user_agent(format!("umbod/{CRATE_VERSION}"))
+        .accept("")
+        .accept_encoding("")
+        .https_only(true)
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut response = agent
+        .get(INDEX_URL)
+        .call()
+        .map_err(|e| format!("index unreachable: {e}"))?;
+    match response.status().as_u16() {
+        200 => {
+            let body = response
+                .body_mut()
+                .read_to_string()
+                .map_err(|e| format!("index unreachable: {e}"))?;
+            parse_index(&body)
+        }
+        404 => Err("crate not found on the index".to_owned()),
+        other => Err(format!("index answered HTTP {other}")),
+    }
 }
 
 /// Check 2: read git config and the current branch.

@@ -30,7 +30,8 @@ use std::process::Command;
 
 use tempfile::tempdir;
 use umbod::commands::doctor::{
-    assess_staleness, shadowed_by, staleness_exit, InstallSource, Staleness,
+    assess_staleness, assess_update, parse_index, shadowed_by, staleness_exit, InstallSource,
+    Staleness, UpdateStatus,
 };
 
 // ---------------------------------------------------------------------------
@@ -378,4 +379,78 @@ fn shadowed_by_treats_a_symlink_to_self_as_self() {
     std::os::unix::fs::symlink(&me, linkdir.path().join("umbod")).unwrap();
 
     assert_eq!(shadowed_by(&path_of(&[linkdir.path()]), &me), None);
+}
+
+// ---------------------------------------------------------------------------
+// Update lookup (pure seams: `parse_index` and `assess_update`; no network)
+// ---------------------------------------------------------------------------
+
+/// Build a sparse-index body from `(version, yanked)` pairs.
+fn index_body(entries: &[(&str, bool)]) -> String {
+    entries
+        .iter()
+        .map(|(v, y)| {
+            format!(r#"{{"name":"umbod","vers":"{v}","deps":[],"cksum":"00","features":{{}},"yanked":{y}}}"#)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
+}
+
+#[test]
+fn update_available() {
+    let body = index_body(&[("0.13.0", false), ("0.14.0", false), ("0.14.1", false)]);
+    let report = assess_update("0.14.0", parse_index(&body));
+    assert_eq!(report.status, UpdateStatus::Available);
+    assert_eq!(report.latest.as_deref(), Some("0.14.1"));
+    assert_eq!(report.command.as_deref(), Some("cargo install umbod --locked"));
+}
+
+#[test]
+fn update_current() {
+    let body = index_body(&[("0.13.0", false), ("0.14.0", false)]);
+    let report = assess_update("0.14.0", parse_index(&body));
+    assert_eq!(report.status, UpdateStatus::Current);
+    assert_eq!(report.latest.as_deref(), Some("0.14.0"));
+    assert_eq!(report.command, None);
+
+    // Installed ahead of everything published (a local pre-publish build).
+    let ahead = assess_update("0.15.0", parse_index(&body));
+    assert_eq!(ahead.status, UpdateStatus::Current);
+}
+
+#[test]
+fn update_ignores_yanked_and_prerelease() {
+    let body = index_body(&[
+        ("0.14.0", false),
+        ("0.14.1", true),
+        ("0.15.0-rc.1", false),
+        ("0.16.0-beta", true),
+    ]);
+    let versions = parse_index(&body).expect("well-formed index");
+    let listed: Vec<String> = versions.iter().map(ToString::to_string).collect();
+    assert_eq!(listed, vec!["0.14.0".to_owned()]);
+
+    let report = assess_update("0.14.0", Ok(versions));
+    assert_eq!(report.status, UpdateStatus::Current, "yanked and pre-release never advise an update");
+}
+
+#[test]
+fn update_malformed_index_is_unreachable() {
+    for bad in ["not json\n", "{\"vers\":\"0.14.0\"}\n{oops\n", "{\"vers\":\"banana\"}\n"] {
+        let parsed = parse_index(bad);
+        assert!(parsed.is_err(), "{bad:?} must not parse");
+        let report = assess_update("0.14.0", parsed);
+        assert_eq!(report.status, UpdateStatus::Unreachable);
+        assert!(!report.message.is_empty());
+        assert_eq!(report.command, None);
+    }
+}
+
+#[test]
+fn update_not_found_is_unreachable() {
+    let report = assess_update("0.14.0", Err("crate not found on the index".to_owned()));
+    assert_eq!(report.status, UpdateStatus::Unreachable, "a 404 is never Current");
+    assert_eq!(report.latest, None);
+    assert!(report.message.contains("not found"));
 }
