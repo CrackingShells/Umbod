@@ -514,7 +514,7 @@ header, nothing else. Yanked releases and pre-releases are ignored. Its
 verdict is `current`, `available` (the report then names the newest
 version and the command `cargo install umbod --locked`), `unreachable`
 (timeout, DNS or TLS failure, a malformed index, or a crate the index does
-not know yet) or `skipped`. `unreachable` is a warning, never a failure,
+not know yet, or one that lists no installable release) or `skipped`. `unreachable` is a warning, never a failure,
 and is never reported as `current`.
 
 The report also lists the `umbod` that `PATH` resolves to when it is not

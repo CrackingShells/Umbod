@@ -417,9 +417,32 @@ fn update_current() {
     assert_eq!(report.latest.as_deref(), Some("0.14.0"));
     assert_eq!(report.command, None);
 
-    // Installed ahead of everything published (a local pre-publish build).
+    assert!(report.message.contains("is the latest release"), "{}", report.message);
+
+    // Installed ahead of everything published (a local pre-publish build):
+    // still Current, but the message must not claim it is the latest release.
     let ahead = assess_update("0.15.0", parse_index(&body));
     assert_eq!(ahead.status, UpdateStatus::Current);
+    assert_eq!(ahead.latest.as_deref(), Some("0.14.0"));
+    assert!(
+        ahead.message.contains("installed 0.15.0 is newer than the latest published 0.14.0"),
+        "{}",
+        ahead.message
+    );
+    assert!(!ahead.message.contains("is the latest release"), "{}", ahead.message);
+}
+
+/// An index with nothing installable is not evidence of being current.
+#[test]
+fn update_no_installable_release_is_unreachable() {
+    let only_unusable = index_body(&[("0.14.0", true), ("0.15.0-rc.1", false)]);
+    for body in ["", "\n\n", only_unusable.as_str()] {
+        let report = assess_update("0.14.0", parse_index(body));
+        assert_eq!(report.status, UpdateStatus::Unreachable, "body {body:?}");
+        assert_eq!(report.message, "index lists no installable release");
+        assert_eq!(report.latest, None);
+        assert_eq!(report.command, None);
+    }
 }
 
 #[test]

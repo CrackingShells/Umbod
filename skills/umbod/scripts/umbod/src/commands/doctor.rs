@@ -532,20 +532,29 @@ pub fn assess_update(
         Ok(v) => v,
         Err(e) => return unreachable(format!("installed version {installed:?} is not semver: {e}")),
     };
-    let newest = versions.into_iter().max();
-    match newest {
-        Some(newest) if newest > installed_v => UpdateReport {
+    // An index that yields no installable release (empty body, or every entry
+    // yanked or a pre-release) proves nothing about being up to date.
+    let Some(newest) = versions.into_iter().max() else {
+        return unreachable("index lists no installable release".to_owned());
+    };
+    if newest > installed_v {
+        return UpdateReport {
             status: UpdateStatus::Available,
             message: format!("umbod {newest} is available (installed {installed_v})"),
             latest: Some(newest.to_string()),
             command: Some(UPDATE_COMMAND.to_owned()),
-        },
-        other => UpdateReport {
-            status: UpdateStatus::Current,
-            message: format!("umbod {installed_v} is the latest release"),
-            latest: other.map(|v| v.to_string()),
-            command: None,
-        },
+        };
+    }
+    let message = if installed_v > newest {
+        format!("installed {installed_v} is newer than the latest published {newest}")
+    } else {
+        format!("umbod {installed_v} is the latest release")
+    };
+    UpdateReport {
+        status: UpdateStatus::Current,
+        latest: Some(newest.to_string()),
+        command: None,
+        message,
     }
 }
 
