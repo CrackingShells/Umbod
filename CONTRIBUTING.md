@@ -66,8 +66,9 @@ Releases are cut by CI after a merge to `main`; never run a release locally.
   `skills/umbod/scripts/umbod/Cargo.toml`, `Cargo.lock`, `plugin.json` and
   `.claude-plugin/plugin.json`. All four move together: a manifest whose version
   does not change tells Codex nothing changed, and it silently never reinstalls.
-- Published to: no registry. The CLI is built from source; the plugin is
-  installed from this repository through `CrackingShells/Nest`.
+- Published to: the CLI is the crate `umbod` on crates.io, installed with
+  `cargo install umbod --locked`; the plugin is installed from this repository
+  through `CrackingShells/Nest`.
 - Channels: `main` only.
 
 The version tracks the plugin, not the crate: a `SKILL.md` or `references/**`
@@ -90,11 +91,38 @@ it is published) will be added.
 - Pull `main` after every merge: the release job may have pushed a bump commit,
   and a stale local `main` makes the next branch start behind.
 
+## Local builds
+
+Users install the CLI with `cargo install umbod --locked`. A contributor
+testing a work-in-progress checkout builds it instead:
+
+```bash
+cargo build --release --manifest-path skills/umbod/scripts/umbod/Cargo.toml
+export PATH="$PWD/skills/umbod/scripts/umbod/target/release:$PATH"
+```
+
+Putting `target/release` first on `PATH` shadows a registry install. `umbod
+doctor` reports the other binary as `shadowed-by` under `Install`; `which -a
+umbod` lists both.
+
+For a local build, `umbod doctor` reports `source: local` and compares the
+commit the binary was built from (`built-from`) with the HEAD of its source
+directory (`source-dir`). A dirty tree at build time is a warning and exits 0.
+A commit made after the build makes it `stale`: `doctor` exits 7 and names the
+rebuild command. The crates.io lookup is skipped for a local build.
+
+To return to the published release, remove `target/release` from `PATH` and run
+`cargo install umbod --locked`. `umbod doctor` should then report `source:
+registry`.
+
 ## Local gates
 
-`make test`, `make check`, `make docs`, `make hooks`, `make release-dry` run the
-same checks CI runs, plus `claude plugin validate` when that CLI is present. Nothing here reformats the tree: the crate is not
-`cargo fmt`-clean today, and a formatting run is a separate decision.
+`make test`, `make check`, `make docs`, `make package`, `make hooks` and
+`make release-dry` run the same checks CI runs, plus `claude plugin validate`
+when that CLI is present. `make test`, `make docs`, `make check` and
+`make package` are the gates a change passes before it lands. Nothing here
+reformats the tree: the crate is not `cargo fmt`-clean today, and a formatting
+run is a separate decision.
 
 ## Licensing
 
