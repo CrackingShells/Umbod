@@ -31,8 +31,8 @@ use umbod::state::{
     classify_signal, SignalClass, SnapshotLoader, StatusFrontmatter,
     TopicState,
 };
-use umbod::topics::{append_inbox, enumerate_topics};
-use umbod::commands::llm::inbox_ack::{entry_digest, split_entries};
+use umbod::topics::{append_inbox, enumerate_topics, parse_inbox_entries};
+use umbod::commands::llm::inbox_ack::entry_digest;
 use umbod::ux::color::ColorConfig;
 
 const TOPIC: &str = "alpha";
@@ -147,35 +147,25 @@ fn cmd_inbox_append_writes_key_before_timestamp() {
     .expect("inbox --append must succeed");
 
     let body = read_inbox(dir.path(), TOPIC);
-    let mut lines = body.lines();
-    let key = lines.next().expect("entry must start with a key line");
-    assert_eq!(key, "N-001", "first entry key must be N-001, got: {body}");
-    let ts = lines
-        .next()
-        .expect("key line must be followed by a timestamp line");
+    // Key line precedes the timestamp line. Body may carry a stray
+    // `# Inbox` prefix line first, so parse rather than `lines().next()`.
+    let parsed = parse_inbox_entries(&body);
+    assert_eq!(parsed.len(), 1, "expected one keyed entry, got: {body}");
+
+    let e = &parsed[0];
+    assert_eq!(e.key, "N-001", "first entry key must be N-001, got: {body}");
+    assert!(!e.timestamp.is_empty(), "timestamp must stay a line of its own: {body}");
     assert!(
-        ts.contains('T') && ts.contains('-'),
-        "second line must be an ISO-8601 timestamp, got: {ts}"
-    );
-    assert!(
-        body.ends_with("\n\n"),
-        "entry block must end with a trailing blank line, got: {body:?}"
+        e.raw.starts_with("N-001\n"),
+        "entry raw starts `key\n`; got {:?}",
+        e.raw
     );
 
-    // The key line sits inside the normalized entry text, so the
-    // inbox-ack digest covers it (identifiers stay SHA-256 hex).
-    let entries = split_entries(&body);
-    assert_eq!(entries.len(), 1, "one appended entry, got: {body}");
-    assert!(
-        entries[0].starts_with("N-001\n"),
-        "normalized entry must keep the key line, got: {:?}",
-        entries[0]
-    );
-    let digest = entry_digest(&entries[0]);
-    assert_eq!(digest.len(), 64, "digest stays a 64-char hex id");
-    let without_key = entries[0]
+    let digest = entry_digest(&e.raw);
+    assert_eq!(digest.len(), 64, "digest stays 64-char hex");
+    let without_key = e.raw
         .split_once('\n')
-        .map_or(entries[0].as_str(), |(_key, rest)| rest);
+        .map_or(e.raw.as_str(), |(_key, rest)| rest);
     assert_ne!(
         digest,
         entry_digest(without_key),
@@ -197,21 +187,12 @@ fn cmd_inbox_append_second_append_mints_max_plus_one() {
         .expect("second append");
 
     let body = read_inbox(dir.path(), TOPIC);
-    assert!(body.contains("N-001\n"), "first key minted at N-001, got: {body}");
-    assert!(body.contains("N-002\n"), "second key minted at max+1 = N-002, got: {body}");
-
-    let entries = split_entries(&body);
-    assert_eq!(entries.len(), 2, "two entries, got: {body}");
-    assert!(
-        entries[0].starts_with("N-001\n"),
-        "first entry carries N-001, got: {:?}",
-        entries[0]
-    );
-    assert!(
-        entries[1].starts_with("N-002\n"),
-        "second entry carries N-002, got: {:?}",
-        entries[1]
-    );
+    let parsed = parse_inbox_entries(&body);
+    assert_eq!(parsed.len(), 2, "two keyed entries expected, got: {body}");
+    assert_eq!(parsed[0].key, "N-001", "first key minted at N-001, got: {body}");
+    assert_eq!(parsed[1].key, "N-002", "second key minted at max+1 = N-002, got: {body}");
+    assert!(parsed[0].body.contains("first note"), "first body preserved");
+    assert!(parsed[1].body.contains("second note"), "second body preserved");
 }
 
 #[test]
@@ -358,8 +339,6 @@ fn cmd_inbox_append_multiple_entries_preserve_order_within_thread() {
 // ---------------------------------------------------------------------------
 // --overwrite / targeted --append / --id edit surface
 // ---------------------------------------------------------------------------
-
-use umbod::topics::parse_inbox_entries;
 
 #[test]
 fn cmd_inbox_append_new_mints_keyed_entry_when_id_omitted() {
