@@ -177,6 +177,11 @@ impl From<crate::topics::TopicsError> for UmbodError {
             TopicsError::TopicNotFound { slug } => {
                 Self::NotFound(format!("topic `{slug}` not found under __threads__/"))
             }
+            // Unknown `--id` names the key so the caller can correct it
+            // (E_NOTFOUND/4, same category as an unknown topic slug).
+            TopicsError::EntryKeyNotFound { key } => {
+                Self::NotFound(format!("INBOX entry key `{key}` not found"))
+            }
         }
     }
 }

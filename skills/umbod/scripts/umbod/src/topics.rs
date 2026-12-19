@@ -198,6 +198,14 @@ pub enum TopicsError {
         /// The slug that was asked for, verbatim.
         slug: String,
     },
+    /// An `umbod inbox --id <key>` cited an entry key that is not
+    /// registered in the topic's `INBOX.md`. Names the key so the PI
+    /// (or LLM) can correct it.
+    #[error("INBOX entry key `{key}` not found")]
+    EntryKeyNotFound {
+        /// The key as reported (canonical padded form).
+        key: String,
+    },
 }
 
 /// Result alias for fallible operations in this module.
@@ -484,12 +492,12 @@ pub(crate) fn lock_inbox(topic: &Topic) -> TopicsResult<InboxLock> {
     Ok(InboxLock(file))
 }
 
-/// Rank of an INBOX entry-key line (`N-NNN` alone on its line).
+/// Token parse for one `N-` + ASCII-digits line (no anchoring).
 ///
-/// One-round keys: scanned only from the live INBOX text, so consuming
-/// the inbox also consumes the keys. Deliberately NOT the questions
-/// section parser — `INBOX.md` uses a different grammar.
-fn entry_key_rank(line: &str) -> Option<u32> {
+/// Private companion of [`entry_header_rank`] — the anchored header-pair
+/// predicate is the only caller, so no other site can mistake a bare
+/// `N-7` body line for a key.
+fn entry_key_token(line: &str) -> Option<u32> {
     let rest = line.trim().strip_prefix("N-")?;
     if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -497,18 +505,144 @@ fn entry_key_rank(line: &str) -> Option<u32> {
     rest.parse::<u32>().ok()
 }
 
+/// True when `line` parses as an ISO-8601 timestamp (RFC 3339).
+fn is_timestamp_line(line: &str) -> bool {
+    chrono::DateTime::parse_from_rfc3339(line.trim()).is_ok()
+}
+
+/// Shared anchored entry-header predicate (lead design boundary rule).
+///
+/// An entry starts only at a *header pair*: a whole line matching `N-` +
+/// digits immediately followed by its ISO-8601 timestamp line. Returns
+/// the key's rank (`N-7` → 7, `N-001` → 1) when `key_line`/`ts_line` form
+/// such a pair; `None` otherwise.
+///
+/// Callers apply this as the entry boundary wherever it appears — see
+/// [`parse_inbox`]. A body line that happens to look like `N-<digits>`
+/// is therefore body text — never a key, never an entry boundary, never
+/// a mint input — unless it is itself immediately followed by an
+/// ISO-8601 line, which is indistinguishable from a real entry.
+fn entry_header_rank(key_line: &str, ts_line: &str) -> Option<u32> {
+    if !is_timestamp_line(ts_line) {
+        return None;
+    }
+    entry_key_token(key_line)
+}
+
+/// Segment raw INBOX text into its unkeyed prefix plus keyed entries.
+///
+/// Boundary rule (locked): an entry starts only at a *header pair* —
+/// a whole line matching `N-` + digits immediately followed by its
+/// ISO-8601 timestamp line ([`entry_header_rank`]). Everything after
+/// that pair up to the *next* header pair is body, including blank
+/// lines: an interior blank is body text, not an entry separator. A
+/// body line that merely looks like `N-<digits>` is body, never a key.
+///
+/// (The only irreducible ambiguity is a body that itself contains a
+/// header pair — `N-007\n<ISO-8601>` — which is byte-identical to a
+/// real entry and is treated as one. A lone `N-7` / `N-007` line can
+/// not.)
+fn parse_inbox(inbox_text: &str) -> (String, Vec<InboxEntry>) {
+    let lines: Vec<&str> = inbox_text.lines().collect();
+    let mut prefix = String::new();
+    let mut entries: Vec<InboxEntry> = Vec::new();
+    let mut cur: Option<InboxEntry> = None;
+
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        // A header pair needs the line behind this one to be an ISO ts.
+        let is_header = lines
+            .get(i + 1)
+            .is_some_and(|nxt| entry_header_rank(line, nxt).is_some());
+
+        if is_header {
+            let rank = entry_header_rank(line, lines[i + 1]).unwrap_or(0);
+            if let Some(done) = cur.take() {
+                entries.push(finish_entry(done));
+            }
+            cur = Some(InboxEntry {
+                key: crate::questions::format_id("N-", rank),
+                timestamp: lines[i + 1].to_owned(),
+                body: String::new(),
+                raw: String::new(),
+            });
+            i += 2;
+            continue;
+        }
+
+        match &mut cur {
+            Some(e) => {
+                // Body line — blank lines included (see the rule above).
+                if !e.body.is_empty() {
+                    e.body.push('\n');
+                }
+                e.body.push_str(line);
+            }
+            None => {
+                // Unkeyed leader (e.g. `# Inbox`), before any entry.
+                prefix.push_str(line);
+                prefix.push('\n');
+            }
+        }
+        i += 1;
+    }
+    if let Some(done) = cur.take() {
+        entries.push(finish_entry(done));
+    }
+    (prefix, entries)
+}
+
+/// Drop a trailing blank body separator and materialise `raw`.
+///
+/// Entry bodies keep interior blank lines; only the blank(s) that
+/// separate this entry from the next one are separators, so they are
+/// trimmed before the body is frozen into [`InboxEntry`].
+fn finish_entry(mut entry: InboxEntry) -> InboxEntry {
+    while entry
+        .body
+        .lines()
+        .next_back()
+        .is_some_and(|l| l.trim().is_empty())
+    {
+        // Pop the trailing blank line, including its `\n`.
+        let cut = entry.body.trim_end_matches('\n').rfind('\n').map_or(0, |p| p + 1);
+        entry.body.truncate(cut);
+    }
+    entry.body = entry.body.trim_end_matches('\n').to_owned();
+
+    let mut raw = String::new();
+    raw.push_str(&entry.key);
+    raw.push('\n');
+    raw.push_str(&entry.timestamp);
+    raw.push('\n');
+    if !entry.body.is_empty() {
+        raw.push_str(&entry.body);
+        raw.push('\n');
+    }
+    entry.raw = raw;
+    entry
+}
+
 /// Mint the next `N-` entry-key index from existing INBOX text.
 ///
 /// Shared max+1 mint (`crate::questions::mint_next_id`) — the same rule
 /// `next_q_id` uses for `Q-`. Returns `N-001` when the inbox is empty.
+/// Scans only true header keys ([`parse_inbox`]), so a body line `N-7`
+/// cannot inflate the mint.
 pub fn next_entry_key(inbox_text: &str) -> String {
-    crate::questions::mint_next_id("N-", inbox_text.lines().filter_map(entry_key_rank))
+    let ranks = parse_inbox(inbox_text)
+        .1
+        .iter()
+        .filter_map(|e| entry_key_token(&e.key))
+        .collect::<Vec<_>>();
+    crate::questions::mint_next_id("N-", ranks)
 }
 
 /// Append `entry` at end-of-INBOX under an already-open handle.
 ///
-/// Shared tail used by [`append_inbox`] and
-/// [`append_inbox_with_next_key`] so both paths stay byte-identical
+/// Shared tail used by [`append_inbox`], [`append_inbox_with_next_key`],
+/// and [`edit_inbox_entry`] so all write paths stay byte-identical
 /// (leading `\n` when needed, trailing `\n` when needed, `sync_data`).
 fn write_entry_at_end(file: &mut fs::File, path: &Path, entry: &str) -> TopicsResult<()> {
     // Determine whether we need a leading newline before our entry.
@@ -612,6 +746,168 @@ where
     let entry = build(&key);
     write_entry_at_end(&mut file, path, &entry)?;
     Ok(key)
+}
+
+/// Canonicalize a caller-typed entry key to its stored padded form.
+///
+/// `N-1` resolves to `N-001` — the same rank-parse-then-`format_id` rule
+/// `canonicalize_q_id` applies to question ids. An id that does not
+/// parse as `N-<digits>` (already canonical, or genuinely malformed)
+/// passes through unchanged so callers report "not found" with the
+/// caller's spelling rather than guessing.
+#[must_use]
+pub fn canonicalize_entry_key(key: &str) -> String {
+    key.strip_prefix("N-")
+        .and_then(|s| s.parse::<u32>().ok())
+        .map(|rank| crate::questions::format_id("N-", rank))
+        .unwrap_or_else(|| key.to_owned())
+}
+
+/// One parsed INBOX entry block: its canonical key, timestamp, and body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboxEntry {
+    /// Canonical zero-padded key (`N-001`).
+    pub key: String,
+    /// The entry's ISO-8601 timestamp line (verbatim).
+    pub timestamp: String,
+    /// Body text (may be empty; preserves internal newlines).
+    pub body: String,
+    /// The full original block, as read (sans trailing blank lines).
+    pub raw: String,
+}
+
+/// Split INBOX content into keyed entry blocks.
+///
+/// Each entry starts at a *header pair* ([`entry_header_rank`] —
+/// `N-NNN` immediately followed by its ISO-8601 timestamp line). Body
+/// is free text after that pair up to the next header pair: a body
+/// line that looks like `N-<digits>` is body text, never a key, and
+/// interior blank lines stay in the body (only the blank(s) that
+/// separate this entry from the next are separators).
+/// Unkeyed prefix / legacy blocks are skipped (an INBOX written before
+/// the key index existed cannot be targeted by `--id`).
+#[must_use]
+pub fn parse_inbox_entries(inbox_text: &str) -> Vec<InboxEntry> {
+    parse_inbox(inbox_text).1
+}
+
+/// Rebuild an [`InboxEntry`] with a new body, preserving key and
+/// timestamp. The returned block ends with `\n`.
+#[must_use]
+fn rebuild_entry(entry: &InboxEntry, body: &str) -> String {
+    let mut out = String::new();
+    out.push_str(&entry.key);
+    out.push('\n');
+    out.push_str(&entry.timestamp);
+    out.push('\n');
+    let body = body.trim_end_matches('\n');
+    if !body.is_empty() {
+        out.push_str(body);
+        out.push('\n');
+    }
+    out
+}
+
+/// Rebuild the whole INBOX from a prefix plus per-entry blocks, each
+/// followed by one blank line.
+#[must_use]
+fn render_inbox_from_entries(prefix: &str, bodies: &[String]) -> String {
+    let mut out = String::new();
+    if !prefix.trim().is_empty() {
+        out.push_str(prefix.trim_end_matches('\n'));
+        out.push_str("\n\n");
+    }
+    for body in bodies {
+        out.push_str(body);
+        if !body.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Extract the non-entry prefix (e.g. `# Inbox`) from raw INBOX text.
+#[must_use]
+fn inbox_prefix(inbox_text: &str) -> String {
+    parse_inbox(inbox_text).0
+}
+
+/// Write mode for [`edit_inbox_entry`].
+// EXHAUSTIVE: the two targeted write modes (`--overwrite` /
+// targeted `--append`) are the design plan's closed edit surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InboxEditMode {
+    /// Replace the targeted entry's body entirely.
+    Overwrite,
+    /// Concatenate text onto the targeted entry's body.
+    Append,
+}
+
+/// Edit the body of the entry whose key is `id` under [`lock_inbox`].
+///
+/// `Overwrite` replaces the targeted entry's body; `Append` concatenates
+/// `text` onto it on a new line. Key and timestamp stay intact either
+/// way. `id` is canonicalized the same way question ids are
+/// (`N-1` → `N-001`). Returns the canonical key that was edited.
+///
+/// # Errors
+///
+/// Returns [`TopicsError::EntryKeyNotFound`] when `id` names no entry,
+/// or [`TopicsError::Io`] for any lock/read/write failure.
+pub fn edit_inbox_entry(
+    topic: &Topic,
+    id: &str,
+    mode: InboxEditMode,
+    text: &str,
+) -> TopicsResult<String> {
+    let path = &topic.inbox_path;
+    let _lock = lock_inbox(topic)?;
+    let existing = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(source) => return Err(io_err(path, source)),
+    };
+
+    let canonical = canonicalize_entry_key(id);
+    let entries = parse_inbox_entries(&existing);
+    let Some(target) = entries.iter().find(|e| e.key == canonical) else {
+        return Err(TopicsError::EntryKeyNotFound { key: canonical });
+    };
+
+    let new_body = match mode {
+        InboxEditMode::Overwrite => text.trim().to_owned(),
+        InboxEditMode::Append => {
+            let trimmed = text.trim();
+            let current = target.body.trim();
+            if current.is_empty() {
+                trimmed.to_owned()
+            } else if trimmed.is_empty() {
+                current.to_owned()
+            } else {
+                format!("{current}\n{trimmed}")
+            }
+        }
+    };
+
+    let bodies: Vec<String> = entries
+        .iter()
+        .map(|e| {
+            if e.key == canonical {
+                rebuild_entry(e, &new_body)
+            } else {
+                // Round-trip the untouched entries' bodies; key and
+                // timestamp are already in `e`.
+                rebuild_entry(e, &e.body)
+            }
+        })
+        .collect();
+
+    let prefix = inbox_prefix(&existing);
+    let new_content = render_inbox_from_entries(&prefix, &bodies);
+    crate::fs_util::write_atomic(path, new_content.as_bytes())
+        .map_err(|source| io_err(path, source))?;
+    Ok(canonical)
 }
 
 /// Read-and-clear `topic`'s INBOX.md, returning the prior contents.

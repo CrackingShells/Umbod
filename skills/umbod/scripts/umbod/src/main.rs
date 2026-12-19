@@ -479,9 +479,33 @@ fn dispatch(args: Cli) -> Result<()> {
         }
         Command::Inbox {
             topic,
+            topic_flag,
+            id,
             append,
+            overwrite,
             re_cycle,
-        } => commands::pi::inbox(require_root(&root), &topic, &append, re_cycle, mode, &color),
+        } => {
+            let topic = topic.or(topic_flag).ok_or_else(|| {
+                UmbodError::InvalidArgument(
+                    "inbox requires a topic (positional or -t/--topic)".to_owned(),
+                )
+            })?;
+            let write = commands::pi::inbox::resolve_write(
+                append.as_deref(),
+                overwrite.as_deref(),
+                id.as_deref(),
+            )?;
+            let text = append.as_deref().or(overwrite.as_deref()).unwrap_or_default();
+            commands::pi::inbox(
+                require_root(&root),
+                &topic,
+                write,
+                text,
+                re_cycle,
+                mode,
+                &color,
+            )
+        }
         Command::Questions {
             topic,
             id,

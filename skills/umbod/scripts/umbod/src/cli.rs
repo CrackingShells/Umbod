@@ -407,14 +407,53 @@ pub enum Command {
         author: Option<String>,
     },
 
-    /// Atomic append to INBOX.md; optional re-cycle pointer for context.
-    #[command(next_help_heading = "PI signaling", about = "[PI] Append to INBOX")]
+    /// Append to INBOX.md, or overwrite/append to an already-registered entry.
+    ///
+    /// Exactly one write mode applies per invocation: the default
+    /// (append a new entry, minting the next `N-` key), `--overwrite`
+    /// (replace a targeted entry's body), or `--append` plus `--id`
+    /// (concatenate onto a targeted entry's body). Targeting is an
+    /// exact entry key (`N-001`; `-i` takes the key line), matching
+    /// `umbod questions`/`answer`'s `-t/--topic` + `-i/--id` surface.
+    ///
+    /// Key+timestamp stay intact under `--overwrite` and targeted
+    /// `--append`; only the body changes.
+    #[command(
+        next_help_heading = "PI signaling",
+        about = "[PI] Append to INBOX (or --overwrite / --append an existing entry)",
+        long_about = "Append to INBOX.md, or overwrite/append to an already-registered entry.\n\
+                      \n\
+                      Exactly one write mode applies per invocation:\n  \
+                      - (default) --append with no --id: append a new entry, minting the next N- key\n  \
+                      - --overwrite <msg>: replace the targeted entry's body (key + timestamp intact)\n  \
+                      - --append <msg> --id <key>: concatenate onto the targeted entry's body\n\
+                      \n\
+                      Targeting is an exact entry key (N-001; unpadded forms like N-1 pad to N-001),\n\
+                      matching the questions/answer -t/--topic + -i/--id surface. An unknown --id is\n\
+                      an error naming the key. Positional TOPIC is kept for back-compat; --topic/-t\n\
+                      is the equivalent homogenized surface."
+    )]
     Inbox {
-        topic: String,
-        /// Text to append to INBOX.md.
-        #[arg(short = 'a', long)]
-        append: String,
-        /// Reference an earlier cycle when adding context retroactively.
+        /// Topic slug (back-compat positional form).
+        topic: Option<String>,
+        /// Topic slug (homogenized with `questions`/`answer`).
+        #[arg(short = 't', long = "topic", conflicts_with = "topic")]
+        topic_flag: Option<String>,
+        /// Exact INBOX entry key (`N-001`; `N-1` pads to `N-001`).
+        /// With `--append`, concatenates onto that entry's body instead
+        /// of minting a new one. `--overwrite` always requires it.
+        #[arg(short = 'i', long = "id", requires = "inbox_write_mode")]
+        id: Option<String>,
+        /// Text to write: new entry body (default), or the exact
+        /// replacement body with `--overwrite`.
+        #[arg(short = 'a', long, group = "inbox_write_mode")]
+        append: Option<String>,
+        /// Replace the targeted entry's body entirely (requires `--id`);
+        /// key and timestamp stay intact.
+        #[arg(long, group = "inbox_write_mode", requires = "id")]
+        overwrite: Option<String>,
+        /// Reference an earlier cycle when adding context retroactively
+        /// (new entries only).
         #[arg(long)]
         re_cycle: Option<u32>,
     },
