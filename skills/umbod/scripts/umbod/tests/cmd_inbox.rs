@@ -26,6 +26,7 @@ use std::thread;
 use git2::Repository;
 use tempfile::tempdir;
 use umbod::cli::OutputMode;
+use umbod::commands::llm::inbox_ack::{entry_digest, split_entries};
 use umbod::commands::pi::inbox::run_inbox_append;
 use umbod::state::{
     classify_signal, SignalClass, SnapshotLoader, StatusFrontmatter,
@@ -102,7 +103,11 @@ fn make_topic(root: &Path, slug: &str, fm: &StatusFrontmatter) {
     )
     .unwrap();
     fs::write(topic_dir.join("INTENT.md"), "# Brief\n\nbody\n").unwrap();
-    fs::write(topic_dir.join("INBOX.md"), "# Inbox\n").unwrap();
+    // Empty seed (same as the `cmd_inbox_ack` copy): a bare `# Inbox`
+    // heading with no blank line would glue onto the first entry and
+    // corrupt `split_entries` / digest boundaries. Entries are appended
+    // as bare blocks by `append_inbox`.
+    fs::write(topic_dir.join("INBOX.md"), "").unwrap();
     fs::write(topic_dir.join("QUESTIONS.md"), "# Questions\n").unwrap();
 }
 
@@ -122,6 +127,93 @@ fn cmd_inbox_append_writes_text_to_inbox() {
     assert!(
         body.contains("remember to verify the dtype budget"),
         "appended text must show up in INBOX, got: {body}"
+    );
+}
+
+/// Entry-key index: the key line (`N-NNN`) is its own line *before* the
+/// ISO-8601 timestamp — locked shape `N-NNN\n<ts>\n<body>\n\n`. The key
+/// participates in the `inbox-ack` digest (it is part of the entry text)
+/// while `inbox-ack`'s digest *identifiers* themselves stay SHA-256.
+#[test]
+fn cmd_inbox_append_writes_key_before_timestamp() {
+    let dir = tempdir().unwrap();
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
+
+    run_inbox_append(
+        TOPIC,
+        "remember to verify the dtype budget",
+        None,
+        dir.path(),
+        OutputMode::Human,
+        &ColorConfig::disabled(),
+    )
+    .expect("inbox --append must succeed");
+
+    let body = read_inbox(dir.path(), TOPIC);
+    let mut lines = body.lines();
+    let key = lines.next().expect("entry must start with a key line");
+    assert_eq!(key, "N-001", "first entry key must be N-001, got: {body}");
+    let ts = lines
+        .next()
+        .expect("key line must be followed by a timestamp line");
+    assert!(
+        ts.contains('T') && ts.contains('-'),
+        "second line must be an ISO-8601 timestamp, got: {ts}"
+    );
+    assert!(
+        body.ends_with("\n\n"),
+        "entry block must end with a trailing blank line, got: {body:?}"
+    );
+
+    // The key line sits inside the normalized entry text, so the
+    // inbox-ack digest covers it (identifiers stay SHA-256 hex).
+    let entries = split_entries(&body);
+    assert_eq!(entries.len(), 1, "one appended entry, got: {body}");
+    assert!(
+        entries[0].starts_with("N-001\n"),
+        "normalized entry must keep the key line, got: {:?}",
+        entries[0]
+    );
+    let digest = entry_digest(&entries[0]);
+    assert_eq!(digest.len(), 64, "digest stays a 64-char hex id");
+    let without_key = entries[0]
+        .split_once('\n')
+        .map_or(entries[0].as_str(), |(_key, rest)| rest);
+    assert_ne!(
+        digest,
+        entry_digest(without_key),
+        "key line must participate in the digest"
+    );
+}
+
+/// Second append mints `max(rank) + 1` from the keys already in the
+/// INBOX (one round: keys live only for the life of the current inbox
+/// content).
+#[test]
+fn cmd_inbox_append_second_append_mints_max_plus_one() {
+    let dir = tempdir().unwrap();
+    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
+
+    run_inbox_append(TOPIC, "first note", None, dir.path(), OutputMode::Human, &ColorConfig::disabled())
+        .expect("first append");
+    run_inbox_append(TOPIC, "second note", None, dir.path(), OutputMode::Human, &ColorConfig::disabled())
+        .expect("second append");
+
+    let body = read_inbox(dir.path(), TOPIC);
+    assert!(body.contains("N-001\n"), "first key minted at N-001, got: {body}");
+    assert!(body.contains("N-002\n"), "second key minted at max+1 = N-002, got: {body}");
+
+    let entries = split_entries(&body);
+    assert_eq!(entries.len(), 2, "two entries, got: {body}");
+    assert!(
+        entries[0].starts_with("N-001\n"),
+        "first entry carries N-001, got: {:?}",
+        entries[0]
+    );
+    assert!(
+        entries[1].starts_with("N-002\n"),
+        "second entry carries N-002, got: {:?}",
+        entries[1]
     );
 }
 

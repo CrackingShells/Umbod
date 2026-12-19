@@ -6,6 +6,7 @@
 //! Each append produces a small block formatted as:
 //!
 //! ```text
+//! N-NNN
 //! <ISO-8601 UTC timestamp>
 //! re: cycle-NNN <text>
 //! <blank line>
@@ -14,10 +15,21 @@
 //! …or, when `re_cycle` is `None`:
 //!
 //! ```text
+//! N-NNN
 //! <ISO-8601 UTC timestamp>
 //! <text>
 //! <blank line>
 //! ```
+//!
+//! ### Why a key line first
+//!
+//! `N-NNN` is a one-round entry-key index (consumed with the inbox,
+//! not reused after an ack). The key is minted `max+1` from the
+//! `N-` keys already in this INBOX via the shared questions-style
+//! helper (`format_id`/`mint_next_id`) — same zero-pad rule as
+//! `Q-001`. The key line is its own line *before* the timestamp and
+//! participates in the `inbox-ack` digest, so the digest covers the
+//! stable identity of the entry along with its body.
 //!
 //! ### Why timestamp on its own line
 //!
@@ -50,7 +62,7 @@ use serde_json::json;
 
 use crate::cli::OutputMode;
 use crate::git_ops::open_repo_on_working_branch;
-use crate::topics::{append_inbox, load_topic};
+use crate::topics::{append_inbox_with_next_key, load_topic};
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
@@ -87,8 +99,7 @@ pub fn run_inbox_append(
     let loaded = load_topic(worktree_root, topic).map_err(UmbodError::from)?;
     let resolved = &loaded;
 
-    let entry = build_entry(text, re_cycle);
-    append_inbox(resolved, &entry)
+    let entry_key = append_inbox_with_next_key(resolved, |key| build_entry(key, text, re_cycle))
         .with_context(|| format!("failed to append to INBOX for topic `{topic}`"))?;
 
     let verb_object = format!("inbox topic {topic}");
@@ -98,6 +109,7 @@ pub fn run_inbox_append(
     };
     let details_json = json!({
         "re_cycle": re_cycle,
+        "entry_key": entry_key,
         "path": resolved.inbox_path.display().to_string(),
     });
     println!(
@@ -119,17 +131,20 @@ pub fn run_inbox_append(
 
 /// Build the INBOX entry block per the module-level format spec.
 ///
-/// The returned string is a multi-line block ending with a trailing
-/// blank line so consecutive appends remain visually separated. Empty
-/// `text` is collapsed to a single space so the resulting line is not
-/// the bare `re: cycle-N` token (which would lie about the entry's
-/// content).
-fn build_entry(text: &str, re_cycle: Option<u32>) -> String {
+/// Shape: `N-NNN\n<iso-ts>\n<body>\n\n` — the key line is its own line
+/// before the timestamp. The returned string is a multi-line block
+/// ending with a trailing blank line so consecutive appends remain
+/// visually separated. Empty `text` is collapsed to a placeholder so
+/// the body line is not the bare `re: cycle-N` token (which would lie
+/// about the entry's content).
+fn build_entry(key: &str, text: &str, re_cycle: Option<u32>) -> String {
     let timestamp = Utc::now().to_rfc3339();
     let body = text.trim();
     let body_for_line: &str = if body.is_empty() { "(no body)" } else { body };
 
     let mut out = String::with_capacity(timestamp.len() + body_for_line.len() + 32);
+    out.push_str(key);
+    out.push('\n');
     out.push_str(&timestamp);
     out.push('\n');
     if let Some(cycle) = re_cycle {
@@ -152,27 +167,33 @@ mod tests {
 
     #[test]
     fn build_entry_emits_re_cycle_prefix_on_its_own_line() {
-        let entry = build_entry("looks good", Some(2));
+        let entry = build_entry("N-001", "looks good", Some(2));
         // The `re: cycle-` token must start a line so the auto-flip
         // regex `^re:\s*cycle-(\d+)` matches.
         assert!(entry.contains("\nre: cycle-002 looks good\n"));
         // Trailing blank line for separation.
         assert!(entry.ends_with("\n\n"));
-        // First line is the timestamp.
-        let first = entry.lines().next().unwrap();
-        assert!(first.contains('T'), "first line should be ISO-8601 ts: {first}");
+        // First line is the key; second line is the timestamp.
+        let mut lines = entry.lines();
+        let first = lines.next().unwrap();
+        assert_eq!(first, "N-001", "first line must be the entry key");
+        let second = lines.next().unwrap();
+        assert!(
+            second.contains('T'),
+            "second line should be ISO-8601 ts: {second}"
+        );
     }
 
     #[test]
     fn build_entry_without_re_cycle_omits_prefix() {
-        let entry = build_entry("hello world", None);
+        let entry = build_entry("N-001", "hello world", None);
         assert!(entry.contains("\nhello world\n"));
         assert!(!entry.contains("re: cycle-"));
     }
 
     #[test]
     fn build_entry_collapses_empty_body_to_placeholder() {
-        let entry = build_entry("   ", Some(1));
+        let entry = build_entry("N-001", "   ", Some(1));
         assert!(entry.contains("\nre: cycle-001 (no body)\n"));
     }
 }
