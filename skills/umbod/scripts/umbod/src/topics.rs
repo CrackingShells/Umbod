@@ -484,34 +484,33 @@ pub(crate) fn lock_inbox(topic: &Topic) -> TopicsResult<InboxLock> {
     Ok(InboxLock(file))
 }
 
-/// Append `entry` to `topic`'s INBOX.md under the per-topic INBOX lock
-/// (R01 §"INBOX semantics" — every mutator runs under a per-topic
-/// advisory lock so concurrent `umbod inbox` invocations and an
-/// `inbox-ack` cannot corrupt or lose entries).
+/// Rank of an INBOX entry-key line (`N-NNN` alone on its line).
 ///
-/// Behaviour:
-/// 1. Acquire [`lock_inbox`] (sidecar lock, released on drop).
-/// 2. Open (or create) INBOX.md with `read | write | create`.
-/// 3. Ensure the existing content ends with `\n` so the appended entry
-///    starts on its own line. (Empty file is left untouched.)
-/// 4. Write `entry`. If `entry` does not already end with `\n`, a single
-///    trailing newline is appended.
-/// 5. `sync_data` to flush bytes before releasing the lock.
-///
-/// # Errors
-///
-/// Returns [`TopicsError::Io`] for any open/lock/write failure.
-pub fn append_inbox(topic: &Topic, entry: &str) -> TopicsResult<()> {
-    let path = &topic.inbox_path;
-    let _lock = lock_inbox(topic)?;
-    let mut file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
-        .map_err(|source| io_err(path, source))?;
+/// One-round keys: scanned only from the live INBOX text, so consuming
+/// the inbox also consumes the keys. Deliberately NOT the questions
+/// section parser — `INBOX.md` uses a different grammar.
+fn entry_key_rank(line: &str) -> Option<u32> {
+    let rest = line.trim().strip_prefix("N-")?;
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    rest.parse::<u32>().ok()
+}
 
+/// Mint the next `N-` entry-key index from existing INBOX text.
+///
+/// Shared max+1 mint (`crate::questions::mint_next_id`) — the same rule
+/// `next_q_id` uses for `Q-`. Returns `N-001` when the inbox is empty.
+pub fn next_entry_key(inbox_text: &str) -> String {
+    crate::questions::mint_next_id("N-", inbox_text.lines().filter_map(entry_key_rank))
+}
+
+/// Append `entry` at end-of-INBOX under an already-open handle.
+///
+/// Shared tail used by [`append_inbox`] and
+/// [`append_inbox_with_next_key`] so both paths stay byte-identical
+/// (leading `\n` when needed, trailing `\n` when needed, `sync_data`).
+fn write_entry_at_end(file: &mut fs::File, path: &Path, entry: &str) -> TopicsResult<()> {
     // Determine whether we need a leading newline before our entry.
     file.seek(SeekFrom::End(0))
         .map_err(|source| io_err(path, source))?;
@@ -548,6 +547,71 @@ pub fn append_inbox(topic: &Topic, entry: &str) -> TopicsResult<()> {
     file.sync_data()
         .map_err(|source| io_err(path, source))?;
     Ok(())
+}
+
+/// Append `entry` to `topic`'s INBOX.md under the per-topic INBOX lock
+/// (R01 §"INBOX semantics" — every mutator runs under a per-topic
+/// advisory lock so concurrent `umbod inbox` invocations and an
+/// `inbox-ack` cannot corrupt or lose entries).
+///
+/// Behaviour:
+/// 1. Acquire [`lock_inbox`] (sidecar lock, released on drop).
+/// 2. Open (or create) INBOX.md with `read | write | create`.
+/// 3. Ensure the existing content ends with `\n` so the appended entry
+///    starts on its own line. (Empty file is left untouched.)
+/// 4. Write `entry`. If `entry` does not already end with `\n`, a single
+///    trailing newline is appended.
+/// 5. `sync_data` to flush bytes before releasing the lock.
+///
+/// # Errors
+///
+/// Returns [`TopicsError::Io`] for any open/lock/write failure.
+pub fn append_inbox(topic: &Topic, entry: &str) -> TopicsResult<()> {
+    let path = &topic.inbox_path;
+    let _lock = lock_inbox(topic)?;
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|source| io_err(path, source))?;
+    write_entry_at_end(&mut file, path, entry)
+}
+
+/// Mint the next `N-` entry key under [`lock_inbox`] and append the
+/// entry `build` produces from it.
+///
+/// The mint and the write share one lock, so two concurrent appends
+/// cannot both observe the same max key. `build` receives the minted
+/// key (`N-001`, …) and returns the full entry block (the key line must
+/// be included). Returns the minted key.
+///
+/// # Errors
+///
+/// Returns [`TopicsError::Io`] for any open/lock/write failure.
+pub fn append_inbox_with_next_key<F>(topic: &Topic, build: F) -> TopicsResult<String>
+where
+    F: FnOnce(&str) -> String,
+{
+    let path = &topic.inbox_path;
+    let _lock = lock_inbox(topic)?;
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|source| io_err(path, source))?;
+
+    let mut existing = String::new();
+    file.read_to_string(&mut existing)
+        .map_err(|source| io_err(path, source))?;
+
+    let key = next_entry_key(&existing);
+    let entry = build(&key);
+    write_entry_at_end(&mut file, path, &entry)?;
+    Ok(key)
 }
 
 /// Read-and-clear `topic`'s INBOX.md, returning the prior contents.

@@ -65,8 +65,8 @@ fn topic_with_two_inbox_entries(dir: &Path, slug: &str) {
         .into_iter()
         .find(|t| t.slug == slug)
         .unwrap();
-    append_inbox(&topic, "ts-1\nfirst entry body\n\n").unwrap();
-    append_inbox(&topic, "ts-2\nsecond entry body\n\n").unwrap();
+    append_inbox(&topic, "N-001\nts-1\nfirst entry body\n\n").unwrap();
+    append_inbox(&topic, "N-002\nts-2\nsecond entry body\n\n").unwrap();
 }
 
 #[test]

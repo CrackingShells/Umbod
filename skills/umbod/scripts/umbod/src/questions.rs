@@ -441,13 +441,39 @@ fn io_err(path: &Path, source: std::io::Error) -> QuestionsError {
 // ID formatting
 // ---------------------------------------------------------------------------
 
-/// Format a numeric rank as a canonical Q-ID string (`Q-001`, …, `Q-1000`).
+/// Format a numeric rank as a canonical prefixed ID (`Q-001`, `N-001`, …).
 ///
 /// Pads with leading zeros to width 3; numbers ≥ 1000 print at their
-/// natural width.
+/// natural width. This is the single pad used by every ID family that
+/// follows the questions convention — `format_q_id` is the `Q-` wrapper,
+/// and the INBOX entry-key index (`N-`) reuses this helper directly.
+#[must_use]
+pub fn format_id(prefix: &str, rank: u32) -> String {
+    format!("{prefix}{rank:03}")
+}
+
+/// Format a numeric rank as a canonical Q-ID string (`Q-001`, …, `Q-1000`).
+///
+/// Thin `Q-` wrapper over [`format_id`] so the questions family keeps its
+/// historical signature while sharing one pad/mint implementation.
 #[must_use]
 pub fn format_q_id(rank: u32) -> String {
-    format!("Q-{rank:03}")
+    format_id("Q-", rank)
+}
+
+/// Mint the next ID for `prefix` from an iterator of already-used ranks:
+/// `max(ranks) + 1`, or rank 1 when `ranks` is empty.
+///
+/// Shared by [`next_q_id`] (`Q-`) and the INBOX entry-key mint (`N-`).
+/// Formatting goes through [`format_id`], so there is one pad and one
+/// max+1 rule in the crate.
+#[must_use]
+pub fn mint_next_id<I>(prefix: &str, ranks: I) -> String
+where
+    I: IntoIterator<Item = u32>,
+{
+    let max_rank = ranks.into_iter().max().unwrap_or(0);
+    format_id(prefix, max_rank.saturating_add(1))
 }
 
 // ---------------------------------------------------------------------------
@@ -853,24 +879,21 @@ pub fn count_open_and_hard(topic: &Topic) -> QuestionsResult<(usize, usize)> {
 
 /// Determine the next Q-ID to mint at `path`.
 ///
-/// Selects `max(rank) + 1` across the parsed questions, padded via
-/// [`format_q_id`]. Returns `Q-001` when the file is absent or empty.
+/// Selects `max(rank) + 1` across the parsed questions via the shared
+/// [`mint_next_id`] helper (same pad/mint as the INBOX entry keys).
+/// Returns `Q-001` when the file is absent or empty.
 ///
 /// # Errors
 ///
 /// Any [`QuestionsError`] from the strict parser.
 pub fn next_q_id(path: &Path) -> QuestionsResult<String> {
     let qs = parse_questions(path)?;
-    let max_rank = qs
+    // Strip `Q-` and parse. Ranks are by construction valid because
+    // `parse_questions` produced them via `format_q_id`.
+    let ranks = qs
         .iter()
-        .filter_map(|q| {
-            // Strip `Q-` and parse. Ranks are by construction valid
-            // because `parse_questions` produced them via `format_q_id`.
-            q.id.strip_prefix("Q-").and_then(|s| s.parse::<u32>().ok())
-        })
-        .max()
-        .unwrap_or(0);
-    Ok(format_q_id(max_rank + 1))
+        .filter_map(|q| q.id.strip_prefix("Q-").and_then(|s| s.parse::<u32>().ok()));
+    Ok(mint_next_id("Q-", ranks))
 }
 
 // ---------------------------------------------------------------------------
