@@ -186,21 +186,22 @@ pub fn ack(
     ack::run_ack_as(topic, root, author, mode, color)
 }
 
-/// `umbod inbox <topic> --append "..." [--re-cycle N]` shim — see
-/// [`inbox::run_inbox_append`].
+/// `umbod inbox` shim — see [`inbox::run_inbox`].
 ///
 /// # Errors
 ///
-/// Propagates any error from [`inbox::run_inbox_append`].
+/// Propagates any error from [`inbox::run_inbox`].
+#[allow(clippy::too_many_arguments)]
 pub fn inbox(
     root: &Path,
     topic: &str,
-    append: &str,
+    write: inbox::InboxWrite,
+    text: &str,
     re_cycle: Option<u32>,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    inbox::run_inbox_append(topic, append, re_cycle, root, mode, color)
+    inbox::run_inbox(topic, write, text, re_cycle, root, mode, color)
 }
 
 /// `umbod answer -t PATTERN -i ID [TEXT] [--replace|--add|--dismiss|--clear]`

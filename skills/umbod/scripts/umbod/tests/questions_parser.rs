@@ -49,12 +49,25 @@ fn questions_parser_mint_next_id_shared_by_q_and_n_keys() {
     assert_eq!(mint_next_id("N-", [1, 2]), "N-003");
 
     // INBOX side of the shared mint: ranks come from `N-NNN` key lines.
+    // Ranks are only recognised inside a *header pair* — the key line
+    // must be directly followed by a real ISO-8601 timestamp line (the
+    // entry-boundary rule), so a bare line reading `ts` is body text,
+    // not a timestamp, and a lone `N-##` key line is just body detail.
     assert_eq!(next_entry_key(""), "N-001");
     assert_eq!(next_entry_key("N-001\n2026-12-19T00:00:00Z\nbody\n\n"), "N-002");
     assert_eq!(
-        next_entry_key("N-001\nts\na\n\nN-005\nts\nb\n\n"),
+        next_entry_key(
+            "N-001\n2026-12-19T00:00:00Z\nN-005 not-a-timestamp\nN-005\nb\n\n"
+        ),
+        "N-002",
+        "a body line that merely looks like `N-005` but is not followed by a real ISO-8601 line is body text, not a header, and must not inflate the mint"
+    );
+    assert_eq!(
+        next_entry_key(
+            "N-001\n2026-12-19T00:00:00Z\na\n\nN-005\n2026-12-19T06:00:00Z\nb\n\n"
+        ),
         "N-006",
-        "INBOX key mint is max+1 via the same helper as next_q_id"
+        "INBOX key mint is max+1 over real header pairs via the same helper as next_q_id"
     );
 }
 
