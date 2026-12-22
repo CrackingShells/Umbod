@@ -81,6 +81,8 @@ enum Row {
     StaleSha,
     /// A key no live entry carries is refused.
     UnknownKey,
+    /// A valid SHA plus an unknown key: the whole ack is refused.
+    PartlyMatching,
     /// One entry by SHA, another by (unpadded) key: both archived.
     ShaAndKey,
     /// One entry named by both its SHA and its key: archived once.
@@ -99,6 +101,7 @@ fn cmd_inbox_ack_resolves_items_against_live_entries() {
     for row in [
         Row::StaleSha,
         Row::UnknownKey,
+        Row::PartlyMatching,
         Row::ShaAndKey,
         Row::ShaAndKeyOfSameEntry,
         Row::LegacySha,
@@ -130,6 +133,7 @@ fn cmd_inbox_ack_resolves_items_against_live_entries() {
                 (vec![sha(0)], vec![], true)
             }
             Row::UnknownKey => (vec!["N-99".into()], vec![], true),
+            Row::PartlyMatching => (vec![sha(0), "N-99".into()], vec![], true),
             // `N-4` is the unpadded spelling of the third entry's key.
             Row::ShaAndKey => (vec![sha(0), "N-4".into()], vec!["alpha body", "gamma body"], false),
             Row::ShaAndKeyOfSameEntry => (vec![sha(1), key(1)], vec!["beta body"], false),
@@ -146,7 +150,7 @@ fn cmd_inbox_ack_resolves_items_against_live_entries() {
             common::expect_not_found(&err);
             let chain = format!("{err:#}");
             assert!(
-                chain.contains(&items[0])
+                chain.contains(items.last().unwrap())
                     && chain.contains("did not match any current entry")
                     && chain.contains("INBOX.md was not modified"),
                 "{row:?}: facts missing from: {chain}"
