@@ -171,11 +171,21 @@ fn show_human_includes_short_inbox_ids() {
             .find(|l| l.contains(&needle))
             .unwrap_or_else(|| panic!("human show must include `{needle}`; got:\n{stdout}"));
         let before = &line[..line.find(&needle).unwrap()];
+        let after = &line[line.find(&needle).unwrap() + needle.len()..];
         match want_key {
-            Some(k) => assert!(
-                before.trim_end().ends_with(k),
-                "line must read `{k} {needle}`; got `{line}`",
-            ),
+            Some(k) => {
+                assert!(
+                    before.trim_end().ends_with(k),
+                    "line must read `{k} {needle}`; got `{line}`",
+                );
+                // The preview is the body: the key and timestamp header
+                // is already on the line and must not repeat in it.
+                let ts = entry.timestamp.as_deref().unwrap_or_default();
+                assert!(
+                    !after.contains(k) && !after.contains(ts),
+                    "preview must not repeat the key or timestamp; got `{line}`",
+                );
+            }
             None => assert!(!before.contains("N-"), "unkeyed line must carry no key; got `{line}`"),
         }
         assert!(

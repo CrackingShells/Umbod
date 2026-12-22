@@ -313,7 +313,7 @@ pub fn build_inbox_entry_views(inbox_text: &str) -> Vec<InboxEntryView> {
         .map(|entry| InboxEntryView {
             id: entry.digest,
             key: entry.key,
-            preview: entry_preview(&entry.block),
+            preview: entry_preview(&entry.body),
             full_text: entry.block,
         })
         .collect()
