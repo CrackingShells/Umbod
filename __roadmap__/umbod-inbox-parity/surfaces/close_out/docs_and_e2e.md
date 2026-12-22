@@ -2,11 +2,11 @@
 
 **Goal**: Every doc and e2e script describes the shipped inbox surface: umbod-only writes, `N-` keys, the `answer` grammar, and ack by SHA or key. Verifier: no (mechanical; merged on the implementer's report).
 **Pre-conditions**:
-- [ ] `grep -q "inbox_mode" skills/umbod/scripts/umbod/src/cli.rs && grep -q "pub key: Option<String>" skills/umbod/scripts/umbod/src/commands/llm/inbox_ack.rs` → PASS (both surface leaves merged).
+- [x] `grep -q "inbox_mode" skills/umbod/scripts/umbod/src/cli.rs && grep -q "pub key: Option<String>" skills/umbod/scripts/umbod/src/commands/llm/inbox_ack.rs` → PASS (both surface leaves merged).
 **Success Gates**:
-- ⬜ [static] `! grep -rn "Either by editing the file\|append unstructured notes" skills/umbod/references`.
-- ⬜ [static] `! grep -rnE "umbod inbox [a-z_][a-z0-9_-]* (-a|--append)" skills/umbod/references skills/umbod/scripts/umbod/docs skills/umbod/scripts/umbod/tests/e2e skills/umbod-setup` (no doc teaches the legacy shape).
-- ⬜ [run] Each `skills/umbod/scripts/umbod/tests/e2e/0*.sh` exits 0, run as its header documents.
+- ✅ [static] `! grep -rn "Either by editing the file\|append unstructured notes" skills/umbod/references`.
+- ✅ [static] `! grep -rnE "umbod inbox [a-z_][a-z0-9_-]* (-a|--append)" skills/umbod/references skills/umbod/scripts/umbod/docs skills/umbod/scripts/umbod/tests/e2e skills/umbod-setup` (no doc teaches the legacy shape).
+- ✅ [run] Each `skills/umbod/scripts/umbod/tests/e2e/0*.sh` exits 0, run as its header documents.
 **References**: Approved plan §"L3". Files: `skills/umbod/scripts/umbod/docs/cli.md` (`umbod inbox`, `umbod inbox-ack`, `umbod show` sections), `skills/umbod/scripts/umbod/examples/regen_docs.rs`, `skills/umbod/references/folder-spec.md` §2, §7, §9, `skills/umbod/references/umbod-patterns.md` §3, §7, `skills/umbod/references/cycle-protocol.md` (the INBOX row of the Decide table), `skills/umbod-setup/` references, `skills/umbod/scripts/umbod/tests/e2e/0*.sh`.
 
 ## Step 1: Reference docs and the CLI doc

@@ -11,12 +11,12 @@ Completes reminder `umbod-inbox-content-edit-commands`. A first version (branch 
 - [x] Environment contract: running `cargo locate-project` inside a leaf worktree at `skills/umbod/scripts/umbod` resolves to that worktree, and `cargo test` reports per-suite `test result:` lines (measured 2026-12-22 in the inbox_model worktree: 65 suites, 1504 passed, 0 failed).
 
 ## Success Gates
-- ⬜ `cargo test` (all suites) passes with 0 failed; `cargo clippy --all-targets` adds no warning in a touched file.
-- ⬜ Exactly one INBOX parser exists: `src/inbox.rs`; `split_entries`, `parse_inbox`, `render_inbox_from_entries`, `append_inbox` are gone.
-- ⬜ `umbod inbox` accepts the plan's target surface, and every refusal row; the legacy `<topic> --append` shape still works.
-- ⬜ `umbod show` exposes entry keys; `inbox-ack` accepts SHA and `N-` keys and refuses a stale SHA.
-- ⬜ No `fn confirm_` added by the campaign (`tests/cmd_discover.rs` has unrelated `confirm_*` tests); the inbox test suites are smaller than at 0d3f65b.
-- ⬜ Docs and e2e scripts use the new surface; `tests/e2e/*.sh` pass.
+- ✅ `cargo test` (all suites) passes with 0 failed; `cargo clippy --all-targets` adds no warning in a touched file.
+- ✅ Exactly one INBOX parser exists: `src/inbox.rs`; `split_entries`, `parse_inbox`, `render_inbox_from_entries`, `append_inbox` are gone.
+- ✅ `umbod inbox` accepts the plan's target surface, and every refusal row; the legacy `<topic> --append` shape still works.
+- ✅ `umbod show` exposes entry keys; `inbox-ack` accepts SHA and `N-` keys and refuses a stale SHA.
+- ✅ No `fn confirm_` added by the campaign (`tests/cmd_discover.rs` has unrelated `confirm_*` tests); the inbox test suites are smaller than at 0d3f65b.
+- ✅ Docs and e2e scripts use the new surface; `tests/e2e/*.sh` pass.
 
 ## Gotchas
 - Decision (Eliott, 2026-12-22): Command surface: `-t PATTERN`, positional `TEXT`, `-i KEY`, `--add` / `--replace` / `--remove` (hard delete); `-a/--append` kept as a hidden legacy alias.
@@ -32,7 +32,7 @@ Completes reminder `umbod-inbox-content-edit-commands`. A first version (branch 
 ```mermaid
 graph TD
     inbox_model[Inbox model: one parser, one writer]:::done
-    surfaces[Surfaces: inbox CLI, ack and show]:::inprogress
+    surfaces[Surfaces: inbox CLI, ack and show]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -44,7 +44,7 @@ graph TD
 | Node | Type | Status |
 |:-----|:-----|:-------|
 | `inbox_model.md` | 📄 Leaf Task | ✅ Done |
-| `surfaces/` | 📁 Directory | 🔄 In Progress |
+| `surfaces/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

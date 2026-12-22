@@ -17,7 +17,7 @@ Both consumer surfaces speak the new model and the `answer` grammar.
 graph TD
     inbox_cli_surface[umbod inbox parity with answer]:::done
     ack_show_keys[Keys in show and inbox-ack]:::done
-    close_out[Close-out: docs and e2e]:::inprogress
+    close_out[Close-out: docs and e2e]:::done
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -30,7 +30,7 @@ graph TD
 |:-----|:-----|:-------|
 | `inbox_cli_surface.md` | 📄 Leaf Task | ✅ Done |
 | `ack_show_keys.md` | 📄 Leaf Task | ✅ Done |
-| `close_out/` | 📁 Directory | 🔄 In Progress |
+| `close_out/` | 📁 Directory | ✅ Done |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
