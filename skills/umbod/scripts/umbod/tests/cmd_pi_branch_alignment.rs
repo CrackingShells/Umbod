@@ -28,7 +28,7 @@ use umbod::commands::llm::begin_cycle::run_begin_cycle;
 use umbod::commands::llm::finish_cycle::{run_finish_cycle, FinishCycleArgs};
 use umbod::commands::pi::ack::run_ack;
 use umbod::commands::pi::close::run_close;
-use umbod::commands::pi::inbox::run_inbox_append;
+use umbod::commands::pi::inbox::{run_inbox, InboxMutation};
 use umbod::commands::pi::init::run_init;
 use umbod::commands::pi::pause::run_pause;
 use umbod::commands::pi::priority::run_priority;
@@ -113,7 +113,7 @@ fn pi_ack_refuses_on_topic_branch() {
 #[test]
 fn pi_inbox_refuses_on_topic_branch() {
     let Some((_dir, wt)) = setup_topic_on_branch(TOPIC) else { return };
-    let err = run_inbox_append(TOPIC, "note", None, &wt, OutputMode::Human, &ColorConfig::disabled())
+    let err = run_inbox(TOPIC, InboxMutation::New { text: "note".to_owned(), re_cycle: None }, &wt, OutputMode::Human, &ColorConfig::disabled())
         .expect_err("inbox must refuse off main");
     assert_refused_on_main(&err, "inbox");
 }
@@ -191,7 +191,7 @@ fn create_and_checkout_branch(dir: &Path, branch: &str) {
 /// is `E_REFUSED` (exit 7 / [`UmbodError::Refused`]) on `main`.
 ///
 /// Asserts:
-/// - HEAD on `dev` → `run_inbox_append` returns `Ok`.
+/// - HEAD on `dev` → `run_inbox` returns `Ok`.
 /// - HEAD on `main` → returns `Err(UmbodError::Refused)` naming `dev`.
 #[test]
 fn gate_honors_configured_branch() {
@@ -218,10 +218,7 @@ fn gate_honors_configured_branch() {
     create_and_checkout_branch(dir.path(), "dev");
 
     // On `dev` → must succeed.
-    run_inbox_append(
-        "cfg-topic",
-        "test note",
-        None,
+    run_inbox("cfg-topic", InboxMutation::New { text: "test note".to_owned(), re_cycle: None },
         dir.path(),
         OutputMode::Human,
         &ColorConfig::disabled(),
@@ -241,10 +238,7 @@ fn gate_honors_configured_branch() {
         );
     }
 
-    let err = run_inbox_append(
-        "cfg-topic",
-        "second note",
-        None,
+    let err = run_inbox("cfg-topic", InboxMutation::New { text: "second note".to_owned(), re_cycle: None },
         dir.path(),
         OutputMode::Human,
         &ColorConfig::disabled(),
@@ -275,7 +269,7 @@ fn gate_honors_configured_branch() {
 /// preserved exactly.
 ///
 /// Asserts:
-/// - No git config key set → `run_inbox_append` succeeds on `main`.
+/// - No git config key set → `run_inbox` succeeds on `main`.
 /// - HEAD on `topic/<slug>` → refused, diagnostic names `main`.
 #[test]
 fn gate_defaults_to_main_when_unset() {
@@ -295,10 +289,7 @@ fn gate_defaults_to_main_when_unset() {
     .expect("init must succeed");
 
     // No `umbod.pi.branch` set — HEAD is on `main` after init → must succeed.
-    run_inbox_append(
-        "default-topic",
-        "note on main",
-        None,
+    run_inbox("default-topic", InboxMutation::New { text: "note on main".to_owned(), re_cycle: None },
         dir.path(),
         OutputMode::Human,
         &ColorConfig::disabled(),
@@ -308,10 +299,7 @@ fn gate_defaults_to_main_when_unset() {
     // Check out `topic/<slug>` — must be refused naming `main`.
     checkout_topic_branch(dir.path(), "default-topic");
 
-    let err = run_inbox_append(
-        "default-topic",
-        "note on topic",
-        None,
+    let err = run_inbox("default-topic", InboxMutation::New { text: "note on topic".to_owned(), re_cycle: None },
         dir.path(),
         OutputMode::Human,
         &ColorConfig::disabled(),
@@ -430,10 +418,7 @@ fn gated_command_succeeds_immediately_after_finish_cycle() {
     // No manual `git checkout` here — this is the point of the test.
     // `finish-cycle`'s merge-back must already have realigned HEAD onto
     // `main` for this to succeed.
-    run_inbox_append(
-        "cycle-topic",
-        "note filed right after finish-cycle, no manual checkout",
-        None,
+    run_inbox("cycle-topic", InboxMutation::New { text: "note filed right after finish-cycle, no manual checkout".to_owned(), re_cycle: None },
         dir.path(),
         OutputMode::Human,
         &ColorConfig::disabled(),

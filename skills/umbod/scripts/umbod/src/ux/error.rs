@@ -181,6 +181,20 @@ impl From<crate::topics::TopicsError> for UmbodError {
     }
 }
 
+impl From<crate::inbox::InboxError> for UmbodError {
+    fn from(err: crate::inbox::InboxError) -> Self {
+        use crate::inbox::InboxError;
+        // EXHAUSTIVE: every InboxError variant is mapped below. The text
+        // is the variant's own `#[error]` message, so it is written once.
+        match err {
+            // Unknown `-i` names the key and the file (E_NOTFOUND/4, as
+            // `answer` does for an unknown question id).
+            e @ InboxError::KeyNotFound { .. } => Self::NotFound(e.to_string()),
+            e @ InboxError::Io { .. } => Self::IoError(e.to_string()),
+        }
+    }
+}
+
 impl From<crate::validate::ValidateError> for UmbodError {
     fn from(err: crate::validate::ValidateError) -> Self {
         use crate::validate::ValidateError;

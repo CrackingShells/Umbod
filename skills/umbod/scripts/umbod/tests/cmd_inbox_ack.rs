@@ -1,11 +1,11 @@
 //! Integration tests for `umbod inbox-ack <topic> --items i1,i2,...`.
 //!
 //! Tests cover:
-//! - happy path: 3 entries written, ack 2 → INBOX has 1 left,
-//!   `cycle-NNN/INBOX-consumed.md` archives the 2 acked entries;
-//! - mismatch refusal: ack with a bogus hash → error, INBOX untouched;
+//! - item resolution (rows): stale SHA and unknown key refused with INBOX
+//!   untouched; SHA plus key, both names of one entry, and a legacy
+//!   unkeyed block by SHA archived exactly once;
 //! - concurrent append during ack: several threads calling
-//!   `append_inbox` while an ack runs block on the shared lock; over
+//!   `inbox::append_new` while an ack runs block on the shared lock; over
 //!   20 fresh topics every entry appears exactly once across INBOX +
 //!   archive;
 //! - atomic replacement: an ack that keeps entries swaps INBOX.md by
@@ -31,9 +31,10 @@ use clap::Parser;
 use git2::Repository;
 use tempfile::tempdir;
 use umbod::cli::{Cli, Command, OutputMode};
-use umbod::commands::llm::inbox_ack::{entry_digest, run_inbox_ack, split_entries};
+use umbod::commands::llm::inbox_ack::{build_inbox_entry_views, run_inbox_ack};
 use umbod::state::{StatusFrontmatter, TopicState};
-use umbod::topics::{append_inbox, enumerate_topics};
+use umbod::inbox;
+use umbod::topics::enumerate_topics;
 use umbod::ux::color::ColorConfig;
 
 const TOPIC: &str = "alpha";
@@ -73,100 +74,104 @@ fn read_archive(root: &Path, slug: &str, cycle: u32) -> String {
     fs::read_to_string(p).unwrap_or_default()
 }
 
-#[test]
-fn cmd_inbox_ack_happy_path_archives_and_clears_acked_entries() {
-    let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
-    let topics = enumerate_topics(dir.path()).unwrap();
-    let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
-
-    // Real INBOX entries are blank-line separated multi-line blocks
-    // (the PI `umbod inbox` writer emits timestamp + body + blank
-    // line). Mirror that shape here so `split_entries` sees three
-    // distinct entries.
-    append_inbox(&topic, "ts-1\nfirst entry\n\n").unwrap();
-    append_inbox(&topic, "ts-2\nsecond entry\n\n").unwrap();
-    append_inbox(&topic, "ts-3\nthird entry\n\n").unwrap();
-
-    let inbox = read_inbox(dir.path(), TOPIC);
-    let entries = split_entries(&inbox);
-    assert_eq!(entries.len(), 3, "three entries present, got: {inbox}");
-    let h_first = entry_digest(&entries[0]);
-    let h_third = entry_digest(&entries[2]);
-
-    run_inbox_ack(
-        TOPIC,
-        &[h_first.clone(), h_third.clone()],
-        dir.path(),
-        OutputMode::Human,
-        &ColorConfig::disabled(),
-    )
-    .expect("inbox-ack must succeed");
-
-    let after = read_inbox(dir.path(), TOPIC);
-    let after_entries = split_entries(&after);
-    assert_eq!(
-        after_entries.len(),
-        1,
-        "one entry left after ack, got: {after}"
-    );
-    assert!(
-        after_entries[0].contains("second entry"),
-        "the unacked entry survives, got: {after}"
-    );
-
-    let archive = read_archive(dir.path(), TOPIC, 1);
-    assert!(archive.contains("first entry"), "first entry archived");
-    assert!(archive.contains("third entry"), "third entry archived");
-    assert!(
-        !archive.contains("second entry"),
-        "unacked entry must not be in archive"
-    );
+/// One row of [`cmd_inbox_ack_resolves_items_against_live_entries`].
+#[derive(Clone, Copy, Debug)]
+enum Row {
+    /// A SHA read before `inbox::edit(Add)` changed its entry is refused.
+    StaleSha,
+    /// A key no live entry carries is refused.
+    UnknownKey,
+    /// A valid SHA plus an unknown key: the whole ack is refused.
+    PartlyMatching,
+    /// One entry by SHA, another by (unpadded) key: both archived.
+    ShaAndKey,
+    /// One entry named by both its SHA and its key: archived once.
+    ShaAndKeyOfSameEntry,
+    /// A legacy unkeyed block, by SHA.
+    LegacySha,
 }
 
+/// G7: `inbox-ack` archives exactly what was named. Ids come from
+/// `build_inbox_entry_views`, the function `umbod show` uses, so show/ack
+/// agreement is guarded too. Live entries after the fixture: `N-002`,
+/// `N-003`, `N-004` (positions 0..3, so a key is never its position + 1)
+/// and one legacy unkeyed block.
 #[test]
-fn cmd_inbox_ack_mismatch_refuses_and_leaves_inbox_untouched() {
-    let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
-    let topics = enumerate_topics(dir.path()).unwrap();
-    let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
+fn cmd_inbox_ack_resolves_items_against_live_entries() {
+    for row in [
+        Row::StaleSha,
+        Row::UnknownKey,
+        Row::PartlyMatching,
+        Row::ShaAndKey,
+        Row::ShaAndKeyOfSameEntry,
+        Row::LegacySha,
+    ] {
+        let dir = tempdir().unwrap();
+        make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
+        let topics = enumerate_topics(dir.path()).unwrap();
+        let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
-    append_inbox(&topic, "ts-1\nreal entry one\n\n").unwrap();
-    append_inbox(&topic, "ts-2\nreal entry two\n\n").unwrap();
-    let before = read_inbox(dir.path(), TOPIC);
+        for body in ["gone", "alpha body", "beta body", "gamma body"] {
+            inbox::append_new(&topic, body, None).unwrap();
+        }
+        inbox::edit(&topic, "N-1", inbox::Edit::Remove).unwrap();
+        let mut raw = read_inbox(dir.path(), TOPIC);
+        raw.push_str("legacy body, no key\n\n");
+        fs::write(&topic.inbox_path, raw).unwrap();
 
-    let bogus = "0".repeat(64);
-    let err = run_inbox_ack(TOPIC, std::slice::from_ref(&bogus), dir.path(), OutputMode::Human, &ColorConfig::disabled())
-        .expect_err("mismatched id must error");
-    // v0.9.2 shared_read_errors leaf: unmatched INBOX item ids used to
-    // be a bare `anyhow!(...)`, falling through to E_INTERNAL/15
-    // instead of the documented E_NOTFOUND/4.
-    common::expect_not_found(&err);
-    // anyhow's Display shows only the top context; the structured
-    // mismatch message lives in the source chain.
-    let chain = format!("{err:#}");
-    // STRENGTHENED: facts only (the unmatched id, that INBOX.md was not
-    // modified), never an instruction to the caller.
-    assert!(
-        chain.contains(&bogus) && chain.contains("did not match any current entry"),
-        "expected the unmatched id in the error chain, got: {chain}"
-    );
-    assert!(
-        chain.contains("INBOX.md was not modified"),
-        "expected the not-modified fact in the error chain, got: {chain}"
-    );
-    assert!(
-        !chain.contains("Re-read"),
-        "the refusal must not prescribe a next step, got: {chain}"
-    );
+        let views = build_inbox_entry_views(&read_inbox(dir.path(), TOPIC));
+        assert_eq!(views.len(), 4, "{row:?}: fixture, got {views:?}");
+        let key = |i: usize| views[i].key.clone().expect("keyed entry");
+        assert!(views[3].key.is_none(), "{row:?}: legacy block is unkeyed");
+        let sha = |i: usize| views[i].id.clone();
 
-    let after = read_inbox(dir.path(), TOPIC);
-    assert_eq!(before, after, "INBOX must be unchanged on refusal");
-    let archive = read_archive(dir.path(), TOPIC, 1);
-    assert!(
-        archive.is_empty(),
-        "no archive must be written on refusal, got: {archive}"
-    );
+        // (items, entries that must be archived, expect refusal)
+        let (items, archived, refused): (Vec<String>, Vec<&str>, bool) = match row {
+            Row::StaleSha => {
+                inbox::edit(&topic, "N-002", inbox::Edit::Add { text: "late addition".into() })
+                    .unwrap();
+                (vec![sha(0)], vec![], true)
+            }
+            Row::UnknownKey => (vec!["N-99".into()], vec![], true),
+            Row::PartlyMatching => (vec![sha(0), "N-99".into()], vec![], true),
+            // `N-4` is the unpadded spelling of the third entry's key.
+            Row::ShaAndKey => (vec![sha(0), "N-4".into()], vec!["alpha body", "gamma body"], false),
+            Row::ShaAndKeyOfSameEntry => (vec![sha(1), key(1)], vec!["beta body"], false),
+            Row::LegacySha => (vec![sha(3)], vec!["legacy body"], false),
+        };
+        let before = read_inbox(dir.path(), TOPIC);
+
+        let res = run_inbox_ack(TOPIC, &items, dir.path(), OutputMode::Human, &ColorConfig::disabled());
+        let after = read_inbox(dir.path(), TOPIC);
+        let archive = read_archive(dir.path(), TOPIC, 1);
+
+        if refused {
+            let err = res.expect_err("unmatched item must refuse");
+            common::expect_not_found(&err);
+            let chain = format!("{err:#}");
+            assert!(
+                chain.contains(items.last().unwrap())
+                    && chain.contains("did not match any current entry")
+                    && chain.contains("INBOX.md was not modified"),
+                "{row:?}: facts missing from: {chain}"
+            );
+            assert!(!chain.contains("Re-read"), "{row:?}: must not prescribe a step: {chain}");
+            assert_eq!(before, after, "{row:?}: INBOX must be unchanged on refusal");
+            assert!(archive.is_empty(), "{row:?}: no archive on refusal, got: {archive}");
+            continue;
+        }
+        res.unwrap_or_else(|e| panic!("{row:?}: ack must succeed: {e:#}"));
+        for text in &archived {
+            assert_eq!(archive.matches(text).count(), 1, "{row:?}: `{text}` archived once: {archive}");
+        }
+        let kept: Vec<String> = inbox::parse(&after).entries.into_iter().map(|e| e.block).collect();
+        assert_eq!(kept.len(), 4 - archived.len(), "{row:?}: kept entries: {kept:?}");
+        for text in ["alpha body", "beta body", "gamma body", "legacy body"] {
+            let is_kept = kept.iter().any(|b| b.contains(text));
+            assert_eq!(is_kept, !archived.contains(&text), "{row:?}: `{text}` kept={is_kept}");
+            assert_eq!(archive.contains(text), archived.contains(&text), "{row:?}: `{text}` archive");
+        }
+    }
 }
 
 /// Number of independent race iterations the concurrency test runs.
@@ -195,14 +200,14 @@ fn cmd_inbox_ack_concurrent_append_survives_under_flock() {
         let topics = enumerate_topics(dir.path()).unwrap();
         let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
-        append_inbox(&topic, "ts-A\npre-A body\n\n").unwrap();
-        append_inbox(&topic, "ts-B\npre-B body\n\n").unwrap();
-        append_inbox(&topic, "ts-C\npre-C body\n\n").unwrap();
+        inbox::append_new(&topic, "pre-A body", None).unwrap();
+        inbox::append_new(&topic, "pre-B body", None).unwrap();
+        inbox::append_new(&topic, "pre-C body", None).unwrap();
 
         let inbox = read_inbox(dir.path(), TOPIC);
-        let entries = split_entries(&inbox);
-        let h_a = entry_digest(&entries[0]);
-        let h_b = entry_digest(&entries[1]);
+        let entries = inbox::parse(&inbox).entries;
+        let h_a = entries[0].digest.clone();
+        let h_b = entries[1].digest.clone();
 
         // One barrier party per appender plus the acker.
         let barrier = Arc::new(Barrier::new(APPENDER_THREADS + 1));
@@ -227,8 +232,8 @@ fn cmd_inbox_ack_concurrent_append_survives_under_flock() {
                 thread::spawn(move || {
                     bar_t.wait();
                     for i in 0..APPENDS_PER_THREAD {
-                        let entry = format!("ts-late-{t}-{i}\nlate body <{t}:{i}>\n\n");
-                        append_inbox(&topic_t, &entry).expect("append ok");
+                        let text = format!("late body <{t}:{i}>");
+                        inbox::append_new(&topic_t, &text, None).expect("append ok");
                     }
                 })
             })
@@ -288,13 +293,14 @@ fn cmd_inbox_ack_replaces_inbox_atomically() {
     let topics = enumerate_topics(dir.path()).unwrap();
     let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
-    append_inbox(&topic, "ts-1\nfirst entry\n\n").unwrap();
-    append_inbox(&topic, "ts-2\nsecond entry\n\n").unwrap();
-    append_inbox(&topic, "ts-3\nthird entry\n\n").unwrap();
+    inbox::append_new(&topic, "first entry", None).unwrap();
+    inbox::append_new(&topic, "second entry", None).unwrap();
+    inbox::append_new(&topic, "third entry", None).unwrap();
 
     let inbox_path = dir.path().join("__threads__").join(TOPIC).join("INBOX.md");
     let ino_before = fs::metadata(&inbox_path).unwrap().ino();
-    let h_first = entry_digest(&split_entries(&read_inbox(dir.path(), TOPIC))[0]);
+    let before = inbox::parse(&read_inbox(dir.path(), TOPIC)).entries;
+    let h_first = before[0].digest.clone();
 
     run_inbox_ack(
         TOPIC,
@@ -312,7 +318,7 @@ fn cmd_inbox_ack_replaces_inbox_atomically() {
     );
     assert_eq!(
         read_inbox(dir.path(), TOPIC),
-        "ts-2\nsecond entry\n\nts-3\nthird entry\n\n",
+        format!("{}\n\n{}\n\n", before[1].block, before[2].block),
         "kept entries must be byte-exact"
     );
     // No temp file left behind by the replacement.
@@ -329,18 +335,18 @@ fn cmd_inbox_ack_multi_pass_within_cycle_appends_to_archive() {
     let topics = enumerate_topics(dir.path()).unwrap();
     let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
-    append_inbox(&topic, "ts-1\nbatch-1 entry\n\n").unwrap();
-    append_inbox(&topic, "ts-2\nbatch-2 entry\n\n").unwrap();
+    inbox::append_new(&topic, "batch-1 entry", None).unwrap();
+    inbox::append_new(&topic, "batch-2 entry", None).unwrap();
 
     // First pass: ack batch-1.
-    let entries = split_entries(&read_inbox(dir.path(), TOPIC));
-    let h1 = entry_digest(&entries[0]);
+    let entries = inbox::parse(&read_inbox(dir.path(), TOPIC)).entries;
+    let h1 = entries[0].digest.clone();
     run_inbox_ack(TOPIC, &[h1], dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap();
 
     // Second pass: ack batch-2. Archive must now contain BOTH entries.
-    let entries = split_entries(&read_inbox(dir.path(), TOPIC));
+    let entries = inbox::parse(&read_inbox(dir.path(), TOPIC)).entries;
     assert_eq!(entries.len(), 1, "only batch-2 left after first ack");
-    let h2 = entry_digest(&entries[0]);
+    let h2 = entries[0].digest.clone();
     run_inbox_ack(TOPIC, &[h2], dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap();
 
     let archive = read_archive(dir.path(), TOPIC, 1);
@@ -354,7 +360,7 @@ fn cmd_inbox_ack_multi_pass_within_cycle_appends_to_archive() {
     );
 
     let final_inbox = read_inbox(dir.path(), TOPIC);
-    let final_entries = split_entries(&final_inbox);
+    let final_entries = inbox::parse(&final_inbox).entries;
     assert!(
         final_entries.is_empty(),
         "INBOX empty after both passes, got entries: {final_entries:?}"
@@ -396,7 +402,7 @@ fn cmd_inbox_ack_empty_items_is_noop() {
     let topics = enumerate_topics(dir.path()).unwrap();
     let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
-    append_inbox(&topic, "ts-x\nuntouched\n\n").unwrap();
+    inbox::append_new(&topic, "untouched", None).unwrap();
     let before = read_inbox(dir.path(), TOPIC);
 
     run_inbox_ack(TOPIC, &[], dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("empty ack succeeds");
@@ -446,15 +452,15 @@ fn cmd_inbox_ack_commits_inbox_clear_and_archive() {
     let topics = enumerate_topics(dir.path()).unwrap();
     let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
-    append_inbox(&topic, "ts-1\nfirst entry\n\n").unwrap();
+    inbox::append_new(&topic, "first entry", None).unwrap();
 
     // Capture HEAD before the ack so we can assert it advances by
     // exactly one commit.
     let head_before = repo.head().unwrap().peel_to_commit().unwrap().id();
 
-    let entries = split_entries(&read_inbox(dir.path(), TOPIC));
+    let entries = inbox::parse(&read_inbox(dir.path(), TOPIC)).entries;
     assert_eq!(entries.len(), 1);
-    let h = entry_digest(&entries[0]);
+    let h = entries[0].digest.clone();
 
     run_inbox_ack(TOPIC, &[h], dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("inbox-ack must succeed");
 
@@ -532,7 +538,7 @@ fn assert_ack_refused_for_sealed_cycle(close_subject: &str, expect_in_message: &
     let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
     // A PI note arrives after the cycle was sealed (no open cycle).
-    append_inbox(&topic, "ts-1\nlate PI note\n\n").unwrap();
+    inbox::append_new(&topic, "late PI note", None).unwrap();
     commit_cycle_one_files(&repo, dir.path(), close_subject);
     let head_before = repo.head().unwrap().peel_to_commit().unwrap().id();
     let inbox_before = read_inbox(dir.path(), TOPIC);
@@ -546,7 +552,7 @@ fn assert_ack_refused_for_sealed_cycle(close_subject: &str, expect_in_message: &
         names
     };
     let dir_before = listing(&cycle_dir);
-    let h = entry_digest(&split_entries(&inbox_before)[0]);
+    let h = inbox::parse(&inbox_before).entries[0].digest.clone();
 
     let err = run_inbox_ack(TOPIC, &[h], dir.path(), OutputMode::Human, &ColorConfig::disabled())
         .expect_err("ack with no open cycle must be refused");
@@ -603,9 +609,9 @@ fn cmd_inbox_ack_refuses_when_topic_has_no_cycle_dir() {
         let topics = enumerate_topics(dir.path()).unwrap();
         let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
-        append_inbox(&topic, "ts-1\nearly PI note\n\n").unwrap();
+        inbox::append_new(&topic, "early PI note", None).unwrap();
         let inbox_before = read_inbox(dir.path(), TOPIC);
-        let h = entry_digest(&split_entries(&inbox_before)[0]);
+        let h = inbox::parse(&inbox_before).entries[0].digest.clone();
 
         let err = run_inbox_ack(TOPIC, &[h], dir.path(), OutputMode::Human, &ColorConfig::disabled())
             .expect_err("ack with no cycle directory must be refused");
@@ -635,7 +641,7 @@ fn cmd_inbox_ack_no_commit_when_no_items() {
     let topics = enumerate_topics(dir.path()).unwrap();
     let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
-    append_inbox(&topic, "ts-x\nuntouched\n\n").unwrap();
+    inbox::append_new(&topic, "untouched", None).unwrap();
 
     let head_before = repo.head().unwrap().peel_to_commit().unwrap().id();
     run_inbox_ack(TOPIC, &[], dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("empty ack succeeds");
@@ -661,10 +667,10 @@ fn cmd_inbox_ack_bare_repo_workdir_missing_is_refused() {
     make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
     let topics = enumerate_topics(dir.path()).unwrap();
     let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
-    append_inbox(&topic, "ts-1\nentry body\n\n").unwrap();
+    inbox::append_new(&topic, "entry body", None).unwrap();
 
-    let entries = split_entries(&read_inbox(dir.path(), TOPIC));
-    let h = entry_digest(&entries[0]);
+    let entries = inbox::parse(&read_inbox(dir.path(), TOPIC)).entries;
+    let h = entries[0].digest.clone();
 
     let err = run_inbox_ack(TOPIC, &[h], dir.path(), OutputMode::Human, &ColorConfig::disabled())
         .expect_err("bare repo with no workdir must be refused");

@@ -7,12 +7,12 @@ use std::fs;
 use std::path::Path;
 use tempfile::tempdir;
 use umbod::questions::{
-    apply_mutation, append_question, count_open_at, count_open_hard_at, format_q_id, next_q_id,
-    parse_questions, parse_questions_from_str, AnswerMode, DismissActor, Mutation,
-    MutationContext, QuestionPriority, QuestionStatus, QuestionsError,
+    apply_mutation, append_question, count_open_at, count_open_hard_at, format_id, format_q_id,
+    next_q_id, parse_questions, parse_questions_from_str, AnswerMode, DismissActor,
+    Mutation, MutationContext, QuestionPriority, QuestionStatus, QuestionsError,
 };
 
-// --- format_q_id ------------------------------------------------------------
+// --- format_q_id / format_id ---------------------------------
 
 #[test]
 fn questions_parser_format_q_id_pads_to_three() {
@@ -20,6 +20,22 @@ fn questions_parser_format_q_id_pads_to_three() {
     assert_eq!(format_q_id(99), "Q-099");
     assert_eq!(format_q_id(100), "Q-100");
     assert_eq!(format_q_id(1000), "Q-1000");
+}
+
+/// Shared pad: `format_q_id` is a thin `Q-` wrapper over `format_id`,
+/// and the INBOX entry-key index (`N-`) reuses the same helper — no
+/// second pad copy in the crate.
+#[test]
+fn questions_parser_format_id_shared_pad_used_by_both_prefixes() {
+    assert_eq!(format_id("Q-", 1), "Q-001");
+    assert_eq!(format_id("N-", 1), "N-001");
+    assert_eq!(format_id("N-", 99), "N-099");
+    assert_eq!(format_id("N-", 100), "N-100");
+    assert_eq!(format_id("N-", 1000), "N-1000");
+    // format_q_id is exactly the `Q-` wrapper of the shared helper.
+    for rank in [1u32, 7, 99, 100, 1000, 10_000] {
+        assert_eq!(format_q_id(rank), format_id("Q-", rank));
+    }
 }
 
 // --- parse_questions: happy path -------------------------------------------

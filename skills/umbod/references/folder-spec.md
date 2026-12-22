@@ -37,7 +37,7 @@ state). Cycle output lives below them.
     └── <topic-slug>/
         ├── STATUS.md             — single source of state + intent
         ├── INTENT.md             — PI brief (revisions = signal)
-        ├── INBOX.md              — PI freeform append
+        ├── INBOX.md              — PI notes, written via `umbod inbox`
         ├── QUESTIONS.md          — LLM↔PI ledger
         └── cycles/
             ├── cycle-000/
@@ -78,7 +78,7 @@ the PI working branch and inherited by `topic/<slug>`.
 |------|-----------|------------|
 | `STATUS.md` | explicit overrides → `paused` / `closed` / `active`; priority; `stall_threshold`; `review_cadence`; `ack` → `pi-reviewed` | auto-updates after every cycle: `state` (→ `needs-pi-review`, or `stalled` at the brake, or stays `active` under `on-milestones`), `escalation_reason`, `proposed_resolution` |
 | `INTENT.md` | initial brief + revisions (each revision is a resolution-shaped signal) | reads only |
-| `INBOX.md` | append unstructured notes (or `umbod inbox --append`) | reads, acks via `umbod inbox-ack`, never edits in place |
+| `INBOX.md` | adds, edits and removes notes via `umbod inbox -t <t> "..."` / `-i <N-NNN> --add\|--replace\|--remove`; never hand-edits | reads, acks via `umbod inbox-ack`, never edits in place |
 | `QUESTIONS.md` | answers/dismisses/clears via `umbod answer -t <t> -i <Q-NNN> "..." [--replace\|--add\|--dismiss\|--clear]` (auto-signs with PI + date); hand-editing is the documented fallback | asks via `umbod ask` (auto-incremented Q-NNN); revises/withdraws its own open questions via `umbod ask --revise`/`--withdraw`; never hand-edits |
 | `cycles/cycle-NNN/*` | reads only | `WORKLOG.md` authored in place from `begin-cycle`; `HANDOFF.md`/`ARTIFACTS.md` written at `finish-cycle`; all three immutable after seal |
 
@@ -317,28 +317,35 @@ question makes the topic selectable again exactly as answering it would.
 
 ## 7. INBOX.md format
 
-`INBOX.md` is the freeform PI-append channel. The schema is intentionally
-minimal: one entry per append, separated by blank lines. Tags on the
-first line of an entry are interpreted by the CLI.
+`INBOX.md` is the PI's note channel to the agent, written only through
+`umbod inbox`. Entries are blocks separated by blank lines. umbod
+writes each one as a key line, a UTC timestamp line, then the body;
+blank lines inside the PI's text are collapsed so an entry is always
+one block. A `re: cycle-NNN` tag, when present, is the first body line.
 
 ```markdown
 # Inbox
 
+N-001
+2026-05-12T09:14:03+00:00
 re: cycle-002 — the disulfide answer is fine; can you also check oxidation state?
 
+N-002
+2026-05-12T09:20:41+00:00
 Quick note: the new dataset from collaborator B arrived in data/2026-05/.
-
-re: cycle-002/HANDOFF.md — the next-decision phrasing was unclear; rephrase.
 ```
 
 Rules:
 
 | Rule | Detail |
 |------|--------|
-| Append-only by PI | Either by editing the file or via `umbod inbox <topic> --append "<text>"` (atomic, race-safe). |
-| LLM-consumed | LLM reads, files items into next-cycle work or into `QUESTIONS.md`, then runs `umbod inbox-ack --items i1,i2,...`; the CLI atomically clears acked items. |
-| `re: cycle-NNN[/path]` prefix | Tags an entry as referencing a finalized cycle. Counts as the `InboxReCycle` resolution-shaped signal (§5). The optional `/path` narrows to a sub-artifact. |
+| Written only via `umbod inbox` | `umbod inbox -t <topic> "<text>" [--re-cycle N]` adds an entry; `-i N-NNN --add\|--replace\|--remove` edits one. Writes are atomic and race-safe (blocking lock), and leave every other entry byte-identical. The file is not hand-edited. |
+| Keys are per round | `N-NNN` is minted as max+1 over the entries currently in the file. After `inbox-ack` drains the file, numbering restarts, so a key names an entry only until it is consumed. |
+| Ids are content hashes | `umbod show --json` gives each entry an `id`: the SHA-256 of its trimmed block. It changes whenever the entry is edited. |
+| LLM-consumed | LLM reads, files items into next-cycle work or into `QUESTIONS.md`, then runs `umbod inbox-ack --items <id>,...`; the CLI atomically clears acked items. Agents pass the `id`, which is refused if the entry changed since it was read; a bare `N-` key is accepted without that check. |
+| `re: cycle-NNN[/path]` tag | Tags an entry as referencing a finalized cycle. Counts as the `InboxReCycle` resolution-shaped signal (§5). The optional `/path` narrows to a sub-artifact. |
 | Untagged entries | Counted as `Ambient` — not resolution-shaped, so they do not reset the stall counter (§5). No `INBOX.md` entry, tagged or not, reactivates `needs-pi-review` — only explicit `umbod ack` does. |
+| Legacy blocks | Blocks written before keys existed (no key and timestamp header) stay readable and ackable by `id`, but `-i` cannot target them. |
 
 The two-phase ack model (LLM declares what it filed; CLI clears
 atomically) means the PI can see in the next cycle's `WORKLOG.md` exactly
@@ -366,7 +373,7 @@ flowchart LR
     BC[umbod begin-cycle] --> WORK[execute cycle]
     WORK --> FC[umbod finish-cycle]
     FC --> IM[cycles/cycle-NNN/* sealed]
-    IM -.PI wants to comment.-> INBOX[append to INBOX.md with 're: cycle-NNN']
+    IM -.PI wants to comment.-> INBOX[umbod inbox --re-cycle NNN]
     INBOX --> NEXT[umbod next picks it up next cycle]
 ```
 
@@ -387,7 +394,7 @@ Same protocol — STATUS / INTENT / INBOX / QUESTIONS / cycles — lower
 ceremony in practice:
 
 - `INTENT.md` is a one-liner: "ad-hoc errands that don't warrant a topic."
-- The PI just appends to `INBOX.md`: `umbod inbox _errands --append "draft reply to JST PO about deadline"`.
+- The PI just adds to `INBOX.md`: `umbod inbox -t _errands "draft reply to JST PO about deadline"`.
 - A freshly-created `_errands` topic — like any topic — starts in
   `needs-pi-review` (§4) and needs an explicit `umbod ack` before its
   first pickup by `umbod next` — an `INTENT.md` edit or an `INBOX.md`

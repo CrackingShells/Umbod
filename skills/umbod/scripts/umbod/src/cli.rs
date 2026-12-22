@@ -407,16 +407,72 @@ pub enum Command {
         author: Option<String>,
     },
 
-    /// Atomic append to INBOX.md; optional re-cycle pointer for context.
-    #[command(next_help_heading = "PI signaling", about = "[PI] Append to INBOX")]
+    /// Write to INBOX.md: add a new entry, or edit/remove a keyed one.
+    ///
+    /// Same grammar as `umbod answer`: `-t/--topic PATTERN` (resolved to
+    /// exactly one topic), positional `TEXT`, `-i/--id KEY`, and one of
+    /// the bare-boolean modes `--add` / `--replace` / `--remove`.
+    ///
+    /// - **New** (default, no mode flag): appends a new entry, minting
+    ///   the next `N-` key (`max+1` of the live keys).
+    /// - **Add** (`--add -i KEY`): appends `TEXT` to that entry's body.
+    /// - **Replace** (`--replace -i KEY`): replaces that entry's body.
+    /// - **Remove** (`--remove -i KEY`): deletes that entry.
+    ///
+    /// Key and timestamp stay intact under `--add` and `--replace`.
+    /// `--re-cycle N` marks a new or replaced body as `re: cycle-N`.
+    #[command(
+        next_help_heading = "PI signaling",
+        about = "[PI] Write to INBOX: add an entry, or --add/--replace/--remove a keyed one",
+        long_about = "Write to INBOX.md: add a new entry, or edit/remove a keyed one.\n\
+                      \n\
+                      Same grammar as `umbod answer`: -t/--topic PATTERN (resolves to exactly one \
+                      topic; an ambiguous pattern lists the candidates), positional TEXT, -i/--id \
+                      KEY, and one of --add / --replace / --remove.\n\
+                      \n\
+                      - (default) TEXT: append a new entry, minting the next N- key (max+1).\n  \
+                      - --add -i KEY TEXT: append TEXT to that entry's body.\n  \
+                      - --replace -i KEY TEXT: replace that entry's body.\n  \
+                      - --remove -i KEY: delete that entry (TEXT is forbidden).\n\
+                      \n\
+                      Key and timestamp stay intact under --add and --replace. -i takes an exact \
+                      key (N-001; unpadded forms like N-1 canonicalize to N-001); an unknown key is \
+                      an error naming it. --re-cycle N marks a new or replaced body as \
+                      `re: cycle-N` and is refused with --add / --remove. TEXT must not be empty."
+    )]
     Inbox {
-        topic: String,
-        /// Text to append to INBOX.md.
-        #[arg(short = 'a', long)]
-        append: String,
-        /// Reference an earlier cycle when adding context retroactively.
-        #[arg(long)]
+        /// Entry text. Required unless `--remove`; forbidden with `--remove`.
+        text: Option<String>,
+        /// Topic pattern; must resolve to exactly one topic.
+        #[arg(short = 't', long = "topic")]
+        topic: Option<String>,
+        /// Exact entry key (`N-001`; unpadded forms like `N-1`
+        /// canonicalize to `N-001`). Required by `--add`/`--replace`/
+        /// `--remove`; rejected when minting a new entry.
+        #[arg(short = 'i', long = "id", requires = "inbox_mode")]
+        id: Option<String>,
+        /// Append TEXT to an existing entry's body.
+        #[arg(long, group = "inbox_mode", requires = "id")]
+        add: bool,
+        /// Replace an existing entry's body entirely.
+        #[arg(long, group = "inbox_mode", requires = "id")]
+        replace: bool,
+        /// Delete an existing entry.
+        #[arg(long, group = "inbox_mode", requires = "id")]
+        remove: bool,
+        /// Mark a new or replaced body as `re: cycle-N` (refused with
+        /// `--add`/`--remove`).
+        #[arg(long, conflicts_with_all = ["add", "remove"])]
         re_cycle: Option<u32>,
+        /// Legacy shape `umbod inbox <topic> --append TEXT`; prefer
+        /// `umbod inbox -t <topic> TEXT`.
+        #[arg(
+            short = 'a',
+            long,
+            hide = true,
+            conflicts_with_all = ["id", "add", "replace", "remove"]
+        )]
+        append: Option<String>,
     },
 
     /// Cross-topic question dashboard (read-only).
@@ -708,10 +764,14 @@ pub enum Command {
         about = "[LLM] Acknowledge INBOX items",
         long_about = "Acknowledge consumed INBOX items so the CLI can clear them atomically.\n\
                       \n\
-                      Each --items value is the lowercase 64-char SHA-256 hex digest of an \
-                      INBOX entry's normalized text. ids come from `umbod show` output (the \
-                      `inbox[].id` field in --json mode, or the `[ID <hex>...]` prefix in human \
-                      mode).\n\
+                      Each --items value is either the lowercase 64-char SHA-256 hex digest of \
+                      an INBOX entry's normalized text, or an entry key such as `N-2`. Agents \
+                      should pass the SHA id from `umbod show` (the `inbox[].id` field in --json \
+                      mode, or the `[ID <hex>...]` prefix in human mode): it is refused if the \
+                      entry changed since it was read. A bare `N-` key (`inbox[].key`, or the \
+                      `N-003` prefix in human mode) is accepted without that check. A legacy \
+                      unkeyed entry can be acked by SHA only. Any unmatched item refuses the \
+                      whole ack and leaves INBOX.md untouched.\n\
                       \n\
                       --items accepts either space-separated values (the LLM-friendly shape) \
                       or a single comma-separated value (the legacy shape); both produce the \
@@ -723,8 +783,8 @@ pub enum Command {
     )]
     InboxAck {
         topic: String,
-        /// INBOX item ids (lowercase 64-char SHA-256 hex). ids come
-        /// from `umbod show` output. Accepts either space-separated
+        /// INBOX item ids: lowercase 64-char SHA-256 hex (guarded) or an
+        /// `N-` key (unguarded). ids come from `umbod show` output. Accepts either space-separated
         /// values (`--items id1 id2 id3`) or a single comma-separated
         /// value (`--items id1,id2,id3`).
         #[arg(long, num_args = 1.., value_delimiter = ',')]

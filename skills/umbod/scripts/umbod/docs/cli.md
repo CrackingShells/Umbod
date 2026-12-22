@@ -82,7 +82,7 @@ tagged Shared are intended to be useful to both.
 | `log` | Shared | Render a cycle's WORKLOG/HANDOFF without filesystem dives. |
 | `search-reports` | Shared | Free-text search over `__reports__/`, with filters. |
 | `ack` | PI | "Reviewed, looks good" — sets `needs-pi-review → pi-reviewed`; consumed to `active` at next `begin-cycle`. |
-| `inbox` | PI | Atomic append to a topic's `INBOX.md`. |
+| `inbox` | PI | Add, edit, or remove an entry in a topic's `INBOX.md`. |
 | `questions` | Shared | Cross-topic question dashboard, read-only, filterable (`-t/-i/-s/--show`). |
 | `answer` | PI | Answer, replace, dismiss, or clear a question. |
 | `diff` | LLM | Diff PI edits to INTENT/INBOX/QUESTIONS/STATUS across cycles. |
@@ -604,6 +604,13 @@ cycle's outcome and `next_decision`, the list of open questions, and the
 last few commits on `topic/<slug>`. Single page; no follow-on commands
 needed.
 
+The INBOX section lists each entry as `N-003 [ID 1a2b3c4...]  <preview>`
+(legacy unkeyed entries show `[ID ...]` only). `--json` carries the
+same entries under `inbox[]` with `key` (`null` for unkeyed entries),
+the full 64-hex `id` that `umbod inbox-ack --items` accepts, `preview`
+and `full_text`. The PI edits by `key` (`umbod inbox -i`); agents ack
+by `id`.
+
 **Flags**: none.
 
 **Exit codes**:
@@ -982,39 +989,94 @@ invoking from a `topic/<slug>` worktree is refused.
 state) and §5 (resolution-shaped signals), Commit conventions (above) for
 the `pi-ack` type.
 
-### `umbod inbox` — append to INBOX
+### `umbod inbox` — add, edit, or remove an INBOX entry
 
 **Audience**: PI
 
-**Synopsis**: `umbod inbox <topic> -a, --append "<text>" [--re-cycle <N>]`
+**Synopsis**:
 
-**Behavior**: Atomic, race-safe append to `INBOX.md`. Equivalent to the
-PI editing the file by hand, but safe under concurrent writes. With
-`--re-cycle <N>`, the entry is prefixed `re: cycle-NNN` automatically
-(so `classify_signal` counts it as resolution-shaped for the stall-counter
-reset at `finish-cycle` — this no longer reactivates a `needs-pi-review`
-topic; only `umbod ack` does that). Must
-run on the PI working branch (default `main`; see `umbod.pi.branch`);
-invoking from a `topic/<slug>` worktree is refused.
+    umbod inbox -t <topic-pattern> "<text>" [--re-cycle <N>]
+    umbod inbox -t <topic-pattern> -i <N-NNN> "<text>" --add
+    umbod inbox -t <topic-pattern> -i <N-NNN> "<text>" --replace [--re-cycle <N>]
+    umbod inbox -t <topic-pattern> -i <N-NNN> --remove
+
+**Behavior**: The PI's only write path into `INBOX.md` — the file is
+not hand-edited (see `../../../references/folder-spec.md` §7). The
+grammar mirrors `umbod answer`: `-t` names the topic, `TEXT` is
+positional, and `-i` with one mode flag targets an existing entry.
+
+- **(default) new entry**: appends a block `N-NNN` / UTC timestamp /
+  body, minting the next key (`N-<max+1>` over the entries currently in
+  the file, so keys restart once `inbox-ack` drains the file). With
+  `--re-cycle <N>` the body starts with a line-anchored `re: cycle-NNN`
+  so `classify_signal` counts it as resolution-shaped for the
+  stall-counter reset at `finish-cycle` (it does not reactivate a
+  `needs-pi-review` topic; only `umbod ack` does).
+- **`--add`**: appends `TEXT` as new line(s) at the end of the entry's
+  body. Key and timestamp are kept.
+- **`--replace`**: replaces the entry's body with `TEXT`. Key and
+  timestamp are kept; an old `re:` line goes with the old body unless
+  `--re-cycle <N>` writes a new one.
+- **`--remove`**: deletes the entry block. `TEXT` is forbidden.
+
+Blank lines inside `TEXT` are collapsed so one invocation is always
+exactly one entry. `TEXT` is required except with `--remove`, and empty
+or whitespace-only `TEXT` is refused. `-i` and a mode flag require each
+other, and `--re-cycle` is accepted only for a new entry or
+`--replace` — all checked before any I/O. Every other entry, including
+legacy unkeyed blocks written before keys existed, is left
+byte-identical. Legacy blocks have no key, so `-i` cannot target them.
+
+`-t/--topic` resolves exactly like `umbod answer -t`: an exact slug,
+glob, or substring matching one topic; several matches are refused
+(`E_REFUSED`, exit 7) listing every candidate. `-i/--id` is an exact
+key; unpadded forms canonicalize (`N-3` targets `N-003`).
+
+All writes take the topic's blocking INBOX lock, so concurrent writers
+wait their turn and always mint distinct keys. Must run on the PI
+working branch (default `main`; see `umbod.pi.branch`); invoking from a
+`topic/<slug>` worktree is refused. Like `umbod answer`, it writes the
+working-tree file only; `umbod ack` commits it.
+
+The older shape `umbod inbox <topic> -a, --append "<text>"` still
+works for scripts, hidden from `--help`, and prints a one-line note
+naming the new form on stderr. It cannot be combined with `-i` or a
+mode flag.
 
 **Flags**:
-- `-a, --append <text>`: text to append (required).
-- `--re-cycle <N>`: reference an earlier cycle when adding context
-  retroactively.
+- `-t, --topic <pattern>`: topic to write to (required).
+- `-i, --id <N-NNN>`: entry to edit; requires one of `--add`,
+  `--replace`, `--remove`.
+- `--add` / `--replace` / `--remove`: edit mode; each requires `-i`.
+- `--re-cycle <N>`: reference an earlier cycle (new entry or
+  `--replace` only).
 
 **Exit codes**:
-- 0: appended.
-  (No `E_CONFLICT` is possible here: the INBOX append takes a **blocking**
+- 0: written.
+  (No `E_CONFLICT` is possible here: writes take a **blocking**
   `flock`, so a racing writer waits its turn rather than being rejected.)
-- 4 (`E_NOTFOUND`): topic not found.
-- 7 (`E_REFUSED`): invoked off the PI working branch.
+- 2: flag combination refused by the parser (a mode without `-i`, `-i`
+  without a mode, two modes, `--re-cycle` with `--add`/`--remove`).
+- 4 (`E_NOTFOUND`): topic not found, or no entry with that key.
+- 7 (`E_REFUSED`): ambiguous topic pattern, or invoked off the PI
+  working branch.
+- 8: missing, empty, or forbidden `TEXT`, or missing `-t`.
 
 **Examples**:
 
-    $ umbod inbox crp-structure-function --append "please prioritise the migration path"
-    ▏ inbox topic crp-structure-function: entry appended
+    $ umbod inbox -t crp-structure-function "please prioritise the migration path"
+    ▏ new N-001 in crp-structure-function
 
-**See also**: `../../../references/folder-spec.md` §5, §7 (INBOX format and `re:` tag).
+    $ umbod inbox -t crp-structure-function -i N-1 --add "start with the read path"
+    ▏ add N-001 in crp-structure-function
+
+    $ umbod inbox -t crp-structure-function -i N-4 --replace "context: freeze window starts the Friday after next"
+    ▏ replace N-004 in crp-structure-function
+
+    $ umbod inbox -t crp-structure-function -i N-5 --remove
+    ▏ remove N-005 in crp-structure-function
+
+**See also**: `../../../references/folder-spec.md` §5, §7 (INBOX entry format, keys and the `re:` tag).
 
 ### `umbod questions` — cross-topic question dashboard (read-only)
 
@@ -1413,18 +1475,26 @@ content-hashed, not mtime-based).
     → PI-file diff: topic=`crp-structure-function` from=cycle-000 to=current
     INBOX.md
     -# Inbox
+    -
+    -N-001
     -<timestamp>
     -please prioritise the migration path
+    -start with the read path
     -
+    -N-002
     -<timestamp>
     -context: the migration touches the auth service too
     -
+    -N-003
     -<timestamp>
     -context: coordinate with the platform team before cutover
     -
+    -N-004
     -<timestamp>
-    -context: freeze window starts next Friday
+    -context: freeze window starts the Friday after next
     -
+    +# Inbox
+    +
 
     QUESTIONS.md
     -# Questions
@@ -1911,15 +1981,21 @@ shape breaks because the leading whitespace becomes part of the next
 argv slot.
 
 **Flags**:
-- `--items <id>...`: INBOX item IDs to clear. Accepts space-separated
-  values or a single comma-separated value.
+- `--items <id>...`: INBOX items to clear. Accepts space-separated
+  values or a single comma-separated value. Each item is either the
+  entry's 64-hex `id` from `umbod show --json` or its `N-NNN` key.
+  Agents should pass the `id`: it is a content hash, so it is refused
+  if the entry changed since it was read. A key is accepted without
+  that check, as a convenience for humans. Legacy unkeyed entries are
+  ackable by `id` only. An entry named twice is archived once.
 
 **Exit codes**:
 - 0: items cleared.
-- 4 (`E_NOTFOUND`): topic not found, or one of the named item IDs does
-  not exist in `INBOX.md`. Item IDs are content hashes, so an entry that changed
-  since you read it is indistinguishable from one that never existed — both report
-  as not-found, and `INBOX.md` is left untouched.
+- 4 (`E_NOTFOUND`): topic not found, or one of the named items matches
+  no current entry. Ids are content hashes, so an entry that changed
+  since you read it is indistinguishable from one that never existed —
+  both report as not-found. Any unmatched item refuses the whole ack:
+  nothing is archived and `INBOX.md` is left untouched.
 
 **Examples**:
 

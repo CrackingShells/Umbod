@@ -63,6 +63,9 @@ mod config;
 // for symmetry with the other shared modules below.
 #[allow(dead_code)]
 mod topics;
+// The INBOX model (parse/render/digest/mint/mutate), shared by `inbox`,
+// `inbox-ack` and `show`. Exposed via `lib.rs`.
+mod inbox;
 // One implementation per topic/id resolution axis (`resolve_topic_pattern`,
 // `topic_pattern_matches`, `id_pattern_matches`), exposed via `lib.rs`.
 // Consumed on the binary side by `commands::shared::questions` (`-t/-i`
@@ -478,10 +481,30 @@ fn dispatch(args: Cli) -> Result<()> {
             commands::pi::ack(require_root(&root), &topic, author.as_ref(), mode, &color)
         }
         Command::Inbox {
+            text,
             topic,
-            append,
+            id,
+            // `--add` is implied by `-i` without `--replace`/`--remove`.
+            add: _,
+            replace,
+            remove,
             re_cycle,
-        } => commands::pi::inbox(require_root(&root), &topic, &append, re_cycle, mode, &color),
+            append,
+        } => {
+            let (topic, text, legacy) =
+                commands::pi::inbox::resolve_topic_and_text(topic, text, append)?;
+            if legacy {
+                eprintln!("{}", commands::pi::inbox::LEGACY_APPEND_NOTE);
+            }
+            let mutation = commands::pi::inbox::build_mutation(
+                text.as_deref(),
+                id.as_deref(),
+                replace,
+                remove,
+                re_cycle,
+            )?;
+            commands::pi::inbox(require_root(&root), &topic, mutation, mode, &color)
+        }
         Command::Questions {
             topic,
             id,

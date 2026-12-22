@@ -1,110 +1,250 @@
-//! `umbod inbox <topic> --append <text> [--re-cycle N]` —
-//! append to `INBOX.md` under the shared per-topic INBOX lock.
+//! `umbod inbox -t PATTERN [TEXT] [-i KEY (--add|--replace|--remove)] [--re-cycle N]`
+//! — the PI-facing INBOX write verb, in the same grammar as
+//! `umbod answer` (see `pi/answer.rs`).
+//!
+//! Branch-alignment gate first, then resolve the topic pattern, then
+//! mutate through [`crate::inbox`], then render a truthful summary. All
+//! parsing, minting and file mutation lives in `src/inbox.rs`; this
+//! module only maps CLI modes onto it.
+//!
+//! ## Modes
+//!
+//! | Flags                  | [`InboxMutation`]                       |
+//! |------------------------|-----------------------------------------|
+//! | `TEXT` (default)       | `New { text, re_cycle }`                |
+//! | `--add -i K TEXT`      | `Edit { key, Edit::Add { text } }`      |
+//! | `--replace -i K TEXT`  | `Edit { key, Edit::Replace { .. } }`    |
+//! | `--remove -i K`        | `Edit { key, Edit::Remove }`            |
+//!
+//! clap enforces mode/`-i`/`--re-cycle`/`--append` compatibility. The
+//! arg-shape rules clap cannot express live here and run before any
+//! I/O: [`resolve_topic_and_text`] (a topic is named; the legacy
+//! `--append` shape) and [`build_mutation`] (TEXT required unless
+//! `--remove`, forbidden with it, never empty).
 //!
 //! ## Entry shape
 //!
-//! Each append produces a small block formatted as:
-//!
 //! ```text
+//! N-NNN
 //! <ISO-8601 UTC timestamp>
-//! re: cycle-NNN <text>
+//! [re: cycle-NNN ]<text>
 //! <blank line>
 //! ```
 //!
-//! …or, when `re_cycle` is `None`:
-//!
-//! ```text
-//! <ISO-8601 UTC timestamp>
-//! <text>
-//! <blank line>
-//! ```
-//!
-//! ### Why timestamp on its own line
-//!
-//! The auto-flip predicate in [`crate::state::classify_signal`] detects
-//! the `InboxReCycle` signal class with the line-anchored regex
-//! `^re:\s*cycle-(\d+)`. If the timestamp prefixed the entry on the
-//! same line (`<ts> re: cycle-001 …`) the regex would not match and the
-//! `re-cycle` semantic would be lost. Putting the timestamp on its own
-//! line preserves both the chronological audit trail (the PI sees who
-//! wrote what when) *and* the classifier's match — without touching the
-//! `state` module's public regex.
+//! The timestamp sits on its own line so the classifier's line-anchored
+//! `^re:\s*cycle-(\d+)` ([`crate::state::classify_signal`]) still sees
+//! the `InboxReCycle` signal. Keys are minted `max+1` per round.
 //!
 //! ## Concurrency
 //!
-//! The actual write goes through [`crate::topics::append_inbox`], which
-//! holds the exclusive sidecar lock `<topic_root>/.umbod/inbox.lock`
-//! for the duration of the append. `inbox-ack` and every other INBOX.md
-//! writer take the same lock, and it sits on a sidecar rather than on
-//! INBOX.md because `inbox-ack` replaces INBOX.md by rename. Two
-//! concurrent invocations therefore serialise: each one sees a complete
-//! prior file, appends its block in full, and releases the lock — so
-//! neither can interleave bytes with the other, and an append racing an
-//! ack lands in the replacement file.
+//! [`inbox::append_new`] and [`inbox::edit`] hold the exclusive sidecar
+//! lock `<topic_root>/.umbod/inbox.lock`, shared with `inbox-ack`, so
+//! concurrent writers serialise on complete files.
 
 use std::path::Path;
 
-use anyhow::{Context as _, Result};
-use chrono::Utc;
+use anyhow::Result;
 use serde_json::json;
 
 use crate::cli::OutputMode;
 use crate::git_ops::open_repo_on_working_branch;
-use crate::topics::{append_inbox, load_topic};
+use crate::inbox::{self, Edit};
+use crate::matcher::resolve_topic_pattern_in_project;
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
 
-/// Run the `umbod inbox <topic> --append <text> [--re-cycle N]`
-/// command against a worktree root.
+/// One resolved write for `umbod inbox`.
+// EXHAUSTIVE: the closed write surface of the verb.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InboxMutation {
+    /// Append a new keyed entry (default mode).
+    New {
+        /// Entry text.
+        text: String,
+        /// Optional `re: cycle-NNN` marker.
+        re_cycle: Option<u32>,
+    },
+    /// Edit or remove the entry `key` (`--add` / `--replace` / `--remove`).
+    Edit {
+        /// Entry key as given on the command line (canonicalized on use).
+        key: String,
+        /// The edit to apply.
+        edit: Edit,
+    },
+}
+
+/// Map the CLI fields onto an [`InboxMutation`], refusing bad shapes.
 ///
-/// `worktree_root` is the per-topic worktree (`<project>/.umbod/
-/// worktrees/<topic>/`) — same convention as the other PI signaling
-/// handlers. The handler resolves the topic via [`load_topic`] to obtain a
-/// [`crate::topics::Topic`] (and therefore the canonical INBOX path),
-/// formats the entry as documented in the module header, and delegates
-/// the write to [`append_inbox`].
+/// Pure arg-shape checks, so no I/O: `TEXT` is required unless
+/// `--remove`, forbidden with `--remove`, and never empty or
+/// whitespace-only. `--add` needs no flag here: clap gives `-i` exactly
+/// one mode, so `-i` without `--replace`/`--remove` is `--add`.
+///
+/// # Errors
+///
+/// Returns [`UmbodError::InvalidArgument`] for any refusal above.
+pub fn build_mutation(
+    text: Option<&str>,
+    id: Option<&str>,
+    replace: bool,
+    remove: bool,
+    re_cycle: Option<u32>,
+) -> Result<InboxMutation> {
+    if remove && text.is_some() {
+        return Err(
+            UmbodError::InvalidArgument("TEXT is forbidden with --remove".to_owned()).into(),
+        );
+    }
+    if text.is_none() && !remove {
+        return Err(
+            UmbodError::InvalidArgument("TEXT is required unless --remove".to_owned()).into(),
+        );
+    }
+    if text.is_some_and(|t| t.trim().is_empty()) {
+        return Err(UmbodError::InvalidArgument("TEXT must not be empty".to_owned()).into());
+    }
+    let text = text.unwrap_or_default().to_owned();
+    // EXHAUSTIVE: `-i` requires one of the `inbox_mode` flags and each
+    // of them requires `-i` (clap), so no `-i` means a new entry and a
+    // `-i` comes with exactly one mode: `--remove`, `--replace`, or else
+    // `--add`.
+    let Some(key) = id else {
+        return Ok(InboxMutation::New { text, re_cycle });
+    };
+    let edit = if remove {
+        Edit::Remove
+    } else if replace {
+        Edit::Replace { text, re_cycle }
+    } else {
+        Edit::Add { text }
+    };
+    Ok(InboxMutation::Edit {
+        key: key.to_owned(),
+        edit,
+    })
+}
+
+/// Stderr note printed when the legacy `<topic> --append TEXT` shape is
+/// used.
+pub const LEGACY_APPEND_NOTE: &str =
+    "note: `umbod inbox <topic> --append TEXT` is the legacy form; use `umbod inbox -t <topic> TEXT`";
+
+/// Resolve which topic and TEXT an `umbod inbox` invocation names,
+/// folding the hidden legacy shape `umbod inbox <topic> --append TEXT`
+/// into the `-t <topic> TEXT` one. Returns `(topic, text, legacy)`;
+/// `legacy` is true when the legacy shape was used, so the caller can
+/// print [`LEGACY_APPEND_NOTE`]. clap already refuses `--append` with
+/// `-i` or a mode flag.
+///
+/// # Errors
+///
+/// Returns [`UmbodError::InvalidArgument`] when no topic is named, or
+/// when `--append` is given with both `-t` and a positional (which one
+/// is the text would be a guess).
+pub fn resolve_topic_and_text(
+    topic: Option<String>,
+    text: Option<String>,
+    append: Option<String>,
+) -> Result<(String, Option<String>, bool)> {
+    let Some(appended) = append else {
+        let topic = topic
+            .ok_or_else(|| UmbodError::InvalidArgument("inbox requires -t/--topic".to_owned()))?;
+        return Ok((topic, text, false));
+    };
+    if topic.is_some() && text.is_some() {
+        return Err(UmbodError::InvalidArgument(
+            "inbox --append takes TEXT from --append; drop the positional".to_owned(),
+        )
+        .into());
+    }
+    let topic = topic
+        .or(text)
+        .ok_or_else(|| UmbodError::InvalidArgument("inbox --append requires a topic".to_owned()))?;
+    Ok((topic, Some(appended), true))
+}
+
+/// Run `umbod inbox` against a project root, writing to stdout.
+///
+/// # Errors
+///
+/// See [`run_inbox_to`].
+pub fn run_inbox(
+    topic_pattern: &str,
+    mutation: InboxMutation,
+    project_root: &Path,
+    mode: OutputMode,
+    color: &ColorConfig,
+) -> Result<()> {
+    let mut stdout = std::io::stdout();
+    run_inbox_to(
+        topic_pattern,
+        mutation,
+        project_root,
+        mode,
+        color,
+        &mut stdout,
+    )
+}
+
+/// Same as [`run_inbox`] but writes into the supplied writer.
 ///
 /// # Errors
 ///
 /// Returns [`anyhow::Error`] when:
-/// - `__threads__/` is missing, or `topic`'s own `STATUS.md` is
-///   malformed (a sibling's is never read);
-/// - `topic` does not name a topic directory;
-/// - [`append_inbox`] fails (lock acquisition, write, or `sync_data`).
-pub fn run_inbox_append(
-    topic: &str,
-    text: &str,
-    re_cycle: Option<u32>,
-    worktree_root: &Path,
+/// - `HEAD` is not on the configured working branch;
+/// - `__threads__/` is missing, `topic_pattern` does not resolve to
+///   exactly one topic (an ambiguous pattern lists the candidates), or
+///   that topic's own `STATUS.md` is malformed (see
+///   [`resolve_topic_pattern_in_project`]);
+/// - the key is not registered (`E_NOTFOUND`, naming the key) or the
+///   write fails (lock, I/O).
+pub fn run_inbox_to<W: std::io::Write>(
+    topic_pattern: &str,
+    mutation: InboxMutation,
+    project_root: &Path,
     mode: OutputMode,
     color: &ColorConfig,
+    out: &mut W,
 ) -> Result<()> {
-    // Branch-alignment gate: PI signaling lands on `main`. Run before
-    // any I/O so a misplaced invocation never partially mutates state.
-    open_repo_on_working_branch(worktree_root)?;
+    // Branch-alignment gate: PI signaling lands on the working branch.
+    open_repo_on_working_branch(project_root)?;
 
-    let loaded = load_topic(worktree_root, topic).map_err(UmbodError::from)?;
-    let resolved = &loaded;
+    let resolved = resolve_topic_pattern_in_project(project_root, topic_pattern)?;
 
-    let entry = build_entry(text, re_cycle);
-    append_inbox(resolved, &entry)
-        .with_context(|| format!("failed to append to INBOX for topic `{topic}`"))?;
+    let (verb, key, re_cycle) = match mutation {
+        InboxMutation::New { text, re_cycle } => {
+            let key = inbox::append_new(&resolved, &text, re_cycle).map_err(UmbodError::from)?;
+            ("new", key, re_cycle)
+        }
+        InboxMutation::Edit { key, edit } => {
+            let (verb, re_cycle) = match &edit {
+                Edit::Add { .. } => ("add", None),
+                Edit::Replace { re_cycle, .. } => ("replace", *re_cycle),
+                Edit::Remove => ("remove", None),
+            };
+            // `inbox::edit` canonicalizes `N-2` to `N-002` and returns it.
+            let key = inbox::edit(&resolved, &key, edit).map_err(UmbodError::from)?;
+            (verb, key, re_cycle)
+        }
+    };
 
-    let verb_object = format!("inbox topic {topic}");
+    let verb_object = format!("{verb} {key} in {}", resolved.slug);
     let details_human = match re_cycle {
-        Some(n) => format!("entry appended (re: cycle-{n:03})"),
-        None => "entry appended".to_owned(),
+        Some(n) => format!("re: cycle-{n:03}"),
+        None => String::new(),
     };
     let details_json = json!({
-        "re_cycle": re_cycle,
+        "key": key,
         "path": resolved.inbox_path.display().to_string(),
+        "re_cycle": re_cycle,
     });
-    println!(
+    write!(
+        out,
         "{}",
         render_summary(SummaryArgs {
             command: "inbox",
-            topic: Some(topic),
+            topic: Some(&resolved.slug),
             verb_object: &verb_object,
             details_human: &details_human,
             details_json,
@@ -113,66 +253,7 @@ pub fn run_inbox_append(
             transition: None,
             details_cap: None,
         }),
-    );
+    )?;
+    writeln!(out)?;
     Ok(())
-}
-
-/// Build the INBOX entry block per the module-level format spec.
-///
-/// The returned string is a multi-line block ending with a trailing
-/// blank line so consecutive appends remain visually separated. Empty
-/// `text` is collapsed to a single space so the resulting line is not
-/// the bare `re: cycle-N` token (which would lie about the entry's
-/// content).
-fn build_entry(text: &str, re_cycle: Option<u32>) -> String {
-    let timestamp = Utc::now().to_rfc3339();
-    let body = text.trim();
-    let body_for_line: &str = if body.is_empty() { "(no body)" } else { body };
-
-    let mut out = String::with_capacity(timestamp.len() + body_for_line.len() + 32);
-    out.push_str(&timestamp);
-    out.push('\n');
-    if let Some(cycle) = re_cycle {
-        // Line-anchored `re: cycle-NNN <body>` so the auto-flip
-        // classifier's regex matches. Numeric width is unconstrained:
-        // the regex captures `\d+` so any positive integer works.
-        out.push_str(&format!("re: cycle-{cycle:03} {body_for_line}\n"));
-    } else {
-        out.push_str(body_for_line);
-        out.push('\n');
-    }
-    // Trailing blank line for visual separation between entries.
-    out.push('\n');
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn build_entry_emits_re_cycle_prefix_on_its_own_line() {
-        let entry = build_entry("looks good", Some(2));
-        // The `re: cycle-` token must start a line so the auto-flip
-        // regex `^re:\s*cycle-(\d+)` matches.
-        assert!(entry.contains("\nre: cycle-002 looks good\n"));
-        // Trailing blank line for separation.
-        assert!(entry.ends_with("\n\n"));
-        // First line is the timestamp.
-        let first = entry.lines().next().unwrap();
-        assert!(first.contains('T'), "first line should be ISO-8601 ts: {first}");
-    }
-
-    #[test]
-    fn build_entry_without_re_cycle_omits_prefix() {
-        let entry = build_entry("hello world", None);
-        assert!(entry.contains("\nhello world\n"));
-        assert!(!entry.contains("re: cycle-"));
-    }
-
-    #[test]
-    fn build_entry_collapses_empty_body_to_placeholder() {
-        let entry = build_entry("   ", Some(1));
-        assert!(entry.contains("\nre: cycle-001 (no body)\n"));
-    }
 }

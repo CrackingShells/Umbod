@@ -186,21 +186,20 @@ pub fn ack(
     ack::run_ack_as(topic, root, author, mode, color)
 }
 
-/// `umbod inbox <topic> --append "..." [--re-cycle N]` shim — see
-/// [`inbox::run_inbox_append`].
+/// `umbod inbox -t PATTERN [TEXT] [-i KEY (--add|--replace|--remove)]` shim —
+/// see [`inbox::run_inbox`].
 ///
 /// # Errors
 ///
-/// Propagates any error from [`inbox::run_inbox_append`].
+/// Propagates any error from [`inbox::run_inbox`].
 pub fn inbox(
     root: &Path,
-    topic: &str,
-    append: &str,
-    re_cycle: Option<u32>,
+    topic_pattern: &str,
+    mutation: inbox::InboxMutation,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    inbox::run_inbox_append(topic, append, re_cycle, root, mode, color)
+    inbox::run_inbox(topic_pattern, mutation, root, mode, color)
 }
 
 /// `umbod answer -t PATTERN -i ID [TEXT] [--replace|--add|--dismiss|--clear]`
