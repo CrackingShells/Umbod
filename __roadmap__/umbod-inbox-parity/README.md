@@ -7,8 +7,8 @@ Completes reminder `umbod-inbox-content-edit-commands`. A first version (branch 
 `umbod inbox` reaches parity with `umbod answer` on one inbox module that `show`, `inbox-ack` and every writer share.
 
 ## Pre-conditions
-- [ ] Integration branch `claude/goofy-mendel-2711c0` at or after 0d3f65b; `git status` clean.
-- [ ] Environment contract: running `cargo locate-project` inside a leaf worktree at `skills/umbod/scripts/umbod` resolves to that worktree, and `cargo test` reports per-suite `test result:` lines (measured before the first dispatch).
+- [x] Integration branch `claude/goofy-mendel-2711c0` at or after 0d3f65b; `git status` clean.
+- [x] Environment contract: running `cargo locate-project` inside a leaf worktree at `skills/umbod/scripts/umbod` resolves to that worktree, and `cargo test` reports per-suite `test result:` lines (measured 2026-12-22 in the inbox_model worktree: 65 suites, 1504 passed, 0 failed).
 
 ## Success Gates
 - ⬜ `cargo test` (all suites) passes with 0 failed; `cargo clippy --all-targets` adds no warning in a touched file.
@@ -31,7 +31,7 @@ Completes reminder `umbod-inbox-content-edit-commands`. A first version (branch 
 ## Status
 ```mermaid
 graph TD
-    inbox_model[Inbox model: one parser, one writer]:::planned
+    inbox_model[Inbox model: one parser, one writer]:::inprogress
     surfaces[Surfaces: inbox CLI, ack and show]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -43,7 +43,7 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `inbox_model.md` | 📄 Leaf Task | ⬜ Planned |
+| `inbox_model.md` | 📄 Leaf Task | 🔄 In Progress |
 | `surfaces/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
