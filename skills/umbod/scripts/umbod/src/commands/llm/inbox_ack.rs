@@ -281,6 +281,10 @@ pub struct InboxEntryView {
     /// (trimmed) text. Pass this verbatim to
     /// `umbod inbox-ack --items <id>`.
     pub id: String,
+    /// Canonical `N-NNN` key of a keyed entry, accepted by
+    /// `umbod inbox-ack --items` and `umbod inbox -i` (`None` for a
+    /// legacy unkeyed block, which is ackable by `id` only).
+    pub key: Option<String>,
     /// Single-line preview of the entry (first ~60 chars; embedded
     /// newlines collapsed to a space). Intended for human-readable
     /// listings; not for hashing.
@@ -305,6 +309,7 @@ pub fn build_inbox_entry_views(inbox_text: &str) -> Vec<InboxEntryView> {
         .into_iter()
         .map(|entry| InboxEntryView {
             id: entry.digest,
+            key: entry.key,
             preview: entry_preview(&entry.block),
             full_text: entry.block,
         })
