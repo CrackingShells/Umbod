@@ -57,7 +57,7 @@
 
 use regex::Regex;
 
-use crate::questions::format_q_id;
+use crate::questions::format_id;
 use crate::topics::Topic;
 use crate::ux::error::UmbodError;
 
@@ -162,25 +162,33 @@ pub fn id_pattern_matches(canonical_id: &str, pattern: &str) -> bool {
     }
 }
 
-/// Canonicalize a caller-typed Q-ID to its zero-padded stored form.
+/// Canonicalize a caller-typed id with `prefix` (`Q-`, `N-`) to its
+/// zero-padded stored form.
 ///
-/// `Q-1` resolves to `Q-001` — the same rank-parse-then-[`format_q_id`]
-/// rule `apply_mutation`/`next_q_id` have always used. This is the
-/// EXACT/CANONICAL axis (see the module docs): a pure string rewrite
-/// with no matching against any question list, distinct from
+/// `canonicalize_id("N-", "N-1")` resolves to `N-001` — the same
+/// rank-parse-then-[`format_id`] rule `apply_mutation`/`next_q_id` have
+/// always used. This is the EXACT/CANONICAL axis (see the module docs): a
+/// pure string rewrite with no matching against any id list, distinct from
 /// [`id_pattern_matches`] (the glob/prefix READ axis that tests an
 /// *already-canonical* id against a pattern).
 ///
-/// An id that does not parse as `Q-<digits>` (already canonical, or
-/// genuinely malformed) passes through unchanged — callers rely on
-/// their own exact lookup to report "not found" rather than this
-/// function guessing at an unrecognized shape.
+/// An id that does not parse as `<prefix><digits>` (already canonical, or
+/// genuinely malformed) passes through unchanged — callers rely on their
+/// own exact lookup to report "not found" rather than this function
+/// guessing at an unrecognized shape.
+#[must_use]
+pub fn canonicalize_id(prefix: &str, id: &str) -> String {
+    id.strip_prefix(prefix)
+        .and_then(|s| s.parse::<u32>().ok())
+        .map(|rank| format_id(prefix, rank))
+        .unwrap_or_else(|| id.to_owned())
+}
+
+/// Canonicalize a caller-typed Q-ID to its zero-padded stored form
+/// (`Q-1` → `Q-001`): the `Q-` wrapper over [`canonicalize_id`].
 #[must_use]
 pub fn canonicalize_q_id(q_id: &str) -> String {
-    q_id.strip_prefix("Q-")
-        .and_then(|s| s.parse::<u32>().ok())
-        .map(format_q_id)
-        .unwrap_or_else(|| q_id.to_owned())
+    canonicalize_id("Q-", q_id)
 }
 
 /// Does zero-padding `pattern` (the same rewrite [`canonicalize_q_id`]

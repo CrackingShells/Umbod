@@ -63,6 +63,10 @@ mod config;
 // for symmetry with the other shared modules below.
 #[allow(dead_code)]
 mod topics;
+// The INBOX model (parse/render/digest/mint/mutate), shared by `inbox`,
+// `inbox-ack` and `show`. Exposed via `lib.rs`.
+#[allow(dead_code)]
+mod inbox;
 // One implementation per topic/id resolution axis (`resolve_topic_pattern`,
 // `topic_pattern_matches`, `id_pattern_matches`), exposed via `lib.rs`.
 // Consumed on the binary side by `commands::shared::questions` (`-t/-i`

@@ -30,6 +30,11 @@ pub mod config;
 #[path = "topics.rs"]
 pub mod topics;
 
+/// The INBOX model: the one parser, renderer, digest, key mint and
+/// mutation surface for `INBOX.md`. See `src/inbox.rs`.
+#[path = "inbox.rs"]
+pub mod inbox;
+
 /// One implementation per topic/id resolution axis, consumed by
 /// `umbod ask`/`answer`/`questions` for pattern-based topic/id
 /// resolution and `-t`-optional topic inference. See `src/matcher.rs`
