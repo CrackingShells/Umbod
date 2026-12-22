@@ -32,7 +32,7 @@ use umbod::state::{
     classify_signal, SignalClass, SnapshotLoader, StatusFrontmatter,
     TopicState,
 };
-use umbod::inbox::{self, Edit};
+use umbod::inbox;
 use umbod::topics::enumerate_topics;
 use umbod::ux::color::ColorConfig;
 
@@ -121,10 +121,6 @@ fn new_entry(text: &str, re_cycle: Option<u32>) -> InboxMutation {
     InboxMutation::New { text: text.to_owned(), re_cycle }
 }
 
-fn edit_entry(key: &str, edit: Edit) -> InboxMutation {
-    InboxMutation::Edit { key: key.to_owned(), edit }
-}
-
 /// G3: a new entry is `KEY\nTIMESTAMP\nBODY` closed by a blank line, keys
 /// mint `max+1`, entries keep their order, and a TEXT with a blank line
 /// inside stays one block (else it would parse as a second, unkeyed one).
@@ -154,68 +150,6 @@ fn cmd_inbox_new_entries_format_keys_order_and_single_block() {
     assert!(body.ends_with("third note\n\n"), "entry closed by a blank line: {body:?}");
 }
 
-/// G4: `--re-cycle` is not silently dropped: the classifier sees an
-/// `InboxReCycle` signal after a new entry and after a `--replace`.
-#[test]
-fn cmd_inbox_re_cycle_detected_as_inbox_re_cycle_signal() {
-    for replace in [false, true] {
-        let dir = tempdir().unwrap();
-        make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::NeedsPiReview));
-        let write = if replace {
-            inbox_run(dir.path(), TOPIC, new_entry("plain", None)).unwrap();
-            edit_entry("N-001", Edit::Replace { text: "PI feedback on cycle 1".to_owned(), re_cycle: Some(1) })
-        } else {
-            new_entry("PI feedback on cycle 1", Some(1))
-        };
-        inbox_run(dir.path(), TOPIC, write).unwrap();
-
-        let topic_root = dir.path().join("__threads__").join(TOPIC);
-        let signal = classify_signal(&topic_root, TOPIC, &EmptySnapshots).expect("classify");
-        assert_eq!(signal, SignalClass::InboxReCycle { cycle: 1 }, "replace={replace}");
-    }
-}
-
-/// G5: `--add` / `--replace` / `--remove` change only the target entry;
-/// key and timestamp stay, and the neighbours are byte-identical.
-#[test]
-fn cmd_inbox_edits_change_only_the_target_entry() {
-    let cases: [(&str, Edit); 3] = [
-        ("add", Edit::Add { text: "appended".to_owned() }),
-        ("replace", Edit::Replace { text: "replaced".to_owned(), re_cycle: None }),
-        ("remove", Edit::Remove),
-    ];
-    for (label, edit) in cases {
-        let dir = tempdir().unwrap();
-        make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
-        for text in ["keep me intact", "edit me next", "also intact"] {
-            inbox_run(dir.path(), TOPIC, new_entry(text, None)).unwrap();
-        }
-        let before = inbox::parse(&read_inbox(dir.path(), TOPIC)).entries;
-
-        inbox_run(dir.path(), TOPIC, edit_entry("N-2", edit)).unwrap(); // `N-2` canonicalizes to N-002
-
-        let after = inbox::parse(&read_inbox(dir.path(), TOPIC)).entries;
-        let neighbours = |v: &[inbox::Entry]| -> Vec<String> {
-            v.iter().filter(|e| e.key.as_deref() != Some("N-002")).map(|e| e.block.clone()).collect()
-        };
-        assert_eq!(neighbours(&after), neighbours(&before), "{label}: neighbours byte-identical");
-
-        let target = after.iter().find(|e| e.key.as_deref() == Some("N-002"));
-        match (label, target) {
-            ("remove", t) => assert!(t.is_none(), "remove: target gone"),
-            (_, Some(t)) => {
-                assert_eq!(t.timestamp, before[1].timestamp, "{label}: timestamp kept");
-                let want = match label {
-                    "add" => "edit me next\nappended",
-                    _ => "replaced",
-                };
-                assert_eq!(t.body, want, "{label}: target body");
-            }
-            (_, None) => panic!("{label}: target entry vanished"),
-        }
-    }
-}
-
 /// Spawn the real binary and return `(exit_code, stdout, stderr)`.
 fn spawn_inbox(root: &Path, args: &[&str]) -> (i32, String, String) {
     let out = std::process::Command::new(common::umbod_bin())
@@ -228,6 +162,73 @@ fn spawn_inbox(root: &Path, args: &[&str]) -> (i32, String, String) {
         String::from_utf8_lossy(&out.stdout).to_string(),
         String::from_utf8_lossy(&out.stderr).to_string(),
     )
+}
+
+/// Spawn the binary and require success.
+fn spawn_ok(root: &Path, args: &[&str]) {
+    let (code, stdout, stderr) = spawn_inbox(root, args);
+    assert_eq!(code, 0, "{args:?}: stdout={stdout} stderr={stderr}");
+}
+
+/// G4: `--re-cycle` is not silently dropped on the real CLI: the
+/// classifier sees an `InboxReCycle` signal after a new entry and after
+/// a `--replace`.
+#[test]
+fn cmd_inbox_re_cycle_detected_as_inbox_re_cycle_signal() {
+    for replace in [false, true] {
+        let dir = tempdir().unwrap();
+        make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::NeedsPiReview));
+        if replace {
+            spawn_ok(dir.path(), &["inbox", "-t", TOPIC, "plain"]);
+            spawn_ok(dir.path(), &["inbox", "-t", TOPIC, "-i", "N-1", "--replace", "--re-cycle", "1", "PI feedback"]);
+        } else {
+            spawn_ok(dir.path(), &["inbox", "-t", TOPIC, "--re-cycle", "1", "PI feedback"]);
+        }
+
+        let topic_root = dir.path().join("__threads__").join(TOPIC);
+        let signal = classify_signal(&topic_root, TOPIC, &EmptySnapshots).expect("classify");
+        assert_eq!(signal, SignalClass::InboxReCycle { cycle: 1 }, "replace={replace}");
+    }
+}
+
+/// G5: `--add` / `--replace` / `--remove` on the real CLI change only the
+/// target entry (`-i N-2` canonicalizes to `N-002`); key and timestamp
+/// stay, and the neighbours and a legacy unkeyed block are byte-identical.
+#[test]
+fn cmd_inbox_edits_change_only_the_target_entry() {
+    for (label, flag, text) in [("add", "--add", Some("appended")), ("replace", "--replace", Some("replaced")), ("remove", "--remove", None)] {
+        let dir = tempdir().unwrap();
+        make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
+        let path = dir.path().join("__threads__").join(TOPIC).join("INBOX.md");
+        fs::write(&path, "# Inbox\n\nlegacy unkeyed note\n\n").unwrap();
+        for t in ["keep me intact", "edit me next", "also intact"] {
+            spawn_ok(dir.path(), &["inbox", "-t", TOPIC, t]);
+        }
+        let before = inbox::parse(&read_inbox(dir.path(), TOPIC)).entries;
+
+        let mut args = vec!["inbox", "-t", TOPIC, "-i", "N-2", flag];
+        args.extend(text);
+        spawn_ok(dir.path(), &args);
+
+        let after = inbox::parse(&read_inbox(dir.path(), TOPIC)).entries;
+        let neighbours = |v: &[inbox::Entry]| -> Vec<String> {
+            v.iter().filter(|e| e.key.as_deref() != Some("N-002")).map(|e| e.block.clone()).collect()
+        };
+        assert_eq!(neighbours(&after), neighbours(&before), "{label}: neighbours byte-identical");
+        assert!(after.iter().any(|e| e.key.is_none()), "{label}: legacy block still present");
+
+        let old = before.iter().find(|e| e.key.as_deref() == Some("N-002")).unwrap();
+        let target = after.iter().find(|e| e.key.as_deref() == Some("N-002"));
+        match (label, target) {
+            ("remove", t) => assert!(t.is_none(), "remove: target gone"),
+            (_, Some(t)) => {
+                assert_eq!(t.timestamp, old.timestamp, "{label}: timestamp kept");
+                let want = if label == "add" { "edit me next\nappended" } else { "replaced" };
+                assert_eq!(t.body, want, "{label}: target body");
+            }
+            (_, None) => panic!("{label}: target entry vanished"),
+        }
+    }
 }
 
 /// G6: every argument shape on the real binary, with its exit code and a
@@ -258,13 +259,14 @@ fn cmd_inbox_cli_argument_shapes_and_exit_codes() {
         (&["inbox", "-t", TOPIC, "-i", "N-001", "--add", "--re-cycle", "1", "x"], 2, "--re-cycle", false),
         (&["inbox", "-t", TOPIC, "-i", "N-001", "--remove", "--re-cycle", "1"], 2, "--re-cycle", false),
         (&["inbox", "-t", TOPIC, "-i", "N-001", "--add", "--append", "x"], 2, "--append", false),
+        (&["inbox", "-t", TOPIC, "stray", "--append", "x"], 8, "drop the positional", false),
         (&["inbox", "-t", TOPIC, "-i", "N-999", "--replace", "x"], 4, "N-999", false),
         (&["inbox", "-t", "ghost", "x"], 4, "ghost", false),
         (&["inbox", "-t", "al", "x"], 7, "alpine", false),
         // Writing rows last: `-t alph` resolves to `alpha`; the legacy
         // positional-topic `--append` shape works and prints a note.
         (&["inbox", "-t", "alph", "via pattern"], 0, "", true),
-        (&["inbox", TOPIC, "--append", "via legacy"], 0, "legacy", true),
+        (&["inbox", TOPIC, "-a", "via legacy"], 0, "umbod inbox -t", true),
     ];
     for (args, code, needle, writes) in rows {
         let (got, stdout, stderr) = spawn_inbox(dir.path(), args);

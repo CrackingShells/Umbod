@@ -48,7 +48,7 @@ use serde_json::json;
 use crate::cli::OutputMode;
 use crate::git_ops::open_repo_on_working_branch;
 use crate::inbox::{self, Edit};
-use crate::matcher::{canonicalize_id, resolve_topic_pattern_in_project};
+use crate::matcher::resolve_topic_pattern_in_project;
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
@@ -184,8 +184,8 @@ pub fn run_inbox_to<W: std::io::Write>(
                 Edit::Replace { re_cycle, .. } => ("replace", *re_cycle),
                 Edit::Remove => ("remove", None),
             };
-            let canonical = canonicalize_id("N-", &key);
-            let key = inbox::edit(&resolved, &canonical, edit).map_err(UmbodError::from)?;
+            // `inbox::edit` canonicalizes `N-2` to `N-002` and returns it.
+            let key = inbox::edit(&resolved, &key, edit).map_err(UmbodError::from)?;
             (verb, key, re_cycle)
         }
     };
