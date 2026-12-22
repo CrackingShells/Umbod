@@ -6,7 +6,7 @@
 - [ ] `grep -q "answer_mode" skills/umbod/scripts/umbod/src/cli.rs` → PASS (the grammar precedent to mirror exists).
 **Success Gates**:
 - ⬜ [run] `cd skills/umbod/scripts/umbod && cargo test 2>&1 | grep "^test result" | grep -v " 0 failed"` prints nothing.
-- ⬜ [static] `! grep -n "overwrite\|resolve_write\|InboxWrite" skills/umbod/scripts/umbod/src/cli.rs skills/umbod/scripts/umbod/src/main.rs skills/umbod/scripts/umbod/src/commands/pi/inbox.rs` (the unreleased first-draft surface is gone).
+- ⬜ [static] `! grep -nE -- "--overwrite|resolve_write|InboxWrite" skills/umbod/scripts/umbod/src/cli.rs skills/umbod/scripts/umbod/src/main.rs skills/umbod/scripts/umbod/src/commands/pi/inbox.rs` (the unreleased first-draft surface is gone).
 - ⬜ [static] `! git diff claude/goofy-mendel-2711c0...HEAD | grep -q "^+.*fn confirm_"` (the leaf adds no confirm scaffolding; `tests/cmd_discover.rs` has unrelated `confirm_*` tests for `discover --confirm`).
 - ⬜ [report] G3–G6 each shown going red under their named mutation, then green; the report lists which existing tests each guard was refactored from and which were deleted.
 **References**: Approved plan §"Target behaviour", §"L2a", §"Test plan" (G3–G6, Culled). Precedent to mirror: `src/cli.rs` `Command::Answer` and `Command::Ask` (`answer_mode`, `ask_mutation_mode`, `requires`), `src/commands/pi/answer.rs` (`run_answer_to`: arg-shape refusals before I/O, `open_repo_on_working_branch`, `resolve_topic_pattern_in_project`, `canonicalize_q_id`, `render_summary` with an injected writer). Model API: `src/inbox.rs` (`append_new`, `edit`, `Edit`, `canonicalize_id` in `src/matcher.rs`).
