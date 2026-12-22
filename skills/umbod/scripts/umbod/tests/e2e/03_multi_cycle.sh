@@ -56,7 +56,7 @@ for n in 0 1 2; do
         record_fail "cycle $n: expected HEAD back on main after finish-cycle, got: $current_branch"
     fi
 
-    run_umbod inbox --append "cycle $n done, please review" "$TOPIC"
+    run_umbod inbox -t "$TOPIC" "cycle $n done, please review"
 
     run_umbod ack "$TOPIC"
     assert_clean "cycle $n: after PI ack"

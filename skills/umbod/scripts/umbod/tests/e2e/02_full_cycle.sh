@@ -43,7 +43,7 @@ TOPIC="alpha"
 run_umbod init "$TOPIC"
 assert_clean "after init"
 
-run_umbod inbox --append "please prioritise the migration path" "$TOPIC"
+run_umbod inbox -t "$TOPIC" "please prioritise the migration path"
 run_umbod ack "$TOPIC"
 assert_clean "after PI ack #1"
 assert_all_pi_files_consistent "$TOPIC"

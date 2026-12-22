@@ -149,7 +149,7 @@ mutually exclusive — handle each that applies, in this order:
 |-----------|--------|
 | First cycle (no `cycle-(N-1)`) | Optionally produce an analysis-style report scoping the work; see `writing-reports`. |
 | PI revised `INTENT.md` (visible in `umbod diff`) | Integrate the scope change before doing new substantive work. |
-| `INBOX.md` has new entries | File each: next-cycle work / new question (promote a PI question via `umbod ask`; soft default — see `umbod-patterns.md` §2) / acknowledged-no-action. Then `umbod inbox-ack --items <sha256>,...` to record consumption (atomic). Ids surfaced in `umbod show --json` `inbox` array. |
+| `INBOX.md` has new entries | File each: next-cycle work / new question (promote a PI question via `umbod ask`; soft default — see `umbod-patterns.md` §2) / acknowledged-no-action. Then `umbod inbox-ack --items <sha256>,...` to record consumption (atomic). Ids surfaced in `umbod show --json` `inbox` array; pass the `id`, not the `N-` key, so an entry the PI edited after you read it is refused. |
 | You identified a steering decision the PI must make | `umbod ask -t <topic> "..."` (soft default) records it to QUESTIONS.md and the `umbod questions` dashboard without halting the cycle. Use `--hard` only if the cycle truly cannot proceed. Realized the question is stale or wrong mid-cycle? `umbod ask -t <topic> --revise -i <Q-NNN> "..."` edits it in place, or `--withdraw -i <Q-NNN>` retracts it (both open-only, agent-side, no branch gate). **Never bury steering questions in report bodies** — see `honesty-contract.md` §6. |
 | Promote-to-Code trigger met | `umbod finish-cycle --outcome escalated --escalation-reason "..."` and exit. |
 

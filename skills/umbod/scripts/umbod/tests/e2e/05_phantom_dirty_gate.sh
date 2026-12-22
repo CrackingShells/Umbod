@@ -45,7 +45,7 @@ TOPIC="alpha"
 
 run_umbod init "$TOPIC"
 run_umbod ask -t "$TOPIC" "is this cycle blocked on the migration?"
-run_umbod inbox --append "context for the worker: check the migration status first" "$TOPIC"
+run_umbod inbox -t "$TOPIC" "context for the worker: check the migration status first"
 run_umbod ack "$TOPIC"
 
 # --- the assertion this scenario exists to make -----------------------

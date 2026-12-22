@@ -758,46 +758,59 @@ fn build_examples(bin: &Path) -> Result<BTreeMap<&'static str, Vec<String>>> {
     out.insert("reopen", b.records);
 
     // --- inbox + ack, then the worker's cycle-000 ----------------------
-    let inbox1 = sb.run_ok(&[
+    let inbox_new_argv = [
         "inbox",
+        "-t",
         "crp-structure-function",
-        "--append",
         "please prioritise the migration path",
-    ]);
-    let mut b = Block::default();
-    b.stdout(
-        &display_argv(&[
-            "inbox",
-            "crp-structure-function",
-            "--append",
-            "please prioritise the migration path",
-        ]),
-        &n(&sb, &inbox1.stdout),
-    );
-    out.insert("inbox", b.records);
+    ];
+    let inbox_new = sb.run_ok(&inbox_new_argv);
 
     // Three more INBOX entries, undocumented on their own — these exist
     // purely to give `inbox-ack` (below) four REAL items so it can
     // demonstrate BOTH accepted `--items` syntaxes (space-separated and
     // comma-separated) as two genuine drains instead of one.
-    sb.run_ok(&[
-        "inbox",
-        "crp-structure-function",
-        "--append",
+    for text in [
         "context: the migration touches the auth service too",
-    ]);
-    sb.run_ok(&[
-        "inbox",
-        "crp-structure-function",
-        "--append",
         "context: coordinate with the platform team before cutover",
-    ]);
-    sb.run_ok(&[
-        "inbox",
-        "crp-structure-function",
-        "--append",
         "context: freeze window starts next Friday",
-    ]);
+    ] {
+        sb.run_ok(&["inbox", "-t", "crp-structure-function", text]);
+    }
+
+    // The three edit modes. `--add` and `--replace` touch entries the
+    // ack below drains; `--remove` deletes a fifth, throwaway entry so
+    // exactly four remain for `inbox-ack`.
+    sb.run_ok(&["inbox", "-t", "crp-structure-function", "scratch note, removed below"]);
+    let inbox_add_argv = [
+        "inbox",
+        "-t",
+        "crp-structure-function",
+        "-i",
+        "N-1",
+        "--add",
+        "start with the read path",
+    ];
+    let inbox_add = sb.run_ok(&inbox_add_argv);
+    let inbox_replace_argv = [
+        "inbox",
+        "-t",
+        "crp-structure-function",
+        "-i",
+        "N-4",
+        "--replace",
+        "context: freeze window starts the Friday after next",
+    ];
+    let inbox_replace = sb.run_ok(&inbox_replace_argv);
+    let inbox_remove_argv = ["inbox", "-t", "crp-structure-function", "-i", "N-5", "--remove"];
+    let inbox_remove = sb.run_ok(&inbox_remove_argv);
+
+    let mut b = Block::default();
+    b.stdout(&display_argv(&inbox_new_argv), &n(&sb, &inbox_new.stdout));
+    b.stdout(&display_argv(&inbox_add_argv), &n(&sb, &inbox_add.stdout));
+    b.stdout(&display_argv(&inbox_replace_argv), &n(&sb, &inbox_replace.stdout));
+    b.stdout(&display_argv(&inbox_remove_argv), &n(&sb, &inbox_remove.stdout));
+    out.insert("inbox", b.records);
 
     sb.run_ok(&["ack", "crp-structure-function"]);
     sb.settle();
@@ -822,8 +835,8 @@ fn build_examples(bin: &Path) -> Result<BTreeMap<&'static str, Vec<String>>> {
                 .map(str::to_owned)
         })
         .collect::<Result<Vec<String>>>()?;
-    // INDEX: four `inbox --append` calls landed exactly four entries
-    // above, so `inbox_ids` always has (at least) 4 elements here.
+    // INDEX: five `inbox` adds minus one `--remove` leave exactly four
+    // entries above, so `inbox_ids` always has (at least) 4 elements here.
     let [id1, id2, id3, id4] = [
         inbox_ids[0].as_str(),
         inbox_ids[1].as_str(),

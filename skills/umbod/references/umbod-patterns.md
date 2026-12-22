@@ -158,17 +158,22 @@ scoped to the agent's own still-open questions only.
 
 ## 3. I am consuming PI signals (INBOX-ack)
 
-PI INBOX entries carry SHA-256 ids visible in `umbod show --json` output
-(and the human form of `show` prints `[ID <7hex>...]` prefixes — ASCII
-`"..."`, never the retired Unicode `…`). Pass the
-full 64-char hex digest of each entry you consumed.
+PI INBOX entries carry two handles in `umbod show --json`: a `key`
+(`N-003`, the PI's handle for editing; `null` on legacy entries) and an
+`id`, the SHA-256 of the entry's text. The human form of `show` prints
+`N-003 [ID <7hex>...]` (ASCII `"..."`, never the retired Unicode `…`).
+Ack with the full 64-char `id` of each entry you consumed: it is
+refused if the PI edited the entry after you read it, so you never
+archive text you did not see. A bare key is accepted too, but without
+that check — avoid it.
 
 ```bash
 # Inspect what is in the inbox right now.
 umbod show <slug> --json | jq '.inbox'
-# → [ { "id": "dc6a9a68624dbeca7f879a7a2a78e491317dbb93be07391afe5c2213832a68d0",
+# → [ { "key": "N-001",
+#       "id": "dc6a9a68624dbeca7f879a7a2a78e491317dbb93be07391afe5c2213832a68d0",
 #       "preview": "focus on disulfide topology before active-site geometry",
-#       "full_text": "focus on disulfide topology before active-site geometry" },
+#       "full_text": "N-001\n2026-05-12T09:14:03+00:00\nfocus on disulfide topology before active-site geometry" },
 #     ... ]
 
 # Acknowledge the entries you filed. The CLI verifies the digests and
@@ -176,13 +181,12 @@ umbod show <slug> --json | jq '.inbox'
 # cycles/cycle-NNN/INBOX-consumed.md, and records a chore commit.
 # `--items` accepts space-separated ids — keep them on one line.
 umbod inbox-ack <slug> --items dc6a9a68624dbeca7f879a7a2a78e491317dbb93be07391afe5c2213832a68d0 bb62cad362b3eac5835d2a598d939e4d54f0da97cbb8cb3a5f0f928bf02e810b
-# → ✓ inbox-ack: 2 items consumed for cycle-003
 ```
 
-Ids are the lowercase 64-char SHA-256 hex of the entry's *normalized text*
-(leading/trailing whitespace stripped). The same `entry_digest` function
-backs both surfacing (`show`) and verification (`inbox-ack`), so the ids
-you see are the ids the CLI accepts — no transformation needed.
+Ids are the lowercase 64-char SHA-256 hex of the entry's block, trimmed.
+`show` and `inbox-ack` read INBOX.md through the same parser, so the ids
+you see are the ids the CLI accepts — no transformation needed. Any id
+that matches no current entry refuses the whole ack and changes nothing.
 
 ## 4. I am done with the cycle
 
@@ -302,7 +306,7 @@ canonical detail see `../scripts/umbod/docs/cli.md`.
 | `umbod close <slug>` | PI | Marks done. State change only — the cycle history already reached the PI working branch via `finish-cycle`'s merge-back, and `topic/<slug>` is not deleted. |
 | `umbod priority <slug> <high\|normal\|low>` | PI | Adjusts `umbod next`'s ranking. |
 | `umbod ack <slug>` | PI | "I reviewed, looks good, continue" — sets `needs-pi-review → pi-reviewed` (selection-eligible like `active`, consumed back to `active` at `begin-cycle`) without forcing a content edit. The only way a `needs-pi-review` topic becomes eligible again. |
-| `umbod inbox <slug> --append "..."` | PI | Atomic append to INBOX.md. |
+| `umbod inbox -t <slug> "..."` | PI | Adds an INBOX entry; `-i N-NNN --add\|--replace\|--remove` edits one. The only write path into INBOX.md. |
 | `umbod list` | PI | Cross-project dashboard: health + needs-you per registered project; zoom in with `status`, then `show`. The project name is colored by its most urgent topic state (blocked/stalled, then needs-pi-review, active, pi-reviewed, paused, closed); `--json` rows carry `state` (kebab or `null`). |
 | `umbod status` | PI | Per-topic dashboard of one project ("morning-coffee command"); zoom in further with `show <slug>`. |
 | `umbod show <slug>` | Shared | Full topic detail (state, last cycle, open Qs, branch, recent commits). The agent reads this during the manifest step (§1); the PI reads it during review. |
