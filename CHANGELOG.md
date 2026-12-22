@@ -3,6 +3,29 @@
 All notable changes to the `umbod` plugin are documented here.
 Only commits that touch the plugin — `skills/**` and the root manifests — are included.
 
+## [0.15.0] - 2026-12-22
+
+### Bug Fixes
+
+- *(umbod-inbox)* Align entry-key tests with the header-pair boundary rule
+- *(umbod-inbox)* Peel a heading prefix only from a heading-only block
+- *(umbod-show)* Preview INBOX entries from the body, not the header
+- *(umbod-inbox)* Name the INBOX file when an entry key is unknown
+
+### Features
+
+- *(umbod-inbox)* Mint key index before the entry timestamp
+- *(umbod-inbox)* Add --overwrite and targeted --append with --topic/-t --id/-i
+- *(umbod-inbox)* Add the inbox model module
+- *(umbod-show)* Show inbox entry keys next to ack ids
+- *(umbod-inbox-ack)* Accept entry keys alongside SHA ids
+- *(umbod-inbox)* Give umbod inbox the answer grammar
+
+### Refactor
+
+- *(umbod-inbox)* Route every INBOX writer through the inbox module
+- *(umbod-inbox)* Read show and inbox-ack through the inbox module
+- *(umbod-inbox)* Keep inbox argument refusals beside the handler
 ## [0.14.0] - 2026-12-18
 
 ### Bug Fixes
