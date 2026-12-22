@@ -17,9 +17,10 @@
 //! | `--remove -i K`        | `Edit { key, Edit::Remove }`            |
 //!
 //! clap enforces mode/`-i`/`--re-cycle`/`--append` compatibility. The
-//! arg-shape rules clap cannot express (TEXT required unless `--remove`,
-//! forbidden with it, never empty) live in [`build_mutation`] and run
-//! before any I/O.
+//! arg-shape rules clap cannot express live here and run before any
+//! I/O: [`resolve_topic_and_text`] (a topic is named; the legacy
+//! `--append` shape) and [`build_mutation`] (TEXT required unless
+//! `--remove`, forbidden with it, never empty).
 //!
 //! ## Entry shape
 //!
@@ -77,8 +78,8 @@ pub enum InboxMutation {
 ///
 /// Pure arg-shape checks, so no I/O: `TEXT` is required unless
 /// `--remove`, forbidden with `--remove`, and never empty or
-/// whitespace-only. The legacy `--append` shape passes its value as
-/// `text` with every other field unset.
+/// whitespace-only. `--add` needs no flag here: clap gives `-i` exactly
+/// one mode, so `-i` without `--replace`/`--remove` is `--add`.
 ///
 /// # Errors
 ///
@@ -86,7 +87,6 @@ pub enum InboxMutation {
 pub fn build_mutation(
     text: Option<&str>,
     id: Option<&str>,
-    add: bool,
     replace: bool,
     remove: bool,
     re_cycle: Option<u32>,
@@ -105,24 +105,63 @@ pub fn build_mutation(
         return Err(UmbodError::InvalidArgument("TEXT must not be empty".to_owned()).into());
     }
     let text = text.unwrap_or_default().to_owned();
-    // EXHAUSTIVE: `inbox_mode` is a clap `ArgGroup` of exactly these
-    // three booleans and each requires `-i`, so `id` is `Some` whenever
-    // one is set; none set is the default new-entry mode.
+    // EXHAUSTIVE: `-i` requires one of the `inbox_mode` flags and each
+    // of them requires `-i` (clap), so no `-i` means a new entry and a
+    // `-i` comes with exactly one mode: `--remove`, `--replace`, or else
+    // `--add`.
+    let Some(key) = id else {
+        return Ok(InboxMutation::New { text, re_cycle });
+    };
     let edit = if remove {
         Edit::Remove
     } else if replace {
         Edit::Replace { text, re_cycle }
-    } else if add {
-        Edit::Add { text }
     } else {
-        return Ok(InboxMutation::New { text, re_cycle });
+        Edit::Add { text }
     };
-    let key = id
-        .ok_or_else(|| {
-            UmbodError::InvalidArgument("--add/--replace/--remove require -i KEY".to_owned())
-        })?
-        .to_owned();
-    Ok(InboxMutation::Edit { key, edit })
+    Ok(InboxMutation::Edit {
+        key: key.to_owned(),
+        edit,
+    })
+}
+
+/// Stderr note printed when the legacy `<topic> --append TEXT` shape is
+/// used.
+pub const LEGACY_APPEND_NOTE: &str =
+    "note: `umbod inbox <topic> --append TEXT` is the legacy form; use `umbod inbox -t <topic> TEXT`";
+
+/// Resolve which topic and TEXT an `umbod inbox` invocation names,
+/// folding the hidden legacy shape `umbod inbox <topic> --append TEXT`
+/// into the `-t <topic> TEXT` one. Returns `(topic, text, legacy)`;
+/// `legacy` is true when the legacy shape was used, so the caller can
+/// print [`LEGACY_APPEND_NOTE`]. clap already refuses `--append` with
+/// `-i` or a mode flag.
+///
+/// # Errors
+///
+/// Returns [`UmbodError::InvalidArgument`] when no topic is named, or
+/// when `--append` is given with both `-t` and a positional (which one
+/// is the text would be a guess).
+pub fn resolve_topic_and_text(
+    topic: Option<String>,
+    text: Option<String>,
+    append: Option<String>,
+) -> Result<(String, Option<String>, bool)> {
+    let Some(appended) = append else {
+        let topic = topic
+            .ok_or_else(|| UmbodError::InvalidArgument("inbox requires -t/--topic".to_owned()))?;
+        return Ok((topic, text, false));
+    };
+    if topic.is_some() && text.is_some() {
+        return Err(UmbodError::InvalidArgument(
+            "inbox --append takes TEXT from --append; drop the positional".to_owned(),
+        )
+        .into());
+    }
+    let topic = topic
+        .or(text)
+        .ok_or_else(|| UmbodError::InvalidArgument("inbox --append requires a topic".to_owned()))?;
+    Ok((topic, Some(appended), true))
 }
 
 /// Run `umbod inbox` against a project root, writing to stdout.

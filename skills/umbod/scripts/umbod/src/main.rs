@@ -484,38 +484,25 @@ fn dispatch(args: Cli) -> Result<()> {
             text,
             topic,
             id,
-            add,
+            // `--add` is implied by `-i` without `--replace`/`--remove`.
+            add: _,
             replace,
             remove,
             re_cycle,
             append,
         } => {
-            // Legacy shape `inbox <topic> --append TEXT`: the topic is
-            // `-t` or else the positional; the text is the `--append`
-            // value. clap already refused `--append` with `-i`/modes.
-            let (topic, mutation) = if let Some(appended) = append {
-                if topic.is_some() && text.is_some() {
-                    return Err(UmbodError::InvalidArgument(
-                        "inbox --append takes TEXT from --append; drop the positional".to_owned(),
-                    )
-                    .into());
-                }
-                let topic = topic.or(text).ok_or_else(|| {
-                    UmbodError::InvalidArgument("inbox --append requires a topic".to_owned())
-                })?;
-                eprintln!(
-                    "note: `umbod inbox <topic> --append TEXT` is the legacy form; \
-                     use `umbod inbox -t <topic> TEXT`"
-                );
-                let mutation = commands::pi::inbox::build_mutation(Some(&appended), None, false, false, false, re_cycle)?;
-                (topic, mutation)
-            } else {
-                let mutation = commands::pi::inbox::build_mutation(text.as_deref(), id.as_deref(), add, replace, remove, re_cycle)?;
-                let topic = topic.ok_or_else(|| {
-                    UmbodError::InvalidArgument("inbox requires -t/--topic".to_owned())
-                })?;
-                (topic, mutation)
-            };
+            let (topic, text, legacy) =
+                commands::pi::inbox::resolve_topic_and_text(topic, text, append)?;
+            if legacy {
+                eprintln!("{}", commands::pi::inbox::LEGACY_APPEND_NOTE);
+            }
+            let mutation = commands::pi::inbox::build_mutation(
+                text.as_deref(),
+                id.as_deref(),
+                replace,
+                remove,
+                re_cycle,
+            )?;
             commands::pi::inbox(require_root(&root), &topic, mutation, mode, &color)
         }
         Command::Questions {
