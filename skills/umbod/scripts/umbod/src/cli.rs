@@ -747,10 +747,14 @@ pub enum Command {
         about = "[LLM] Acknowledge INBOX items",
         long_about = "Acknowledge consumed INBOX items so the CLI can clear them atomically.\n\
                       \n\
-                      Each --items value is the lowercase 64-char SHA-256 hex digest of an \
-                      INBOX entry's normalized text. ids come from `umbod show` output (the \
-                      `inbox[].id` field in --json mode, or the `[ID <hex>...]` prefix in human \
-                      mode).\n\
+                      Each --items value is either the lowercase 64-char SHA-256 hex digest of \
+                      an INBOX entry's normalized text, or an entry key such as `N-2`. Agents \
+                      should pass the SHA id from `umbod show` (the `inbox[].id` field in --json \
+                      mode, or the `[ID <hex>...]` prefix in human mode): it is refused if the \
+                      entry changed since it was read. A bare `N-` key (`inbox[].key`, or the \
+                      `N-003` prefix in human mode) is accepted without that check. A legacy \
+                      unkeyed entry can be acked by SHA only. Any unmatched item refuses the \
+                      whole ack and leaves INBOX.md untouched.\n\
                       \n\
                       --items accepts either space-separated values (the LLM-friendly shape) \
                       or a single comma-separated value (the legacy shape); both produce the \
@@ -762,8 +766,8 @@ pub enum Command {
     )]
     InboxAck {
         topic: String,
-        /// INBOX item ids (lowercase 64-char SHA-256 hex). ids come
-        /// from `umbod show` output. Accepts either space-separated
+        /// INBOX item ids: lowercase 64-char SHA-256 hex (guarded) or an
+        /// `N-` key (unguarded). ids come from `umbod show` output. Accepts either space-separated
         /// values (`--items id1 id2 id3`) or a single comma-separated
         /// value (`--items id1,id2,id3`).
         #[arg(long, num_args = 1.., value_delimiter = ',')]
