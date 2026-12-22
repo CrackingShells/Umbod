@@ -446,3 +446,116 @@ fn rebuild(entry: &mut Entry, key: &str, body: &str) {
     entry.body = body.to_owned();
     entry.digest = digest(&entry.block);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TS1: &str = "2026-12-19T00:00:00+00:00";
+    const TS2: &str = "2026-12-19T06:00:00+00:00";
+
+    fn topic_in(root: &Path) -> Topic {
+        use crate::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
+        Topic {
+            slug: "alpha".to_owned(),
+            status: StatusFrontmatter {
+                topic: "alpha".to_owned(),
+                state: TopicState::Active,
+                priority: Priority::Normal,
+                review_cadence: ReviewCadence::PerCycle,
+                stall_threshold: 3,
+                escalation_reason: None,
+                proposed_resolution: false,
+            },
+            intent_path: root.join("INTENT.md"),
+            inbox_path: root.join("INBOX.md"),
+            questions_path: root.join("QUESTIONS.md"),
+            status_path: root.join("STATUS.md"),
+            cycles_dir: root.join("cycles"),
+            root: root.to_path_buf(),
+        }
+    }
+
+    /// G1, the cornerstone: one parse, and an edit or a removal of one
+    /// keyed entry (`N-001`) leaves the heading prefix and every other
+    /// block (keyed or legacy unkeyed) byte-identical. The expected
+    /// neighbours are literal block texts, so the oracle does not share
+    /// the parser under test.
+    #[test]
+    fn inbox_edit_or_remove_leaves_other_blocks_and_prefix_identical() {
+        let two = format!("N-002\n{TS2}\ntwo");
+        let n7 = format!("N-002\n{TS2}\nN-7");
+        // (label, file text, heading prefix, untouched blocks, next key)
+        let rows = [
+            (
+                "heading glued to the first block",
+                format!("# Inbox\nN-001\n{TS1}\none\n\n{two}\n\n"),
+                "# Inbox",
+                vec![two.clone()],
+                "N-003",
+            ),
+            (
+                "legacy unkeyed block after a keyed one",
+                format!("# Inbox\n\nN-001\n{TS1}\none\n\ntyped by hand\n\n{two}\n"),
+                "# Inbox",
+                vec!["typed by hand".to_owned(), two.clone()],
+                "N-003",
+            ),
+            (
+                "keyed block with a re: line",
+                format!("N-001\n{TS1}\nre: cycle-002 fix it\n\n{two}\n\n"),
+                "",
+                vec![two.clone()],
+                "N-003",
+            ),
+            (
+                "body line shaped like N-7",
+                format!("N-001\n{TS1}\none\n\n{n7}\n\n"),
+                "",
+                vec![n7.clone()],
+                "N-003",
+            ),
+            (
+                "several blank lines between blocks",
+                format!("# Inbox\n\n\nN-001\n{TS1}\none\n \n\n\n{two}\n\n\n"),
+                "# Inbox",
+                vec![two.clone()],
+                "N-003",
+            ),
+            (
+                "no trailing newline",
+                format!("# Inbox\nN-001\n{TS1}\none\n\n{two}"),
+                "# Inbox",
+                vec![two.clone()],
+                "N-003",
+            ),
+        ];
+
+        for (label, text, prefix, untouched, next) in rows {
+            assert_eq!(next_key(&parse(&text)), next, "{label}: mint");
+            let expected: Vec<String> = untouched.iter().map(|b| digest(b)).collect();
+
+            let dir = tempfile::tempdir().expect("tempdir");
+            let topic = topic_in(dir.path());
+            let ops = [
+                Edit::Add {
+                    text: "added".to_owned(),
+                },
+                Edit::Remove,
+            ];
+            for (step, op) in ops.into_iter().enumerate() {
+                fs::write(&topic.inbox_path, &text).expect("seed");
+                edit(&topic, "N-1", op).unwrap_or_else(|e| panic!("{label}: {e}"));
+                let after = parse(&fs::read_to_string(&topic.inbox_path).expect("read"));
+                assert_eq!(after.prefix, prefix, "{label} step {step}: prefix");
+                let kept: Vec<String> = after
+                    .entries
+                    .iter()
+                    .filter(|e| e.key.as_deref() != Some("N-001"))
+                    .map(|e| e.digest.clone())
+                    .collect();
+                assert_eq!(kept, expected, "{label} step {step}: other blocks changed");
+            }
+        }
+    }
+}
