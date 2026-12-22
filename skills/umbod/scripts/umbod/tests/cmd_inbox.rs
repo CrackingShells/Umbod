@@ -1,13 +1,14 @@
-//! Integration tests for `umbod inbox <topic> --append <text>`.
+//! Integration tests for `umbod inbox` (the `answer` grammar over `src/inbox.rs`).
 //!
-//! Tests cover:
-//! - basic append populates `INBOX.md` with the timestamp + body
-//!   shape;
-//! - `--re-cycle N` produces a line that the auto-flip
-//!   `InboxReCycle` classifier picks up;
-//! - concurrent appends from two threads do not interleave (i.e. the
-//!   `flock` in [`umbod::inbox::append_new`] holds);
-//! - unknown topic surfaces a clear diagnostic.
+//! Guards:
+//! - G3: a new entry's format, `max+1` key, order, one block per TEXT;
+//! - G4: `--re-cycle` reaches the `InboxReCycle` classifier signal, for
+//!   new entries and for `--replace`;
+//! - G5: `--add` / `--replace` / `--remove` change only the target;
+//! - G6: the CLI argument shapes and exit codes on the spawned binary;
+//! - concurrent appends from two threads do not interleave (the lock in
+//!   [`umbod::inbox::append_new`] holds), and a missing `__threads__/`
+//!   is `E_NOTFOUND`.
 //!
 //! Each test scaffolds a synthetic `__threads__/<slug>/` layout inside
 //! a `tempfile::tempdir()` and `git init`s the directory with one
@@ -26,12 +27,12 @@ use std::thread;
 use git2::Repository;
 use tempfile::tempdir;
 use umbod::cli::OutputMode;
-use umbod::commands::pi::inbox::{resolve_write, run_inbox, InboxWrite};
+use umbod::commands::pi::inbox::{run_inbox, InboxMutation};
 use umbod::state::{
     classify_signal, SignalClass, SnapshotLoader, StatusFrontmatter,
     TopicState,
 };
-use umbod::inbox::{self, digest};
+use umbod::inbox::{self, Edit};
 use umbod::topics::enumerate_topics;
 use umbod::ux::color::ColorConfig;
 
@@ -111,137 +112,170 @@ fn read_inbox(root: &Path, slug: &str) -> String {
     fs::read_to_string(root.join("__threads__").join(slug).join("INBOX.md")).unwrap()
 }
 
-#[test]
-fn cmd_inbox_append_writes_text_to_inbox() {
-    let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
-
-    run_inbox(TOPIC, InboxWrite::AppendNew, "remember to verify the dtype budget", None, dir.path(), OutputMode::Human, &ColorConfig::disabled())
-        .expect("inbox --append must succeed");
-
-    let body = read_inbox(dir.path(), TOPIC);
-    assert!(
-        body.contains("remember to verify the dtype budget"),
-        "appended text must show up in INBOX, got: {body}"
-    );
+/// Run `umbod inbox` through the library handler (human mode, no colour).
+fn inbox_run(root: &Path, topic: &str, mutation: InboxMutation) -> anyhow::Result<()> {
+    run_inbox(topic, mutation, root, OutputMode::Human, &ColorConfig::disabled())
 }
 
-/// Entry-key index: the key line (`N-NNN`) is its own line *before* the
-/// ISO-8601 timestamp — locked shape `N-NNN\n<ts>\n<body>\n\n`. The key
-/// participates in the `inbox-ack` digest (it is part of the entry text)
-/// while `inbox-ack`'s digest *identifiers* themselves stay SHA-256.
+fn new_entry(text: &str, re_cycle: Option<u32>) -> InboxMutation {
+    InboxMutation::New { text: text.to_owned(), re_cycle }
+}
+
+fn edit_entry(key: &str, edit: Edit) -> InboxMutation {
+    InboxMutation::Edit { key: key.to_owned(), edit }
+}
+
+/// G3: a new entry is `KEY\nTIMESTAMP\nBODY` closed by a blank line, keys
+/// mint `max+1`, entries keep their order, and a TEXT with a blank line
+/// inside stays one block (else it would parse as a second, unkeyed one).
 #[test]
-fn cmd_inbox_append_writes_key_before_timestamp() {
+fn cmd_inbox_new_entries_format_keys_order_and_single_block() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
 
-    run_inbox(
-        TOPIC,
-        InboxWrite::AppendNew,
-        "remember to verify the dtype budget",
-        None,
-        dir.path(),
-        OutputMode::Human,
-        &ColorConfig::disabled(),
+    inbox_run(dir.path(), TOPIC, new_entry("first note", None)).unwrap();
+    inbox_run(dir.path(), TOPIC, new_entry("second\n\nnote with a blank line", Some(2))).unwrap();
+    inbox_run(dir.path(), TOPIC, new_entry("third note", None)).unwrap();
+
+    let body = read_inbox(dir.path(), TOPIC);
+    let parsed = inbox::parse(&body);
+    assert_eq!(parsed.entries.len(), 3, "one block per TEXT, got: {body}");
+
+    let keys: Vec<_> = parsed.entries.iter().map(|e| e.key.as_deref()).collect();
+    assert_eq!(keys, [Some("N-001"), Some("N-002"), Some("N-003")], "max+1 keys, got: {body}");
+    for e in &parsed.entries {
+        assert!(e.timestamp.is_some(), "timestamp stays its own line: {:?}", e.block);
+        assert!(e.block.starts_with(&format!("{}\n", e.key.as_deref().unwrap())), "key line first: {:?}", e.block);
+    }
+    assert_eq!(parsed.entries[0].body, "first note");
+    assert_eq!(parsed.entries[1].body, "re: cycle-002 second\nnote with a blank line");
+    assert_eq!(parsed.entries[2].body, "third note");
+    assert!(body.contains("\nre: cycle-002 second\n"), "re-cycle marker is line-anchored: {body}");
+    assert!(body.ends_with("third note\n\n"), "entry closed by a blank line: {body:?}");
+}
+
+/// G4: `--re-cycle` is not silently dropped: the classifier sees an
+/// `InboxReCycle` signal after a new entry and after a `--replace`.
+#[test]
+fn cmd_inbox_re_cycle_detected_as_inbox_re_cycle_signal() {
+    for replace in [false, true] {
+        let dir = tempdir().unwrap();
+        make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::NeedsPiReview));
+        let write = if replace {
+            inbox_run(dir.path(), TOPIC, new_entry("plain", None)).unwrap();
+            edit_entry("N-001", Edit::Replace { text: "PI feedback on cycle 1".to_owned(), re_cycle: Some(1) })
+        } else {
+            new_entry("PI feedback on cycle 1", Some(1))
+        };
+        inbox_run(dir.path(), TOPIC, write).unwrap();
+
+        let topic_root = dir.path().join("__threads__").join(TOPIC);
+        let signal = classify_signal(&topic_root, TOPIC, &EmptySnapshots).expect("classify");
+        assert_eq!(signal, SignalClass::InboxReCycle { cycle: 1 }, "replace={replace}");
+    }
+}
+
+/// G5: `--add` / `--replace` / `--remove` change only the target entry;
+/// key and timestamp stay, and the neighbours are byte-identical.
+#[test]
+fn cmd_inbox_edits_change_only_the_target_entry() {
+    let cases: [(&str, Edit); 3] = [
+        ("add", Edit::Add { text: "appended".to_owned() }),
+        ("replace", Edit::Replace { text: "replaced".to_owned(), re_cycle: None }),
+        ("remove", Edit::Remove),
+    ];
+    for (label, edit) in cases {
+        let dir = tempdir().unwrap();
+        make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
+        for text in ["keep me intact", "edit me next", "also intact"] {
+            inbox_run(dir.path(), TOPIC, new_entry(text, None)).unwrap();
+        }
+        let before = inbox::parse(&read_inbox(dir.path(), TOPIC)).entries;
+
+        inbox_run(dir.path(), TOPIC, edit_entry("N-2", edit)).unwrap(); // `N-2` canonicalizes to N-002
+
+        let after = inbox::parse(&read_inbox(dir.path(), TOPIC)).entries;
+        let neighbours = |v: &[inbox::Entry]| -> Vec<String> {
+            v.iter().filter(|e| e.key.as_deref() != Some("N-002")).map(|e| e.block.clone()).collect()
+        };
+        assert_eq!(neighbours(&after), neighbours(&before), "{label}: neighbours byte-identical");
+
+        let target = after.iter().find(|e| e.key.as_deref() == Some("N-002"));
+        match (label, target) {
+            ("remove", t) => assert!(t.is_none(), "remove: target gone"),
+            (_, Some(t)) => {
+                assert_eq!(t.timestamp, before[1].timestamp, "{label}: timestamp kept");
+                let want = match label {
+                    "add" => "edit me next\nappended",
+                    _ => "replaced",
+                };
+                assert_eq!(t.body, want, "{label}: target body");
+            }
+            (_, None) => panic!("{label}: target entry vanished"),
+        }
+    }
+}
+
+/// Spawn the real binary and return `(exit_code, stdout, stderr)`.
+fn spawn_inbox(root: &Path, args: &[&str]) -> (i32, String, String) {
+    let out = std::process::Command::new(common::umbod_bin())
+        .args(args)
+        .current_dir(root)
+        .output()
+        .expect("spawn umbod");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        String::from_utf8_lossy(&out.stderr).to_string(),
     )
-    .expect("inbox --append must succeed");
-
-    let body = read_inbox(dir.path(), TOPIC);
-    // Key line precedes the timestamp line. Body may carry a stray
-    // `# Inbox` prefix line first, so parse rather than `lines().next()`.
-    let parsed = inbox::parse(&body).entries;
-    assert_eq!(parsed.len(), 1, "expected one keyed entry, got: {body}");
-
-    let e = &parsed[0];
-    assert_eq!(e.key.as_deref(), Some("N-001"), "first entry key must be N-001, got: {body}");
-    assert!(e.timestamp.is_some(), "timestamp must stay a line of its own: {body}");
-    assert!(
-        e.block.starts_with("N-001\n"),
-        "entry block starts `key\n`; got {:?}",
-        e.block
-    );
-
-    assert_eq!(e.digest.len(), 64, "digest stays 64-char hex");
-    let without_key = e.block
-        .split_once('\n')
-        .map_or(e.block.as_str(), |(_key, rest)| rest);
-    assert_ne!(
-        e.digest,
-        digest(without_key),
-        "key line must participate in the digest"
-    );
 }
 
-/// Second append mints `max(rank) + 1` from the keys already in the
-/// INBOX (one round: keys live only for the life of the current inbox
-/// content).
+/// G6: every argument shape on the real binary, with its exit code and a
+/// fragment of the diagnostic. Refusals must leave INBOX.md untouched.
 #[test]
-fn cmd_inbox_append_second_append_mints_max_plus_one() {
+fn cmd_inbox_cli_argument_shapes_and_exit_codes() {
     let dir = tempdir().unwrap();
     make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
+    // A second topic makes `-t al` ambiguous while `-t alph` stays unique.
+    let sibling = dir.path().join("__threads__").join("alpine");
+    fs::create_dir_all(&sibling).unwrap();
+    fs::copy(dir.path().join("__threads__").join(TOPIC).join("STATUS.md"), sibling.join("STATUS.md")).unwrap();
+    fs::write(sibling.join("INBOX.md"), "# Inbox\n").unwrap();
+    inbox_run(dir.path(), TOPIC, new_entry("seed", None)).unwrap();
+    let seeded = read_inbox(dir.path(), TOPIC);
 
-    run_inbox(TOPIC, InboxWrite::AppendNew, "first note", None, dir.path(), OutputMode::Human, &ColorConfig::disabled())
-        .expect("first append");
-    run_inbox(TOPIC, InboxWrite::AppendNew, "second note", None, dir.path(), OutputMode::Human, &ColorConfig::disabled())
-        .expect("second append");
-
+    // (args, exit code, stderr fragment, does it write?)
+    let rows: &[(&[&str], i32, &str, bool)] = &[
+        (&["inbox", "-t", TOPIC, "--add", "x"], 2, "--id", false),
+        (&["inbox", "-t", TOPIC, "--replace", "x"], 2, "--id", false),
+        (&["inbox", "-t", TOPIC, "--remove"], 2, "--id", false),
+        (&["inbox", "-t", TOPIC, "-i", "N-001", "x"], 2, "--add|--replace|--remove", false),
+        (&["inbox", "-t", TOPIC, "-i", "N-001", "--remove", "x"], 8, "forbidden with --remove", false),
+        (&["inbox", "-t", TOPIC], 8, "TEXT is required", false),
+        (&["inbox", "-t", TOPIC, "-i", "N-001", "--replace"], 8, "TEXT is required", false),
+        (&["inbox", "-t", TOPIC, "   "], 8, "must not be empty", false),
+        (&["inbox", "x"], 8, "requires -t", false),
+        (&["inbox", "-t", TOPIC, "-i", "N-001", "--add", "--re-cycle", "1", "x"], 2, "--re-cycle", false),
+        (&["inbox", "-t", TOPIC, "-i", "N-001", "--remove", "--re-cycle", "1"], 2, "--re-cycle", false),
+        (&["inbox", "-t", TOPIC, "-i", "N-001", "--add", "--append", "x"], 2, "--append", false),
+        (&["inbox", "-t", TOPIC, "-i", "N-999", "--replace", "x"], 4, "N-999", false),
+        (&["inbox", "-t", "ghost", "x"], 4, "ghost", false),
+        (&["inbox", "-t", "al", "x"], 7, "alpine", false),
+        // Writing rows last: `-t alph` resolves to `alpha`; the legacy
+        // positional-topic `--append` shape works and prints a note.
+        (&["inbox", "-t", "alph", "via pattern"], 0, "", true),
+        (&["inbox", TOPIC, "--append", "via legacy"], 0, "legacy", true),
+    ];
+    for (args, code, needle, writes) in rows {
+        let (got, stdout, stderr) = spawn_inbox(dir.path(), args);
+        assert_eq!(got, *code, "{args:?}: exit code; stdout={stdout} stderr={stderr}");
+        assert!(stderr.contains(needle), "{args:?}: stderr must contain {needle:?}, got: {stderr}");
+        if !writes {
+            assert_eq!(read_inbox(dir.path(), TOPIC), seeded, "{args:?}: refusal must not write");
+        }
+    }
     let body = read_inbox(dir.path(), TOPIC);
-    let parsed = inbox::parse(&body).entries;
-    assert_eq!(parsed.len(), 2, "two keyed entries expected, got: {body}");
-    assert_eq!(parsed[0].key.as_deref(), Some("N-001"), "first key minted at N-001, got: {body}");
-    assert_eq!(parsed[1].key.as_deref(), Some("N-002"), "second key minted at max+1 = N-002, got: {body}");
-    assert!(parsed[0].body.contains("first note"), "first body preserved");
-    assert!(parsed[1].body.contains("second note"), "second body preserved");
-}
-
-#[test]
-fn cmd_inbox_append_with_re_cycle_emits_line_anchored_marker() {
-    let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
-
-    run_inbox(TOPIC, InboxWrite::AppendNew, "looks good", Some(1), dir.path(), OutputMode::Human, &ColorConfig::disabled())
-        .expect("inbox --append --re-cycle must succeed");
-
-    let body = read_inbox(dir.path(), TOPIC);
-    // The marker must sit at the start of a line so the classifier
-    // regex `^re:\s*cycle-(\d+)` matches it.
-    assert!(
-        body.contains("\nre: cycle-001 looks good\n"),
-        "expected line-anchored re-cycle marker, got: {body}"
-    );
-}
-
-#[test]
-fn cmd_inbox_append_re_cycle_detected_as_inbox_re_cycle_signal() {
-    let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::NeedsPiReview));
-
-    run_inbox(TOPIC, InboxWrite::AppendNew, "PI feedback on cycle 1", Some(1), dir.path(), OutputMode::Human, &ColorConfig::disabled())
-        .expect("inbox --append --re-cycle must succeed");
-
-    let topic_root = dir.path().join("__threads__").join(TOPIC);
-    let snaps = EmptySnapshots;
-    let signal = classify_signal(&topic_root, TOPIC, &snaps).expect("classify");
-    assert_eq!(signal, SignalClass::InboxReCycle { cycle: 1 });
-}
-
-#[test]
-fn cmd_inbox_append_unknown_topic_errors() {
-    let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
-
-    let err = run_inbox("ghost", InboxWrite::AppendNew, "won't land", None, dir.path(), OutputMode::Human, &ColorConfig::disabled())
-        .expect_err("unknown topic must error");
-    // v0.9.2 shared_read_errors leaf: the private topic lookup used a
-    // bare `anyhow!(...)` for an unknown slug, falling through to
-    // E_INTERNAL/15 instead of E_NOTFOUND/4.
-    common::expect_not_found(&err);
-    let msg = err.to_string();
-    assert!(msg.contains("ghost"), "expected slug in error, got: {msg}");
-    assert!(
-        msg.contains("not found") || msg.contains("__threads__"),
-        "expected not-found diagnostic, got: {msg}"
-    );
+    assert!(body.contains("via pattern") && body.contains("via legacy"), "writing rows landed: {body}");
 }
 
 /// v0.9.2 shared_read_errors leaf: `enumerate_topics` used to be
@@ -254,7 +288,7 @@ fn cmd_inbox_append_enumerate_topics_missing_threads_dir_is_not_found() {
     // `__threads__/` directory at all.
     init_repo_on_main(dir.path());
 
-    let err = run_inbox(TOPIC, InboxWrite::AppendNew, "text", None, dir.path(), OutputMode::Human, &ColorConfig::disabled())
+    let err = inbox_run(dir.path(), TOPIC, new_entry("text", None))
         .expect_err("missing __threads__ must error");
     common::expect_not_found(&err);
 }
@@ -323,313 +357,4 @@ fn cmd_inbox_append_two_appends_serialise_under_flock() {
             "a single line carries both markers — flock did not hold: {line}"
         );
     }
-}
-
-#[test]
-fn cmd_inbox_append_multiple_entries_preserve_order_within_thread() {
-    let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
-
-    run_inbox(TOPIC, InboxWrite::AppendNew, "first note", None, dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap();
-    run_inbox(TOPIC, InboxWrite::AppendNew, "second note", None, dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap();
-    run_inbox(TOPIC, InboxWrite::AppendNew, "third note", Some(2), dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap();
-
-    let body = read_inbox(dir.path(), TOPIC);
-    let pos_first = body.find("first note").expect("first present");
-    let pos_second = body.find("second note").expect("second present");
-    let pos_third = body.find("third note").expect("third present");
-    assert!(pos_first < pos_second && pos_second < pos_third, "order preserved");
-    // The third entry has the re-cycle marker on its own line.
-    assert!(body.contains("\nre: cycle-002 third note\n"));
-}
-
-// ---------------------------------------------------------------------------
-// --overwrite / targeted --append / --id edit surface
-// ---------------------------------------------------------------------------
-
-#[test]
-fn cmd_inbox_append_new_mints_keyed_entry_when_id_omitted() {
-    let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
-
-    run_inbox(TOPIC, InboxWrite::AppendNew, "first msg", None, dir.path(), OutputMode::Human, &ColorConfig::disabled())
-        .expect("first append must succeed");
-    run_inbox(TOPIC, InboxWrite::AppendNew, "second msg", None, dir.path(), OutputMode::Human, &ColorConfig::disabled())
-        .expect("second append must succeed");
-
-    let body = read_inbox(dir.path(), TOPIC);
-    let entries = inbox::parse(&body).entries;
-    assert_eq!(entries.len(), 2, "two keyed entries expected, got: {body}");
-    assert_eq!(entries[0].key.as_deref(), Some("N-001"), "first entry key/mint, got: {body}");
-    assert_eq!(entries[1].key.as_deref(), Some("N-002"), "second entry key is max+1, got: {body}");
-    assert!(entries[0].body.contains("first msg"), "first body preserved");
-    assert!(entries[1].body.contains("second msg"), "second body preserved");
-    assert!(entries[0].timestamp.is_some(), "timestamp stays intact");
-}
-
-#[test]
-fn cmd_inbox_overwrite_replaces_one_entry_body_keeps_key_and_timestamp() {
-    let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
-
-    run_inbox(TOPIC, InboxWrite::AppendNew, "keep me intact", None, dir.path(), OutputMode::Human, &ColorConfig::disabled())
-        .expect("seed 1");
-    run_inbox(TOPIC, InboxWrite::AppendNew, "edit me next", None, dir.path(), OutputMode::Human, &ColorConfig::disabled())
-        .expect("seed 2");
-    run_inbox(TOPIC, InboxWrite::AppendNew, "also intact", None, dir.path(), OutputMode::Human, &ColorConfig::disabled())
-        .expect("seed 3");
-
-    let before = read_inbox(dir.path(), TOPIC);
-    let ts2 = inbox::parse(&before).entries[1].timestamp.clone();
-
-    run_inbox(
-        TOPIC,
-        InboxWrite::Overwrite { id: "N-002".to_owned() },
-        "replaced body",
-        None,
-        dir.path(),
-        OutputMode::Human,
-        &ColorConfig::disabled(),
-    )
-    .expect("overwrite --id must succeed");
-
-    let after = read_inbox(dir.path(), TOPIC);
-    let entries = inbox::parse(&after).entries;
-    assert_eq!(entries.len(), 3, "exactly one entry edited, got: {after}");
-
-    // Entry 1 unchanged
-    assert_eq!(entries[0].key.as_deref(), Some("N-001"));
-    assert!(entries[0].body.contains("keep me intact"), "entry 1 body untouched, got: {after}");
-
-    // Entry 2:
-    assert_eq!(entries[1].key.as_deref(), Some("N-002"), "key stays intact");
-    assert_eq!(entries[1].timestamp, ts2, "timestamp must stay intact");
-    assert_eq!(
-        entries[1].body, "replaced body",
-        "body replaced (not concatenated), got: {:?}",
-        entries[1].body
-    );
-    assert!(!entries[1].body.contains("edit me next"), "old body gone, got: {after}");
-
-    // Entry 3 unchanged
-    assert_eq!(entries[2].key.as_deref(), Some("N-003"));
-    assert!(entries[2].body.contains("also intact"), "entry 3 body untouched, got: {after}");
-}
-
-#[test]
-fn cmd_inbox_targeted_append_concatenates_onto_one_entry_body() {
-    let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
-
-    run_inbox(TOPIC, InboxWrite::AppendNew, "orbit note", None, dir.path(), OutputMode::Human, &ColorConfig::disabled())
-        .expect("seed 1");
-    run_inbox(TOPIC, InboxWrite::AppendNew, "second note", None, dir.path(), OutputMode::Human, &ColorConfig::disabled())
-        .expect("seed 2");
-
-    let before = read_inbox(dir.path(), TOPIC);
-    let ts1 = inbox::parse(&before).entries[0].timestamp.clone();
-
-    run_inbox(
-        TOPIC,
-        InboxWrite::AppendTo { id: "N-001".to_owned() },
-        "appended sentence",
-        None,
-        dir.path(),
-        OutputMode::Human,
-        &ColorConfig::disabled(),
-    )
-    .expect("targeted append --id must succeed");
-
-    let after = read_inbox(dir.path(), TOPIC);
-    let entries = inbox::parse(&after).entries;
-    assert_eq!(entries.len(), 2, "append-without-id still mints a NEW entry only when absent",);
-
-    // Entry 1: concatenated
-    assert_eq!(entries[0].key.as_deref(), Some("N-001"), "key stays intact");
-    assert_eq!(entries[0].timestamp, ts1, "timestamp stays intact");
-    assert!(entries[0].body.contains("orbit note"), "original body prefix kept, got: {:?}", entries[0].body);
-    assert!(entries[0].body.contains("appended sentence"), "new text concatenated, got: {:?}", entries[0].body);
-
-    // Entry 2: untouched, no extra entry added
-    assert_eq!(entries[1].key.as_deref(), Some("N-002"));
-    assert!(entries[1].body.contains("second note"), "other entry untouched, got: {after}");
-}
-
-#[test]
-fn cmd_inbox_unknown_id_errors_by_name() {
-    let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
-    run_inbox(TOPIC, InboxWrite::AppendNew, "seed", None, dir.path(), OutputMode::Human, &ColorConfig::disabled())
-        .expect("seed");
-
-    let before = read_inbox(dir.path(), TOPIC);
-
-    let err = run_inbox(
-        TOPIC,
-        InboxWrite::Overwrite { id: "N-999".to_owned() },
-        "nope",
-        None,
-        dir.path(),
-        OutputMode::Human,
-        &ColorConfig::disabled(),
-    )
-    .expect_err("unknown --id must error");
-
-    let msg = err.to_string();
-    assert!(
-        msg.contains("N-999"),
-        "error must name the key, got: {msg}"
-    );
-
-    let after = read_inbox(dir.path(), TOPIC);
-    assert_eq!(before, after, "infile untouched when --id is unknown");
-}
-
-#[test]
-fn cmd_inbox_unknown_id_append_errors_by_name() {
-    let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
-    run_inbox(TOPIC, InboxWrite::AppendNew, "seed", None, dir.path(), OutputMode::Human, &ColorConfig::disabled())
-        .expect("seed");
-
-    let err = run_inbox(
-        TOPIC,
-        InboxWrite::AppendTo { id: "N-42".to_owned() },
-        "x",
-        None,
-        dir.path(),
-        OutputMode::Human,
-        &ColorConfig::disabled(),
-    )
-    .expect_err("unknown --id must error");
-    assert!(err.to_string().contains("N-42"), "err must name key: {err}");
-}
-
-#[test]
-fn cmd_inbox_resolve_write_initial_modes() {
-    // Plain --append (no --id) => append new keyed entry
-    assert_eq!(
-        resolve_write(Some("n"), None, None).unwrap(),
-        InboxWrite::AppendNew
-    );
-    // --append + --id => targeted append
-    assert_eq!(
-        resolve_write(Some("n"), None, Some("N-3")).unwrap(),
-        InboxWrite::AppendTo { id: "N-003".to_owned() }
-    );
-    // --overwrite + --id => targeted overwrite
-    assert_eq!(
-        resolve_write(None, Some("n"), Some("N-002")).unwrap(),
-        InboxWrite::Overwrite { id: "N-002".to_owned() }
-    );
-}
-
-#[test]
-fn cmd_inbox_cli_one_letter_short_flags() {
-    use clap::Parser;
-    use umbod::cli::{Cli, Command};
-
-    // --topic is -t, --id is -i (homogenized with questions/answer).
-    let cli = Cli::try_parse_from([
-        "umbod", "inbox", "--topic", "alpha", "--append", "hello", "--id", "N-001",
-    ])
-    .expect("long flags parse");
-    match cli.command {
-        Command::Inbox { topic_flag: Some(t), id: Some(i), append: Some(a), .. } => {
-            assert_eq!(t, "alpha");
-            assert_eq!(i, "N-001");
-            assert_eq!(a, "hello");
-        }
-        other => panic!("expected Inbox with topic/id/append, got {other:?}"),
-    }
-
-    let cli = Cli::try_parse_from([
-        "umbod", "inbox", "-t", "beta", "-i", "N-002", "--append", "x",
-    ])
-    .expect("short flags parse");
-    match cli.command {
-        Command::Inbox { topic_flag: Some(t), id: Some(i), append: Some(a), .. } => {
-            assert_eq!(t, "beta");
-            assert_eq!(i, "N-002");
-            assert_eq!(a, "x");
-        }
-        other => panic!("expected Inbox with -t/-i flags, got {other:?}"),
-    }
-
-    // --overwrite short -a is reserved for --append; --id accepted with it.
-    let cli = Cli::try_parse_from([
-        "umbod", "inbox", "-t", "g", "-i", "N-003", "--overwrite", "y",
-    ])
-    .expect("--overwrite --id parse");
-    match cli.command {
-        Command::Inbox { topic_flag: Some(t), id: Some(i), overwrite: Some(w), append: None, .. } => {
-            assert_eq!(t, "g");
-            assert_eq!(i, "N-003");
-            assert_eq!(w, "y");
-        }
-        other => panic!("expected Inbox with --overwrite, got {other:?}"),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Exit-code taxonomy on the real binary (E_ARGUMENT / E_NOTFOUND)
-// ---------------------------------------------------------------------------
-
-/// Spawn the real binary and return `(exit_code, stderr)`.
-fn spawn_inbox(root: &Path, args: &[&str]) -> (i32, String) {
-    let out = std::process::Command::new(common::umbod_bin())
-        .args(args)
-        .current_dir(root)
-        .output()
-        .expect("spawn umbod");
-    (
-        out.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&out.stderr).to_string(),
-    )
-}
-
-/// Unknown `--id` must surface `E_NOTFOUND` / exit 4 on the real binary
-/// (not fall back to `E_INTERNAL` / 15 through the dyn-error path).
-#[test]
-fn cmd_inbox_unknown_id_exit_code_is_not_found() {
-    let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
-    run_inbox(
-        TOPIC,
-        InboxWrite::AppendNew,
-        "seed",
-        None,
-        dir.path(),
-        OutputMode::Human,
-        &ColorConfig::disabled(),
-    )
-    .unwrap();
-
-    let (code, stderr) = spawn_inbox(
-        dir.path(),
-        &["inbox", TOPIC, "--append", "x", "--id", "N-999"],
-    );
-    assert_eq!(code, 4, "unknown --id must exit 4 (E_NOTFOUND), got {code}; stderr={stderr}");
-    assert!(
-        stderr.contains("E_NOTFOUND"),
-        "stderr must carry E_NOTFOUND, got: {stderr}"
-    );
-    assert!(
-        stderr.contains("N-999"),
-        "stderr must name the key, got: {stderr}"
-    );
-}
-
-/// Missing topic must surface `E_ARGUMENT` / exit 8 on the real binary.
-#[test]
-fn cmd_inbox_missing_topic_exit_code_is_argument() {
-    let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
-
-    let (code, stderr) = spawn_inbox(dir.path(), &["inbox", "--append", "x"]);
-    assert_eq!(code, 8, "missing topic must exit 8 (E_ARGUMENT), got {code}; stderr={stderr}");
-    assert!(
-        stderr.contains("E_ARGUMENT"),
-        "stderr must carry E_ARGUMENT, got: {stderr}"
-    );
 }

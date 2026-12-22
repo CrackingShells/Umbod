@@ -41,7 +41,7 @@ use umbod::commands::pi::pause::run_pause;
 use umbod::commands::pi::priority::run_priority;
 use umbod::commands::pi::reopen::run_reopen;
 use umbod::commands::pi::resume::run_resume;
-use umbod::commands::pi::inbox::{run_inbox, InboxWrite};
+use umbod::commands::pi::inbox::{run_inbox, InboxMutation};
 use umbod::commands::pi::next::run_next_to;
 use umbod::commands::pi::show::run_show_to;
 use umbod::commands::shared::log::run_log_to;
@@ -193,7 +193,7 @@ fn run_every_command_on(root: &Path, slug: &str) -> Vec<(&'static str, anyhow::R
         ),
         (
             "inbox",
-            run_inbox(slug, InboxWrite::AppendNew, "note", None, root, OutputMode::Human, &c),
+            run_inbox(slug, InboxMutation::New { text: "note".to_owned(), re_cycle: None }, root, OutputMode::Human, &c),
         ),
         ("show", run_show_to(root, slug, OutputMode::Human, &c, &mut sink)),
         ("log", run_log_to(root, slug, None, OutputMode::Human, &c, &mut sink)),
@@ -368,7 +368,7 @@ fn isolation_answer_pattern_matching_broken_topic_is_schema_invalid() {
 #[test]
 fn isolation_inbox_ignores_broken_sibling() {
     let (dir, _repo) = broken_sibling_project();
-    run_inbox(HEALTHY, InboxWrite::AppendNew, "a note", None, dir.path(), OutputMode::Human, &color())
+    run_inbox(HEALTHY, InboxMutation::New { text: "a note".to_owned(), re_cycle: None }, dir.path(), OutputMode::Human, &color())
         .expect("inbox on alpha must ignore broken beta");
     let inbox =
         fs::read_to_string(dir.path().join("__threads__").join(HEALTHY).join("INBOX.md")).unwrap();
