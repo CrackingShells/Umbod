@@ -31,8 +31,8 @@ Completes reminder `umbod-inbox-content-edit-commands`. A first version (branch 
 ## Status
 ```mermaid
 graph TD
-    inbox_model[Inbox model: one parser, one writer]:::inprogress
-    surfaces[Surfaces: inbox CLI, ack and show]:::planned
+    inbox_model[Inbox model: one parser, one writer]:::done
+    surfaces[Surfaces: inbox CLI, ack and show]:::inprogress
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -43,8 +43,8 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `inbox_model.md` | 📄 Leaf Task | 🔄 In Progress |
-| `surfaces/` | 📁 Directory | ⬜ Planned |
+| `inbox_model.md` | 📄 Leaf Task | ✅ Done |
+| `surfaces/` | 📁 Directory | 🔄 In Progress |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |

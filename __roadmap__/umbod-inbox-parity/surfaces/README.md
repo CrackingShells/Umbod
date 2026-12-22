@@ -15,8 +15,8 @@ Both consumer surfaces speak the new model and the `answer` grammar.
 ## Status
 ```mermaid
 graph TD
-    inbox_cli_surface[umbod inbox parity with answer]:::planned
-    ack_show_keys[Keys in show and inbox-ack]:::planned
+    inbox_cli_surface[umbod inbox parity with answer]:::inprogress
+    ack_show_keys[Keys in show and inbox-ack]:::inprogress
     close_out[Close-out: docs and e2e]:::planned
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
@@ -28,8 +28,8 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `inbox_cli_surface.md` | 📄 Leaf Task | ⬜ Planned |
-| `ack_show_keys.md` | 📄 Leaf Task | ⬜ Planned |
+| `inbox_cli_surface.md` | 📄 Leaf Task | 🔄 In Progress |
+| `ack_show_keys.md` | 📄 Leaf Task | 🔄 In Progress |
 | `close_out/` | 📁 Directory | ⬜ Planned |
 
 ## Amendment Log
