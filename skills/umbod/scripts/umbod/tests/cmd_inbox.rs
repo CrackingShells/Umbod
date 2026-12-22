@@ -245,33 +245,35 @@ fn cmd_inbox_cli_argument_shapes_and_exit_codes() {
     inbox_run(dir.path(), TOPIC, new_entry("seed", None)).unwrap();
     let seeded = read_inbox(dir.path(), TOPIC);
 
-    // (args, exit code, stderr fragment, does it write?)
-    let rows: &[(&[&str], i32, &str, bool)] = &[
-        (&["inbox", "-t", TOPIC, "--add", "x"], 2, "--id", false),
-        (&["inbox", "-t", TOPIC, "--replace", "x"], 2, "--id", false),
-        (&["inbox", "-t", TOPIC, "--remove"], 2, "--id", false),
-        (&["inbox", "-t", TOPIC, "-i", "N-001", "x"], 2, "--add|--replace|--remove", false),
-        (&["inbox", "-t", TOPIC, "-i", "N-001", "--remove", "x"], 8, "forbidden with --remove", false),
-        (&["inbox", "-t", TOPIC], 8, "TEXT is required", false),
-        (&["inbox", "-t", TOPIC, "-i", "N-001", "--replace"], 8, "TEXT is required", false),
-        (&["inbox", "-t", TOPIC, "   "], 8, "must not be empty", false),
-        (&["inbox", "x"], 8, "requires -t", false),
-        (&["inbox", "-t", TOPIC, "-i", "N-001", "--add", "--re-cycle", "1", "x"], 2, "--re-cycle", false),
-        (&["inbox", "-t", TOPIC, "-i", "N-001", "--remove", "--re-cycle", "1"], 2, "--re-cycle", false),
-        (&["inbox", "-t", TOPIC, "-i", "N-001", "--add", "--append", "x"], 2, "--append", false),
-        (&["inbox", "-t", TOPIC, "stray", "--append", "x"], 8, "drop the positional", false),
-        (&["inbox", "-t", TOPIC, "-i", "N-999", "--replace", "x"], 4, "N-999", false),
-        (&["inbox", "-t", "ghost", "x"], 4, "ghost", false),
-        (&["inbox", "-t", "al", "x"], 7, "alpine", false),
+    // (args, exit code, stderr fragments, does it write?)
+    let rows: &[(&[&str], i32, &[&str], bool)] = &[
+        (&["inbox", "-t", TOPIC, "--add", "x"], 2, &["--id"], false),
+        (&["inbox", "-t", TOPIC, "--replace", "x"], 2, &["--id"], false),
+        (&["inbox", "-t", TOPIC, "--remove"], 2, &["--id"], false),
+        (&["inbox", "-t", TOPIC, "-i", "N-001", "x"], 2, &["--add|--replace|--remove"], false),
+        (&["inbox", "-t", TOPIC, "-i", "N-001", "--remove", "x"], 8, &["forbidden with --remove"], false),
+        (&["inbox", "-t", TOPIC], 8, &["TEXT is required"], false),
+        (&["inbox", "-t", TOPIC, "-i", "N-001", "--replace"], 8, &["TEXT is required"], false),
+        (&["inbox", "-t", TOPIC, "   "], 8, &["must not be empty"], false),
+        (&["inbox", "x"], 8, &["requires -t"], false),
+        (&["inbox", "-t", TOPIC, "-i", "N-001", "--add", "--re-cycle", "1", "x"], 2, &["--re-cycle"], false),
+        (&["inbox", "-t", TOPIC, "-i", "N-001", "--remove", "--re-cycle", "1"], 2, &["--re-cycle"], false),
+        (&["inbox", "-t", TOPIC, "-i", "N-001", "--add", "--append", "x"], 2, &["--append"], false),
+        (&["inbox", "-t", TOPIC, "stray", "--append", "x"], 8, &["drop the positional"], false),
+        (&["inbox", "-t", TOPIC, "-i", "N-999", "--replace", "x"], 4, &["`N-999` not found in", "/alpha/INBOX.md"], false),
+        (&["inbox", "-t", "ghost", "x"], 4, &["ghost"], false),
+        (&["inbox", "-t", "al", "x"], 7, &["alpine"], false),
         // Writing rows last: `-t alph` resolves to `alpha`; the legacy
         // positional-topic `--append` shape works and prints a note.
-        (&["inbox", "-t", "alph", "via pattern"], 0, "", true),
-        (&["inbox", TOPIC, "-a", "via legacy"], 0, "umbod inbox -t", true),
+        (&["inbox", "-t", "alph", "via pattern"], 0, &[], true),
+        (&["inbox", TOPIC, "-a", "via legacy"], 0, &["umbod inbox -t"], true),
     ];
-    for (args, code, needle, writes) in rows {
+    for (args, code, needles, writes) in rows {
         let (got, stdout, stderr) = spawn_inbox(dir.path(), args);
         assert_eq!(got, *code, "{args:?}: exit code; stdout={stdout} stderr={stderr}");
-        assert!(stderr.contains(needle), "{args:?}: stderr must contain {needle:?}, got: {stderr}");
+        for needle in *needles {
+            assert!(stderr.contains(needle), "{args:?}: stderr must contain {needle:?}, got: {stderr}");
+        }
         if !writes {
             assert_eq!(read_inbox(dir.path(), TOPIC), seeded, "{args:?}: refusal must not write");
         }

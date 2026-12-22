@@ -53,9 +53,12 @@ const INBOX_LOCK_FILE: &str = "inbox.lock";
 // `UmbodError` in `ux/error.rs`.
 #[derive(Debug, thiserror::Error)]
 pub enum InboxError {
-    /// An edit cited an entry key that no keyed entry carries.
-    #[error("INBOX entry key `{key}` not found")]
+    /// An edit cited an entry key that no keyed entry carries. Same
+    /// shape and wording as `QuestionsError::QuestionNotFound`.
+    #[error("INBOX entry `{key}` not found in {path}")]
     KeyNotFound {
+        /// Display path of the INBOX.md that was searched.
+        path: String,
         /// The key as reported (canonical padded form when it parsed).
         key: String,
     },
@@ -443,7 +446,10 @@ pub fn edit(topic: &Topic, key: &str, edit: Edit) -> InboxResult<String> {
         .iter()
         .position(|e| e.key.as_deref() == Some(canonical.as_str()))
     else {
-        return Err(InboxError::KeyNotFound { key: canonical });
+        return Err(InboxError::KeyNotFound {
+            path: path.display().to_string(),
+            key: canonical,
+        });
     };
 
     match edit {
