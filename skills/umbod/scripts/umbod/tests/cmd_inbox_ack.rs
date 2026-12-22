@@ -5,7 +5,7 @@
 //!   `cycle-NNN/INBOX-consumed.md` archives the 2 acked entries;
 //! - mismatch refusal: ack with a bogus hash → error, INBOX untouched;
 //! - concurrent append during ack: several threads calling
-//!   `append_inbox` while an ack runs block on the shared lock; over
+//!   `inbox::append_new` while an ack runs block on the shared lock; over
 //!   20 fresh topics every entry appears exactly once across INBOX +
 //!   archive;
 //! - atomic replacement: an ack that keeps entries swaps INBOX.md by

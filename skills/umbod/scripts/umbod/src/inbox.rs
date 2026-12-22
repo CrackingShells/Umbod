@@ -176,39 +176,71 @@ fn make_entry(raw_block: &str) -> Entry {
     }
 }
 
-/// Parse `text` into its heading prefix and blank-line-separated blocks.
-#[must_use]
-pub fn parse(text: &str) -> Inbox {
-    let mut prefix: Vec<&str> = Vec::new();
-    let mut entries: Vec<Entry> = Vec::new();
+/// Split `text` into raw blocks on runs of blank lines.
+fn split_blocks(text: &str) -> Vec<String> {
+    let mut blocks: Vec<String> = Vec::new();
     let mut current = String::new();
-    let mut in_prefix = true;
-
     for line in text.split_inclusive('\n') {
         let stripped = line.strip_suffix('\n').unwrap_or(line);
         let stripped = stripped.strip_suffix('\r').unwrap_or(stripped);
         if stripped.trim().is_empty() {
             if !current.trim().is_empty() {
-                entries.push(make_entry(&current));
+                blocks.push(std::mem::take(&mut current));
             }
             current.clear();
-            continue;
+        } else {
+            current.push_str(line);
         }
-        // Heading lines at the very top form the prefix, even when glued
-        // to the first block (every `init`-written INBOX has that shape).
-        if in_prefix && current.is_empty() && entries.is_empty() && is_heading(stripped) {
-            prefix.push(stripped.trim_end());
-            continue;
-        }
-        in_prefix = false;
-        current.push_str(line);
     }
     if !current.trim().is_empty() {
-        entries.push(make_entry(&current));
+        blocks.push(current);
+    }
+    blocks
+}
+
+/// Parse `text` into its heading prefix and blank-line-separated blocks.
+///
+/// Only the first block can contribute a prefix: its leading heading
+/// lines are peeled off when what remains is empty (a heading-only block)
+/// or starts with a keyed header (every `init`-written INBOX has that
+/// glued shape). Otherwise the whole first block is a legacy entry, kept
+/// verbatim so its digest does not change.
+#[must_use]
+pub fn parse(text: &str) -> Inbox {
+    let mut blocks = split_blocks(text);
+    let mut prefix = String::new();
+
+    if let Some(first) = blocks.first() {
+        let lines: Vec<&str> = first.split_inclusive('\n').collect();
+        let headings = lines
+            .iter()
+            .take_while(|l| is_heading(l.trim_end_matches(['\n', '\r'])))
+            .count();
+        if headings > 0 {
+            let rest = lines[headings..].concat();
+            let mut rest_lines = rest.trim().lines();
+            let keyed = header_rank(
+                rest_lines.next().unwrap_or(""),
+                rest_lines.next().unwrap_or(""),
+            )
+            .is_some();
+            if rest.trim().is_empty() || keyed {
+                prefix = lines[..headings]
+                    .iter()
+                    .map(|l| l.trim_end())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if rest.trim().is_empty() {
+                    blocks.remove(0);
+                } else {
+                    blocks[0] = rest;
+                }
+            }
+        }
     }
     Inbox {
-        prefix: prefix.join("\n"),
-        entries,
+        prefix,
+        entries: blocks.iter().map(|b| make_entry(b)).collect(),
     }
 }
 
@@ -523,6 +555,20 @@ mod tests {
                 "N-003",
             ),
             (
+                "legacy note that starts with a # line",
+                format!("# my todo\nsecond line of legacy\n\nN-001\n{TS1}\none\n\n"),
+                "",
+                vec!["# my todo\nsecond line of legacy".to_owned()],
+                "N-002",
+            ),
+            (
+                "second heading after a heading-only block",
+                format!("# Inbox\n\n# note to self\nbuy milk\n\nN-001\n{TS1}\none\n\n"),
+                "# Inbox",
+                vec!["# note to self\nbuy milk".to_owned()],
+                "N-002",
+            ),
+            (
                 "no trailing newline",
                 format!("# Inbox\nN-001\n{TS1}\none\n\n{two}"),
                 "# Inbox",
@@ -531,8 +577,30 @@ mod tests {
             ),
         ];
 
+        // Appending must close the existing content with a blank line.
+        let check_append = |label: &str, text: &str| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let topic = topic_in(dir.path());
+            fs::write(&topic.inbox_path, text).expect("seed");
+            let before = parse(text);
+            let key = append_new(&topic, "appended", None).expect("append");
+            assert_eq!(key, next_key(&before), "{label}: minted key");
+            let after = parse(&fs::read_to_string(&topic.inbox_path).expect("read"));
+            assert_eq!(after.prefix, before.prefix, "{label}: append prefix");
+            let n = before.entries.len();
+            assert_eq!(after.entries.len(), n + 1, "{label}: one new block");
+            for (a, b) in after.entries.iter().zip(&before.entries) {
+                assert_eq!(a.digest, b.digest, "{label}: append changed a block");
+            }
+            let new = &after.entries[n];
+            assert_eq!(new.key.as_deref(), Some(key.as_str()), "{label}: new key");
+            assert_eq!(new.body, "appended", "{label}: new body");
+        };
+        check_append("heading only, no newline", "# Inbox");
+
         for (label, text, prefix, untouched, next) in rows {
             assert_eq!(next_key(&parse(&text)), next, "{label}: mint");
+            check_append(label, &text);
             let expected: Vec<String> = untouched.iter().map(|b| digest(b)).collect();
 
             let dir = tempfile::tempdir().expect("tempdir");

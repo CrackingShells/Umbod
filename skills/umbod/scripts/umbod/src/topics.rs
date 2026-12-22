@@ -202,7 +202,7 @@ fn io_err(path: &Path, source: std::io::Error) -> TopicsError {
 }
 
 // ---------------------------------------------------------------------------
-// Step 1: enumeration + INTENT/INBOX I/O
+// Step 1: enumeration + INTENT I/O
 // ---------------------------------------------------------------------------
 
 /// Walk `<project_root>/__threads__/*/` (depth 1) and return every topic
