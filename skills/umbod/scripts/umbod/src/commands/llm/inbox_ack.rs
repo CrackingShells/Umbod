@@ -5,8 +5,11 @@
 //!
 //! ## Identifier scheme
 //!
-//! Each `items[i]` is the lowercase 64-char SHA-256 hex digest of an
-//! `INBOX.md` entry's *normalized text*. Normalization strips leading
+//! Each `items[i]` is either the lowercase 64-char SHA-256 hex digest of
+//! an `INBOX.md` entry's *normalized text* (guarded: refused when the
+//! entry changed since it was read) or an `N-` key such as `N-2`
+//! (unguarded convenience; a legacy unkeyed block is ackable by SHA only).
+//! The digest description follows. Normalization strips leading
 //! and trailing whitespace from the entry block — so a writer's
 //! cosmetic `\n\n` separator does not change the digest. The LLM's
 //! companion read path (a future `umbod inbox-list`-style command)
@@ -281,6 +284,10 @@ pub struct InboxEntryView {
     /// (trimmed) text. Pass this verbatim to
     /// `umbod inbox-ack --items <id>`.
     pub id: String,
+    /// Canonical `N-NNN` key of a keyed entry, accepted by
+    /// `umbod inbox-ack --items` and `umbod inbox -i` (`None` for a
+    /// legacy unkeyed block, which is ackable by `id` only).
+    pub key: Option<String>,
     /// Single-line preview of the entry (first ~60 chars; embedded
     /// newlines collapsed to a space). Intended for human-readable
     /// listings; not for hashing.
@@ -305,6 +312,7 @@ pub fn build_inbox_entry_views(inbox_text: &str) -> Vec<InboxEntryView> {
         .into_iter()
         .map(|entry| InboxEntryView {
             id: entry.digest,
+            key: entry.key,
             preview: entry_preview(&entry.block),
             full_text: entry.block,
         })
@@ -471,22 +479,27 @@ fn ack_under_lock(topic: &Topic, items: &[String], archive_path: &Path) -> Resul
 
     let parsed = inbox::parse(&content);
 
-    // Verify all requested items match a current entry. We refuse on
-    // ANY mismatch — partial acks would leave the LLM's idea of the
-    // INBOX out of sync with disk.
-    let live: HashSet<&str> = parsed.entries.iter().map(|e| e.digest.as_str()).collect();
+    // Resolve every item to an entry index. A SHA id is guarded (it
+    // matches only while the entry's bytes are unchanged); an `N-` key is
+    // an unguarded convenience. We refuse on ANY unmatched item: partial
+    // acks would leave the LLM's idea of the INBOX out of sync with disk.
+    // A set of indices means an entry named by both its SHA and its key is
+    // archived once.
+    let mut hit: HashSet<usize> = HashSet::new();
     let mut unmatched: Vec<&str> = Vec::new();
     for item in items {
-        // BORROW: `item` is a `&String`; we read its `&str` view to
-        // probe the set without cloning.
-        if !live.contains(item.as_str()) {
-            unmatched.push(item.as_str());
+        // BORROW: `item` is a `&String`; we read its `&str` view.
+        match resolve_item(&parsed.entries, item.as_str()) {
+            Some(idx) => {
+                hit.insert(idx);
+            }
+            None => unmatched.push(item.as_str()),
         }
     }
     if !unmatched.is_empty() {
         return Err(UmbodError::NotFound(format!(
-            "{count} INBOX item id(s) did not match any current entry: {ids}; \
-             INBOX.md was not modified.",
+            "{count} INBOX item(s) did not match any current entry (a SHA id matches only \
+             an unchanged entry; a key is `N-<digits>`): {ids}; INBOX.md was not modified.",
             count = unmatched.len(),
             ids = unmatched.join(", "),
         ))
@@ -494,11 +507,15 @@ fn ack_under_lock(topic: &Topic, items: &[String], archive_path: &Path) -> Resul
     }
 
     // Partition entries into kept / archived in original order.
-    let acked_set: HashSet<&str> = items.iter().map(String::as_str).collect();
-    let (archived, kept): (Vec<inbox::Entry>, Vec<inbox::Entry>) = parsed
-        .entries
-        .into_iter()
-        .partition(|e| acked_set.contains(e.digest.as_str()));
+    let mut archived: Vec<inbox::Entry> = Vec::new();
+    let mut kept: Vec<inbox::Entry> = Vec::new();
+    for (idx, entry) in parsed.entries.into_iter().enumerate() {
+        if hit.contains(&idx) {
+            archived.push(entry);
+        } else {
+            kept.push(entry);
+        }
+    }
     let kept = inbox::Inbox {
         prefix: parsed.prefix,
         entries: kept,
@@ -518,6 +535,28 @@ fn ack_under_lock(topic: &Topic, items: &[String], archive_path: &Path) -> Resul
     crate::fs_util::write_atomic(inbox_path, new_content.as_bytes())
         .with_context(|| format!("failed to replace INBOX `{}`", inbox_path.display()))?;
     Ok(archived.len())
+}
+
+/// Resolve one `--items` value to the index of the live entry it names.
+///
+/// A 64-char lowercase hex string matches an entry's digest (guarded: the
+/// entry must be unchanged since it was read). `N-<digits>` is
+/// canonicalised (`N-2` is `N-002`) and matches an entry's key
+/// (unguarded). Any other shape, or no live match, is `None`.
+fn resolve_item(entries: &[inbox::Entry], item: &str) -> Option<usize> {
+    let is_sha = item.len() == 64
+        && item.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if is_sha {
+        return entries.iter().position(|e| e.digest == item);
+    }
+    let is_key = item
+        .strip_prefix("N-")
+        .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+    if is_key {
+        let key = crate::matcher::canonicalize_id("N-", item);
+        return entries.iter().position(|e| e.key.as_deref() == Some(key.as_str()));
+    }
+    None
 }
 
 /// Build and create the `chore(<slug>): consume <N> inbox item(s) for

@@ -298,7 +298,8 @@ impl ShowView {
             .iter()
             .map(|e| {
                 let short = short_entry_id(&e.id);
-                format!("[ID {short}...]  {preview}", preview = e.preview)
+                let key = e.key.as_deref().map_or_else(String::new, |k| format!("{k} "));
+                format!("{key}[ID {short}...]  {preview}", preview = e.preview)
             })
             .collect();
         let inbox_section_title = format!("Inbox ({})", self.inbox.len());

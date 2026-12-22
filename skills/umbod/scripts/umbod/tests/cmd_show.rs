@@ -56,9 +56,13 @@ fn scaffold_topic_in_main(main_root: &Path, slug: &str) {
     fs::write(topic_dir.join("QUESTIONS.md"), "# Questions\n").unwrap();
 }
 
-/// Append two real-shaped INBOX entries via the topic helper, then
-/// return the topic root for downstream assertions.
-fn topic_with_two_inbox_entries(dir: &Path, slug: &str) {
+/// Keys the fixture's INBOX entries carry, in file order (`None`: the
+/// legacy unkeyed block).
+const FIXTURE_KEYS: [Option<&str>; 3] = [Some("N-001"), Some("N-002"), None];
+
+/// Append two keyed INBOX entries through `inbox::append_new` plus one
+/// legacy unkeyed block (as old projects have on disk).
+fn topic_with_inbox_entries(dir: &Path, slug: &str) {
     scaffold_topic_in_main(dir, slug);
     let topic = enumerate_topics(dir)
         .unwrap()
@@ -67,13 +71,16 @@ fn topic_with_two_inbox_entries(dir: &Path, slug: &str) {
         .unwrap();
     inbox::append_new(&topic, "first entry body", None).unwrap();
     inbox::append_new(&topic, "second entry body", None).unwrap();
+    let mut raw = fs::read_to_string(&topic.inbox_path).unwrap();
+    raw.push_str("legacy entry body\n\n");
+    fs::write(&topic.inbox_path, raw).unwrap();
 }
 
 #[test]
 fn show_json_includes_inbox_entries_with_ids() {
     let dir = tempdir().unwrap();
     let _repo = common::init_repo_with_main_commit(dir.path());
-    topic_with_two_inbox_entries(dir.path(), "alpha");
+    topic_with_inbox_entries(dir.path(), "alpha");
 
     let mut buf: Vec<u8> = Vec::new();
     run_show_to(dir.path(), "alpha", OutputMode::Json, &ColorConfig::disabled(), &mut buf)
@@ -88,10 +95,16 @@ fn show_json_includes_inbox_entries_with_ids() {
         .expect("show JSON must include an `inbox` array");
     assert_eq!(
         inbox.len(),
-        2,
-        "two INBOX entries expected; got {json}",
+        FIXTURE_KEYS.len(),
+        "three INBOX entries expected; got {json}",
     );
-    for entry in inbox {
+    for (entry, want_key) in inbox.iter().zip(FIXTURE_KEYS) {
+        // `key` sits next to `id`: the N- key, or null for a legacy block.
+        assert_eq!(
+            entry.get("key").and_then(|v| v.as_str()),
+            want_key,
+            "entry key must be {want_key:?}; entry={entry}",
+        );
         let id = entry
             .get("id")
             .and_then(|v| v.as_str())
@@ -123,7 +136,7 @@ fn show_json_includes_inbox_entries_with_ids() {
 fn show_human_includes_short_inbox_ids() {
     let dir = tempdir().unwrap();
     let _repo = common::init_repo_with_main_commit(dir.path());
-    topic_with_two_inbox_entries(dir.path(), "alpha");
+    topic_with_inbox_entries(dir.path(), "alpha");
 
     let mut buf: Vec<u8> = Vec::new();
     run_show_to(dir.path(), "alpha", OutputMode::Human, &ColorConfig::disabled(), &mut buf)
@@ -144,17 +157,27 @@ fn show_human_includes_short_inbox_ids() {
     )
     .unwrap();
     let entries = inbox::parse(&inbox_text).entries;
-    assert_eq!(entries.len(), 2);
-    for entry in &entries {
+    assert_eq!(entries.len(), FIXTURE_KEYS.len());
+    for (entry, want_key) in entries.iter().zip(FIXTURE_KEYS) {
         let id = entry.digest.clone();
         // INDEX: `inbox::digest` always returns 64-char ASCII hex; the
         // 7-char prefix is the canonical short form.
         let short = &id[..7];
+        // The list line carries the key right before the id; an unkeyed
+        // entry's line has no `N-` token before it.
         let needle = format!("[ID {short}...]");
-        assert!(
-            stdout.contains(&needle),
-            "human show must include `{needle}`; got:\n{stdout}",
-        );
+        let line = stdout
+            .lines()
+            .find(|l| l.contains(&needle))
+            .unwrap_or_else(|| panic!("human show must include `{needle}`; got:\n{stdout}"));
+        let before = &line[..line.find(&needle).unwrap()];
+        match want_key {
+            Some(k) => assert!(
+                before.trim_end().ends_with(k),
+                "line must read `{k} {needle}`; got `{line}`",
+            ),
+            None => assert!(!before.contains("N-"), "unkeyed line must carry no key; got `{line}`"),
+        }
         assert!(
             !stdout.contains('…'),
             "human show must never contain the retired Unicode ellipsis: {stdout}",
