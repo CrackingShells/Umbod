@@ -7,17 +7,17 @@ Runs after `inbox_model` has merged. Two parallel leaves consume `src/inbox.rs`:
 Both consumer surfaces speak the new model and the `answer` grammar.
 
 ## Pre-conditions
-- [ ] `inbox_model` merged into `claude/goofy-mendel-2711c0`: `test -f skills/umbod/scripts/umbod/src/inbox.rs`.
+- [x] `inbox_model` merged into `claude/goofy-mendel-2711c0`: `test -f skills/umbod/scripts/umbod/src/inbox.rs`.
 
 ## Success Gates
-- ⬜ Both leaves merged with `--no-ff`; full `cargo test` passes on the integration branch after the second rebase.
+- ✅ Both leaves merged with `--no-ff`; full `cargo test` passes on the integration branch after the second rebase.
 
 ## Status
 ```mermaid
 graph TD
-    inbox_cli_surface[umbod inbox parity with answer]:::inprogress
+    inbox_cli_surface[umbod inbox parity with answer]:::done
     ack_show_keys[Keys in show and inbox-ack]:::done
-    close_out[Close-out: docs and e2e]:::planned
+    close_out[Close-out: docs and e2e]:::inprogress
     classDef done       fill:#166534,color:#bbf7d0
     classDef inprogress fill:#854d0e,color:#fef08a
     classDef planned    fill:#374151,color:#e5e7eb
@@ -28,9 +28,9 @@ graph TD
 ## Nodes
 | Node | Type | Status |
 |:-----|:-----|:-------|
-| `inbox_cli_surface.md` | 📄 Leaf Task | 🔄 In Progress |
+| `inbox_cli_surface.md` | 📄 Leaf Task | ✅ Done |
 | `ack_show_keys.md` | 📄 Leaf Task | ✅ Done |
-| `close_out/` | 📁 Directory | ⬜ Planned |
+| `close_out/` | 📁 Directory | 🔄 In Progress |
 
 ## Amendment Log
 | ID | Date | Source | Nodes Added | Rationale |
