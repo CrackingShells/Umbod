@@ -2,12 +2,12 @@
 
 **Goal**: `umbod show` exposes each entry's `N-` key next to its ack id, and `umbod inbox-ack --items` accepts any mix of SHA ids (guarded) and `N-` keys (unguarded). Verifier: yes (ack deletes data).
 **Pre-conditions**:
-- [ ] `grep -q "pub fn parse" skills/umbod/scripts/umbod/src/inbox.rs && grep -q "inbox::parse" skills/umbod/scripts/umbod/src/commands/llm/inbox_ack.rs` → PASS (`inbox_model` merged; ack reads through the model).
+- [x] `grep -q "pub fn parse" skills/umbod/scripts/umbod/src/inbox.rs && grep -q "inbox::parse" skills/umbod/scripts/umbod/src/commands/llm/inbox_ack.rs` → PASS (`inbox_model` merged; ack reads through the model).
 **Success Gates**:
-- ⬜ [run] `cd skills/umbod/scripts/umbod && cargo test 2>&1 | grep "^test result" | grep -v " 0 failed"` prints nothing.
-- ⬜ [static] `grep -q "pub key: Option<String>" skills/umbod/scripts/umbod/src/commands/llm/inbox_ack.rs`.
-- ⬜ [static] `! git diff claude/goofy-mendel-2711c0...HEAD | grep -q "^+.*fn confirm_"` (the leaf adds no confirm scaffolding; `tests/cmd_discover.rs` has unrelated `confirm_*` tests for `discover --confirm`).
-- ⬜ [report] G7 and G8 each shown going red under their named mutation, then green; the report lists the tests they were refactored from.
+- ✅ [run] `cd skills/umbod/scripts/umbod && cargo test 2>&1 | grep "^test result" | grep -v " 0 failed"` prints nothing.
+- ✅ [static] `grep -q "pub key: Option<String>" skills/umbod/scripts/umbod/src/commands/llm/inbox_ack.rs`.
+- ✅ [static] `! git diff claude/goofy-mendel-2711c0...HEAD | grep -q "^+.*fn confirm_"` (the leaf adds no confirm scaffolding; `tests/cmd_discover.rs` has unrelated `confirm_*` tests for `discover --confirm`).
+- ✅ [report] G7 and G8 each shown going red under their named mutation, then green; the report lists the tests they were refactored from.
 **References**: Approved plan §"L2b", §"Test plan" (G7, G8). Code: `src/commands/llm/inbox_ack.rs` (`InboxEntryView`, `build_inbox_entry_views`, `ack_under_lock`, the unmatched-items refusal), `src/commands/pi/show.rs` (human inbox section around the `[ID …]` list, JSON `inbox` array), `src/cli.rs` `Command::InboxAck` (help text), `src/matcher.rs` `canonicalize_id`.
 
 ## Step 1: Keys in show
