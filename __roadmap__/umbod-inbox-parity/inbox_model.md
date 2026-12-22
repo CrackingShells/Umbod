@@ -8,7 +8,7 @@
 **Success Gates**:
 - ⬜ [run] `cd skills/umbod/scripts/umbod && cargo test 2>&1 | grep "^test result" | grep -v " 0 failed"` prints nothing, and every suite ran.
 - ⬜ [static] One parser: `! grep -rnE "fn (split_entries|parse_inbox|parse_inbox_entries|render_inbox|render_inbox_from_entries|append_inbox|append_inbox_with_next_key|edit_inbox_entry|clear_inbox|read_inbox|canonicalize_entry_key)\b" skills/umbod/scripts/umbod/src` and `! grep -rn "EntryKeyNotFound" skills/umbod/scripts/umbod/src`.
-- ⬜ [static] `! grep -rn "fn confirm_" skills/umbod/scripts/umbod/src skills/umbod/scripts/umbod/tests`.
+- ⬜ [static] `! git diff claude/goofy-mendel-2711c0...HEAD | grep -q "^+.*fn confirm_"` (the leaf adds no confirm scaffolding; `tests/cmd_discover.rs` has unrelated `confirm_*` tests for `discover --confirm`).
 - ⬜ [report] G1 and G2 each shown going red under their named mutation (pasted failing output in the leaf report), then green.
 - ⬜ [report] The repro still holds against the old binary and is fixed by the new one: an unkeyed block typed after `N-002` survives `--overwrite --id N-2` (CLI unchanged in this leaf).
 **References**: Approved plan `~/.claude/plans/reply-1-radiant-blum.md` §"L1 inbox_model" and §"Test plan" (G1, G2, Culled). Current code: `src/topics.rs` (`parse_inbox`, `finish_entry`, `next_entry_key`, `write_entry_at_end`, `append_inbox*`, `edit_inbox_entry`, `lock_inbox`), `src/commands/llm/inbox_ack.rs` (`split_entries`, `entry_digest`, `render_inbox`, `ack_under_lock`, `build_inbox_entry_views`), `src/commands/pi/inbox.rs` (`build_entry`, `run_inbox`), `src/questions.rs` (`format_id`, `mint_next_id`), `src/matcher.rs` (`canonicalize_q_id`), `src/fs_util.rs` (`write_atomic`), spec `skills/umbod/references/folder-spec.md` §7.

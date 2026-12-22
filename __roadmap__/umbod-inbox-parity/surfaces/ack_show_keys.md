@@ -6,7 +6,7 @@
 **Success Gates**:
 - ⬜ [run] `cd skills/umbod/scripts/umbod && cargo test 2>&1 | grep "^test result" | grep -v " 0 failed"` prints nothing.
 - ⬜ [static] `grep -q "pub key: Option<String>" skills/umbod/scripts/umbod/src/commands/llm/inbox_ack.rs`.
-- ⬜ [static] `! grep -rn "fn confirm_" skills/umbod/scripts/umbod/src skills/umbod/scripts/umbod/tests`.
+- ⬜ [static] `! git diff claude/goofy-mendel-2711c0...HEAD | grep -q "^+.*fn confirm_"` (the leaf adds no confirm scaffolding; `tests/cmd_discover.rs` has unrelated `confirm_*` tests for `discover --confirm`).
 - ⬜ [report] G7 and G8 each shown going red under their named mutation, then green; the report lists the tests they were refactored from.
 **References**: Approved plan §"L2b", §"Test plan" (G7, G8). Code: `src/commands/llm/inbox_ack.rs` (`InboxEntryView`, `build_inbox_entry_views`, `ack_under_lock`, the unmatched-items refusal), `src/commands/pi/show.rs` (human inbox section around the `[ID …]` list, JSON `inbox` array), `src/cli.rs` `Command::InboxAck` (help text), `src/matcher.rs` `canonicalize_id`.
 

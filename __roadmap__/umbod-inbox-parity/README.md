@@ -15,7 +15,7 @@ Completes reminder `umbod-inbox-content-edit-commands`. A first version (branch 
 - ⬜ Exactly one INBOX parser exists: `src/inbox.rs`; `split_entries`, `parse_inbox`, `render_inbox_from_entries`, `append_inbox` are gone.
 - ⬜ `umbod inbox` accepts the plan's target surface, and every refusal row; the legacy `<topic> --append` shape still works.
 - ⬜ `umbod show` exposes entry keys; `inbox-ack` accepts SHA and `N-` keys and refuses a stale SHA.
-- ⬜ No `fn confirm_` remains in the tests; the inbox test suites are smaller than at 0d3f65b.
+- ⬜ No `fn confirm_` added by the campaign (`tests/cmd_discover.rs` has unrelated `confirm_*` tests); the inbox test suites are smaller than at 0d3f65b.
 - ⬜ Docs and e2e scripts use the new surface; `tests/e2e/*.sh` pass.
 
 ## Gotchas
