@@ -65,7 +65,6 @@ mod config;
 mod topics;
 // The INBOX model (parse/render/digest/mint/mutate), shared by `inbox`,
 // `inbox-ack` and `show`. Exposed via `lib.rs`.
-#[allow(dead_code)]
 mod inbox;
 // One implementation per topic/id resolution axis (`resolve_topic_pattern`,
 // `topic_pattern_matches`, `id_pattern_matches`), exposed via `lib.rs`.
@@ -482,33 +481,42 @@ fn dispatch(args: Cli) -> Result<()> {
             commands::pi::ack(require_root(&root), &topic, author.as_ref(), mode, &color)
         }
         Command::Inbox {
+            text,
             topic,
-            topic_flag,
             id,
-            append,
-            overwrite,
+            add,
+            replace,
+            remove,
             re_cycle,
+            append,
         } => {
-            let topic = topic.or(topic_flag).ok_or_else(|| {
-                UmbodError::InvalidArgument(
-                    "inbox requires a topic (positional or -t/--topic)".to_owned(),
-                )
-            })?;
-            let write = commands::pi::inbox::resolve_write(
-                append.as_deref(),
-                overwrite.as_deref(),
-                id.as_deref(),
-            )?;
-            let text = append.as_deref().or(overwrite.as_deref()).unwrap_or_default();
-            commands::pi::inbox(
-                require_root(&root),
-                &topic,
-                write,
-                text,
-                re_cycle,
-                mode,
-                &color,
-            )
+            // Legacy shape `inbox <topic> --append TEXT`: the topic is
+            // `-t` or else the positional; the text is the `--append`
+            // value. clap already refused `--append` with `-i`/modes.
+            let (topic, mutation) = if let Some(appended) = append {
+                if topic.is_some() && text.is_some() {
+                    return Err(UmbodError::InvalidArgument(
+                        "inbox --append takes TEXT from --append; drop the positional".to_owned(),
+                    )
+                    .into());
+                }
+                let topic = topic.or(text).ok_or_else(|| {
+                    UmbodError::InvalidArgument("inbox --append requires a topic".to_owned())
+                })?;
+                eprintln!(
+                    "note: `umbod inbox <topic> --append TEXT` is the legacy form; \
+                     use `umbod inbox -t <topic> TEXT`"
+                );
+                let mutation = commands::pi::inbox::build_mutation(Some(&appended), None, false, false, false, re_cycle)?;
+                (topic, mutation)
+            } else {
+                let mutation = commands::pi::inbox::build_mutation(text.as_deref(), id.as_deref(), add, replace, remove, re_cycle)?;
+                let topic = topic.ok_or_else(|| {
+                    UmbodError::InvalidArgument("inbox requires -t/--topic".to_owned())
+                })?;
+                (topic, mutation)
+            };
+            commands::pi::inbox(require_root(&root), &topic, mutation, mode, &color)
         }
         Command::Questions {
             topic,

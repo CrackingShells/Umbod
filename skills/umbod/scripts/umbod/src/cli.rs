@@ -407,55 +407,72 @@ pub enum Command {
         author: Option<String>,
     },
 
-    /// Append to INBOX.md, or overwrite/append to an already-registered entry.
+    /// Write to INBOX.md: add a new entry, or edit/remove a keyed one.
     ///
-    /// Exactly one write mode applies per invocation: the default
-    /// (append a new entry, minting the next `N-` key), `--overwrite`
-    /// (replace a targeted entry's body), or `--append` plus `--id`
-    /// (concatenate onto a targeted entry's body). Targeting is an
-    /// exact entry key (`N-001`; `-i` takes the key line), matching
-    /// `umbod questions`/`answer`'s `-t/--topic` + `-i/--id` surface.
+    /// Same grammar as `umbod answer`: `-t/--topic PATTERN` (resolved to
+    /// exactly one topic), positional `TEXT`, `-i/--id KEY`, and one of
+    /// the bare-boolean modes `--add` / `--replace` / `--remove`.
     ///
-    /// Key+timestamp stay intact under `--overwrite` and targeted
-    /// `--append`; only the body changes.
+    /// - **New** (default, no mode flag): appends a new entry, minting
+    ///   the next `N-` key (`max+1` of the live keys).
+    /// - **Add** (`--add -i KEY`): appends `TEXT` to that entry's body.
+    /// - **Replace** (`--replace -i KEY`): replaces that entry's body.
+    /// - **Remove** (`--remove -i KEY`): deletes that entry.
+    ///
+    /// Key and timestamp stay intact under `--add` and `--replace`.
+    /// `--re-cycle N` marks a new or replaced body as `re: cycle-N`.
     #[command(
         next_help_heading = "PI signaling",
-        about = "[PI] Append to INBOX (or --overwrite / --append an existing entry)",
-        long_about = "Append to INBOX.md, or overwrite/append to an already-registered entry.\n\
+        about = "[PI] Write to INBOX: add an entry, or --add/--replace/--remove a keyed one",
+        long_about = "Write to INBOX.md: add a new entry, or edit/remove a keyed one.\n\
                       \n\
-                      Exactly one write mode applies per invocation:\n  \
-                      - (default) --append with no --id: append a new entry, minting the next N- key\n  \
-                      - --overwrite <msg>: replace the targeted entry's body (key + timestamp intact)\n  \
-                      - --append <msg> --id <key>: concatenate onto the targeted entry's body\n\
+                      Same grammar as `umbod answer`: -t/--topic PATTERN (resolves to exactly one \
+                      topic; an ambiguous pattern lists the candidates), positional TEXT, -i/--id \
+                      KEY, and one of --add / --replace / --remove.\n\
                       \n\
-                      Targeting is an exact entry key (N-001; unpadded forms like N-1 pad to N-001),\n\
-                      matching the questions/answer -t/--topic + -i/--id surface. An unknown --id is\n\
-                      an error naming the key. Positional TOPIC is kept for back-compat; --topic/-t\n\
-                      is the equivalent homogenized surface."
+                      - (default) TEXT: append a new entry, minting the next N- key (max+1).\n  \
+                      - --add -i KEY TEXT: append TEXT to that entry's body.\n  \
+                      - --replace -i KEY TEXT: replace that entry's body.\n  \
+                      - --remove -i KEY: delete that entry (TEXT is forbidden).\n\
+                      \n\
+                      Key and timestamp stay intact under --add and --replace. -i takes an exact \
+                      key (N-001; unpadded forms like N-1 canonicalize to N-001); an unknown key is \
+                      an error naming it. --re-cycle N marks a new or replaced body as \
+                      `re: cycle-N` and is refused with --add / --remove. TEXT must not be empty."
     )]
     Inbox {
-        /// Topic slug (back-compat positional form).
+        /// Entry text. Required unless `--remove`; forbidden with `--remove`.
+        text: Option<String>,
+        /// Topic pattern; must resolve to exactly one topic.
+        #[arg(short = 't', long = "topic")]
         topic: Option<String>,
-        /// Topic slug (homogenized with `questions`/`answer`).
-        #[arg(short = 't', long = "topic", conflicts_with = "topic")]
-        topic_flag: Option<String>,
-        /// Exact INBOX entry key (`N-001`; `N-1` pads to `N-001`).
-        /// With `--append`, concatenates onto that entry's body instead
-        /// of minting a new one. `--overwrite` always requires it.
-        #[arg(short = 'i', long = "id", requires = "inbox_write_mode")]
+        /// Exact entry key (`N-001`; unpadded forms like `N-1`
+        /// canonicalize to `N-001`). Required by `--add`/`--replace`/
+        /// `--remove`; rejected when minting a new entry.
+        #[arg(short = 'i', long = "id", requires = "inbox_mode")]
         id: Option<String>,
-        /// Text to write: new entry body (default), or the exact
-        /// replacement body with `--overwrite`.
-        #[arg(short = 'a', long, group = "inbox_write_mode")]
-        append: Option<String>,
-        /// Replace the targeted entry's body entirely (requires `--id`);
-        /// key and timestamp stay intact.
-        #[arg(long, group = "inbox_write_mode", requires = "id")]
-        overwrite: Option<String>,
-        /// Reference an earlier cycle when adding context retroactively
-        /// (new entries only).
-        #[arg(long)]
+        /// Append TEXT to an existing entry's body.
+        #[arg(long, group = "inbox_mode", requires = "id")]
+        add: bool,
+        /// Replace an existing entry's body entirely.
+        #[arg(long, group = "inbox_mode", requires = "id")]
+        replace: bool,
+        /// Delete an existing entry.
+        #[arg(long, group = "inbox_mode", requires = "id")]
+        remove: bool,
+        /// Mark a new or replaced body as `re: cycle-N` (refused with
+        /// `--add`/`--remove`).
+        #[arg(long, conflicts_with_all = ["add", "remove"])]
         re_cycle: Option<u32>,
+        /// Legacy shape `umbod inbox <topic> --append TEXT`; prefer
+        /// `umbod inbox -t <topic> TEXT`.
+        #[arg(
+            short = 'a',
+            long,
+            hide = true,
+            conflicts_with_all = ["id", "add", "replace", "remove"]
+        )]
+        append: Option<String>,
     },
 
     /// Cross-topic question dashboard (read-only).
