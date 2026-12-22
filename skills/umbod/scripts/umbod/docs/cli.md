@@ -1064,8 +1064,17 @@ mode flag.
 
 **Examples**:
 
-    $ umbod inbox crp-structure-function --append "please prioritise the migration path"
-    ▏ inbox topic crp-structure-function: entry appended
+    $ umbod inbox -t crp-structure-function "please prioritise the migration path"
+    ▏ new N-001 in crp-structure-function
+
+    $ umbod inbox -t crp-structure-function -i N-1 --add "start with the read path"
+    ▏ add N-001 in crp-structure-function
+
+    $ umbod inbox -t crp-structure-function -i N-4 --replace "context: freeze window starts the Friday after next"
+    ▏ replace N-004 in crp-structure-function
+
+    $ umbod inbox -t crp-structure-function -i N-5 --remove
+    ▏ remove N-005 in crp-structure-function
 
 **See also**: `../../../references/folder-spec.md` §5, §7 (INBOX entry format, keys and the `re:` tag).
 
@@ -1466,18 +1475,26 @@ content-hashed, not mtime-based).
     → PI-file diff: topic=`crp-structure-function` from=cycle-000 to=current
     INBOX.md
     -# Inbox
+    -
+    -N-001
     -<timestamp>
     -please prioritise the migration path
+    -start with the read path
     -
+    -N-002
     -<timestamp>
     -context: the migration touches the auth service too
     -
+    -N-003
     -<timestamp>
     -context: coordinate with the platform team before cutover
     -
+    -N-004
     -<timestamp>
-    -context: freeze window starts next Friday
+    -context: freeze window starts the Friday after next
     -
+    +# Inbox
+    +
 
     QUESTIONS.md
     -# Questions

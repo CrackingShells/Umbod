@@ -54,7 +54,7 @@ if [[ "$porcelain" != "$expected" ]]; then
 fi
 pass "after ask: QUESTIONS.md modified-not-committed, as designed"
 
-run_umbod inbox --append "context: v2 depends on the migration finishing first" "$TOPIC"
+run_umbod inbox -t "$TOPIC" "context: v2 depends on the migration finishing first"
 # Expected shape: INBOX.md and QUESTIONS.md both modified, still
 # uncommitted — same reasoning as above.
 porcelain="$(git status --porcelain)"
