@@ -25,7 +25,7 @@ use tempfile::tempdir;
 use umbod::cli::{CycleOutcome, OutputMode, PriorityLevel};
 use umbod::commands::llm::begin_cycle::run_begin_cycle_as;
 use umbod::commands::llm::finish_cycle::{run_finish_cycle_as, FinishCycleArgs};
-use umbod::commands::llm::inbox_ack::{entry_digest, run_inbox_ack_as, split_entries};
+use umbod::commands::llm::inbox_ack::run_inbox_ack_as;
 use umbod::commands::pi::ack::run_ack_as;
 use umbod::commands::pi::init::run_init_as;
 use umbod::commands::pi::pause::run_pause_as;
@@ -408,9 +408,9 @@ fn agent_commands_use_umbod_agent_config() {
         dir.path().join("__threads__").join(slug).join("INBOX.md"),
     )
     .unwrap();
-    let entries = split_entries(&inbox_content);
+    let entries = inbox::parse(&inbox_content).entries;
     assert!(!entries.is_empty(), "inbox must have at least one entry");
-    let h = entry_digest(&entries[0]);
+    let h = entries[0].digest.clone();
 
     run_inbox_ack_as(
         slug,

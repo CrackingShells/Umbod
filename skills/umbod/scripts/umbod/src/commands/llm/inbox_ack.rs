@@ -18,9 +18,10 @@
 //! file may have a leading blank line, etc. — without changing the
 //! identifier the LLM saw.
 //!
-//! Entries are split on runs of one-or-more blank lines (`\n\n+`),
-//! matching the shape that [`crate::topics::append_inbox`] produces.
-//! Empty / whitespace-only chunks are dropped.
+//! Entries are the blocks of [`inbox::parse`] (runs of blank lines
+//! separate them; a leading `# Inbox` heading is the file's prefix, never
+//! an entry), and the digest is [`inbox::digest`] over the entry's
+//! trimmed block. Editing one entry never changes another's digest.
 //!
 //! ## Cycle dir target
 //!
@@ -46,9 +47,9 @@
 //! ## Concurrency
 //!
 //! Takes the per-topic sidecar lock (`<topic_root>/.umbod/inbox.lock`,
-//! [`crate::topics::lock_inbox`]) for the entire ack:
+//! [`crate::inbox::lock_inbox`]) for the entire ack:
 //! read → verify → archive → replace INBOX.md by temp-file + rename →
-//! release. A concurrent [`crate::topics::append_inbox`] blocks on the
+//! release. A concurrent [`inbox::append_new`] blocks on the
 //! same lock; once we release, the appender opens the (new) INBOX.md
 //! and appends after the kept entries. The lock sits on a sidecar
 //! rather than on INBOX.md because INBOX.md is swapped by rename: an
@@ -88,7 +89,6 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 use git2::Repository;
 use serde::Serialize;
-use sha2::{Digest as _, Sha256};
 
 use crate::cli::OutputMode;
 use crate::commits::CommitType;
@@ -97,7 +97,7 @@ use crate::cycles::{
 };
 use crate::git_ops::cycle_tag_name;
 use crate::identity::AuthorOverride;
-use crate::inbox::lock_inbox;
+use crate::inbox::{self, lock_inbox};
 use crate::topics::{load_topic, Topic};
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
@@ -265,28 +265,12 @@ pub fn run_inbox_ack_as(
     Ok(())
 }
 
-/// Compute the lowercase 64-char SHA-256 hex digest of `text`.
-///
-/// Public so a future LLM-facing `umbod inbox-list` (or equivalent)
-/// can produce the same digests this handler verifies against.
-#[must_use]
-pub fn entry_digest(text: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(text.as_bytes());
-    let out = hasher.finalize();
-    let mut s = String::with_capacity(64);
-    for b in out.iter() {
-        s.push_str(&format!("{b:02x}"));
-    }
-    s
-}
-
 /// JSON-serialisable view of one INBOX entry, exposed by `umbod show`
 /// so the LLM (or PI) can pass the `id` straight back to `umbod
 /// inbox-ack --items <id>` without re-deriving the digest.
 ///
 /// `id` is the lowercase 64-char SHA-256 hex computed by
-/// [`entry_digest`] over the *normalized* (trimmed) entry text — the
+/// [`inbox::digest`] over the *normalized* (trimmed) entry text — the
 /// exact same value that `inbox-ack` verifies against. `preview` is a
 /// short, single-line excerpt suitable for human display; `full_text`
 /// preserves the verbatim normalized entry so consumers can render the
@@ -307,28 +291,24 @@ pub struct InboxEntryView {
     pub full_text: String,
 }
 
-/// Build the [`InboxEntryView`] list for `inbox` content, reusing
-/// [`split_entries`] + [`entry_digest`] so `umbod show` surfaces ids
-/// that are byte-equal to what `inbox-ack` will accept.
+/// Build the [`InboxEntryView`] list for `inbox` content from
+/// [`inbox::parse`], so `umbod show` surfaces ids that are byte-equal to
+/// what `inbox-ack` will accept.
 ///
 /// This is the single source of truth that prevents drift between the
 /// id-producing surface (`show`) and the id-consuming surface
-/// (`inbox-ack`): both call [`split_entries`] then [`entry_digest`]
-/// over the same normalized entry strings.
+/// (`inbox-ack`): both read [`inbox::parse`] and use [`inbox::Entry::digest`].
 #[must_use]
-pub fn build_inbox_entry_views(inbox: &str) -> Vec<InboxEntryView> {
-    let entries = split_entries(inbox);
-    let mut out: Vec<InboxEntryView> = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let id = entry_digest(&entry);
-        let preview = entry_preview(&entry);
-        out.push(InboxEntryView {
-            id,
-            preview,
-            full_text: entry,
-        });
-    }
-    out
+pub fn build_inbox_entry_views(inbox_text: &str) -> Vec<InboxEntryView> {
+    inbox::parse(inbox_text)
+        .entries
+        .into_iter()
+        .map(|entry| InboxEntryView {
+            id: entry.digest,
+            preview: entry_preview(&entry.block),
+            full_text: entry.block,
+        })
+        .collect()
 }
 
 /// Length cap (in chars, not bytes) for the single-line preview text
@@ -371,51 +351,15 @@ fn entry_preview(entry: &str) -> String {
 /// the `git log --oneline` short-sha convention. Pairs with the full
 /// 64-char `id` surfaced in JSON.
 ///
-/// [`entry_digest`] always returns a 64-char ASCII hex string, so the
+/// [`inbox::digest`] always returns a 64-char ASCII hex string, so the
 /// 7-char prefix is always on a valid char boundary. Defensive fallback
 /// returns the input unchanged when the digest is shorter than 7 chars
-/// (cannot happen for `entry_digest`-produced ids).
+/// (cannot happen for `inbox::digest`-produced ids).
 #[must_use]
 pub fn short_entry_id(id: &str) -> &str {
-    // INDEX: `entry_digest` produces lowercase ASCII hex; every byte is
+    // INDEX: `inbox::digest` produces lowercase ASCII hex; every byte is
     // also a char, so `id.get(..7)` is bounds-safe for the contract.
     id.get(..7).unwrap_or(id)
-}
-
-/// Split `inbox` content into entry blocks separated by one-or-more
-/// blank lines (matching the shape produced by
-/// [`crate::topics::append_inbox`]). Returns the list of normalized
-/// (trimmed) entry strings; empty / whitespace-only chunks are
-/// dropped.
-///
-/// Each returned entry preserves *internal* newlines so multi-line
-/// entries (e.g. timestamp + body) hash to a stable digest. Only
-/// leading and trailing whitespace are stripped.
-#[must_use]
-pub fn split_entries(inbox: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut current = String::new();
-    for line in inbox.split_inclusive('\n') {
-        // BORROW: `line` is a slice of `inbox`; we never retain it past
-        // the loop iteration.
-        let stripped = line.strip_suffix('\n').unwrap_or(line);
-        if stripped.trim().is_empty() {
-            // Blank line — close out the current entry if non-empty.
-            if !current.trim().is_empty() {
-                out.push(current.trim().to_owned());
-            }
-            current.clear();
-        } else {
-            current.push_str(line);
-        }
-    }
-    // EXPLICIT: trailing chunk without a closing blank line still
-    // counts as an entry (defensive against hand-edits that omit the
-    // final `\n\n`).
-    if !current.trim().is_empty() {
-        out.push(current.trim().to_owned());
-    }
-    out
 }
 
 /// Resolve the cycle dir that should host `INBOX-consumed.md` for
@@ -525,14 +469,12 @@ fn ack_under_lock(topic: &Topic, items: &[String], archive_path: &Path) -> Resul
         }
     };
 
-    // Hash every current entry once.
-    let entries = split_entries(&content);
-    let entry_hashes: Vec<String> = entries.iter().map(|e| entry_digest(e)).collect();
+    let parsed = inbox::parse(&content);
 
     // Verify all requested items match a current entry. We refuse on
     // ANY mismatch — partial acks would leave the LLM's idea of the
     // INBOX out of sync with disk.
-    let live: HashSet<&str> = entry_hashes.iter().map(String::as_str).collect();
+    let live: HashSet<&str> = parsed.entries.iter().map(|e| e.digest.as_str()).collect();
     let mut unmatched: Vec<&str> = Vec::new();
     for item in items {
         // BORROW: `item` is a `&String`; we read its `&str` view to
@@ -553,46 +495,29 @@ fn ack_under_lock(topic: &Topic, items: &[String], archive_path: &Path) -> Resul
 
     // Partition entries into kept / archived in original order.
     let acked_set: HashSet<&str> = items.iter().map(String::as_str).collect();
-    let mut kept: Vec<&str> = Vec::new();
-    let mut archived: Vec<&str> = Vec::new();
-    for (entry, hash) in entries.iter().zip(entry_hashes.iter()) {
-        // BORROW: both vecs hold shared slices into the local `entries`
-        // / `entry_hashes` vectors which outlive this scope.
-        if acked_set.contains(hash.as_str()) {
-            archived.push(entry.as_str());
-        } else {
-            kept.push(entry.as_str());
-        }
-    }
+    let (archived, kept): (Vec<inbox::Entry>, Vec<inbox::Entry>) = parsed
+        .entries
+        .into_iter()
+        .partition(|e| acked_set.contains(e.digest.as_str()));
+    let kept = inbox::Inbox {
+        prefix: parsed.prefix,
+        entries: kept,
+    };
 
     // Write the archive FIRST so a partial failure leaves INBOX intact
     // (and re-running the ack will produce the same archive bytes —
     // multi-pass appends are idempotent under the digest scheme).
-    append_archive(archive_path, &archived)
+    let archived_blocks: Vec<&str> = archived.iter().map(|e| e.block.as_str()).collect();
+    append_archive(archive_path, &archived_blocks)
         .with_context(|| format!("failed to write archive `{}`", archive_path.display()))?;
 
     // Replace INBOX by temp-file + rename under the same lock. Appenders
     // wait on the sidecar lock, not on this inode, so they re-open the
     // new INBOX.md when they wake.
-    let new_content = render_inbox(&kept);
+    let new_content = inbox::render(&kept);
     crate::fs_util::write_atomic(inbox_path, new_content.as_bytes())
         .with_context(|| format!("failed to replace INBOX `{}`", inbox_path.display()))?;
     Ok(archived.len())
-}
-
-/// Render the kept entries into the on-disk INBOX shape: each entry
-/// followed by a single blank line, matching
-/// [`crate::topics::append_inbox`]'s shape so future hashes line up.
-fn render_inbox(kept: &[&str]) -> String {
-    let mut out = String::new();
-    for entry in kept {
-        out.push_str(entry);
-        // Two newlines: one to close the entry, one for the blank
-        // separator. Mirrors the trailing `\n\n` that `append_inbox`
-        // emits per block.
-        out.push_str("\n\n");
-    }
-    out
 }
 
 /// Build and create the `chore(<slug>): consume <N> inbox item(s) for

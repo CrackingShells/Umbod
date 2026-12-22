@@ -31,7 +31,7 @@ use clap::Parser;
 use git2::Repository;
 use tempfile::tempdir;
 use umbod::cli::{Cli, Command, OutputMode};
-use umbod::commands::llm::inbox_ack::{entry_digest, run_inbox_ack, split_entries};
+use umbod::commands::llm::inbox_ack::run_inbox_ack;
 use umbod::state::{StatusFrontmatter, TopicState};
 use umbod::inbox;
 use umbod::topics::enumerate_topics;
@@ -83,17 +83,17 @@ fn cmd_inbox_ack_happy_path_archives_and_clears_acked_entries() {
 
     // Real INBOX entries are blank-line separated multi-line blocks
     // (the PI `umbod inbox` writer emits key + timestamp + body + blank
-    // line). Mirror that shape here so `split_entries` sees three
+    // line). Mirror that shape here so `inbox::parse` sees three
     // distinct entries and digests cover the key line.
     inbox::append_new(&topic, "first entry", None).unwrap();
     inbox::append_new(&topic, "second entry", None).unwrap();
     inbox::append_new(&topic, "third entry", None).unwrap();
 
     let inbox = read_inbox(dir.path(), TOPIC);
-    let entries = split_entries(&inbox);
+    let entries = inbox::parse(&inbox).entries;
     assert_eq!(entries.len(), 3, "three entries present, got: {inbox}");
-    let h_first = entry_digest(&entries[0]);
-    let h_third = entry_digest(&entries[2]);
+    let h_first = entries[0].digest.clone();
+    let h_third = entries[2].digest.clone();
 
     run_inbox_ack(
         TOPIC,
@@ -105,14 +105,14 @@ fn cmd_inbox_ack_happy_path_archives_and_clears_acked_entries() {
     .expect("inbox-ack must succeed");
 
     let after = read_inbox(dir.path(), TOPIC);
-    let after_entries = split_entries(&after);
+    let after_entries = inbox::parse(&after).entries;
     assert_eq!(
         after_entries.len(),
         1,
         "one entry left after ack, got: {after}"
     );
     assert!(
-        after_entries[0].contains("second entry"),
+        after_entries[0].block.contains("second entry"),
         "the unacked entry survives, got: {after}"
     );
 
@@ -201,9 +201,9 @@ fn cmd_inbox_ack_concurrent_append_survives_under_flock() {
         inbox::append_new(&topic, "pre-C body", None).unwrap();
 
         let inbox = read_inbox(dir.path(), TOPIC);
-        let entries = split_entries(&inbox);
-        let h_a = entry_digest(&entries[0]);
-        let h_b = entry_digest(&entries[1]);
+        let entries = inbox::parse(&inbox).entries;
+        let h_a = entries[0].digest.clone();
+        let h_b = entries[1].digest.clone();
 
         // One barrier party per appender plus the acker.
         let barrier = Arc::new(Barrier::new(APPENDER_THREADS + 1));
@@ -295,8 +295,8 @@ fn cmd_inbox_ack_replaces_inbox_atomically() {
 
     let inbox_path = dir.path().join("__threads__").join(TOPIC).join("INBOX.md");
     let ino_before = fs::metadata(&inbox_path).unwrap().ino();
-    let before = split_entries(&read_inbox(dir.path(), TOPIC));
-    let h_first = entry_digest(&before[0]);
+    let before = inbox::parse(&read_inbox(dir.path(), TOPIC)).entries;
+    let h_first = before[0].digest.clone();
 
     run_inbox_ack(
         TOPIC,
@@ -314,7 +314,7 @@ fn cmd_inbox_ack_replaces_inbox_atomically() {
     );
     assert_eq!(
         read_inbox(dir.path(), TOPIC),
-        format!("{}\n\n{}\n\n", before[1], before[2]),
+        format!("{}\n\n{}\n\n", before[1].block, before[2].block),
         "kept entries must be byte-exact"
     );
     // No temp file left behind by the replacement.
@@ -335,14 +335,14 @@ fn cmd_inbox_ack_multi_pass_within_cycle_appends_to_archive() {
     inbox::append_new(&topic, "batch-2 entry", None).unwrap();
 
     // First pass: ack batch-1.
-    let entries = split_entries(&read_inbox(dir.path(), TOPIC));
-    let h1 = entry_digest(&entries[0]);
+    let entries = inbox::parse(&read_inbox(dir.path(), TOPIC)).entries;
+    let h1 = entries[0].digest.clone();
     run_inbox_ack(TOPIC, &[h1], dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap();
 
     // Second pass: ack batch-2. Archive must now contain BOTH entries.
-    let entries = split_entries(&read_inbox(dir.path(), TOPIC));
+    let entries = inbox::parse(&read_inbox(dir.path(), TOPIC)).entries;
     assert_eq!(entries.len(), 1, "only batch-2 left after first ack");
-    let h2 = entry_digest(&entries[0]);
+    let h2 = entries[0].digest.clone();
     run_inbox_ack(TOPIC, &[h2], dir.path(), OutputMode::Human, &ColorConfig::disabled()).unwrap();
 
     let archive = read_archive(dir.path(), TOPIC, 1);
@@ -356,7 +356,7 @@ fn cmd_inbox_ack_multi_pass_within_cycle_appends_to_archive() {
     );
 
     let final_inbox = read_inbox(dir.path(), TOPIC);
-    let final_entries = split_entries(&final_inbox);
+    let final_entries = inbox::parse(&final_inbox).entries;
     assert!(
         final_entries.is_empty(),
         "INBOX empty after both passes, got entries: {final_entries:?}"
@@ -454,9 +454,9 @@ fn cmd_inbox_ack_commits_inbox_clear_and_archive() {
     // exactly one commit.
     let head_before = repo.head().unwrap().peel_to_commit().unwrap().id();
 
-    let entries = split_entries(&read_inbox(dir.path(), TOPIC));
+    let entries = inbox::parse(&read_inbox(dir.path(), TOPIC)).entries;
     assert_eq!(entries.len(), 1);
-    let h = entry_digest(&entries[0]);
+    let h = entries[0].digest.clone();
 
     run_inbox_ack(TOPIC, &[h], dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("inbox-ack must succeed");
 
@@ -548,7 +548,7 @@ fn assert_ack_refused_for_sealed_cycle(close_subject: &str, expect_in_message: &
         names
     };
     let dir_before = listing(&cycle_dir);
-    let h = entry_digest(&split_entries(&inbox_before)[0]);
+    let h = inbox::parse(&inbox_before).entries[0].digest.clone();
 
     let err = run_inbox_ack(TOPIC, &[h], dir.path(), OutputMode::Human, &ColorConfig::disabled())
         .expect_err("ack with no open cycle must be refused");
@@ -607,7 +607,7 @@ fn cmd_inbox_ack_refuses_when_topic_has_no_cycle_dir() {
 
         inbox::append_new(&topic, "early PI note", None).unwrap();
         let inbox_before = read_inbox(dir.path(), TOPIC);
-        let h = entry_digest(&split_entries(&inbox_before)[0]);
+        let h = inbox::parse(&inbox_before).entries[0].digest.clone();
 
         let err = run_inbox_ack(TOPIC, &[h], dir.path(), OutputMode::Human, &ColorConfig::disabled())
             .expect_err("ack with no cycle directory must be refused");
@@ -665,8 +665,8 @@ fn cmd_inbox_ack_bare_repo_workdir_missing_is_refused() {
     let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
     inbox::append_new(&topic, "entry body", None).unwrap();
 
-    let entries = split_entries(&read_inbox(dir.path(), TOPIC));
-    let h = entry_digest(&entries[0]);
+    let entries = inbox::parse(&read_inbox(dir.path(), TOPIC)).entries;
+    let h = entries[0].digest.clone();
 
     let err = run_inbox_ack(TOPIC, &[h], dir.path(), OutputMode::Human, &ColorConfig::disabled())
         .expect_err("bare repo with no workdir must be refused");

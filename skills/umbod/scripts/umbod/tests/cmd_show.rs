@@ -18,7 +18,6 @@ use std::path::Path;
 
 use tempfile::tempdir;
 use umbod::cli::OutputMode;
-use umbod::commands::llm::inbox_ack::entry_digest;
 use umbod::commands::pi::show::run_show_to;
 use umbod::inbox;
 use umbod::topics::enumerate_topics;
@@ -109,9 +108,9 @@ fn show_json_includes_inbox_entries_with_ids() {
         // Re-hash full_text and require byte-equality with id — the
         // contract that wake/show ids round-trip through inbox-ack.
         assert_eq!(
-            entry_digest(full_text),
+            inbox::digest(full_text),
             id,
-            "entry_digest(full_text) must equal id; entry={entry}",
+            "inbox::digest(full_text) must equal id; entry={entry}",
         );
         assert!(
             entry.get("preview").and_then(|v| v.as_str()).is_some(),
@@ -133,7 +132,7 @@ fn show_human_includes_short_inbox_ids() {
 
     // Recompute the expected short ids from the on-disk INBOX and
     // assert each appears as `[ID <7hex>...]` somewhere in the human
-    // output. Using entry_digest here is the same byte-equality
+    // output. Using inbox::digest here is the same byte-equality
     // contract as the JSON test, exercised through the human path.
     // ASCII `"..."`, never the retired Unicode `…` (v0.8.1 patch:
     // this was the last Unicode-glyph emission site in `src/`).
@@ -144,11 +143,11 @@ fn show_human_includes_short_inbox_ids() {
             .join("INBOX.md"),
     )
     .unwrap();
-    let entries = umbod::commands::llm::inbox_ack::split_entries(&inbox_text);
+    let entries = inbox::parse(&inbox_text).entries;
     assert_eq!(entries.len(), 2);
     for entry in &entries {
-        let id = entry_digest(entry);
-        // INDEX: `entry_digest` always returns 64-char ASCII hex; the
+        let id = entry.digest.clone();
+        // INDEX: `inbox::digest` always returns 64-char ASCII hex; the
         // 7-char prefix is the canonical short form.
         let short = &id[..7];
         let needle = format!("[ID {short}...]");
