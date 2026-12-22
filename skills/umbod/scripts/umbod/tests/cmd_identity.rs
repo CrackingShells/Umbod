@@ -33,7 +33,7 @@ use umbod::commands::pi::priority::run_priority_as;
 use umbod::cycles::cycle_dir_path;
 use umbod::git_ops::{cycle_tag_name, snapshot_ref_name};
 use umbod::identity::AuthorOverride;
-use umbod::topics::append_inbox;
+use umbod::inbox;
 use umbod::topics::enumerate_topics;
 use umbod::ux::color::ColorConfig;
 use umbod::ux::error::UmbodError;
@@ -374,7 +374,7 @@ fn agent_commands_use_umbod_agent_config() {
     // Seed an inbox entry before begin-cycle so we can ack it.
     let topics = enumerate_topics(dir.path()).unwrap();
     let topic = topics.iter().find(|t| t.slug == slug).unwrap().clone();
-    append_inbox(&topic, "ts-1\ntest entry\n\n").unwrap();
+    inbox::append_new(&topic, "test entry", None).unwrap();
     commit_workdir(dir.path(), "PI Human", "pi@example.com", "pi: seed inbox");
 
     // Create `topic/<slug>` branch and switch HEAD onto it for begin-cycle.

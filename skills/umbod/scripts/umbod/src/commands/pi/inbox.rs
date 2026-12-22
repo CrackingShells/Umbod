@@ -58,9 +58,9 @@
 //!
 //! ## Concurrency
 //!
-//! Appends go through [`crate::topics::append_inbox_with_next_key`];
-//! targeted edits go through [`crate::topics::edit_inbox_entry`]. Both
-//! hold the exclusive sidecar lock `<topic_root>/.umbod/inbox.lock`
+//! Appends go through [`crate::inbox::append_new`]; targeted edits go
+//! through [`crate::inbox::edit`]. Both hold the exclusive sidecar lock
+//! `<topic_root>/.umbod/inbox.lock`
 //! for the duration of the write. `inbox-ack` and every other INBOX.md
 //! writer take the same lock, and it sits on a sidecar rather than on
 //! INBOX.md because `inbox-ack` replaces INBOX.md by rename. Two
@@ -72,14 +72,13 @@
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
-use chrono::Utc;
 use serde_json::json;
 
 use crate::cli::OutputMode;
 use crate::git_ops::open_repo_on_working_branch;
-use crate::topics::{
-    append_inbox_with_next_key, edit_inbox_entry, load_topic, InboxEditMode, canonicalize_entry_key,
-};
+use crate::inbox::{self, Edit};
+use crate::matcher::canonicalize_id;
+use crate::topics::load_topic;
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};
@@ -102,10 +101,11 @@ pub enum InboxWrite {
 /// the topic via [`load_topic`] to obtain a [`crate::topics::Topic`]
 /// (and therefore the canonical INBOX path) and delegates the write:
 ///
-/// - [`InboxWrite::AppendNew`] →
-///   [`append_inbox_with_next_key`] (mints the next `N-` key);
+/// - [`InboxWrite::AppendNew`] → [`inbox::append_new`] (mints the next
+///   `N-` key);
 /// - [`InboxWrite::AppendTo`] / [`InboxWrite::Overwrite`] →
-///   [`edit_inbox_entry`] (key+timestamp intact).
+///   [`inbox::edit`] with [`Edit::Add`] / [`Edit::Replace`]
+///   (key+timestamp intact).
 ///
 /// # Errors
 ///
@@ -134,10 +134,9 @@ pub fn run_inbox(
 
     match write {
         InboxWrite::AppendNew => {
-            let entry_key = append_inbox_with_next_key(resolved, |key| {
-                build_entry(key, text, re_cycle)
-            })
-            .with_context(|| format!("failed to append to INBOX for topic `{topic}`"))?;
+            let entry_key = inbox::append_new(resolved, text, re_cycle)
+                .map_err(UmbodError::from)
+                .with_context(|| format!("failed to append to INBOX for topic `{topic}`"))?;
 
             let verb_object = format!("inbox topic {topic}");
             let details_human = match re_cycle {
@@ -165,8 +164,14 @@ pub fn run_inbox(
             );
             Ok(())
         }
-        InboxWrite::AppendTo { id } => edit_targeted(resolved, topic, &id, InboxEditMode::Append, text, mode, color),
-        InboxWrite::Overwrite { id } => edit_targeted(resolved, topic, &id, InboxEditMode::Overwrite, text, mode, color),
+        InboxWrite::AppendTo { id } => {
+            let edit = Edit::Add { text: text.to_owned() };
+            edit_targeted(resolved, topic, &id, edit, mode, color)
+        }
+        InboxWrite::Overwrite { id } => {
+            let edit = Edit::Replace { text: text.to_owned(), re_cycle: None };
+            edit_targeted(resolved, topic, &id, edit, mode, color)
+        }
     }
 }
 
@@ -174,30 +179,28 @@ fn edit_targeted(
     resolved: &crate::topics::Topic,
     topic: &str,
     id: &str,
-    edit_mode: InboxEditMode,
-    text: &str,
+    edit: Edit,
     mode: OutputMode,
     color: &ColorConfig,
 ) -> Result<()> {
-    let entry_key = edit_inbox_entry(resolved, id, edit_mode, text)
+    let edit_label = match &edit {
+        Edit::Add { .. } => "append",
+        Edit::Replace { .. } => "overwrite",
+        Edit::Remove => "remove",
+    };
+    let entry_key = inbox::edit(resolved, id, edit)
         .map_err(UmbodError::from)
         .with_context(|| format!("failed to edit INBOX entry `{id}` for topic `{topic}`"))?;
 
     let verb_object = format!("inbox topic {topic}");
-    let details_human = match edit_mode {
-        InboxEditMode::Overwrite => {
-            format!("entry {entry_key} overwritten (key + timestamp intact)")
-        }
-        InboxEditMode::Append => {
-            format!("text appended to entry {entry_key} (key + timestamp intact)")
-        }
+    let details_human = match edit_label {
+        "overwrite" => format!("entry {entry_key} overwritten (key + timestamp intact)"),
+        "remove" => format!("entry {entry_key} removed"),
+        _ => format!("text appended to entry {entry_key} (key + timestamp intact)"),
     };
     let details_json = json!({
         "entry_key": entry_key,
-        "edit": match edit_mode {
-            InboxEditMode::Overwrite => "overwrite",
-            InboxEditMode::Append => "append",
-        },
+        "edit": edit_label,
         "path": resolved.inbox_path.display().to_string(),
     });
     println!(
@@ -218,38 +221,6 @@ fn edit_targeted(
 }
 
 
-/// Build the INBOX entry block per the module-level format spec.
-///
-/// Shape: `N-NNN\n<iso-ts>\n<body>\n\n` — the key line is its own line
-/// before the timestamp. The returned string is a multi-line block
-/// ending with a trailing blank line so consecutive appends remain
-/// visually separated. Empty `text` is collapsed to a placeholder so
-/// the body line is not the bare `re: cycle-N` token (which would lie
-/// about the entry's content).
-fn build_entry(key: &str, text: &str, re_cycle: Option<u32>) -> String {
-    let timestamp = Utc::now().to_rfc3339();
-    let body = text.trim();
-    let body_for_line: &str = if body.is_empty() { "(no body)" } else { body };
-
-    let mut out = String::with_capacity(timestamp.len() + body_for_line.len() + 32);
-    out.push_str(key);
-    out.push('\n');
-    out.push_str(&timestamp);
-    out.push('\n');
-    if let Some(cycle) = re_cycle {
-        // Line-anchored `re: cycle-NNN <body>` so the auto-flip
-        // classifier's regex matches. Numeric width is unconstrained:
-        // the regex captures `\d+` so any positive integer works.
-        out.push_str(&format!("re: cycle-{cycle:03} {body_for_line}\n"));
-    } else {
-        out.push_str(body_for_line);
-        out.push('\n');
-    }
-    // Trailing blank line for visual separation between entries.
-    out.push('\n');
-    out
-}
-
 /// Resolve the inbox write mode that clap's `Inbox` fields express.
 ///
 /// Returns an [`UmbodError::InvalidArgument`] when the caller supplied
@@ -268,14 +239,14 @@ pub fn resolve_write(append: Option<&str>, overwrite: Option<&str>, id: Option<&
         .into()),
         (Some(_), None, None) => Ok(InboxWrite::AppendNew),
         (Some(_), None, Some(id)) => Ok(InboxWrite::AppendTo {
-            id: canonicalize_entry_key(id),
+            id: canonicalize_id("N-", id),
         }),
         (None, Some(_), None) => Err(UmbodError::InvalidArgument(
             "--overwrite requires --id <key> to target an entry".to_owned(),
         )
         .into()),
         (None, Some(_), Some(id)) => Ok(InboxWrite::Overwrite {
-            id: canonicalize_entry_key(id),
+            id: canonicalize_id("N-", id),
         }),
     }
 }
@@ -283,35 +254,6 @@ pub fn resolve_write(append: Option<&str>, overwrite: Option<&str>, id: Option<&
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn build_entry_emits_re_cycle_prefix_on_its_own_line() {
-        let entry = build_entry("N-001", "looks good", Some(2));
-        // The `re: cycle-` token must start a line so the auto-flip
-        // regex `^re:\s*cycle-(\d+)` matches.
-        assert!(entry.contains("\nre: cycle-002 looks good\n"));
-        // Trailing blank line for separation.
-        assert!(entry.ends_with("\n\n"));
-        // First line is the key; second line is the timestamp.
-        let mut lines = entry.lines();
-        let first = lines.next().unwrap();
-        assert_eq!(first, "N-001", "first line must be the entry key");
-        let second = lines.next().unwrap();
-        assert!(second.contains('T'), "second line should be ISO-8601 ts: {second}");
-    }
-
-    #[test]
-    fn build_entry_without_re_cycle_omits_prefix() {
-        let entry = build_entry("N-001", "hello world", None);
-        assert!(entry.contains("\nhello world\n"));
-        assert!(!entry.contains("re: cycle-"));
-    }
-
-    #[test]
-    fn build_entry_collapses_empty_body_to_placeholder() {
-        let entry = build_entry("N-001", "   ", Some(1));
-        assert!(entry.contains("\nre: cycle-001 (no body)\n"));
-    }
 
     #[test]
     fn resolve_write_append_new_without_id() {

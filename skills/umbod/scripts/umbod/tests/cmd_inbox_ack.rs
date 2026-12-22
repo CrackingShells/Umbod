@@ -33,7 +33,8 @@ use tempfile::tempdir;
 use umbod::cli::{Cli, Command, OutputMode};
 use umbod::commands::llm::inbox_ack::{entry_digest, run_inbox_ack, split_entries};
 use umbod::state::{StatusFrontmatter, TopicState};
-use umbod::topics::{append_inbox, enumerate_topics};
+use umbod::inbox;
+use umbod::topics::enumerate_topics;
 use umbod::ux::color::ColorConfig;
 
 const TOPIC: &str = "alpha";
@@ -84,9 +85,9 @@ fn cmd_inbox_ack_happy_path_archives_and_clears_acked_entries() {
     // (the PI `umbod inbox` writer emits key + timestamp + body + blank
     // line). Mirror that shape here so `split_entries` sees three
     // distinct entries and digests cover the key line.
-    append_inbox(&topic, "N-001\nts-1\nfirst entry\n\n").unwrap();
-    append_inbox(&topic, "N-002\nts-2\nsecond entry\n\n").unwrap();
-    append_inbox(&topic, "N-003\nts-3\nthird entry\n\n").unwrap();
+    inbox::append_new(&topic, "first entry", None).unwrap();
+    inbox::append_new(&topic, "second entry", None).unwrap();
+    inbox::append_new(&topic, "third entry", None).unwrap();
 
     let inbox = read_inbox(dir.path(), TOPIC);
     let entries = split_entries(&inbox);
@@ -131,8 +132,8 @@ fn cmd_inbox_ack_mismatch_refuses_and_leaves_inbox_untouched() {
     let topics = enumerate_topics(dir.path()).unwrap();
     let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
-    append_inbox(&topic, "N-001\nts-1\nreal entry one\n\n").unwrap();
-    append_inbox(&topic, "N-002\nts-2\nreal entry two\n\n").unwrap();
+    inbox::append_new(&topic, "real entry one", None).unwrap();
+    inbox::append_new(&topic, "real entry two", None).unwrap();
     let before = read_inbox(dir.path(), TOPIC);
 
     let bogus = "0".repeat(64);
@@ -195,9 +196,9 @@ fn cmd_inbox_ack_concurrent_append_survives_under_flock() {
         let topics = enumerate_topics(dir.path()).unwrap();
         let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
-        append_inbox(&topic, "N-001\nts-A\npre-A body\n\n").unwrap();
-        append_inbox(&topic, "N-002\nts-B\npre-B body\n\n").unwrap();
-        append_inbox(&topic, "N-003\nts-C\npre-C body\n\n").unwrap();
+        inbox::append_new(&topic, "pre-A body", None).unwrap();
+        inbox::append_new(&topic, "pre-B body", None).unwrap();
+        inbox::append_new(&topic, "pre-C body", None).unwrap();
 
         let inbox = read_inbox(dir.path(), TOPIC);
         let entries = split_entries(&inbox);
@@ -227,8 +228,8 @@ fn cmd_inbox_ack_concurrent_append_survives_under_flock() {
                 thread::spawn(move || {
                     bar_t.wait();
                     for i in 0..APPENDS_PER_THREAD {
-                        let entry = format!("ts-late-{t}-{i}\nlate body <{t}:{i}>\n\n");
-                        append_inbox(&topic_t, &entry).expect("append ok");
+                        let text = format!("late body <{t}:{i}>");
+                        inbox::append_new(&topic_t, &text, None).expect("append ok");
                     }
                 })
             })
@@ -288,13 +289,14 @@ fn cmd_inbox_ack_replaces_inbox_atomically() {
     let topics = enumerate_topics(dir.path()).unwrap();
     let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
-    append_inbox(&topic, "N-001\nts-1\nfirst entry\n\n").unwrap();
-    append_inbox(&topic, "N-002\nts-2\nsecond entry\n\n").unwrap();
-    append_inbox(&topic, "N-003\nts-3\nthird entry\n\n").unwrap();
+    inbox::append_new(&topic, "first entry", None).unwrap();
+    inbox::append_new(&topic, "second entry", None).unwrap();
+    inbox::append_new(&topic, "third entry", None).unwrap();
 
     let inbox_path = dir.path().join("__threads__").join(TOPIC).join("INBOX.md");
     let ino_before = fs::metadata(&inbox_path).unwrap().ino();
-    let h_first = entry_digest(&split_entries(&read_inbox(dir.path(), TOPIC))[0]);
+    let before = split_entries(&read_inbox(dir.path(), TOPIC));
+    let h_first = entry_digest(&before[0]);
 
     run_inbox_ack(
         TOPIC,
@@ -312,7 +314,7 @@ fn cmd_inbox_ack_replaces_inbox_atomically() {
     );
     assert_eq!(
         read_inbox(dir.path(), TOPIC),
-        "N-002\nts-2\nsecond entry\n\nN-003\nts-3\nthird entry\n\n",
+        format!("{}\n\n{}\n\n", before[1], before[2]),
         "kept entries must be byte-exact"
     );
     // No temp file left behind by the replacement.
@@ -329,8 +331,8 @@ fn cmd_inbox_ack_multi_pass_within_cycle_appends_to_archive() {
     let topics = enumerate_topics(dir.path()).unwrap();
     let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
-    append_inbox(&topic, "N-001\nts-1\nbatch-1 entry\n\n").unwrap();
-    append_inbox(&topic, "N-002\nts-2\nbatch-2 entry\n\n").unwrap();
+    inbox::append_new(&topic, "batch-1 entry", None).unwrap();
+    inbox::append_new(&topic, "batch-2 entry", None).unwrap();
 
     // First pass: ack batch-1.
     let entries = split_entries(&read_inbox(dir.path(), TOPIC));
@@ -396,7 +398,7 @@ fn cmd_inbox_ack_empty_items_is_noop() {
     let topics = enumerate_topics(dir.path()).unwrap();
     let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
-    append_inbox(&topic, "N-001\nts-x\nuntouched\n\n").unwrap();
+    inbox::append_new(&topic, "untouched", None).unwrap();
     let before = read_inbox(dir.path(), TOPIC);
 
     run_inbox_ack(TOPIC, &[], dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("empty ack succeeds");
@@ -446,7 +448,7 @@ fn cmd_inbox_ack_commits_inbox_clear_and_archive() {
     let topics = enumerate_topics(dir.path()).unwrap();
     let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
-    append_inbox(&topic, "N-001\nts-1\nfirst entry\n\n").unwrap();
+    inbox::append_new(&topic, "first entry", None).unwrap();
 
     // Capture HEAD before the ack so we can assert it advances by
     // exactly one commit.
@@ -532,7 +534,7 @@ fn assert_ack_refused_for_sealed_cycle(close_subject: &str, expect_in_message: &
     let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
     // A PI note arrives after the cycle was sealed (no open cycle).
-    append_inbox(&topic, "N-001\nts-1\nlate PI note\n\n").unwrap();
+    inbox::append_new(&topic, "late PI note", None).unwrap();
     commit_cycle_one_files(&repo, dir.path(), close_subject);
     let head_before = repo.head().unwrap().peel_to_commit().unwrap().id();
     let inbox_before = read_inbox(dir.path(), TOPIC);
@@ -603,7 +605,7 @@ fn cmd_inbox_ack_refuses_when_topic_has_no_cycle_dir() {
         let topics = enumerate_topics(dir.path()).unwrap();
         let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
-        append_inbox(&topic, "N-001\nts-1\nearly PI note\n\n").unwrap();
+        inbox::append_new(&topic, "early PI note", None).unwrap();
         let inbox_before = read_inbox(dir.path(), TOPIC);
         let h = entry_digest(&split_entries(&inbox_before)[0]);
 
@@ -635,7 +637,7 @@ fn cmd_inbox_ack_no_commit_when_no_items() {
     let topics = enumerate_topics(dir.path()).unwrap();
     let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
 
-    append_inbox(&topic, "N-001\nts-x\nuntouched\n\n").unwrap();
+    inbox::append_new(&topic, "untouched", None).unwrap();
 
     let head_before = repo.head().unwrap().peel_to_commit().unwrap().id();
     run_inbox_ack(TOPIC, &[], dir.path(), OutputMode::Human, &ColorConfig::disabled()).expect("empty ack succeeds");
@@ -661,7 +663,7 @@ fn cmd_inbox_ack_bare_repo_workdir_missing_is_refused() {
     make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
     let topics = enumerate_topics(dir.path()).unwrap();
     let topic = topics.into_iter().find(|t| t.slug == TOPIC).unwrap();
-    append_inbox(&topic, "N-001\nts-1\nentry body\n\n").unwrap();
+    inbox::append_new(&topic, "entry body", None).unwrap();
 
     let entries = split_entries(&read_inbox(dir.path(), TOPIC));
     let h = entry_digest(&entries[0]);

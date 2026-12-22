@@ -97,7 +97,8 @@ use crate::cycles::{
 };
 use crate::git_ops::cycle_tag_name;
 use crate::identity::AuthorOverride;
-use crate::topics::{load_topic, lock_inbox, Topic};
+use crate::inbox::lock_inbox;
+use crate::topics::{load_topic, Topic};
 use crate::ux::color::ColorConfig;
 use crate::ux::error::UmbodError;
 use crate::ux::json::{render_summary, SummaryArgs};

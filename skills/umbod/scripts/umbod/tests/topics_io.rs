@@ -1,21 +1,16 @@
-//! Integration tests for `topics::enumerate_topics`, `read_intent`,
-//! `read_inbox`, `append_inbox`, and `clear_inbox`.
+//! Integration tests for `topics::enumerate_topics`, `load_topic` and
+//! `read_intent`.
 //!
 //! Each test plants a synthetic project root under a `tempdir`, scaffolds
 //! one or more `__threads__/<slug>/` directories with valid STATUS.md
-//! frontmatter, and exercises the I/O surface. Concurrent-append safety
-//! is checked by spawning N threads that hammer `append_inbox` in
-//! parallel and verifying line count + line integrity at the end.
+//! frontmatter, and exercises the I/O surface.
 
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
-use std::thread;
 use tempfile::tempdir;
 use umbod::state::{Priority, ReviewCadence, StatusFrontmatter, TopicState};
 use umbod::topics::{
-    append_inbox, clear_inbox, enumerate_topics, enumerate_topics_lenient, load_topic, read_inbox,
-    read_intent, Topic, TopicsError,
+    enumerate_topics, enumerate_topics_lenient, load_topic, read_intent, Topic, TopicsError,
 };
 use umbod::ux::error::UmbodError;
 
@@ -340,7 +335,7 @@ fn topics_io_load_topic_not_found_maps_to_notfound_exit_4() {
     assert_eq!(err.to_string(), "topic `missing` not found under __threads__/");
 }
 
-// --- read_intent / read_inbox -----------------------------------------------
+// --- read_intent -----------------------------------------------
 
 #[test]
 fn topics_io_read_intent_returns_file_contents() {
@@ -351,142 +346,10 @@ fn topics_io_read_intent_returns_file_contents() {
     assert_eq!(intent, "intent for alpha\n");
 }
 
-#[test]
-fn topics_io_read_inbox_empty_initially() {
-    let dir = tempdir().unwrap();
-    scaffold_topic(dir.path(), "alpha", TopicState::Active);
-    let topic = enumerate_topics(dir.path()).unwrap().pop().unwrap();
-    let inbox = read_inbox(&topic).unwrap();
-    assert_eq!(inbox, "");
-}
-
-// --- append_inbox -----------------------------------------------------------
+// --- helpers ----------------------------------------------------------------
 
 fn first_topic(project_root: &Path) -> Topic {
     enumerate_topics(project_root).unwrap().into_iter().next().unwrap()
-}
-
-#[test]
-fn topics_io_append_inbox_creates_and_writes_when_empty() {
-    let dir = tempdir().unwrap();
-    scaffold_topic(dir.path(), "alpha", TopicState::Active);
-    let topic = first_topic(dir.path());
-    append_inbox(&topic, "first entry").unwrap();
-    let inbox = read_inbox(&topic).unwrap();
-    assert_eq!(inbox, "first entry\n");
-}
-
-#[test]
-fn topics_io_append_inbox_inserts_separator_when_prior_lacks_newline() {
-    let dir = tempdir().unwrap();
-    scaffold_topic(dir.path(), "alpha", TopicState::Active);
-    let topic = first_topic(dir.path());
-    fs::write(&topic.inbox_path, "no-trailing-newline").unwrap();
-    append_inbox(&topic, "second").unwrap();
-    let inbox = read_inbox(&topic).unwrap();
-    assert_eq!(inbox, "no-trailing-newline\nsecond\n");
-}
-
-#[test]
-fn topics_io_append_inbox_no_extra_separator_when_prior_has_newline() {
-    let dir = tempdir().unwrap();
-    scaffold_topic(dir.path(), "alpha", TopicState::Active);
-    let topic = first_topic(dir.path());
-    fs::write(&topic.inbox_path, "first\n").unwrap();
-    append_inbox(&topic, "second").unwrap();
-    let inbox = read_inbox(&topic).unwrap();
-    assert_eq!(inbox, "first\nsecond\n");
-}
-
-#[test]
-fn topics_io_append_inbox_preserves_explicit_trailing_newline_in_entry() {
-    let dir = tempdir().unwrap();
-    scaffold_topic(dir.path(), "alpha", TopicState::Active);
-    let topic = first_topic(dir.path());
-    append_inbox(&topic, "entry-with-own-newline\n").unwrap();
-    let inbox = read_inbox(&topic).unwrap();
-    assert_eq!(inbox, "entry-with-own-newline\n");
-}
-
-#[test]
-fn topics_io_append_inbox_concurrent_writes_do_not_corrupt() {
-    let dir = tempdir().unwrap();
-    scaffold_topic(dir.path(), "alpha", TopicState::Active);
-    let topic = Arc::new(first_topic(dir.path()));
-
-    const N_THREADS: usize = 8;
-    const PER_THREAD: usize = 25;
-    let mut handles = Vec::with_capacity(N_THREADS);
-    for tid in 0..N_THREADS {
-        let topic = Arc::clone(&topic);
-        handles.push(thread::spawn(move || {
-            for i in 0..PER_THREAD {
-                let entry = format!("t{tid}-i{i}");
-                append_inbox(&topic, &entry).unwrap();
-            }
-        }));
-    }
-    for h in handles {
-        h.join().unwrap();
-    }
-
-    let inbox = read_inbox(&topic).unwrap();
-    let lines: Vec<&str> = inbox.lines().collect();
-    assert_eq!(lines.len(), N_THREADS * PER_THREAD);
-    // Every line must match `t<tid>-i<idx>`. Corruption from interleaved
-    // writes shows up as malformed lines.
-    for line in &lines {
-        assert!(
-            line.starts_with('t') && line.contains("-i"),
-            "corrupt line: {line:?}"
-        );
-    }
-    // Every (tid, i) pair must appear exactly once.
-    let mut seen = std::collections::HashSet::new();
-    for line in &lines {
-        assert!(seen.insert((*line).to_owned()), "duplicate line: {line:?}");
-    }
-}
-
-// --- clear_inbox ------------------------------------------------------------
-
-#[test]
-fn topics_io_clear_inbox_returns_prior_content_and_truncates() {
-    let dir = tempdir().unwrap();
-    scaffold_topic(dir.path(), "alpha", TopicState::Active);
-    let topic = first_topic(dir.path());
-    fs::write(&topic.inbox_path, "line one\nline two\n").unwrap();
-    let prior = clear_inbox(&topic, None).unwrap();
-    assert_eq!(prior, "line one\nline two\n");
-    let after = read_inbox(&topic).unwrap();
-    assert_eq!(after, "");
-}
-
-#[test]
-fn topics_io_clear_inbox_archives_when_path_provided() {
-    let dir = tempdir().unwrap();
-    scaffold_topic(dir.path(), "alpha", TopicState::Active);
-    let topic = first_topic(dir.path());
-    fs::write(&topic.inbox_path, "to be archived\n").unwrap();
-    let archive = topic.cycles_dir.join("cycle-001").join("INBOX_archived.md");
-    let prior = clear_inbox(&topic, Some(&archive)).unwrap();
-    assert_eq!(prior, "to be archived\n");
-    let archived = fs::read_to_string(&archive).unwrap();
-    assert_eq!(archived, "to be archived\n");
-    assert_eq!(read_inbox(&topic).unwrap(), "");
-}
-
-#[test]
-fn topics_io_clear_inbox_on_missing_file_returns_empty_string() {
-    let dir = tempdir().unwrap();
-    scaffold_topic(dir.path(), "alpha", TopicState::Active);
-    let topic = first_topic(dir.path());
-    fs::remove_file(&topic.inbox_path).unwrap();
-    let prior = clear_inbox(&topic, None).unwrap();
-    assert_eq!(prior, "");
-    // The clear path created an empty INBOX (open with `create=true`).
-    assert!(topic.inbox_path.exists());
-    assert_eq!(read_inbox(&topic).unwrap(), "");
 }
 
 // --- Topic struct path computation ------------------------------------------

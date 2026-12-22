@@ -1130,14 +1130,6 @@ pub fn validate_project(project_root: &Path) -> ValidateResult<Vec<ValidationRep
                 project_root: p,
             }))
         }
-        // ENTRY-KEY missing: not an enumerate-time condition (edit is
-        // the only path that yields it) but the match must stay
-        // exhaustiveness-clean, so surface it as an enumeration error.
-        Err(TopicsError::EntryKeyNotFound { key }) => {
-            Err(ValidateError::Enumerate(TopicsError::EntryKeyNotFound {
-                key,
-            }))
-        }
         // STATUS parse failed for at least one topic → fall back to
         // lenient walk and record per-topic violations.
         Err(

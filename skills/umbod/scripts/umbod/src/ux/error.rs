@@ -172,11 +172,6 @@ impl From<crate::topics::TopicsError> for UmbodError {
                 Self::IoError(format!("I/O error on {path}: {source}"))
             }
             TopicsError::StatusParse(e) => e.into(),
-            // Unknown `--id` names the key so the caller can correct it
-            // (E_NOTFOUND/4, same category as an unknown topic slug).
-            TopicsError::EntryKeyNotFound { key } => {
-                Self::NotFound(format!("INBOX entry key `{key}` not found"))
-            }
             // Same text and category the removed `shared::find_topic`
             // produced for an unknown slug.
             TopicsError::TopicNotFound { slug } => {

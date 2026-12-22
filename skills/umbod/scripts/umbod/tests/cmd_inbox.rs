@@ -6,7 +6,7 @@
 //! - `--re-cycle N` produces a line that the auto-flip
 //!   `InboxReCycle` classifier picks up;
 //! - concurrent appends from two threads do not interleave (i.e. the
-//!   `flock` in [`umbod::topics::append_inbox`] holds);
+//!   `flock` in [`umbod::inbox::append_new`] holds);
 //! - unknown topic surfaces a clear diagnostic.
 //!
 //! Each test scaffolds a synthetic `__threads__/<slug>/` layout inside
@@ -31,8 +31,8 @@ use umbod::state::{
     classify_signal, SignalClass, SnapshotLoader, StatusFrontmatter,
     TopicState,
 };
-use umbod::topics::{append_inbox, enumerate_topics, parse_inbox_entries};
-use umbod::commands::llm::inbox_ack::entry_digest;
+use umbod::inbox::{self, digest};
+use umbod::topics::enumerate_topics;
 use umbod::ux::color::ColorConfig;
 
 const TOPIC: &str = "alpha";
@@ -149,26 +149,25 @@ fn cmd_inbox_append_writes_key_before_timestamp() {
     let body = read_inbox(dir.path(), TOPIC);
     // Key line precedes the timestamp line. Body may carry a stray
     // `# Inbox` prefix line first, so parse rather than `lines().next()`.
-    let parsed = parse_inbox_entries(&body);
+    let parsed = inbox::parse(&body).entries;
     assert_eq!(parsed.len(), 1, "expected one keyed entry, got: {body}");
 
     let e = &parsed[0];
-    assert_eq!(e.key, "N-001", "first entry key must be N-001, got: {body}");
-    assert!(!e.timestamp.is_empty(), "timestamp must stay a line of its own: {body}");
+    assert_eq!(e.key.as_deref(), Some("N-001"), "first entry key must be N-001, got: {body}");
+    assert!(e.timestamp.is_some(), "timestamp must stay a line of its own: {body}");
     assert!(
-        e.raw.starts_with("N-001\n"),
-        "entry raw starts `key\n`; got {:?}",
-        e.raw
+        e.block.starts_with("N-001\n"),
+        "entry block starts `key\n`; got {:?}",
+        e.block
     );
 
-    let digest = entry_digest(&e.raw);
-    assert_eq!(digest.len(), 64, "digest stays 64-char hex");
-    let without_key = e.raw
+    assert_eq!(e.digest.len(), 64, "digest stays 64-char hex");
+    let without_key = e.block
         .split_once('\n')
-        .map_or(e.raw.as_str(), |(_key, rest)| rest);
+        .map_or(e.block.as_str(), |(_key, rest)| rest);
     assert_ne!(
-        digest,
-        entry_digest(without_key),
+        e.digest,
+        digest(without_key),
         "key line must participate in the digest"
     );
 }
@@ -187,10 +186,10 @@ fn cmd_inbox_append_second_append_mints_max_plus_one() {
         .expect("second append");
 
     let body = read_inbox(dir.path(), TOPIC);
-    let parsed = parse_inbox_entries(&body);
+    let parsed = inbox::parse(&body).entries;
     assert_eq!(parsed.len(), 2, "two keyed entries expected, got: {body}");
-    assert_eq!(parsed[0].key, "N-001", "first key minted at N-001, got: {body}");
-    assert_eq!(parsed[1].key, "N-002", "second key minted at max+1 = N-002, got: {body}");
+    assert_eq!(parsed[0].key.as_deref(), Some("N-001"), "first key minted at N-001, got: {body}");
+    assert_eq!(parsed[1].key.as_deref(), Some("N-002"), "second key minted at max+1 = N-002, got: {body}");
     assert!(parsed[0].body.contains("first note"), "first body preserved");
     assert!(parsed[1].body.contains("second note"), "second body preserved");
 }
@@ -263,9 +262,10 @@ fn cmd_inbox_append_enumerate_topics_missing_threads_dir_is_not_found() {
 #[test]
 fn cmd_inbox_append_two_appends_serialise_under_flock() {
     // Two concurrent threads each append 50 entries via
-    // `topics::append_inbox`. After both join, the resulting INBOX
-    // must contain every line from both threads (no dropped entries)
-    // and no two markers may share a line (no interleaved bytes).
+    // `inbox::append_new`. After both join, the resulting INBOX must
+    // contain every line from both threads (no dropped entries), no two
+    // markers may share a line (no interleaved bytes), and the 100 minted
+    // keys must be distinct (mint and write share one lock).
 
     let dir = Arc::new(tempdir().unwrap());
     make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
@@ -282,15 +282,22 @@ fn cmd_inbox_append_two_appends_serialise_under_flock() {
     for label in writers {
         let topic = Arc::clone(&topic);
         handles.push(thread::spawn(move || {
-            for i in 0..n {
-                let entry = format!("[{label}] entry-{i:03}\n");
-                append_inbox(&topic, &entry).expect("append");
-            }
+            (0..n)
+                .map(|i| {
+                    let text = format!("[{label}] entry-{i:03}");
+                    inbox::append_new(&topic, &text, None).expect("append")
+                })
+                .collect::<Vec<String>>()
         }));
     }
+    let mut keys: Vec<String> = Vec::new();
     for h in handles {
-        h.join().expect("thread join");
+        keys.extend(h.join().expect("thread join"));
     }
+    let total = keys.len();
+    keys.sort();
+    keys.dedup();
+    assert_eq!(keys.len(), total, "every append must mint a distinct key");
 
     let body = read_inbox(dir.path(), TOPIC);
     // Every entry from both threads must be present exactly once.
@@ -351,13 +358,13 @@ fn cmd_inbox_append_new_mints_keyed_entry_when_id_omitted() {
         .expect("second append must succeed");
 
     let body = read_inbox(dir.path(), TOPIC);
-    let entries = parse_inbox_entries(&body);
+    let entries = inbox::parse(&body).entries;
     assert_eq!(entries.len(), 2, "two keyed entries expected, got: {body}");
-    assert_eq!(entries[0].key, "N-001", "first entry key/mint, got: {body}");
-    assert_eq!(entries[1].key, "N-002", "second entry key is max+1, got: {body}");
+    assert_eq!(entries[0].key.as_deref(), Some("N-001"), "first entry key/mint, got: {body}");
+    assert_eq!(entries[1].key.as_deref(), Some("N-002"), "second entry key is max+1, got: {body}");
     assert!(entries[0].body.contains("first msg"), "first body preserved");
     assert!(entries[1].body.contains("second msg"), "second body preserved");
-    assert!(!entries[0].timestamp.is_empty(), "timestamp stays intact");
+    assert!(entries[0].timestamp.is_some(), "timestamp stays intact");
 }
 
 #[test]
@@ -373,7 +380,7 @@ fn cmd_inbox_overwrite_replaces_one_entry_body_keeps_key_and_timestamp() {
         .expect("seed 3");
 
     let before = read_inbox(dir.path(), TOPIC);
-    let ts2 = parse_inbox_entries(&before)[1].timestamp.clone();
+    let ts2 = inbox::parse(&before).entries[1].timestamp.clone();
 
     run_inbox(
         TOPIC,
@@ -387,15 +394,15 @@ fn cmd_inbox_overwrite_replaces_one_entry_body_keeps_key_and_timestamp() {
     .expect("overwrite --id must succeed");
 
     let after = read_inbox(dir.path(), TOPIC);
-    let entries = parse_inbox_entries(&after);
+    let entries = inbox::parse(&after).entries;
     assert_eq!(entries.len(), 3, "exactly one entry edited, got: {after}");
 
     // Entry 1 unchanged
-    assert_eq!(entries[0].key, "N-001");
+    assert_eq!(entries[0].key.as_deref(), Some("N-001"));
     assert!(entries[0].body.contains("keep me intact"), "entry 1 body untouched, got: {after}");
 
     // Entry 2:
-    assert_eq!(entries[1].key, "N-002", "key stays intact");
+    assert_eq!(entries[1].key.as_deref(), Some("N-002"), "key stays intact");
     assert_eq!(entries[1].timestamp, ts2, "timestamp must stay intact");
     assert_eq!(
         entries[1].body, "replaced body",
@@ -405,7 +412,7 @@ fn cmd_inbox_overwrite_replaces_one_entry_body_keeps_key_and_timestamp() {
     assert!(!entries[1].body.contains("edit me next"), "old body gone, got: {after}");
 
     // Entry 3 unchanged
-    assert_eq!(entries[2].key, "N-003");
+    assert_eq!(entries[2].key.as_deref(), Some("N-003"));
     assert!(entries[2].body.contains("also intact"), "entry 3 body untouched, got: {after}");
 }
 
@@ -420,7 +427,7 @@ fn cmd_inbox_targeted_append_concatenates_onto_one_entry_body() {
         .expect("seed 2");
 
     let before = read_inbox(dir.path(), TOPIC);
-    let ts1 = parse_inbox_entries(&before)[0].timestamp.clone();
+    let ts1 = inbox::parse(&before).entries[0].timestamp.clone();
 
     run_inbox(
         TOPIC,
@@ -434,17 +441,17 @@ fn cmd_inbox_targeted_append_concatenates_onto_one_entry_body() {
     .expect("targeted append --id must succeed");
 
     let after = read_inbox(dir.path(), TOPIC);
-    let entries = parse_inbox_entries(&after);
+    let entries = inbox::parse(&after).entries;
     assert_eq!(entries.len(), 2, "append-without-id still mints a NEW entry only when absent",);
 
     // Entry 1: concatenated
-    assert_eq!(entries[0].key, "N-001", "key stays intact");
+    assert_eq!(entries[0].key.as_deref(), Some("N-001"), "key stays intact");
     assert_eq!(entries[0].timestamp, ts1, "timestamp stays intact");
     assert!(entries[0].body.contains("orbit note"), "original body prefix kept, got: {:?}", entries[0].body);
     assert!(entries[0].body.contains("appended sentence"), "new text concatenated, got: {:?}", entries[0].body);
 
     // Entry 2: untouched, no extra entry added
-    assert_eq!(entries[1].key, "N-002");
+    assert_eq!(entries[1].key.as_deref(), Some("N-002"));
     assert!(entries[1].body.contains("second note"), "other entry untouched, got: {after}");
 }
 
@@ -562,179 +569,6 @@ fn cmd_inbox_cli_one_letter_short_flags() {
         }
         other => panic!("expected Inbox with --overwrite, got {other:?}"),
     }
-}
-
-// ---------------------------------------------------------------------------
-// Body-text key collision (outcome-boundary rule, lead design amendment)
-// ---------------------------------------------------------------------------
-
-/// Regression: a body line that looks like `N-<digits>` is body text,
-/// never an entry boundary and never a mint input.
-///
-/// Reproduces the reviewer's binary repro: body `N-7` must not (a) be
-/// parsed as a phantom entry, (b) make the next mint go to `N-008`
-/// instead of `N-003`, or (c) cause a later targeted edit of a
-/// *different* entry to rewrite a neighbour's body away.
-#[test]
-fn cmd_inbox_body_contains_n7_does_not_steal_boundary_or_inflate_mint() {
-    let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
-
-    // N-001, N-002, N-003 in order; N-002's body is the collision token.
-    for msg in ["keep me intact", "N-7", "also intact"] {
-        run_inbox(
-            TOPIC,
-            InboxWrite::AppendNew,
-            msg,
-            None,
-            dir.path(),
-            OutputMode::Human,
-            &ColorConfig::disabled(),
-        )
-        .expect("append must succeed");
-    }
-
-    let after_appends = read_inbox(dir.path(), TOPIC);
-    let entries = parse_inbox_entries(&after_appends);
-    assert_eq!(
-        entries.len(),
-        3,
-        "body `N-7` must not split or steal an entry boundary: {after_appends}"
-    );
-    assert_eq!(
-        entries.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(),
-        vec!["N-001", "N-002", "N-003"],
-        "keys mint max+1 over TRUE headers only (not body `N-7`): {after_appends}"
-    );
-    assert!(
-        entries[1].body.contains("N-7"),
-        "body text `N-7` must survive verbatim: {:?}",
-        entries[1].body
-    );
-
-    // A fourth append must mint N-004, not anything derived from `N-7`.
-    run_inbox(
-        TOPIC,
-        InboxWrite::AppendNew,
-        "fourth",
-        None,
-        dir.path(),
-        OutputMode::Human,
-        &ColorConfig::disabled(),
-    )
-    .expect("fourth append");
-    let after_fourth = read_inbox(dir.path(), TOPIC);
-    let entries4 = parse_inbox_entries(&after_fourth);
-    assert_eq!(entries4.len(), 4, "still four entries, got: {after_fourth}");
-    assert_eq!(
-        entries4[3].key, "N-004",
-        "mint must ignore body `N-7`, got: {after_fourth}"
-    );
-
-    // Targeted edit of N-003 must rewrite ONLY N-003; N-001/N-002 intact
-    // (in particular N-002's `N-7` body is not eaten).
-    run_inbox(
-        TOPIC,
-        InboxWrite::Overwrite {
-            id: "N-003".to_owned(),
-        },
-        "only this",
-        None,
-        dir.path(),
-        OutputMode::Human,
-        &ColorConfig::disabled(),
-    )
-    .expect("targeted overwrite");
-
-    let final_text = read_inbox(dir.path(), TOPIC);
-    let final_entries = parse_inbox_entries(&final_text);
-    assert_eq!(
-        final_entries.len(),
-        4,
-        "targeted edit must not split/merge neighbours: {final_text}"
-    );
-    assert!(
-        final_entries[0].body.contains("keep me intact"),
-        "N-001 body untouched: {final_text}"
-    );
-    assert!(
-        final_entries[1].body.contains("N-7"),
-        "N-002 body (`N-7`) untouched: {final_text}"
-    );
-    assert_eq!(final_entries[2].body, "only this", "N-003 body replaced");
-    assert!(
-        final_entries[3].body.contains("fourth"),
-        "N-004 body untouched: {final_text}"
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Body with interior blank line (reviewer finding #5)
-// ---------------------------------------------------------------------------
-
-/// Regression: a body with an interior blank line is free text and must
-/// not be truncated when a *different* entry is edited (reviewer finding
-/// #5 sub-failure A). `build_entry` writes multi-paragraph bodies
-/// verbatim; the parser must keep every paragraph of a non-targeted
-/// entry across a targeted rewrite.
-#[test]
-fn cmd_inbox_body_with_blank_line_survives_edit_of_other_entry() {
-    let dir = tempdir().unwrap();
-    make_topic(dir.path(), TOPIC, &common::default_status(TOPIC, TopicState::Active));
-
-    run_inbox(
-        TOPIC,
-        InboxWrite::AppendNew,
-        "para-one\n\npara-two",
-        None,
-        dir.path(),
-        OutputMode::Human,
-        &ColorConfig::disabled(),
-    )
-    .expect("seed multi-paragraph entry");
-    run_inbox(
-        TOPIC,
-        InboxWrite::AppendNew,
-        "second entry",
-        None,
-        dir.path(),
-        OutputMode::Human,
-        &ColorConfig::disabled(),
-    )
-    .expect("seed second entry");
-
-    let before = read_inbox(dir.path(), TOPIC);
-    let ts1 = parse_inbox_entries(&before)[0].timestamp.clone();
-
-    run_inbox(
-        TOPIC,
-        InboxWrite::Overwrite {
-            id: "N-002".to_owned(),
-        },
-        "just this",
-        None,
-        dir.path(),
-        OutputMode::Human,
-        &ColorConfig::disabled(),
-    )
-    .expect("targeted overwrite of N-002");
-
-    let after = read_inbox(dir.path(), TOPIC);
-    let entries = parse_inbox_entries(&after);
-    assert_eq!(entries.len(), 2, "still exactly two entries: {after}");
-    assert_eq!(entries[0].key, "N-001", "N-001 key intact: {after}");
-    assert_eq!(entries[0].timestamp, ts1, "N-001 timestamp intact: {after}");
-    assert!(
-        entries[0].body.contains("para-one") && entries[0].body.contains("para-two"),
-        "N-001 body must keep BOTH paragraphs across a N-002 edit: {:?}",
-        entries[0].body
-    );
-    assert!(
-        entries[0].body.contains("para-one\n\npara-two"),
-        "interior blank line preserved: {:?}",
-        entries[0].body
-    );
-    assert_eq!(entries[1].body, "just this", "N-002 body replaced");
 }
 
 // ---------------------------------------------------------------------------

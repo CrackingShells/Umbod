@@ -20,7 +20,8 @@ use tempfile::tempdir;
 use umbod::cli::OutputMode;
 use umbod::commands::llm::inbox_ack::entry_digest;
 use umbod::commands::pi::show::run_show_to;
-use umbod::topics::{append_inbox, enumerate_topics};
+use umbod::inbox;
+use umbod::topics::enumerate_topics;
 use umbod::ux::color::ColorConfig;
 use umbod::ux::render::doc::RETIRED_GLYPHS;
 
@@ -65,8 +66,8 @@ fn topic_with_two_inbox_entries(dir: &Path, slug: &str) {
         .into_iter()
         .find(|t| t.slug == slug)
         .unwrap();
-    append_inbox(&topic, "N-001\nts-1\nfirst entry body\n\n").unwrap();
-    append_inbox(&topic, "N-002\nts-2\nsecond entry body\n\n").unwrap();
+    inbox::append_new(&topic, "first entry body", None).unwrap();
+    inbox::append_new(&topic, "second entry body", None).unwrap();
 }
 
 #[test]
