@@ -31,7 +31,8 @@ use umbod::commands::llm::ask::{run_ask, AskRequest};
 use umbod::commands::llm::begin_cycle::run_begin_cycle;
 use umbod::commands::llm::diff::run_diff_to;
 use umbod::commands::llm::finish_cycle::{run_finish_cycle, FinishCycleArgs};
-use umbod::commands::llm::inbox_ack::{entry_digest, run_inbox_ack, split_entries};
+use umbod::commands::llm::inbox_ack::run_inbox_ack;
+use umbod::inbox;
 use umbod::cli::PriorityLevel;
 use umbod::commands::pi::ack::run_ack;
 use umbod::commands::pi::answer::run_answer_to;
@@ -316,7 +317,7 @@ fn isolation_inbox_ack_ignores_broken_sibling() {
     begin(dir.path(), HEALTHY).expect("begin-cycle");
     let inbox =
         fs::read_to_string(dir.path().join("__threads__").join(HEALTHY).join("INBOX.md")).unwrap();
-    let digest = entry_digest(&split_entries(&inbox)[0]);
+    let digest = inbox::parse(&inbox).entries[0].digest.clone();
     run_inbox_ack(HEALTHY, &[digest], dir.path(), OutputMode::Human, &color())
         .expect("inbox-ack on alpha must ignore broken beta");
 }

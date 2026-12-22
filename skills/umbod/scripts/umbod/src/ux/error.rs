@@ -177,10 +177,22 @@ impl From<crate::topics::TopicsError> for UmbodError {
             TopicsError::TopicNotFound { slug } => {
                 Self::NotFound(format!("topic `{slug}` not found under __threads__/"))
             }
+        }
+    }
+}
+
+impl From<crate::inbox::InboxError> for UmbodError {
+    fn from(err: crate::inbox::InboxError) -> Self {
+        use crate::inbox::InboxError;
+        // EXHAUSTIVE: every InboxError variant is mapped below.
+        match err {
             // Unknown `--id` names the key so the caller can correct it
             // (E_NOTFOUND/4, same category as an unknown topic slug).
-            TopicsError::EntryKeyNotFound { key } => {
+            InboxError::KeyNotFound { key } => {
                 Self::NotFound(format!("INBOX entry key `{key}` not found"))
+            }
+            InboxError::Io { path, source } => {
+                Self::IoError(format!("I/O error on {path}: {source}"))
             }
         }
     }

@@ -594,7 +594,7 @@ impl Drop for CycleLockGuard {
 /// lock first: while `finish-cycle` is mid-flight (HANDOFF/ARTIFACTS
 /// written, not yet committed) the cycle still classifies as
 /// [`CycleSeal::Open`], so the seal alone cannot protect it. Same
-/// sidecar-lock shape as [`crate::topics::lock_inbox`]: the lock lives on
+/// sidecar-lock shape as [`crate::inbox::lock_inbox`]: the lock lives on
 /// a stable file under `.umbod/`, never on a file that may be replaced.
 ///
 /// # Errors
